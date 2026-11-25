@@ -89,8 +89,9 @@ The checked-in policy and authenticated maintainer decisions govern publication.
   [validation continuation](validation-remediation-plan.md).
 - [Release eligibility sequence](release-eligibility-sequence.md) and
   [implementation sequence](release-implementation-sequence.md).
-- [Doppler OIDC assessment](doppler-oidc-assessment-2026-10-13.md) and
-  [canary pilot setup](doppler-pilot-setup.md).
+- Archived: [Doppler OIDC assessment](../archive/docs/doppler-oidc-assessment-2026-10-13.md) and
+  [canary pilot setup](../archive/docs/doppler-pilot-setup.md). The pilot was retired in
+  November 2026 without a Doppler workspace.
 - [Early BlueBuild sandbox validation](bluebuild/baseline-validation.md) and
   [qualification recovery history](bluebuild/qualification-recovery-history.md).
 
