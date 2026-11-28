@@ -106,4 +106,28 @@ bash "$fixture" "$temporary/state"
 cp "$temporary/commands" "$temporary/once"
 bash "$fixture" "$temporary/state"
 cmp "$temporary/commands" "$temporary/once"
+
+export FINITE_VM_BREW_PREINSTALL_DIR="$temporary/preinstall.d"
+mkdir "$FINITE_VM_BREW_PREINSTALL_DIR"
+printf 'brew "ublue-os/experimental-tap/compass"\n' >"$FINITE_VM_BREW_PREINSTALL_DIR/compass.Brewfile"
+printf 'brew "fzf"\n' >"$FINITE_VM_BREW_PREINSTALL_DIR/system-cli.Brewfile"
+cat >"$temporary/bin/mount" <<'MOCK'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $# == 5 && $1 == --options && $2 == bind,ro && $3 == -- && $5 == "$FINITE_VM_BREW_PREINSTALL_DIR" ]]
+test ! -e "$4/compass.Brewfile"
+cmp "$4/system-cli.Brewfile" "$5/system-cli.Brewfile"
+printf '%s\n' "$4" >"$TEST_POLICY_ROOT/fixture-mounted"
+MOCK
+chmod +x "$temporary/bin/mount"
+rm "$temporary/state/predecessor-labels-prepared"
+printf 'different-predecessor\n' >"$temporary/state/predecessor-image"
+bash "$fixture" "$temporary/state"
+test ! -e "$temporary/fixture-mounted"
+rm "$temporary/state/predecessor-labels-prepared"
+printf '%s\n' ghcr.io/closure-labs/finite@sha256:feeaed707b57f131ab980cd191631779732638be255549cfa07921b59f572b71 \
+  >"$temporary/state/predecessor-image"
+bash "$fixture" "$temporary/state"
+test -f "$temporary/fixture-mounted"
+test -f "$FINITE_VM_BREW_PREINSTALL_DIR/compass.Brewfile"
 printf 'Nix SELinux migration and predecessor policy contracts passed\n'
