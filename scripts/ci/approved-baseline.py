@@ -12,7 +12,8 @@ DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
 REVISION = re.compile(r'[0-9a-f]{40}')
 IDENTITY = re.compile(r'v1:[0-9a-f]{64}')
 PROFILES = {'finite': 'bluefin',
-            'finite-dev': 'bluefin-dx'}
+            'finite-dev': 'bluefin-dx',
+            'finite-native': 'bluefin'}
 
 
 def read(path):

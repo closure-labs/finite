@@ -326,11 +326,12 @@ def scanner_fix(fix):
 
 def baseline_context(context, image):
     """Check binding of a caller-authenticated publisher receipt, never infer trust from distro."""
+    foundations = {'finite': 'bluefin', 'finite-dev': 'bluefin-dx', 'finite-native': 'bluefin'}
     fields = {'schema', 'status', 'image', 'profile', 'sourceRevision', 'buildIdentity',
               'baseImage', 'trustPolicySha256'}
     if (not isinstance(context, dict) or set(context) != fields or type(context['schema']) is not int
             or context['schema'] != 1 or context['status'] != 'verified' or context['image'] != image
-            or not isinstance(context['profile'], str) or context['profile'] not in PROFILES
+            or not isinstance(context['profile'], str) or context['profile'] not in foundations
             or not isinstance(context['sourceRevision'], str)
             or not re.fullmatch(r'[0-9a-f]{40}', context['sourceRevision'])
             or not isinstance(context['buildIdentity'], str)
@@ -340,7 +341,7 @@ def baseline_context(context, image):
             or not isinstance(context['baseImage'], str)
             or not re.fullmatch(r'ghcr\.io/ublue-os/bluefin(?:-dx)?@sha256:[0-9a-f]{64}', context['baseImage'])):
         raise ValueError('Upstream risk policy requires authenticated, digest-bound approved baseline context')
-    foundation = {'finite': 'bluefin', 'finite-dev': 'bluefin-dx'}[context['profile']]
+    foundation = foundations[context['profile']]
     if not context['baseImage'].startswith('ghcr.io/ublue-os/' + foundation + '@'):
         raise ValueError('Approved baseline does not match candidate profile')
     return dict(context)
