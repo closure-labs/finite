@@ -111,14 +111,15 @@ export FINITE_VM_BREW_PREINSTALL_DIR="$temporary/preinstall.d"
 mkdir "$FINITE_VM_BREW_PREINSTALL_DIR"
 printf 'brew "ublue-os/experimental-tap/compass"\n' >"$FINITE_VM_BREW_PREINSTALL_DIR/compass.Brewfile"
 printf 'brew "fzf"\n' >"$FINITE_VM_BREW_PREINSTALL_DIR/system-cli.Brewfile"
-cat >"$temporary/bin/mount" <<'MOCK'
-#!/usr/bin/env bash
-set -euo pipefail
+{
+  printf '#!%s\nset -euo pipefail\n' "$BASH"
+  cat <<'MOCK'
 [[ $# == 5 && $1 == --options && $2 == bind,ro && $3 == -- && $5 == "$FINITE_VM_BREW_PREINSTALL_DIR" ]]
 test ! -e "$4/compass.Brewfile"
 cmp "$4/system-cli.Brewfile" "$5/system-cli.Brewfile"
 printf '%s\n' "$4" >"$TEST_POLICY_ROOT/fixture-mounted"
 MOCK
+} >"$temporary/bin/mount"
 chmod +x "$temporary/bin/mount"
 rm "$temporary/state/predecessor-labels-prepared"
 printf 'different-predecessor\n' >"$temporary/state/predecessor-image"
