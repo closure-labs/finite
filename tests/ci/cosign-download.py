@@ -134,6 +134,7 @@ class DownloadTests(unittest.TestCase):
             ('native-iso-validation.yml', 'media'),
             ('native-lifecycle-validation.yml', 'lifecycle'),
             ('native-migration-rehearsal.yml', 'rehearsal'),
+            ('native-recovery-sign.yml', 'sign'),
             ('publication.yml', 'sign'),
             ('qualification.yml', 'phase'),
             ('release-recovery.yml', 'sign-release'),
@@ -143,8 +144,10 @@ class DownloadTests(unittest.TestCase):
         ])
         fixture = next(step for path, _job, step in calls if path == 'containerfile-experiment.yml')
         self.assertEqual(fixture['with']['cosign-release'], 'v3.1.3')
-        signer = next(step for path, _job, step in calls if path == 'publication.yml')
-        self.assertEqual(signer['with']['cosign-release'], 'v3.1.3')
+        for path in ('publication.yml', 'native-recovery-sign.yml'):
+            with self.subTest(path=path):
+                signer = next(step for workflow, _job, step in calls if workflow == path)
+                self.assertEqual(signer['with']['cosign-release'], 'v3.1.3')
 
     def test_changed_download_policy_keeps_vm_coverage_without_os_payload_rebuild(self):
         import sys

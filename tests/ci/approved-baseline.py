@@ -40,6 +40,12 @@ class BaselineTests(unittest.TestCase):
         self.config['config']['Labels']['io.finite.profile'] = 'finite-dev'
         with self.assertRaises(ValueError): baseline.context(self.config, IMAGE, self.receipt)
 
+    def test_native_scan_keeps_its_distinct_profile_and_bluefin_base(self):
+        self.config['config']['Labels']['io.finite.profile'] = 'finite-native'
+        result = baseline.context(self.config, IMAGE, self.receipt)
+        self.assertEqual(result['profile'], 'finite-native')
+        self.assertEqual(result['baseImage'], BASE + '@' + DIGEST)
+
     def test_retired_profile_labels_cannot_authenticate_as_an_active_variant(self):
         for profile in ('bluefin-next', 'bluefin-dx-next'):
             self.config['config']['Labels']['io.finite.profile'] = profile
