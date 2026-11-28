@@ -51,6 +51,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           nix develop --file lib/ci-tools.nix release --command bash -euo pipefail <<'SCAN_NATIVE'
+          # The scanner's bounded systemd service uses this checkout as its
+          # working directory. Set only the SBOM source identity for this scan.
+          [[ $IMAGE =~ ^ghcr\.io/closure-labs/finite@sha256:[0-9a-f]{64}$ ]]
+          (umask 077; set -o noclobber
+            printf 'source:\n  name: "%s"\n  version: "%s"\n' "${IMAGE%@*}" "${IMAGE##*@}" > .syft.yaml)
+          trap 'rm -f -- .syft.yaml' EXIT
           bash scripts/bluebuild/security-run.sh "$IMAGE" .bluebuild/native-recovery-scan
           python3 scripts/ci/native-recovery-sign.py findings --directory .bluebuild/native-recovery-scan \
             > .bluebuild/native-recovery-findings.json

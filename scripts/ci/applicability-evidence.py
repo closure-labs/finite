@@ -22,6 +22,9 @@ ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location('applicability_security', ROOT / 'scripts/bluebuild/security-policy.py')
 security = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(security)
+# Diagnostic scans also serve the pinned native recovery signer. This profile
+# does not enter the paired OSTree admission and publication logic.
+SCAN_PROFILES = security.PROFILES | {'finite-native'}
 MAX_BINARY = 256 * 1024 * 1024
 MAX_METADATA = 1024 * 1024
 TARGETS = {'GO-2026-6604', 'GO-2026-4871', 'GO-2026-4984', 'GO-2026-6179', 'GO-2026-6180'}
@@ -281,7 +284,7 @@ def collect(rootfs, manifest_dir, image, profile, revision, identity, ledger):
     labels = config['config']['Labels']
     expected = {'io.finite.profile': profile, 'org.opencontainers.image.revision': revision,
                 'io.finite.build-inputs': identity, 'org.opencontainers.image.source': 'https://github.com/closure-labs/finite'}
-    if (profile not in security.PROFILES or not re.fullmatch(r'[0-9a-f]{40}', revision)
+    if (profile not in SCAN_PROFILES or not re.fullmatch(r'[0-9a-f]{40}', revision)
             or not re.fullmatch(r'v1:[0-9a-f]{64}', identity) or config.get('os') != 'linux'
             or config.get('architecture') != 'amd64' or any(labels.get(k) != v for k, v in expected.items())):
         raise ValueError('Applicability config does not match expected source/platform/profile/identity')

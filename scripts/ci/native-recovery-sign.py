@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import zipfile
 
@@ -92,6 +93,10 @@ def findings(directory):
     result = native_result(directory, profile=PROFILE)
     if result['image'] != IMAGE or result['approvedBaseline']['sourceRevision'] != REVISION:
         raise ValueError('Scan image or source differs from the exact qualified native image')
+    coverage = result['coverage']
+    detected, release = coverage['original'], coverage['releasePackage']
+    print(f'Distribution: {detected["id"]} {detected["versionID"]} maps to {coverage["effective"]}, '
+          f'confirmed by {release["name"]}-{release["version"]}', file=sys.stderr)
     return normalize_findings(result, PROFILE)
 
 
