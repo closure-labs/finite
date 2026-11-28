@@ -1,0 +1,56 @@
+name: Diagnose the published stable predecessor
+
+on:
+  push:
+    branches: [qualification/stable-predecessor-diagnostics]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  initialize:
+    if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/qualification/stable-predecessor-diagnostics'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
+        with:
+          skip-if-available: '80G'
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: vm
+          cache-mode: none
+          cache-profile: checks
+      - uses: $/.github/actions/setup-cosign
+      - uses: $/.github/actions/setup-vm-tools
+      - name: Verify the original published predecessor ISO
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          archive="$RUNNER_TEMP/finite-predecessor.zip"
+          gh api repos/closure-labs/finite/actions/artifacts/15072067243/zip >"$archive"
+          printf '%s  %s\n' 8858b72f35f37e2e00e16963eea4a86828fab96bce59668683b81a7a72e06f23 "$archive" | sha256sum --check --strict
+          unzip -q "$archive" -d "$RUNNER_TEMP/predecessor"
+          rm -f -- "$archive"
+          jq -e '.image == "ghcr.io/closure-labs/finite@sha256:feeaed707b57f131ab980cd191631779732638be255549cfa07921b59f572b71"' \
+            "$RUNNER_TEMP/predecessor/installation.json" >/dev/null
+      - name: Replay the predecessor initialization only
+        env:
+          FINITE_SECURE_BOOT: 'true'
+          PROFILE: finite
+        run: bash scripts/bluebuild/vm-acceptance.sh "$RUNNER_TEMP/predecessor" '' upgrade
+      - name: Retain branch-only VM diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stable-predecessor-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            .bluebuild/vm-upgrade/*.json
+            .bluebuild/vm-upgrade/*.log.gz
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 7
