@@ -235,6 +235,7 @@ printf '%s' '$nix_policy' | base64 -d >/var/lib/finite-vm/install-nix-policy
 printf '%s' '$predecessor_policy' | base64 -d >/var/lib/finite-vm/prepare-predecessor-policy
 printf '%s' '$predecessor_home' | base64 -d >/var/lib/finite-vm/prepare-predecessor-home
 if [[ '$predecessor_enabled' == true ]]; then
+printf '%s\n' '$source' >/var/lib/finite-vm/predecessor-image
 cat >/etc/systemd/system/finite-vm-predecessor-policy.service <<'UNIT'
 [Unit]
 Description=Prepare historical Finite VM policy once
