@@ -292,4 +292,9 @@ if __name__ == '__main__':
     try:
         main()
     except (KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
+        # The console is quiet. Keep the kernel's account of a storage or
+        # filesystem failure beside the command that reported it.
+        kernel = subprocess.run(['dmesg', '--level=emerg,alert,crit,err,warn', '--notime'],
+                                capture_output=True, text=True, timeout=30, check=False).stdout
+        print('FINITE_MIGRATION_KERNEL\n' + '\n'.join(kernel.splitlines()[-40:]), flush=True)
         sys.exit(f'FINITE_MIGRATION_FAILED {error}')
