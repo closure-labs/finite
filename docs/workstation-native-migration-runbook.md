@@ -23,13 +23,23 @@ The rehearsal guest and `scripts/workstation/migrate-native.py` share
 staging, EFI and firmware steps, so that run exercised the code the operator
 command calls.
 
-**Open problem: intermittent corruption while staging.** Runs `46227767455`
-and `46236816475` failed in `bootc install` with `Writing UKI: Input/output
-error`. In the second, fs-verity reported blocks of the new UKI in the
-composefs store reading back as zeros, with no disk or Btrfs checksum errors.
-That is 2 failures in 8 staging attempts across three runs, and the cause is
-not known. Staging now reads every installed object back from disk and stops on
-a corrupt one, so the fault cannot pass silently, but a `stage` failure of this
+**Open problem: intermittent corruption while staging.** Runs `46227767455`,
+`46236816475` and `46306165449` failed in `bootc install` with `Writing UKI:
+Input/output error`. That is 3 failures in 9 staging attempts across four
+runs, and the cause is not known. Each time fs-verity rejected blocks of one
+file, the 266 MB UKI in the composefs store; the other 118,195 objects read
+back intact. The bad blocks cluster at the starts of Btrfs extents, some read
+as zeros, and there were no disk or Btrfs checksum errors.
+
+The regular native installer formats its root as ext4, so only the migration
+puts the composefs store on Btrfs. The fault has been seen only in the 3 GiB
+rehearsal guest; whether it needs tight memory, and whether it can affect
+files without fs-verity, is not known. The rehearsal now runs
+`scripts/native-installer/verity_stress.py` first and records its result as
+`verity-stress.json` without gating on it.
+
+Staging reads every installed object back from disk and stops on a corrupt
+one, so the fault cannot pass silently in the image. A `stage` failure of this
 kind on hardware is possible: follow "Partial native staging" in the recovery
 table. Do not treat one passing run as proof the fault is gone.
 

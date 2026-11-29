@@ -129,6 +129,17 @@ def qualify(args):
             'Original firmware path did not boot the exact legacy Btrfs root')
     boots = {'legacyBefore': before}
     recovery = {}
+    # A measurement, not a gate: staging has failed intermittently with
+    # fs-verity corruption on this Btrfs, and this looks for it directly.
+    disk, vars_file = fork('verity-stress')
+    try:
+        stress = rescue(disk, vars_file, 'verity-stress', ['verity-stress'], baseline=before)['verity-stress']
+    except (KeyError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        stress = {'error': str(error)}
+    (args.evidence / 'verity-stress.json').write_text(json.dumps(stress, indent=2) + '\n')
+    print('Verity stress: ' + json.dumps(stress), flush=True)
+    disk.unlink()
+    vars_file.unlink()
     for phase, events in (
             ('shrink-fault', ['before-gpt-change']),
             ('efi-fault', ['before-gpt-change', 'partitioned', 'efi-recovered']),
@@ -160,7 +171,7 @@ def qualify(args):
     report = {'schema': 1, 'sourceRevision': seal['sourceRevision'], 'rescueIsoSha256': iso_hash,
               'legacyArchiveSha256': legacy_hash, 'nativeRootDigest': seal['bootableRootDigest'],
               'guestMemoryMiB': iso_harness['MEMORY_MIB'], 'hostReserveMiB': iso_harness['RESERVE_MIB'], 'vcpu': 2,
-              'legacyFixture': created, 'recovery': recovery, 'staged': staged, 'boots': boots}
+              'legacyFixture': created, 'verityStress': stress, 'recovery': recovery, 'staged': staged, 'boots': boots}
     output = json.dumps(report, indent=2) + '\n'
     (args.evidence / 'migration-acceptance.json').write_text(output)
     print(output)

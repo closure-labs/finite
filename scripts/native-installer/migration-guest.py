@@ -14,6 +14,7 @@ import tempfile
 
 import migration_layout as layout
 import migration_steps as steps
+import verity_stress
 from serial_records import emit_record
 
 WORK = Path('/run/finite-migration')
@@ -261,6 +262,21 @@ def native(disk, phase):
     steps.release(PATHS)
 
 
+def stress(disk, secret):
+    """Measure fs-verity read-back failures on the legacy Btrfs. The fork is discarded."""
+    steps.open_root(layout.partition(disk, 8), PATHS, secret)
+    mount(DEVICE, TOP, 'subvolid=5')
+    directory = TOP / 'verity-stress'
+    process('btrfs', 'subvolume', 'create', directory)
+    try:
+        summary = verity_stress.run(directory)
+    finally:
+        process('btrfs', 'subvolume', 'delete', directory)
+        process('umount', TOP)
+        process('cryptsetup', 'close', MAPPER)
+    mark('verity-stress', **summary)
+
+
 def diagnose():
     """Describe a half-staged native root: how it is mounted and which objects are bad."""
     try:
@@ -281,7 +297,7 @@ def diagnose():
 
 def main():
     phase = Path('/sys/class/dmi/id/product_serial').read_text().strip().removeprefix('finite-migration-')
-    require(phase in {'legacy', 'shrink-fault', 'efi-fault', 'selector-fault', 'native'},
+    require(phase in {'legacy', 'verity-stress', 'shrink-fault', 'efi-fault', 'selector-fault', 'native'},
             'Unexpected rescue rehearsal phase')
     disk = disk_for(phase)
     firmware, order = boot_firmware()
@@ -299,6 +315,8 @@ def main():
         alternate = getpass.getpass('LUKS alternate passphrase: ').encode()
         require(alternate and alternate != secret, 'Expected a distinct alternate LUKS passphrase')
         legacy(disk, secret, alternate)
+    elif phase == 'verity-stress':
+        stress(disk, secret)
     elif resize(disk, secret, interrupt=phase == 'shrink-fault'):
         native(disk, phase)
     process('sync')

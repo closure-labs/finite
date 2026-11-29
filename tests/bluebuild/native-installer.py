@@ -425,6 +425,25 @@ class Media(unittest.TestCase):
         self.assertIn('migration_steps.py', migration)
         self.assertIn('steps.stage(disk, PATHS, pins, installer', guest)
 
+    def test_verity_stress_writes_and_reads_back_like_an_object_store(self):
+        stress = runpy.run_path(str(self.directory / 'verity_stress.py'))
+        self.assertEqual(len(stress['enable_argument']()), 128)
+        self.assertEqual(stress['FS_IOC_ENABLE_VERITY'] >> 16 & 0x3fff, 128)
+        self.assertEqual(stress['chunks'](2_500_000, 'whole'), [2_500_000])
+        self.assertEqual(stress['chunks'](2_500_000, 'odd'), [1_000_003, 1_000_003, 499_994])
+        self.assertEqual(stress['ballast_bytes'](3000, 256, 640), 2104)
+        self.assertEqual(stress['ballast_bytes'](500, 256, 640), 0)
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as temporary:
+            directory = Path(temporary)
+            expected = stress['write_file'](directory, 'control', 2_500_000, 'odd', verity=False)
+            self.assertEqual(stress['read_back'](directory / 'control', expected), ([], True))
+            with (directory / 'control').open('r+b') as stream:
+                stream.write(b'changed')
+            self.assertEqual(stress['read_back'](directory / 'control', expected), ([], False))
+        guest = (self.directory / 'migration-guest.py').read_text()
+        self.assertIn("mark('verity-stress', **summary)", guest)
+        self.assertIn('verity_stress.py', (self.directory / 'Containerfile').read_text())
+
     def test_migration_rescue_arms_the_iso_gpt_entry_without_reordering(self):
         module = runpy.run_path(str(self.directory / 'observe-migration.py'))
         arm_rescue = module['arm_rescue']
