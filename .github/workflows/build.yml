@@ -243,6 +243,13 @@ jobs:
       - uses: $/.github/actions/setup-nix
         with:
           job-profile: image
+      # A superseded main run otherwise builds the payload for about twenty
+      # minutes before the image job rejects it with this same check.
+      - name: Stop obsolete publication before the payload build
+        if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/bluebuild/qualification-preflight.py --revision "$GITHUB_SHA"
       - name: Make room for the native payload build
         uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
         with:
