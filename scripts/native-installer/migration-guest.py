@@ -261,6 +261,24 @@ def native(disk, phase):
     steps.release(PATHS)
 
 
+def diagnose():
+    """Describe a half-staged native root: how it is mounted and which objects are bad."""
+    try:
+        if not (PATHS.target / 'composefs/objects').is_dir():
+            return
+        mounts = [line for line in Path('/proc/mounts').read_text().splitlines() if str(WORK) in line]
+        count, failed = steps.corrupt_objects(PATHS.target)
+        report = {'mounts': mounts, 'objects': count, 'corrupt': failed[:20], 'corruptCount': len(failed)}
+        print('FINITE_MIGRATION_OBJECTS ' + json.dumps(report), flush=True)
+        for name in failed[:2]:
+            path = PATHS.target / name.split(': ')[0]
+            for command in (['stat', '--format=%n inode=%i size=%s blocks=%b', path], ['filefrag', '-v', path]):
+                result = subprocess.run(command, capture_output=True, text=True, timeout=60, check=False)
+                print('\n'.join((result.stdout + result.stderr).splitlines()[:60]), flush=True)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f'FINITE_MIGRATION_OBJECTS unavailable: {error}', flush=True)
+
+
 def main():
     phase = Path('/sys/class/dmi/id/product_serial').read_text().strip().removeprefix('finite-migration-')
     require(phase in {'legacy', 'shrink-fault', 'efi-fault', 'selector-fault', 'native'},
@@ -297,4 +315,5 @@ if __name__ == '__main__':
         kernel = subprocess.run(['dmesg', '--level=emerg,alert,crit,err,warn', '--notime'],
                                 capture_output=True, text=True, timeout=30, check=False).stdout
         print('FINITE_MIGRATION_KERNEL\n' + '\n'.join(kernel.splitlines()[-40:]), flush=True)
+        diagnose()
         sys.exit(f'FINITE_MIGRATION_FAILED {error}')

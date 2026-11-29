@@ -162,7 +162,7 @@ layout and the recorded progress.
 | `check` | Nothing | Media payload equals the saved digest, boot certificate equals the reviewed pin and is enrolled, both LUKS secrets open the root, at least 40 GiB free, ESP has room. Lists every existing EFI directory and any older loader entries. |
 | `shrink` | Btrfs size, open mapping | Btrfs is 504,953,307,136 bytes and the mapping 986,368,000 sectors. The GPT is unchanged and the old system boots. Repeatable. |
 | `partition` | GPT once, new p9 | Saves the original table, refuses unless Btrfs is already shrunk, writes the table below, rechecks Btrfs read-only and formats only p9. If it stopped after the GPT write, running it again completes the rest. |
-| `stage` | `root-native`, p9, `EFI/finite` | Saves the whole ESP to `esp-before.tar`, installs the image, restores the original fallback loader, proves every pre-existing EFI directory is byte-identical, carries over the account and configuration, removes scratch space and makes `root-native` the Btrfs default. |
+| `stage` | `root-native`, p9, `EFI/finite` | Saves the whole ESP to `esp-before.tar`, installs the image, reads every installed object back from disk and stops on any corrupt one, restores the original fallback loader, proves every pre-existing EFI directory is byte-identical, carries over the account and configuration, removes scratch space and makes `root-native` the Btrfs default. |
 | `arm` | One firmware entry, BootNext | `Finite native` exists outside BootOrder, points at `\EFI\finite\shimx64.efi` on the recorded ESP and is selected for one boot. BootOrder is unchanged. |
 
 End sectors in this table are exclusive. The new Btrfs size leaves 64 MiB

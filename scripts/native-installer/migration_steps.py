@@ -23,6 +23,7 @@ SCRATCH = 'native-scratch'
 FALLBACK = 'EFI/BOOT/BOOTX64.EFI'
 # Directories the native installation itself may create or change on the ESP.
 NATIVE_EFI = {'finite', 'systemd', 'Linux'}
+DROP_CACHES = Path('/proc/sys/vm/drop_caches')
 
 
 def run(*args, stdin=None, timeout=120):
@@ -184,6 +185,36 @@ def esp_entries(esp):
     return entries, default
 
 
+def corrupt_objects(target):
+    """Read every stored object of the installed image back from disk.
+
+    Returns the object count and the paths that failed. The objects carry
+    fs-verity, so a block that does not match its hash fails the read. Cached
+    pages predate that check, hence the flush and cache drop first.
+    """
+    objects = target / 'composefs/objects'
+    require(objects.is_dir(), 'The installed image has no composefs object store')
+    process('sync')
+    DROP_CACHES.write_text('3\n')
+    count, failed = 0, []
+    for path in sorted(item for item in objects.rglob('*') if item.is_file() and not item.is_symlink()):
+        count += 1
+        try:
+            with path.open('rb') as stream:
+                while stream.read(1 << 20):
+                    pass
+        except OSError as error:
+            failed.append(f'{path.relative_to(target)}: {error.strerror}')
+    return count, failed
+
+
+def verify_objects(target):
+    count, failed = corrupt_objects(target)
+    require(count, 'The composefs object store is empty')
+    require(not failed, f'{len(failed)} of {count} installed objects are corrupt on disk: ' + '; '.join(failed[:5]))
+    return count
+
+
 def stage(disk, paths, pins, installer, protected=None, *, bootc_timeout=3600):
     """Install the native image into a new subvolume beside the old root.
 
@@ -224,6 +255,8 @@ def stage(disk, paths, pins, installer, protected=None, *, bootc_timeout=3600):
             (esp / name).unlink()
     require(efi_inventory(esp, protected) == original, 'Original shim, GRUB or fallback files changed')
     process('rm', '-rf', '--one-file-system', scratch)
+    # bootc only reads back the files it copies to the boot partition.
+    verify_objects(paths.target)
     installer['verify_placement'](paths.target)
     paths.deployment.mkdir(exist_ok=True)
     process('bootc', 'install', 'mount', '--sysroot', paths.target, '--latest', paths.deployment)

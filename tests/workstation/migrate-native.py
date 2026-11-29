@@ -93,6 +93,28 @@ class MigrateNative(unittest.TestCase):
         self.assertEqual(steps.esp_entries(esp), ([], []))
         self.assertEqual((esp / 'loader/loader.conf').read_text(), 'timeout 10\neditor no\n')
 
+    def test_an_unreadable_installed_object_stops_staging(self):
+        objects = self.root / 'composefs/objects/ab'
+        with patch.object(steps, 'DROP_CACHES', self.root / 'drop'):
+            with self.assertRaisesRegex(ValueError, 'no composefs object store'):
+                steps.verify_objects(self.root)
+            objects.mkdir(parents=True)
+            with self.assertRaisesRegex(ValueError, 'object store is empty'):
+                steps.verify_objects(self.root)
+            (objects / 'good').write_bytes(b'x' * 3_000_000)
+            self.assertEqual(steps.verify_objects(self.root), 1)
+            self.assertEqual((self.root / 'drop').read_text(), '3\n')
+            (objects / 'bad').write_bytes(b'y')
+
+            def failing(item, *args, **kwargs):
+                if item.name == 'bad':
+                    raise OSError(5, 'Input/output error')
+                return open(item, *args, **kwargs)
+
+            with patch.object(Path, 'open', autospec=True, side_effect=failing):
+                with self.assertRaisesRegex(ValueError, '1 of 2 installed objects.*ab/bad: Input/output'):
+                    steps.verify_objects(self.root)
+
     def test_every_existing_boot_directory_is_protected(self):
         for name in ('fedora', 'refind', 'BOOT', 'finite-systemd', 'finite', 'Linux'):
             (self.root / 'EFI' / name).mkdir(parents=True)
