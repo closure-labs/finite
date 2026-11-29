@@ -737,6 +737,14 @@ the twenty-minute payload build. Such a failure needs no action: the newest main
 run publishes. A run that becomes obsolete after this step still stops at the
 next job boundary.
 
+After that step the same job can reuse the payload its own merge-queue run built
+for the same commit, instead of compiling it a second time. The repository
+variable `FINITE_PAYLOAD_REUSE` controls this: unset or `off` builds as before,
+`shadow` builds and records whether the queue payload matches, and `on` skips
+the build after a verified hit. A failed or uncertain lookup always builds. See
+[Reusing the queue run's payload on main](shared-image-payload.md#reusing-the-queue-runs-payload-on-main)
+for the acceptance rule and rollback.
+
 ## Delivery resilience and release readiness
 
 Changes to boot configuration, systemd units, SELinux, the installer and the VM

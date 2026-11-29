@@ -45,6 +45,16 @@ class BlueBuildContracts(unittest.TestCase):
             self.assertNotIn('continue-on-error', steps[index])
             self.assertEqual(steps[index]['env']['GH_TOKEN'], '${{ github.token }}')
             self.assertLess(index, next(i for i, step in enumerate(steps) if step.get('name') == expensive))
+        # The optional queue-payload lookup sits between the obsolete-run stop
+        # and the compilation it may replace; it never precedes the stop.
+        names = [step.get('name') for step in payload]
+        order = ['Stop obsolete publication before the payload build', 'Evaluate the locked payload derivation',
+                 'Look up the queue payload for this exact commit', 'Make room for the native payload build',
+                 'Build the common locked payload once', 'Archive the exact same-run payload',
+                 'Upload one immutable payload artifact']
+        self.assertEqual([name for name in names if name in order], order)
+        lookup = payload[names.index('Look up the queue payload for this exact commit')]
+        self.assertEqual(lookup['if'], stop['if'])
         self.assertEqual(next(step for step in image if step.get('name', '').startswith('Stop obsolete'))['if'], 'inputs.publish')
         for steps, name, expensive in (
                 (image, 'Recheck publication after image preparation', 'Build with BlueBuild'),

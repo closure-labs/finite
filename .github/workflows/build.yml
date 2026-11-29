@@ -226,12 +226,16 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
+      # Read-only lookup of the queue run's payload; used by one step below.
+      actions: read
+    # A verified reuse hit exports the queue producer's own identity; it is
+    # never relabelled as this run. Otherwise these are this run's outputs.
     outputs:
-      artifact_id: ${{ steps.upload.outputs.artifact-id }}
-      sha256: ${{ steps.pack.outputs.sha256 }}
-      revision: ${{ steps.pack.outputs.revision }}
-      run: ${{ steps.pack.outputs.runId }}
-      attempt: ${{ steps.pack.outputs.runAttempt }}
+      artifact_id: ${{ steps.reuse.outputs.artifact_id || steps.upload.outputs.artifact-id }}
+      sha256: ${{ steps.reuse.outputs.sha256 || steps.pack.outputs.sha256 }}
+      revision: ${{ steps.reuse.outputs.revision || steps.pack.outputs.revision }}
+      run: ${{ steps.reuse.outputs.run || steps.pack.outputs.runId }}
+      attempt: ${{ steps.reuse.outputs.attempt || steps.pack.outputs.runAttempt }}
     steps:
       - name: Monitor hosted runner (Community)
         uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
@@ -250,11 +254,32 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/bluebuild/qualification-preflight.py --revision "$GITHUB_SHA"
+      # Evaluation only. The producer records this path in the archive context
+      # and a reusing main run must evaluate the same one before it may skip.
+      - name: Evaluate the locked payload derivation
+        run: |
+          mkdir -p .bluebuild
+          nix eval --impure --accept-flake-config --no-update-lock-file --no-write-lock-file \
+            --file lib/ci-payload.nix --raw payload.drvPath >.bluebuild/payload-drv
+      # FINITE_PAYLOAD_REUSE: off (default) builds as before; shadow verifies the
+      # queue payload of this exact commit, builds anyway and records whether
+      # they match; on skips the build after a verified hit. Any doubt builds.
+      - name: Look up the queue payload for this exact commit
+        id: reuse
+        if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FINITE_PAYLOAD_REUSE: ${{ vars.FINITE_PAYLOAD_REUSE }}
+        run: python3 scripts/bluebuild/shared-payload.py reuse
       - name: Make room for the native payload build
+        if: steps.reuse.outputs.hit != 'true'
         uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
         with:
           skip-if-available: "80G"
       - name: Build the common locked payload once
+        if: steps.reuse.outputs.hit != 'true'
         run: |
           mkdir -p .bluebuild
           python3 scripts/bluebuild/measure.py payload-build bash -euo pipefail -c '
@@ -263,13 +288,20 @@ jobs:
           '
       - name: Archive the exact same-run payload
         id: pack
+        if: steps.reuse.outputs.hit != 'true'
         run: |
           set -o pipefail
           python3 scripts/bluebuild/measure.py payload-archive \
-            python3 scripts/bluebuild/shared-payload.py create \
+            python3 scripts/bluebuild/shared-payload.py create --drv-file .bluebuild/payload-drv \
               "$(cat .bluebuild/payload-path)" .bluebuild/payload.tar | tee .bluebuild/payload-archive.json
+      - name: Record the shadow comparison with the queue payload
+        if: steps.reuse.outputs.shadow == 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        run: python3 scripts/bluebuild/shared-payload.py compare
       - name: Upload one immutable payload artifact
         id: upload
+        if: steps.reuse.outputs.hit != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: image-payload-${{ github.run_id }}-${{ github.run_attempt }}
@@ -286,7 +318,9 @@ jobs:
             .bluebuild/ci-timings.jsonl
             .bluebuild/nix-setup.json
             .bluebuild/payload-archive.json
+            .bluebuild/payload-drv
             .bluebuild/payload-path
+            .bluebuild/payload-reuse.json
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 14
