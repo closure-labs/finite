@@ -8,7 +8,7 @@ through `scripts/workstation/migrate-native.py`, one verified phase at a time.
 
 ## Rehearsal evidence
 
-Run `45992389140` passed on source `c2500e1d4be689664132ff330043b72a514ba58c`
+Run `46292016943` passed on source `e526c1678a7f031858ac5f904284f168f8802340`
 with one 2-vCPU, 3072 MiB guest at a time and a 3072 MiB host reserve. Its
 raw records verify that the original root booted after an interruption before
 the GPT write, an interruption after the first EFI write, and a BootNext that
@@ -16,12 +16,23 @@ pointed to a missing loader. The last fork booted the sealed native root once
 using a second LUKS keyslot and then booted the original default. All six disk
 boots retained the shared home data, `/nix` and numeric ownership. Secure Boot
 and SELinux stayed enabled and enforcing. The native boot also passed full
-preflight and enforced fs-verity. [Rehearsal evidence](https://github.com/closure-labs/finite/actions/runs/45992389140/artifacts/15205435307)
+preflight and enforced fs-verity. [Rehearsal evidence](https://github.com/closure-labs/finite/actions/runs/46292016943/artifacts/15327273342)
 
-That run predates `scripts/native-installer/migration_steps.py`. The rehearsal
-guest and `scripts/workstation/migrate-native.py` now share that module for
-the shrink, GPT write, staging, EFI and firmware steps. Rerun the rehearsal on
-the revision you will use and record its run here before touching hardware.
+The rehearsal guest and `scripts/workstation/migrate-native.py` share
+`scripts/native-installer/migration_steps.py` for the shrink, GPT write,
+staging, EFI and firmware steps, so that run exercised the code the operator
+command calls.
+
+**Open problem: intermittent corruption while staging.** Runs `46227767455`
+and `46236816475` failed in `bootc install` with `Writing UKI: Input/output
+error`. In the second, fs-verity reported blocks of the new UKI in the
+composefs store reading back as zeros, with no disk or Btrfs checksum errors.
+That is 2 failures in 8 staging attempts across three runs, and the cause is
+not known. Staging now reads every installed object back from disk and stops on
+a corrupt one, so the fault cannot pass silently, but a `stage` failure of this
+kind on hardware is possible: follow "Partial native staging" in the recovery
+table. Do not treat one passing run as proof the fault is gone.
+
 The operator command's own prompts, identity checks and account carry-over
 have unit tests only.
 
