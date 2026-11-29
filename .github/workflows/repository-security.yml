@@ -125,22 +125,36 @@ jobs:
           DRIFT: ${{ needs.audit.outputs.drift }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
+          set -euo pipefail
           title='Repository security settings drift'
-          number="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" \
-            --json number,title --jq "[.[] | select(.title == \"$title\")][0].number // empty")"
+          issues="repos/$GITHUB_REPOSITORY/issues"
+          # Use the repository listing so newly created issues are visible without search indexing.
+          tracking=$(gh api --paginate --slurp "$issues?state=all&per_page=100" --jq \
+            "flatten | map(select(.pull_request == null and .user.login == \"github-actions[bot]\" and .title == \"$title\")) |
+             (map(select(.state == \"open\")) + .) | first // empty | [.number, .state] | @tsv")
+          IFS=$'\t' read -r number issue_state <<<"$tracking"
           if [[ $STATE == pass ]]; then
-            if [[ -n $number ]]; then
+            if [[ $issue_state == open ]]; then
               gh issue close "$number" --repo "$GITHUB_REPOSITORY" \
                 --comment "Live settings match the reviewed policy again: $RUN_URL"
             fi
             exit 0
           fi
-          body="$(printf 'The daily audit found live repository settings that differ from `automation/github/repository-security.json` or the reviewed main ruleset.\n\nDrifted keys:\n\n')"
+          body=$(cat <<'BODY'
+          The daily audit found live repository settings that differ from `automation/github/repository-security.json` or the reviewed main ruleset.
+
+          Drifted keys:
+          BODY
+          )
+          body+=$'\n\n'
           IFS=, read -r -a keys <<<"$DRIFT"
-          for key in "${keys[@]}"; do body+="$(printf -- '- `%s`' "$key")"$'\n'; done
+          for key in "${keys[@]}"; do
+            printf -v line -- "- \`%s\`\n" "$key"
+            body+="$line"
+          done
           body+="$(printf '\nLatest run: %s\n\nEither restore the live setting or change the reviewed policy in a pull request. See docs/dependency-review.md. This issue closes itself on the next clean audit.' "$RUN_URL")"
           if [[ -n $number ]]; then
-            gh issue edit "$number" --repo "$GITHUB_REPOSITORY" --body "$body"
+            gh api --method PATCH "$issues/$number" -f body="$body" -f state=open --silent
           else
             gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
           fi
