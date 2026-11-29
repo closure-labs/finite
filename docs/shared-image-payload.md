@@ -132,3 +132,14 @@ benchmark cohort is introduced. Overlapping compilation with source checks, or
 adding cross-run binary caching beyond the same-commit reuse above, would be
 separate decisions. Reuse adds one derivation evaluation to every payload job
 and, on a hit, one extra artifact transfer in place of the build.
+
+## Native Nix runtime is optional by declaration
+
+Packing and staging accept a payload only when its tree agrees with its own
+`determinate-nix.json`. While `nativeBackport` is an object, or the payload
+predates that field, `nix-runtime/runtime.json` is required as before. Once the
+field is `null` the payload must have no `nix-runtime/` at all. A mismatch in
+either direction, a malformed pin, or a pin that is not a regular file is
+refused, at `create` before anything is archived and at `stage` before the
+existing staging directory is replaced. See
+`docs/native-nix-resume-backport.md` for the switch itself.
