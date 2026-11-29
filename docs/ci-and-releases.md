@@ -695,12 +695,11 @@ Two properties make this safe and are enforced, not assumed:
   merging a single entry are what guarantee that; the decision controller
   refuses to propose anything while the live rule says otherwise, and it caps
   speculative building at three.
-- A speculative base contains only pull requests that already passed the
-  required authority check on their exact head, since nothing can enter the
-  queue without it. The incoming secret scan therefore keeps taking its
-  scanner tools from the group's base. If an entry ahead is removed, GitHub
-  rebuilds the entries behind it on a new ref and the old run fails its queue
-  ref recheck.
+- The incoming secret scan uses the protected `main` revision fetched with the
+  queued candidate for tools and existing finding-ID exemptions. Both
+  that revision and the event's base must be ancestors of the candidate.
+  The event base still defines the introduced commit range. If an entry ahead
+  is removed, GitHub rebuilds the entries behind it on a new ref.
 
 Heavy changes queued together each build their own payload, images and VMs, so
 runner use rises with the number of speculative entries.
