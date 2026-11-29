@@ -558,6 +558,9 @@ def trusted_context():
         raise ValueError('Decision mutation requires the protected default branch')
 
 
+MAX_QUEUE_ENTRIES_TO_BUILD = 3
+
+
 def require_live_authority_rule():
     """Never autoqueue a decision until the required check is bound to our App."""
     configured = os.environ.get('FINITE_REVIEW_APP_ID', '')
@@ -573,9 +576,16 @@ def require_live_authority_rule():
                     for check in rule.get('parameters', {}).get('required_status_checks', []))
                 for rule in required)
     queues = [rule.get('parameters', {}) for rule in rules if isinstance(rule, dict) and rule.get('type') == 'merge_queue']
-    if not bound or not queues or any(queue.get('max_entries_to_build') != 1
-                                      or queue.get('max_entries_to_merge') != 1 for queue in queues):
-        raise ValueError('Main requires the configured App authority check and single-PR merge queue before proposing')
+    # Preflight and the authority check validate only the governed paths of the
+    # pull request named in each queue ref. That is sound only while every
+    # entry must pass on its own (ALLGREEN) and entries merge one at a time, so
+    # those two are mandatory. Building a few entries speculatively is safe.
+    def single_merge(queue):
+        build = queue.get('max_entries_to_build')
+        return (type(build) is int and 1 <= build <= MAX_QUEUE_ENTRIES_TO_BUILD
+                and queue.get('max_entries_to_merge') == 1 and queue.get('grouping_strategy') == 'ALLGREEN')
+    if not bound or not queues or not all(single_merge(queue) for queue in queues):
+        raise ValueError('Main requires the configured App authority check and a one-at-a-time, all-green merge queue before proposing')
     return app_id
 
 
