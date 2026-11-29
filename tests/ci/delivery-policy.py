@@ -173,6 +173,34 @@ class DeliveryPolicy(unittest.TestCase):
         self.assertNotIn('nix run', text)
         self.assertIn('ci-repository-security-audit = import', (ROOT / 'lib/ci-tools.nix').read_text())
 
+    def test_drift_issue_job_holds_no_audit_or_app_credential(self):
+        audit = workflow('repository-security')
+        self.assertEqual(set(audit['jobs']), {'audit', 'report'})
+        job = audit['jobs']['audit']
+        # The comparison job gains outputs only; it still cannot write anything.
+        self.assertNotIn('permissions', job)
+        self.assertEqual(job['outputs'], {'state': '${{ steps.result.outputs.state }}',
+                                          'drift': '${{ steps.result.outputs.drift }}'})
+        result = next(step for step in job['steps'] if step.get('id') == 'result')
+        self.assertEqual(result['if'], 'always()')
+        self.assertNotIn('env', result)
+        report = audit['jobs']['report']
+        self.assertEqual(report['needs'], ['audit'])
+        self.assertEqual(report['permissions'], {'issues': 'write'})
+        # An incomplete comparison must neither open nor close the issue.
+        self.assertEqual(report['if'], "always() && (needs.audit.outputs.state == 'pass' || needs.audit.outputs.state == 'drift')")
+        self.assertEqual(len(report['steps']), 1)
+        step = report['steps'][0]
+        self.assertNotIn('uses', step)
+        self.assertEqual(step['env'], {
+            'GH_TOKEN': '${{ github.token }}',
+            'STATE': '${{ needs.audit.outputs.state }}',
+            'DRIFT': '${{ needs.audit.outputs.drift }}',
+            'RUN_URL': '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}',
+        })
+        for forbidden in ('secrets.', 'steps.audit-token', 'DECIDER', 'SECAUDIT', '${{'):
+            self.assertNotIn(forbidden, step['run'])
+
 
 if __name__ == '__main__':
     unittest.main()

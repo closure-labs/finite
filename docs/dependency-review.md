@@ -55,6 +55,15 @@ change that needs a pattern: add it to the JSON file and both
 `tests/fixtures/repository-security` snapshots in the PR that introduces the
 action, then add it to the live setting.
 
+Saving that settings page can also change two neighbouring toggles, which is
+how both were found enabled on 2026-11-28. After every edit, confirm that
+"Allow actions created by Marketplace verified creators" and "Allow GitHub
+Actions to create and approve pull requests" are still unticked. The policy
+file cannot be changed to accept them: the audit rejects a policy with either
+enabled as unsafe. No workflow needs them, because every third-party action is
+covered by a pattern and every automated pull request is opened with an App or
+fine-grained token rather than the workflow token.
+
 One pattern covers an action that no file under `.github` references:
 `DeterminateSystems/nix-installer-action@*`. The pinned
 `DeterminateSystems/determinate-nix-action` used by
