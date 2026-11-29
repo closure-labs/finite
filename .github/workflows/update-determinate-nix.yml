@@ -47,9 +47,23 @@ jobs:
           printf 'update=%s\npublic=%s\nqueue=%s\nmapper=%s\n' \
             "$update" "$public" "$queue" "$mapper" >>"$GITHUB_OUTPUT"
 
+      # Read-only. Reports "released" only when the upstream 416 fix is closed
+      # upstream, in a later nix-src release, present in that release's source,
+      # and passing tests/nix/completed-resume-416.py against the released
+      # binary. Otherwise it writes one summary line and nothing changes.
+      - name: Check whether the native Nix backport can be retired
+        id: backport
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPDATE_TOOL: ${{ steps.updater-tools.outputs.update }}
+        run: '"${UPDATE_TOOL}/bin/finite-source-update" native-backport-watch "$GITHUB_OUTPUT" "$RUNNER_TEMP/native-backport-evidence.md"'
+
       - name: Resolve latest Determinate Nix release
         id: resolve
         env:
+          # Set only for the exact release the watcher proved; the updater then
+          # bumps to it and sets nativeBackport to null in the same change.
+          FINITE_RETIRE_NATIVE_BACKPORT: ${{ steps.backport.outputs.released == 'true' && steps.backport.outputs.version || '' }}
           GH_TOKEN: ${{ github.token }}
           UPDATE_TOOL: ${{ steps.updater-tools.outputs.update }}
         run: '"${UPDATE_TOOL}/bin/finite-source-update" determinate-nix "$GITHUB_OUTPUT"'
@@ -73,8 +87,22 @@ jobs:
           }
           "${CREDENTIAL_MAPPER}/bin/finite-github-actions-secrets"
 
+      # Retiring the backport is proposed on its own branch and is never
+      # handed to the auto-merge step below, which only reads steps.update.
+      - name: Propose retiring the native Nix backport
+        if: steps.resolve.outputs.changed == 'true' && steps.backport.outputs.released == 'true'
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          token: ${{ env.MERGE_QUEUE_TOKEN }}
+          branch: automation/retire-native-nix-backport
+          delete-branch: true
+          add-paths: sources/determinate-nix.json
+          commit-message: "sources: update Determinate Nix and retire the native Nix backport"
+          title: "sources: update Determinate Nix and retire the native Nix backport"
+          body-path: ${{ runner.temp }}/native-backport-evidence.md
+
       - name: Open or update pull request
-        if: steps.resolve.outputs.changed == 'true'
+        if: steps.resolve.outputs.changed == 'true' && steps.backport.outputs.released != 'true'
         id: update
         uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:

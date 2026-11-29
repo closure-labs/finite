@@ -27,6 +27,8 @@ QUALIFICATION_ONLY = {
     # Static analysis scheduling does not change or qualify OS image inputs.
     '.github/workflows/codeql.yml',
     'scripts/ci/lint-workflows.py',
+    # Read-only upstream watcher for the updater workflow; never enters an image.
+    'scripts/ci/native-backport-watch.py',
     '.github/actions/setup-cosign/action.yml', '.github/actions/setup-cosign/download/.curlrc',
     # Trusted metadata-only admission starts CI; it never changes OS inputs.
     '.github/workflows/ci-run-admission.yml', 'scripts/ci/ci-run-admission.py',

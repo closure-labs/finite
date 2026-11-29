@@ -71,6 +71,36 @@ grep -qF 'requires a coordinated native runtime update' "$test_root/error"
 export MOCK_VERSION=9.9.9
 finite-source-update determinate-nix "$test_root/output"
 grep -qFx 'changed=false' "$test_root/output"
+# The watcher's proven release retires the switch and bumps the installer in
+# one change, but only when it is exactly the latest installer release.
+rm "$test_root/output"
+before=$(sha256sum "$test_root/sources/determinate-nix.json")
+export MOCK_VERSION=9.9.11
+if FINITE_RETIRE_NATIVE_BACKPORT=9.9.10 finite-source-update determinate-nix "$test_root/output" 2>"$test_root/error"; then
+	exit 1
+else
+	status=$?
+fi
+[[ "$status" == 6 ]]
+grep -qF 'not retiring the native Nix backport' "$test_root/error"
+[[ "$(sha256sum "$test_root/sources/determinate-nix.json")" == "$before" ]]
+[[ ! -e "$test_root/output" ]]
+cp "$test_root/sources/determinate-nix.json" "$test_root/coupled.json"
+FINITE_RETIRE_NATIVE_BACKPORT=9.9.11 finite-source-update determinate-nix "$test_root/output"
+grep -qFx 'changed=true' "$test_root/output"
+jq -e '.version == "9.9.11" and has("nativeBackport") and .nativeBackport == null and
+	(.installer.url | endswith("/v9.9.11/nix-installer-x86_64-linux"))' \
+	"$test_root/sources/determinate-nix.json" >/dev/null
+# Nothing but the switch and the release fields differs from the coupled pin.
+diff <(jq 'del(.nativeBackport, .version, .installer, .selinuxPolicy, .selinuxFileContexts)' "$test_root/coupled.json") \
+	<(jq 'del(.nativeBackport, .version, .installer, .selinuxPolicy, .selinuxFileContexts)' "$test_root/sources/determinate-nix.json")
+# A retired pin cannot be retired again.
+rm "$test_root/output"
+if FINITE_RETIRE_NATIVE_BACKPORT=9.9.11 finite-source-update determinate-nix "$test_root/output"; then exit 1; fi
+[[ ! -e "$test_root/output" ]]
+cp "$test_root/coupled.json" "$test_root/sources/determinate-nix.json"
+export MOCK_VERSION=9.9.9
+: >"$test_root/output"
 # Retiring the switch permits updates again, even while the backport files
 # still exist, and an update never turns the switch back on.
 mkdir -p "$test_root/lib"
