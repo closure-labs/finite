@@ -729,6 +729,14 @@ at the new revision. Sequence those merges after active publication finishes to
 avoid discarding completed work. In particular, a successful diagnostic run does
 not replace the production qualification record.
 
+A main run that was already superseded when its turn arrived fails in `Stage
+shared image payload`, at the step `Stop obsolete publication before the payload
+build`, before any compilation. This is the same ancestry rule the image,
+security and qualification jobs apply later; it costs about a minute instead of
+the twenty-minute payload build. Such a failure needs no action: the newest main
+run publishes. A run that becomes obsolete after this step still stops at the
+next job boundary.
+
 ## Delivery resilience and release readiness
 
 Changes to boot configuration, systemd units, SELinux, the installer and the VM
