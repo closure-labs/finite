@@ -28,9 +28,11 @@ pkgs.writeShellApplication {
         jq -e '.draft == false and .prerelease == false' <<<"''${release}" >/dev/null
         tag="$(jq -er '.tag_name | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))' <<<"''${release}")"
         version="''${tag#v}"
-        # The native runtime is deliberately coupled to the current installer.
-        # A coordinated backport retirement/rebase must be reviewed separately.
-        if [[ -f "''${repo_root}/lib/native-nix-backport.nix" ]]; then
+        # The native runtime is deliberately coupled to the current installer
+        # for as long as the pin's nativeBackport switch is not null. The
+        # leftover backport files do not matter once the switch is retired.
+        jq -e 'has("nativeBackport") and (.nativeBackport | type == "object" or type == "null")' "''${lock}" >/dev/null
+        if jq -e '.nativeBackport != null' "''${lock}" >/dev/null; then
           current_version="$(jq -er '.version | select(type == "string" and test("^[0-9]+[.][0-9]+[.][0-9]+$"))' "''${lock}")"
           if [[ "''${version}" != "''${current_version}" ]]; then
             echo "Determinate Nix ''${version} requires a coordinated native runtime update (currently ''${current_version}). See docs/native-nix-resume-backport.md." >&2

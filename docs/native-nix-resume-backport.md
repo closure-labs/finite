@@ -6,10 +6,68 @@ response then fails substitution. The temporary native backport accepts only
 a successful GET transfer with prior bytes and a valid Content-Range total
 exactly equal to the delivered length. Other 416 responses remain errors.
 
-Upstream: NixOS/nix#16722; DeterminateSystems/nix-src#750. Recheck releases before
-merging. The installer-version assertion deliberately blocks a newer installer
-from silently being combined with this older runtime; remove the backport when
-the released fix and its guest behavior are verified.
+Upstream: NixOS/nix#16722; DeterminateSystems/nix-src#750. Both were still open
+on 2026-11-29 and the latest release was 3.24.3, so the backport stays. The
+installer-version assertion deliberately blocks a newer installer from silently
+being combined with this older runtime. The backport is retired through the
+switch below once the released fix and its guest behavior are verified.
+
+## The switch
+
+`sources/determinate-nix.json` has a required `nativeBackport` field:
+
+- an object `{"revision", "patchSha256"}` keeps the backport. `revision` must
+  equal the locked `native-nix` flake input and `patchSha256` the bytes of
+  `patches/nix/completed-resume-416.patch`; `lib/native-nix-backport.nix`
+  asserts both, together with installer version 3.24.2.
+- `null` retires it. Nothing else has to change in the same commit.
+
+What each consumer does with the two values:
+
+| Consumer | Object (today) | `null` (retired) |
+| --- | --- | --- |
+| `lib/image-payload.nix` | Adds `nix-runtime/` and `runtime.json` | Adds neither. `native` is referenced only inside the guarded text, so the `native-nix` input is never evaluated or built and the payload is a few fetches and copies |
+| `files/scripts/lib/install-determinate-nix.sh` (image build) | Requires `nix-runtime/`, installs it into the default profile | Requires that `nix-runtime/` is absent and keeps the Nix the pinned installer installed |
+| `install-native-nix-runtime` (`finite-nix-runtime.service`, every boot) | Verifies and selects the pinned runtime | Logs one line and exits 0 without touching the store, database or profile |
+| `scripts/bluebuild/vm-acceptance.sh` | Runs the guest check without arguments | Runs it with `--retired` |
+| `scripts/bluebuild/check-native-nix-guest.py` | Binds client, daemon and libnixstore to `runtime.json` | Requires that no runtime is shipped, that the default profile selects a `determinate-nix` store path, and that the running daemon is that same binary |
+| `scripts/bluebuild/vm-functional.sh` | Signed-NAR controls against the pinned runtime | The same controls, including complete-body/416, against the profile's Nix |
+| `finite-source-update` | Refuses an installer version other than the coupled one | Updates normally and never turns the switch back on |
+
+Payload and pin must agree in both directions. A pin that declares the backport
+with a payload that lacks the runtime fails the image build and the guest
+check; so does a retired pin with a leftover runtime. A pin without the field
+is rejected, not read as retired.
+
+The unit `finite-nix-runtime.service` and its ordering stay in place in both
+states, so no unit dependency changes when the switch flips.
+
+Adding the field changed the payload derivation once: the pin file itself is
+copied into the payload. The native runtime derivations are not affected,
+because the new assertions never enter a derivation and the manifest receives
+the same revision string from the pin that was previously a literal.
+
+### What retiring entails
+
+1. Flip the switch to `null`, normally together with the installer bump to the
+   release that contains the fix. The watcher described in "Upstream watcher"
+   proposes exactly this change.
+2. That change touches `sources/determinate-nix.json`, so it takes the full
+   path: both images and the Secure Boot VMs. The signed-NAR complete-body/416
+   control then runs against stock Nix and is the guest verification this
+   document requires. It must pass before merge.
+3. Prerequisite: `scripts/bluebuild/shared-payload.py` must already accept a
+   payload without `nix-runtime/` when its pin is retired (the `complete()`
+   check, see `docs/shared-image-payload.md`). Confirm that change has merged
+   before the retiring change is queued.
+4. Hosts upgraded from an image with the backport keep the patched 3.24.2
+   runtime already selected in their persistent default profile. The retired
+   service does not replace, downgrade or remove it; it has the fix. Fresh
+   installations get the installer's Nix from the seed.
+5. Afterwards, as ordinary reviewed cleanup: delete the `native-nix` input from
+   `flake.nix` and `flake.lock`, `lib/native-nix-backport.nix`,
+   `patches/nix/`, the guarded text in `lib/image-payload.nix`, the pinned
+   branches of the consumers above, and the field itself.
 
 ## Source and runtime
 

@@ -6,6 +6,14 @@ set -euo pipefail
 assets=/usr/lib/finite/nix-runtime
 profile=/nix/var/nix/profiles/default
 [[ ${1:-} == '' || ${1:-} == --image-build ]]
+if [[ ${1:-} != --image-build && ! -e $assets ]]; then
+  # The backport is retired (sources/determinate-nix.json nativeBackport is
+  # null), so this image carries no runtime seed. Leave the default profile
+  # exactly as the installer or an earlier image left it. Guest checks require
+  # this one line as proof that the service took this branch.
+  echo 'No image-pinned native Nix runtime: keeping the installer-provided Nix.'
+  exit 0
+fi
 if [[ ${1:-} != --image-build ]] && systemctl is-active --quiet nix-daemon.service; then
   echo 'Native Nix migration requires the daemon to be stopped.' >&2
   exit 1

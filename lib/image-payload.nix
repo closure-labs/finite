@@ -7,11 +7,36 @@
   foundation,
   inputs,
 }: let
+  determinate = builtins.fromJSON (builtins.readFile ../sources/determinate-nix.json);
+  # sources/determinate-nix.json owns the switch: an object keeps the patched
+  # runtime, null retires it. Nix is lazy and `native` is referenced only from
+  # nativeRuntime below, so a retired payload never imports the backport and
+  # never evaluates or builds the native-nix input.
   native = import ./native-nix-backport.nix {
     inherit inputs;
     system = pkgs.stdenv.hostPlatform.system;
   };
-  determinate = builtins.fromJSON (builtins.readFile ../sources/determinate-nix.json);
+  nativeRuntime = lib.optionalString (determinate.nativeBackport != null) ''
+    mkdir -p "$out/nix-runtime/store"
+    cp ${native.closure}/registration "$out/nix-runtime/registration"
+    cp ${native.closure}/store-paths "$out/nix-runtime/store-paths"
+    while IFS= read -r path; do
+      cp -a "$path" "$out/nix-runtime/store/"
+    done < ${native.closure}/store-paths
+    ${pkgs.python3}/bin/python3 - "$out/nix-runtime/runtime.json" <<'PY'
+    import hashlib, json, pathlib, sys
+    digest = lambda p: hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
+    pathlib.Path(sys.argv[1]).write_text(json.dumps({
+      "schema": 1, "runtime": "${native.runtime}",
+      "binarySha256": digest("${native.runtime}/bin/nix"),
+      "library": "${native.library}/lib/libnixstore.so",
+      "librarySha256": digest("${native.library}/lib/libnixstore.so"),
+      "sourceRevision": "${native.revision}",
+      "patchedSourceSha256": "0f7106c425f195a69f31a602670231b14fc0fa2c0b31bc89506004764e276432",
+      "patchSha256": digest("${native.patch}")
+    }, indent=2) + "\n")
+    PY
+  '';
   fetch = asset: pkgs.fetchurl {inherit (asset) url sha256;};
   homeCatalog = pkgs.writeText "home-profile-catalog.json" (
     builtins.toJSON (
@@ -33,25 +58,7 @@
     cp ${fetch determinate.selinuxPolicy} "$out/determinate-nix.pp"
     cp ${fetch determinate.selinuxFileContexts} "$out/nix.fc"
     chmod 0555 "$out/determinate-nix-installer"
-    mkdir -p "$out/nix-runtime/store"
-    cp ${native.closure}/registration "$out/nix-runtime/registration"
-    cp ${native.closure}/store-paths "$out/nix-runtime/store-paths"
-    while IFS= read -r path; do
-      cp -a "$path" "$out/nix-runtime/store/"
-    done < ${native.closure}/store-paths
-    ${pkgs.python3}/bin/python3 - "$out/nix-runtime/runtime.json" <<'PY'
-    import hashlib, json, pathlib, sys
-    digest = lambda p: hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
-    pathlib.Path(sys.argv[1]).write_text(json.dumps({
-      "schema": 1, "runtime": "${native.runtime}",
-      "binarySha256": digest("${native.runtime}/bin/nix"),
-      "library": "${native.library}/lib/libnixstore.so",
-      "librarySha256": digest("${native.library}/lib/libnixstore.so"),
-      "sourceRevision": "f43bee4f45c2d42e7d1f4e37908ec5c7bb0fdba1",
-      "patchedSourceSha256": "0f7106c425f195a69f31a602670231b14fc0fa2c0b31bc89506004764e276432",
-      "patchSha256": digest("${native.patch}")
-    }, indent=2) + "\n")
-    PY
+    ${nativeRuntime}
   '';
 in {
   inherit payload homeCatalog;
