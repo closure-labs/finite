@@ -19,8 +19,15 @@ class Selection(unittest.TestCase):
     def test_current_lock_resolves_and_no_change_selects_none(self):
         current = json.loads((ROOT / 'flake.lock').read_text())
         self.assertIn('foundation', m.snapshot(current))
-        self.assertTrue(any(p.endswith('/home-manager') for p in m.snapshot(current)))
         self.assertEqual(m.select([], current, current)['suites'], [])
+
+    def test_home_manager_move_out_of_flake_graph_selects_all(self):
+        before = lock()
+        after = copy.deepcopy(before)
+        del after['nodes']['f']['inputs']['home-manager']
+        del after['nodes']['hm']
+        after['nodes']['f']['locked']['rev'] = 'c' * 40
+        self.assertEqual(set(m.select(['flake.lock'], before, after)['suites']), m.ALL)
 
     def test_home_manager_version_does_not_select_homebrew(self):
         before = lock(); after = copy.deepcopy(before)
