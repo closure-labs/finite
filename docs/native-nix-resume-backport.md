@@ -114,9 +114,9 @@ releases: run it against any installed Nix.
 ### What the workflow does with the result
 
 - Not released: one summary line, for example "Native Nix backport: fix not
-  released; upstream is still open (...)". Nothing else changes; the routine
-  update path continues as before and still refuses a newer installer while
-  the switch is set.
+  released; upstream is still open (...)". The workflow skips installer
+  resolution while it waits for a proven release. A direct updater invocation
+  still refuses a newer installer while the switch is set.
 - Released: `finite-source-update determinate-nix` runs with
   `FINITE_RETIRE_NATIVE_BACKPORT=<proven version>`. It bumps the pin to that
   release and sets `nativeBackport` to `null` in the same change, and refuses

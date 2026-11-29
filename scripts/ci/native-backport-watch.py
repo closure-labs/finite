@@ -251,6 +251,7 @@ def main():
         args.body.write_text(pull_request_body(report))
     if args.github_output:
         with args.github_output.open('a') as output:
+            output.write(f"status={report['status']}\n")
             output.write(f"released={'true' if released else 'false'}\n")
             output.write(f"version={report['version'] or ''}\n")
     summary = os.environ.get('GITHUB_STEP_SUMMARY')

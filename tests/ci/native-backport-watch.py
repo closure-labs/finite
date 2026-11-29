@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -222,6 +223,23 @@ class Watch(unittest.TestCase):
         with self.assertRaises(ValueError):
             upstream.run()
 
+    def test_workflow_waits_for_a_proven_release_before_resolving_the_installer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'output'
+            config = Path(directory) / 'pin.json'
+            config.write_text(json.dumps(PIN))
+            report = Upstream().run()
+            argv = ['watch', '--pin', str(config), '--github-output', str(output)]
+            summary = Path(directory) / 'summary'
+            with (patch.object(sys, 'argv', argv), patch.object(watch, 'watch', return_value=report),
+                  patch.dict(watch.os.environ, GITHUB_STEP_SUMMARY=str(summary)), patch('builtins.print')):
+                self.assertEqual(watch.main(), 0)
+            self.assertEqual(output.read_text(), 'status=not-released\nreleased=false\nversion=\n')
+            self.assertEqual(summary.read_text(), report['summary'] + '\n')
+        workflow = (ROOT / '.github/workflows/update-determinate-nix.yml').read_text()
+        self.assertIn("id: resolve\n        if: steps.backport.outputs.status == 'released' || "
+                      "steps.backport.outputs.status == 'retired'", workflow)
+
 
 class Reproducer(unittest.TestCase):
     """The fixture server itself, without any Nix binary."""
@@ -246,9 +264,10 @@ class Reproducer(unittest.TestCase):
             second = self.exchange(server, {'Range': f'bytes={len(payload)}-'})
             self.assertEqual((second.status, second.getheader('Content-Range'), second.read()),
                              (416, f'bytes */{len(payload)}', b''))
-            partial = self.exchange(server, {'Range': 'bytes=76000-'})
-            self.assertEqual((partial.status, partial.read()), (206, payload[76000:]))
-            self.assertEqual(server.ranges, [None, f'bytes={len(payload)}-', 'bytes=76000-'])
+            partial = self.exchange(server, {'Range': 'bytes=076000-'})
+            self.assertEqual((partial.status, partial.getheader('Content-Range'), partial.read()),
+                             (206, f'bytes 76000-{len(payload) - 1}/{len(payload)}', payload[76000:]))
+            self.assertEqual(server.ranges, [None, f'bytes={len(payload)}-', 'bytes=076000-'])
 
     def test_only_the_designed_exchange_is_a_verdict(self):
         designed = [None, 'bytes=10-']

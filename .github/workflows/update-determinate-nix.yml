@@ -60,6 +60,7 @@ jobs:
 
       - name: Resolve latest Determinate Nix release
         id: resolve
+        if: steps.backport.outputs.status == 'released' || steps.backport.outputs.status == 'retired'
         env:
           # Set only for the exact release the watcher proved; the updater then
           # bumps to it and sets nativeBackport to null in the same change.

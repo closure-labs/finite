@@ -62,12 +62,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # zero-length chunk and closing makes the transfer incomplete.
             self.close_connection = True
             return
-        match = re.fullmatch(r'bytes=(\d+)-', requested)
-        if match and int(match[1]) < len(payload):
+        match = re.fullmatch(r'bytes=([0-9]{1,20})-', requested)
+        offset = int(match[1]) if match else len(payload)
+        if offset < len(payload):
             # Not the scenario under test, but stay a correct server.
-            rest = payload[int(match[1]):]
+            rest = payload[offset:]
             self.send_response(206)
-            self.send_header('Content-Range', f'bytes {match[1]}-{len(payload) - 1}/{len(payload)}')
+            self.send_header('Content-Range', f'bytes {offset:d}-{len(payload) - 1}/{len(payload)}')
             self.send_header('Content-Length', str(len(rest)))
             self.end_headers()
             self.wfile.write(rest)
