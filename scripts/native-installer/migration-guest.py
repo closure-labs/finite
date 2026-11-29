@@ -13,6 +13,7 @@ import sys
 import tempfile
 
 import migration_layout as layout
+import migration_steps as steps
 from serial_records import emit_record
 
 WORK = Path('/run/finite-migration')
@@ -22,6 +23,7 @@ DEPLOYMENT = WORK / 'deployment'
 MEDIA = WORK / 'media'
 MAPPER = 'finite-migration'
 DEVICE = Path('/dev/mapper') / MAPPER
+PATHS = steps.Paths(WORK, MAPPER)
 UID, GID = 1234, 2345
 ACCOUNT = 'finite-rehearsal'
 HOME_MARKER = f'{ACCOUNT}/documents/example.txt'
@@ -201,92 +203,25 @@ def legacy(disk, secret, alternate):
 
 
 def resize(disk, secret, *, interrupt=False):
-    original = table(disk)
-    new_table = layout.native_table(disk, original)
-    root = layout.partition(disk, 8)
-    open_root(root, secret)
-    luks = json.loads(run('cryptsetup', 'luksDump', '--dump-json-metadata', root))
-    segments = luks['segments']
-    require(set(segments) == {'0'} and segments['0']['type'] == 'crypt',
-            'Fixture requires one standard dm-crypt segment')
-    offset = int(segments['0']['offset'])
-    sectors, size = layout.shrink_sizes(offset, int(run('blockdev', '--getsize64', DEVICE)))
-    mount(DEVICE, TOP, 'subvolid=5')
-    process('btrfs', 'filesystem', 'resize', str(size), TOP)
-    devices = re.findall(r'\bdevid\s+(\d+)\s+size\s+(\d+)', run('btrfs', 'filesystem', 'show', '--raw', TOP))
-    require(devices == [('1', str(size))], 'Unexpected Btrfs size after shrinking')
-    process('umount', TOP)
-    process('cryptsetup', 'resize', '--key-file=-', '--size', str(sectors), MAPPER, stdin=secret)
-    require(int(run('blockdev', '--getsz', DEVICE)) == sectors, 'Encrypted mapping did not shrink')
-    process('cryptsetup', 'close', MAPPER)
-    mark('before-gpt-change', btrfsBytes=size, mappedSectors=sectors, luksPayloadOffset=offset)
+    sizes = steps.shrink(disk, PATHS, secret)
+    mark('before-gpt-change', **sizes)
     if interrupt:
         return False
-    process('sfdisk', '--wipe', 'never', '--wipe-partitions', 'never', disk, stdin=new_table.encode())
-    process('udevadm', 'settle')
-    actual_id, actual = layout.verify_table(disk, table(disk), layout.NATIVE)
-    old_id, old = layout.verify_table(disk, original, layout.LEGACY)
-    require(actual_id == old_id and all(actual[number] == uuid for number, uuid in old.items()),
-            'Original GPT identity changed')
-    open_root(root, secret)
-    require(int(run('blockdev', '--getsz', DEVICE)) == sectors, 'Reopened dm-crypt geometry differs')
-    process('btrfs', 'check', '--readonly', DEVICE, timeout=600)
-    process('mkfs.fat', '-F', '32', '-n', 'XBOOTLDR', layout.partition(disk, 9))
-    mark('partitioned', btrfsBytes=size, mappedSectors=sectors, gpt=table(disk))
+    steps.repartition(disk, PATHS, secret, sizes['mappedSectors'])
+    mark('partitioned', btrfsBytes=sizes['btrfsBytes'], mappedSectors=sizes['mappedSectors'], gpt=table(disk))
     return True
 
 
-def efi_inventory(esp, names):
-    return {str(path.relative_to(esp)): sha256(path) for name in names
-            for path in (esp / name).rglob('*') if path.is_file()}
-
-
 def native(disk, phase):
-    installer = runpy.run_path('/usr/libexec/finite/finite-native-install')
-    pins = installer['load_pins']()
-    installer['check_environment'](pins)
-    installer['verify_payload'](pins)
-    esp_device, xbootldr = (layout.partition(disk, idx) for idx in (1, 9))
+    installer = steps.load_installer()
+    pins = steps.verified_pins(installer)
     _, order = boot_firmware()
-    mount(DEVICE, TOP, 'subvolid=5')
-    process('btrfs', 'subvolume', 'create', TOP / 'root-native')
-    mount(DEVICE, TARGET, 'subvol=/root-native')
-    mount(esp_device, TARGET / 'efi')
-    mount(xbootldr, TARGET / 'boot')
+    protected, original = steps.stage(disk, PATHS, pins, installer, bootc_timeout=1800)
+    require(protected == ['EFI/BOOT', 'EFI/fedora'], 'Unexpected original EFI directories')
     esp = TARGET / 'efi'
-    old_efi = ['EFI/fedora', 'EFI/BOOT']
-    original = efi_inventory(esp, old_efi)
-    require('EFI/fedora/shimx64.efi' in original, 'Old Fedora shim entry not found on ESP')
-    fallback = {name: (esp / name).read_bytes() for name in original if name.startswith('EFI/BOOT/')}
-    scratch = TOP / 'native-scratch'
-    scratch.mkdir()
-    process('mount', '--bind', scratch, '/var/tmp')
-    try:
-        process('bootc', 'install', 'to-filesystem', '--composefs-backend', '--bootloader', 'systemd',
-                '--generic-image', '--skip-fetch-check', '--skip-finalize',
-                '--source-imgref', pins['sourceImgref'], '--target-imgref', pins['targetImgref'],
-                TARGET, timeout=1800)
-    finally:
-        process('umount', '/var/tmp')
-        # bootctl may install its own fallback. Keep the original fallback
-        # bytes and remove only this installer-created fallback file.
-        for name, data in fallback.items():
-            path = esp / name
-            if not path.exists() or path.read_bytes() != data:
-                path.write_bytes(data)
-        for name in set(efi_inventory(esp, ['EFI/BOOT'])) - set(fallback):
-            require(name.upper() == 'EFI/BOOT/BOOTX64.EFI', 'Unexpected replacement fallback path')
-            (esp / name).unlink()
-    require(efi_inventory(esp, old_efi) == original, 'Original shim, GRUB or fallback files changed')
-    installer['verify_placement'](TARGET)
-    DEPLOYMENT.mkdir()
-    process('bootc', 'install', 'mount', '--sysroot', TARGET, '--latest', DEPLOYMENT)
-    installer['configure_target'](DEPLOYMENT, TARGET)
-    config = DEPLOYMENT / 'etc/finite/bootloader.json'
-    config.write_text('{"schema":1,"manageFallback":false}\n')
     account_and_home(DEPLOYMENT, run('blkid', '-s', 'UUID', '-o', 'value', DEVICE))
     state = DEPLOYMENT / 'var/lib/finite/efi-updates'
-    updater = '/usr/libexec/finite/update-efi'
+    updater = steps.UPDATER
     if phase == 'efi-fault':
         update = runpy.run_path(updater)
         functions = update['apply'].__globals__
@@ -301,7 +236,7 @@ def native(disk, phase):
         payload = update['load_payload'](DEPLOYMENT / 'usr/lib/finite/efi',
                                          DEPLOYMENT / 'usr/share/finite/secure-boot/finite-boot.pem')
         state.mkdir(mode=0o700, parents=True)
-        uuid = run('blkid', '-s', 'UUID', '-o', 'value', esp_device).upper()
+        uuid = run('blkid', '-s', 'UUID', '-o', 'value', layout.partition(disk, 1)).upper()
         try:
             update['apply'](esp, state, update['mapping'](payload, False), esp_uuid=uuid)
         except InterruptedError:
@@ -311,31 +246,19 @@ def native(disk, phase):
             raise ValueError('Fixture did not reach an EFI write')
         process('python3', updater, '--esp', esp, '--state', state, '--recover', journal.parent.name)
         require(json.loads(journal.read_text())['phase'] == 'recovered', 'Recovery journal was not resolved')
-        require(not efi_inventory(esp, ['EFI/finite']), 'Recovery left a partial native shim path')
+        require(not steps.efi_inventory(esp, ['EFI/finite']), 'Recovery left a partial native shim path')
         mark('efi-recovered', generation=journal.parent.name, bootOrder=order)
     else:
-        process('python3', updater, '--esp', esp, '--state', state, '--install-root', DEPLOYMENT)
-        process('chroot', DEPLOYMENT, 'restorecon', '-RF', '/etc/finite', '/var/lib/finite/efi-updates')
-        process('btrfs', 'subvolume', 'set-default', TOP / 'root-native')
-        _, after = boot_firmware()
-        require(after == order, 'Native installation changed the existing BootOrder')
-        firmware_label = 'Finite native rehearsal'
+        steps.install_efi(PATHS)
+        steps.set_default_root(PATHS)
         loader_name = 'not-installed.efi' if phase == 'selector-fault' else 'shimx64.efi'
         require((esp / 'EFI/finite' / loader_name).exists() == (phase != 'selector-fault'),
                 'Unexpected native selection target')
-        process('efibootmgr', '--create-only', '--disk', disk, '--part', '1', '--label', firmware_label,
-                '--loader', r'\EFI\finite' + '\\' + loader_name)
-        values, after = boot_firmware()
-        numbers = [match[1] for line in values
-                   if (match := re.match(r'Boot([0-9A-Fa-f]{4})\*?\s+' + firmware_label, line))]
-        require(len(numbers) == 1 and after == order, 'Could not create a separate native boot entry')
-        process('efibootmgr', '--bootnext', numbers[0])
-        mark('native-armed', bootOrder=order, bootNext=numbers[0], selectedLoader=loader_name, oldEfi=original)
-    require(efi_inventory(esp, old_efi) == original, 'Original EFI files differ after staging')
-    process('umount', '--recursive', DEPLOYMENT)
-    process('umount', '--recursive', TARGET)
-    process('umount', TOP)
-    process('cryptsetup', 'close', MAPPER)
+        number = steps.create_entry(disk, 'Finite native rehearsal', loader_name, order)
+        steps.arm(number, order)
+        mark('native-armed', bootOrder=order, bootNext=number, selectedLoader=loader_name, oldEfi=original)
+    require(steps.efi_inventory(esp, protected) == original, 'Original EFI files differ after staging')
+    steps.release(PATHS)
 
 
 def main():

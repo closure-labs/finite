@@ -420,7 +420,10 @@ class Media(unittest.TestCase):
         self.assertNotIn(setup, before + after)
         guest = (self.directory / 'migration-guest.py').read_text()
         self.assertIn("(TARGET / 'ostree/repo/config').is_file()", guest)
-        self.assertIn("'--composefs-backend', '--bootloader', 'systemd'", guest)
+        shared = (self.directory / 'migration_steps.py').read_text()
+        self.assertIn("'--composefs-backend', '--bootloader', 'systemd'", shared)
+        self.assertIn('migration_steps.py', migration)
+        self.assertIn('steps.stage(disk, PATHS, pins, installer', guest)
 
     def test_migration_rescue_arms_the_iso_gpt_entry_without_reordering(self):
         module = runpy.run_path(str(self.directory / 'observe-migration.py'))

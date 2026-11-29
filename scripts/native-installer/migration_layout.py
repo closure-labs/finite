@@ -26,9 +26,9 @@ BTRFS_SLACK_BYTES = 64 * 1024**2
 
 
 def partition(disk, number):
-    # The caller resolves only the dedicated VirtIO device, whose kernel name
-    # ends in a letter. This avoids using any host disk identifier.
-    return f'{disk}{number}'
+    # Kernel naming: vdb1 for the rehearsal's VirtIO disk, nvme0n1p1 for the
+    # workstation. The caller has already verified the whole-disk identity.
+    return f'{disk}p{number}' if disk[-1].isdigit() else f'{disk}{number}'
 
 
 def rescue_esp(dump):

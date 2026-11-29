@@ -126,6 +126,7 @@ in {
     python3 tests/ci/reconcile-decisions.py
     python3 tests/workstation/cleanup-brew.py
     python3 tests/workstation/recovery-backup.py
+    python3 tests/workstation/migrate-native.py
     python3 tests/ci/verify-attestation-subject.py
     python3 tests/ci/release-handoff.py
     python3 tests/ci/ci-savings.py
