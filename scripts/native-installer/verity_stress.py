@@ -113,13 +113,14 @@ def one_round(directory, index, size, mode):
 
 
 def kernel_reports():
-    output = subprocess.run(['dmesg', '--level=err,warn', '--notime'], capture_output=True, text=True,
-                            timeout=30, check=False).stdout
-    return sum('FILE CORRUPTED' in line for line in output.splitlines())
+    output = subprocess.run(['dmesg', '--level=err,warn'], capture_output=True, text=True,
+                            timeout=30, check=True).stdout
+    return {line for line in output.splitlines() if 'FILE CORRUPTED' in line}
 
 
 def run(directory, *, size=256 * MIB, rounds=6, reserve=640 * MIB, budget=1500):
     """Run every variant and summarise. Stops early when the time budget runs out."""
+    before = kernel_reports()
     started, results, index = time.monotonic(), [], 0
     summary = {'sizeMiB': size // MIB, 'memAvailableMiB': available_bytes() // MIB, 'variants': {}}
     for pressure in ('none', 'tight'):
@@ -144,6 +145,7 @@ def run(directory, *, size=256 * MIB, rounds=6, reserve=640 * MIB, budget=1500):
         entry['controlCorrupt'] += not result['control']['intact']
     summary['failures'] = [result for result in results
                            if not (result['verity']['intact'] and result['control']['intact'])][:8]
-    summary['kernelCorruptionReports'] = kernel_reports()
+    summary['kernelCorruptionReportsBefore'] = len(before)
+    summary['kernelCorruptionReports'] = len(kernel_reports() - before)
     summary['seconds'] = round(time.monotonic() - started)
     return summary

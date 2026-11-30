@@ -23,20 +23,34 @@ The rehearsal guest and `scripts/workstation/migrate-native.py` share
 staging, EFI and firmware steps, so that run exercised the code the operator
 command calls.
 
-**Open problem: intermittent corruption while staging.** Runs `46227767455`,
-`46236816475` and `46306165449` failed in `bootc install` with `Writing UKI:
-Input/output error`. That is 3 failures in 9 staging attempts across four
-runs, and the cause is not known. Each time fs-verity rejected blocks of one
-file, the 266 MB UKI in the composefs store; the other 118,195 objects read
-back intact. The bad blocks cluster at the starts of Btrfs extents, some read
-as zeros, and there were no disk or Btrfs checksum errors.
+**Open problem: intermittent fs-verity read failures while staging.**
+Runs `46227767455`, `46236816475` and `46306165449` failed while bootc
+was writing the UKI. Run `46321492356` got past bootc and failed during
+the cold readback in the EFI interruption fork. It reported an I/O error
+for one of 118,196 objects, and the diagnostic rescan read all objects
+successfully. That makes four failures in ten staging attempts across
+five runs. Earlier failures were concentrated in the 266 MB UKI object,
+including block reads that appeared as zeros without Btrfs checksum
+errors. [Failed run and retained evidence](https://github.com/closure-labs/finite/actions/runs/46321492356/artifacts/15338712126)
 
 The regular native installer formats its root as ext4, so only the migration
-puts the composefs store on Btrfs. The fault has been seen only in the 3 GiB
-rehearsal guest; whether it needs tight memory, and whether it can affect
-files without fs-verity, is not known. The rehearsal now runs
-`scripts/native-installer/verity_stress.py` first and records its result as
-`verity-stress.json` without gating on it.
+puts the composefs store on Btrfs. The direct stress probe in run
+`46321492356` completed 24 rounds with clean readbacks for both verity
+and control files. It also counted ten corruption messages across the
+guest's kernel log. Future probes count new messages since the probe
+started and retain the result as `verity-stress.json`.
+
+Fedora's `7.3.6-300.fc45` backports an upstream fix for Btrfs verifying
+bytes beyond the completed read range. This is a candidate explanation
+for the intermittent failures. The upstream report describes successful
+userspace reads, while the rehearsal also saw an I/O error. The hosted
+rehearsal pins and authenticates a Bluefin build with the backport and
+checks the actual rescue and native boot kernels. The legacy fixture
+continues to use the stable recipe. The rehearsal image is validation
+media. Before a parallel hardware install, qualify the production image
+and rescue ISO containing the fixed kernel on the same layout.
+[Upstream Btrfs fix](https://linux.googlesource.com/linux/kernel/git/torvalds/linux/+/254e15591ee4590064e0c55285cdcb4f4519133c)
+[Fedora kernel changelog](https://packages.fedoraproject.org/pkgs/kernel/kernel-core/fedora-45-updates.html)
 
 Staging reads every installed object back from disk and stops on a corrupt
 one, so the fault cannot pass silently in the image. A `stage` failure of this

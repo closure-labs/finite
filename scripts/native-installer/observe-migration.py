@@ -111,6 +111,7 @@ def main():
         next_rescue, rescue_partuuid = arm_rescue(order, current)
     emit_record('FINITE_MIGRATION_BOOT', {
         'native': native, 'bootOrder': order, 'bootCurrent': current,
+        'kernelRelease': run('uname', '-r'),
         'nextRescue': next_rescue, 'rescueEspPartuuid': rescue_partuuid,
         'rootMountSpec': root_mount_spec, 'rootSubvolume': root_subvolume,
         'bootId': Path('/proc/sys/kernel/random/boot_id').read_text().strip(),

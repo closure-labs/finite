@@ -444,6 +444,16 @@ class Media(unittest.TestCase):
         self.assertIn("mark('verity-stress', **summary)", guest)
         self.assertIn('verity_stress.py', (self.directory / 'Containerfile').read_text())
 
+    def test_verity_stress_counts_only_new_kernel_messages(self):
+        run = runpy.run_path(str(self.directory / 'verity_stress.py'))['run']
+        with patch.dict(run.__globals__, {
+            'available_bytes': lambda: 0,
+            'kernel_reports': Mock(side_effect=[{'earlier warning'}, {'earlier warning', 'probe warning'}]),
+        }):
+            summary = run(Path('/unused'), rounds=0)
+        self.assertEqual(summary['kernelCorruptionReportsBefore'], 1)
+        self.assertEqual(summary['kernelCorruptionReports'], 1)
+
     def test_migration_rescue_arms_the_iso_gpt_entry_without_reordering(self):
         module = runpy.run_path(str(self.directory / 'observe-migration.py'))
         arm_rescue = module['arm_rescue']

@@ -78,7 +78,9 @@ def qualify(args):
         with (args.evidence / f'{phase}-serial.log').open('xb') as log:
             with Guest(command, log, 2400) as guest:
                 firmware_boot = guest.record('FINITE_MIGRATION', timeout=300)
-                require(firmware_boot['phase'] == 'rescue-boot', 'Missing rescue boot identity')
+                require(firmware_boot['phase'] == 'rescue-boot'
+                        and firmware_boot['kernelRelease'] == seal['kernelRelease'],
+                        'Rescue guest did not boot the sealed kernel')
                 observations['rescue-boot'] = firmware_boot
                 if baseline is not None:
                     device = firmware_boot['bootDevice'].lower()
@@ -166,10 +168,12 @@ def qualify(args):
                     'Original Btrfs root changed for ' + name)
     native = boots['nativeBootNext']
     require(native['bootCurrent'] == staged['native-armed']['bootNext']
+            and native['kernelRelease'] == seal['kernelRelease']
             and 'composefs.digest=v1-sha512-12:' + seal['bootableRootDigest'] in native['preflight']['cmdline'].split(),
             'BootNext did not select the exact sealed native root')
     report = {'schema': 1, 'sourceRevision': seal['sourceRevision'], 'rescueIsoSha256': iso_hash,
               'legacyArchiveSha256': legacy_hash, 'nativeRootDigest': seal['bootableRootDigest'],
+              'nativeKernelRelease': seal['kernelRelease'],
               'guestMemoryMiB': iso_harness['MEMORY_MIB'], 'hostReserveMiB': iso_harness['RESERVE_MIB'], 'vcpu': 2,
               'legacyFixture': created, 'verityStress': stress, 'recovery': recovery, 'staged': staged, 'boots': boots}
     output = json.dumps(report, indent=2) + '\n'

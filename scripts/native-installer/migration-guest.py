@@ -305,7 +305,8 @@ def main():
     require(re.fullmatch(r'[0-9A-Fa-f]{4}', current), 'Invalid rescue boot entry number')
     entry = next((line for line in firmware if re.match(r'Boot' + current + r'\*?\s+', line)), '')
     require(entry, 'The running rescue boot entry is missing')
-    mark('rescue-boot', bootCurrent=current, bootOrder=order, bootDevice=entry)
+    mark('rescue-boot', bootCurrent=current, bootOrder=order, bootDevice=entry,
+         kernelRelease=os.uname().release)
     # A real tty with echo disabled keeps even the disposable password out of
     # retained serial transcripts. cryptsetup reads it through stdin pipes.
     secret = getpass.getpass('LUKS passphrase: ').encode()
