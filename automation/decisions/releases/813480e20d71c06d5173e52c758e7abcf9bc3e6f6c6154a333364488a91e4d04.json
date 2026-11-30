@@ -1,0 +1,33 @@
+{
+  "kind": "release-set",
+  "payload": {
+    "channels": {
+      "finite": {
+        "assets": {
+          "finite.Containerfile": "b70c94a1700b901da1a47eac7d7a9e77c1ae389c8d7eefed6691e316cb68382a",
+          "finite.iso.part-000": "abe9da84659c7aa0605beed1e4b07e0c946f1c4f0f8875a6d54264b5e4434e7d",
+          "finite.iso.part-001": "40fe1e32531ac884354f87e1b163273c884657130258357d71f64cbcfd1bc1f4",
+          "finite.iso.part-002": "8d473ad4d2c264d07f16bf26ba4faf26d0ea9b9c8fd2d4ec459460ead2102ced"
+        },
+        "imageDigest": "sha256:daaa8797087b10a5e8da0a7e0542cfe1092f812aaece7600f1c75def1aa95dbe",
+        "isoSha256": "2e21d1808ebc81a67ea4d085ed7917a176c1ea5964fddf709faf5236f0828b7b",
+        "tag": "finite-0.8.4-dev"
+      },
+      "finite-dev": {
+        "assets": {
+          "finite-dev.Containerfile": "7b0fc4e24ff2351a48dbd8af086c595581d1694865640524f13fc9ecb36cdd24",
+          "finite-dev.iso.part-000": "3c1c01867f36608f404cad324cca5c253737f6eceac5ef381240f2c651731c8f",
+          "finite-dev.iso.part-001": "18b427611ad4e5e2f29de29f2bf1c3a4f12e2b6478f41a414dff064c29ec7152",
+          "finite-dev.iso.part-002": "1de7c52e7305e08b1e2f00df73e151e062ba9bd738a6a95ef45ac52682cdf133",
+          "finite-dev.iso.part-003": "c7722fe319757a5cbc15fb83620d71eabde8175c7c0749b60955017201117c21"
+        },
+        "imageDigest": "sha256:d535f4da6589eb3a9a9a1e8b569e6664c7abdd90cc86bc0a3c5ccc4e99b33866",
+        "isoSha256": "e37fe831e58ff5bf309a81e3bcb465e3cb8cbc33fc04c14e30d9269088c471b7",
+        "tag": "finite-dev-0.8.4-dev"
+      }
+    },
+    "sourceRevision": "040aecf2e7ee7122619deb3e9b06cecfb817bc6f",
+    "version": "0.8.4-dev"
+  },
+  "schema": 1
+}
