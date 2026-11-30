@@ -6,10 +6,15 @@ All notable changes to Finite are documented here. The format follows
 
 ## [Unreleased]
 
-Development version: `0.8.3-dev`. The next stable release is 0.8.3.
+## [0.8.3] - 2026-11-30
 
 ### Changed
 
+- Pin both Finite foundations to authenticated Bluefin and Bluefin DX
+  `latest-45.20261129.1` manifests. The upstream Fedora `7.3.6-300.fc45`
+  kernel includes the Btrfs fs-verity read-range fix. The regular release
+  images retain their OSTree boot path. Native recovery media follow
+  separate qualification and signing.
 - Let native auto-merge and the protected merge queue wait for dependency PR
   checks and human approval, without idle runner waits, replacement CI dispatches,
   direct execution approvals or automatic changes to the reviewed head.
