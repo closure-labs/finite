@@ -368,12 +368,14 @@ def baseline_binding(context, image, manifests):
         raise ValueError('Risk policy image configuration must be linux/amd64')
     runtime = config.get('config')
     labels = runtime.get('Labels') if isinstance(runtime, dict) else None
+    base, digest = context['baseImage'].split('@')
     expected = {'org.opencontainers.image.source': 'https://github.com/closure-labs/finite',
                 'org.opencontainers.image.revision': context['sourceRevision'],
                 'io.finite.profile': context['profile'], 'io.finite.build-inputs': context['buildIdentity'],
-                'org.opencontainers.image.base.name': context['baseImage'].replace('@', ':stable@', 1),
-                'org.opencontainers.image.base.digest': context['baseImage'].split('@')[1]}
-    if not isinstance(labels, dict) or any(labels.get(key) != value for key, value in expected.items()):
+                'org.opencontainers.image.base.digest': digest}
+    names = (f'{base}:stable@{digest}', f'{base}:latest@{digest}')
+    if (not isinstance(labels, dict) or any(labels.get(key) != value for key, value in expected.items())
+            or labels.get('org.opencontainers.image.base.name') not in names):
         raise ValueError('Approved baseline does not match immutable candidate configuration labels')
     return context
 

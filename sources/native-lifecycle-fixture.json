@@ -1,4 +1,16 @@
 {
+  "baseline": {
+    "finite-native": {
+      "digest": "sha256:57dce95ae29b968ad61732c8d63cc9d1996782191ee79a5d0eeceec5736201f0",
+      "version": "45.20261124",
+      "kernelRelease": "7.2.11-300.fc45.x86_64"
+    },
+    "finite-native-dev": {
+      "digest": "sha256:cf6aa98cab602b7387c34f63eb7580a2a0b23afb7f72a1a8630dce2179b464c0",
+      "version": "45.20261124",
+      "kernelRelease": "7.2.11-300.fc45.x86_64"
+    }
+  },
   "baselineLoader": {
     "url": "https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Everything/x86_64/os/Packages/s/systemd-boot-unsigned-262-3.fc45.x86_64.rpm",
     "rpmSha256": "65a0251c1cca9391fff3ec1dcd1511f44ee2bd522a8fad6dae2e2d221ff2f533",

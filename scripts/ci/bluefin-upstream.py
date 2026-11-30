@@ -31,6 +31,7 @@ NATIVE_PROFILES = {
     'finite-native-dev': ('bluefin-dx', ['finite-native-dev']),
 }
 DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
+CHANNELS = ('stable', 'latest')
 TRANSIENT = re.compile(r'too many requests|429|50[0-9]|timeout|timed out|connection reset|connection refused|temporary failure|no such host|server misbehaving|network is unreachable|unexpected EOF|TLS handshake', re.I)
 
 
@@ -54,14 +55,14 @@ def recipes(root=ROOT, *, include_native=False):
         expected = 'native-composefs' if profile in NATIVE_PROFILES else None
         if architecture != expected:
             raise ValueError(f'Unexpected boot architecture: {profile}')
-        version = recipe['image-version']
-        if not version.startswith('stable@'):
-            raise ValueError(f'{profile} must track stable with an immutable digest')
-        approved = digest(version.removeprefix('stable@'))
-        if foundation in foundations and foundations[foundation] != approved:
+        channel, _, pinned = recipe['image-version'].partition('@')
+        if channel not in CHANNELS:
+            raise ValueError(f'{profile} must track an approved Bluefin channel with an immutable digest')
+        approved = digest(pinned)
+        if foundation in foundations and foundations[foundation] != (channel, approved):
             raise ValueError(f'Inconsistent approved digests for {foundation}')
-        foundations[foundation] = approved
-        result[profile] = {'base': base, 'digest': approved, 'tags': tags}
+        foundations[foundation] = (channel, approved)
+        result[profile] = {'base': base, 'channel': channel, 'digest': approved, 'tags': tags}
     return result
 
 
@@ -94,8 +95,10 @@ def inspect(reference, raw=False, allow_missing=False):
     raise AssertionError('unreachable')
 
 
-def resolve(base):
-    raw = inspect(base + ':stable', raw=True)
+def resolve(base, channel='stable'):
+    if channel not in CHANNELS:
+        raise ValueError(f'Unsupported Bluefin channel: {channel}')
+    raw = inspect(base + ':' + channel, raw=True)
     manifest = json.loads(raw)
     resolved = 'sha256:' + hashlib.sha256(raw).hexdigest()
     if 'manifests' in manifest:
@@ -138,10 +141,10 @@ def update(root=ROOT, observed=None):
     approved = recipes(root, include_native=True)
     # Complete every registry read before changing any file. Failures cannot
     # acknowledge a partially observed upstream update.
-    bases = {r['base'] for r in approved.values()}
+    bases = {r['base']: r['channel'] for r in approved.values()}
     if observed is None:
-        observed = {base: resolve(base) for base in sorted(bases)}
-    if set(observed) != bases:
+        observed = {base: resolve(base, channel) for base, channel in sorted(bases.items())}
+    if set(observed) != bases.keys():
         raise ValueError('Observed digests must cover exactly the two approved upstream repositories')
     observed = {base: digest(value) for base, value in observed.items()}
     # Verify every observation, including values relayed between workflow jobs,
@@ -152,8 +155,10 @@ def update(root=ROOT, observed=None):
         new = observed[recipe['base']]
         if new != recipe['digest']:
             path = root / 'recipes' / f'{profile}.yml'
-            content, count = re.subn(r'^image-version: stable@sha256:[0-9a-f]{64}$',
-                                    'image-version: stable@' + new, path.read_text(), flags=re.M)
+            channel = recipe['channel']
+            prior = re.escape(channel + '@' + recipe['digest'])
+            content, count = re.subn(r'^image-version: ' + prior + r'$',
+                                    'image-version: ' + channel + '@' + new, path.read_text(), flags=re.M)
             if count != 1:
                 raise ValueError(f'Expected one digest field in {path}')
             changes.append((path, content))

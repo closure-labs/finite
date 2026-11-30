@@ -27,9 +27,9 @@ def upstream_image(profile='finite', root=ROOT):
     base = {'finite': 'bluefin', 'finite-dev': 'bluefin-dx'}[profile]
     recipe = (root / 'recipes' / (profile + '.yml')).read_text()
     repositories = re.findall(r'^base-image: (\S+)$', recipe, re.M)
-    versions = re.findall(r'^image-version: stable@(sha256:[0-9a-f]{64})$', recipe, re.M)
+    versions = re.findall(r'^image-version: (?:stable|latest)@(sha256:[0-9a-f]{64})$', recipe, re.M)
     if repositories != ['ghcr.io/ublue-os/' + base] or len(versions) != 1:
-        raise ValueError('Preflight requires the exact stable Bluefin recipe digest')
+        raise ValueError('Preflight requires the exact Bluefin recipe digest')
     return repositories[0] + '@' + versions[0]
 
 

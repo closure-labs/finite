@@ -183,8 +183,9 @@ def approved_baseline_context(path, candidate, profile, identity, revision):
         raise ValueError('Approved baseline receipt does not match candidate inputs/trust policy')
     labels = json.loads(candidate['configRaw'])['config']['Labels']
     repository, digest = context['baseImage'].split('@')
+    names = (f'{repository}:stable@{digest}', f'{repository}:latest@{digest}')
     if (labels.get('org.opencontainers.image.base.digest') != digest or
-            labels.get('org.opencontainers.image.base.name') != repository + ':stable@' + digest):
+            labels.get('org.opencontainers.image.base.name') not in names):
         raise ValueError('Approved baseline receipt differs from candidate base labels')
     return raw, context
 

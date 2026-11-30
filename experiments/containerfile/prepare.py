@@ -46,9 +46,10 @@ def contract(root=ROOT):
             raise ValueError('Tool image is not digest pinned')
     for profile, foundation in PROFILES.items():
         recipe = recipes['recipes/' + profile + '.yml']
+        channel, _, digest = recipe['image-version'].partition('@')
         if (recipe['base-image'] != 'ghcr.io/ublue-os/' + foundation
-                or not recipe['image-version'].startswith('stable@')
-                or not DIGEST.fullmatch(recipe['image-version'].removeprefix('stable@'))
+                or channel not in ('stable', 'latest')
+                or not DIGEST.fullmatch(digest)
                 or recipe['cosign-version'] != cosign['version'] + '@' + cosign['indexDigest']
                 or recipe['blue-build-tag'] != cli['version']):
             raise ValueError('Base/tool identity mismatch: ' + profile)
@@ -127,7 +128,7 @@ def prepare(profile, root=ROOT):
             'description': recipe['description'] + ' (unpublished Containerfile experiment)',
             'url': recipe['labels']['org.opencontainers.image.url'],
             'baseImage': recipe['base-image'],
-            'baseDigest': recipe['image-version'].removeprefix('stable@'),
+            'baseDigest': recipe['image-version'].split('@', 1)[1],
             'cosignImage': cosign['repository'] + '@' + cosign['indexDigest'],
             'bluebuildImage': cli['image'] + '@' + cli['digest'],
             'referenceIdentity': reference, 'experimentIdentity': experiment,
