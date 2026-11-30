@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "image": "ghcr.io/closure-labs/finite@sha256:ee927ce84d689f6ff92497f668a9177a477e8fd7b3a6a0f1a1d72176b704c169",
-  "isoSha256": "9316ba473cfd214efb26b2f49468f3d228fbbcefb789dc983f95bdf909048b40",
-  "scanRun": 46201696178,
-  "scanArtifact": 15286675295,
-  "scanDigest": "sha256:33e0be65f21a48d2a5112fffbe08872be5e967c75485179950ac949753d940bd",
-  "findingsSha256": "sha256:359bc66070c9828aa91dbc6ad0db225b8c8815d9ea341861216185612e9de4e1"
+  "image": "ghcr.io/closure-labs/finite@sha256:325aa3b355aef4c2a58402e0b09352ff2137f04589626372851dd2b06964d7b1",
+  "isoSha256": "3f4ca9d53849fc080b710c7ed926bcca27aa33f77094b3fbd6b0eb756878061e",
+  "scanRun": 46487460657,
+  "scanArtifact": 15411990352,
+  "scanDigest": "sha256:9de88f351689a5dc67d5e39396a2111ea5ba884a958dfc21c52feb079d36e6ca",
+  "findingsSha256": "sha256:8a6ea7c20507bbd5c3b95cdd55d229b1284dc5e4d340e8cd7895492ae7c8c0af"
 }
