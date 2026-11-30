@@ -92,6 +92,8 @@ def execute(document, client, asset_roots, approved_digest, owner, now=time.time
             derived_assets=None, evidence_validator=None, phase='publish'):
     """Reconcile remote tags/assets, stage both drafts, then publish both.
 
+    The evidence validator checks the pair before any write and refreshes
+    authority at each public release boundary, where it receives the channel.
     client journal reads return (document-or-None, CAS-version). journal writes
     must reject stale versions. All methods must fail on ambiguous API errors.
     Partial publication is durable and retried without overwriting remote assets.
@@ -118,7 +120,7 @@ def execute(document, client, asset_roots, approved_digest, owner, now=time.time
             if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]{0,199}', name) or not HEX.fullmatch(digest):
                 raise ValueError('Unsafe derived evidence asset')
         expected_assets[channel] = {**core, **derived}
-        evidence_validator(channel, Path(asset_roots[channel]), core, derived)
+    evidence_validator()
     if not owner or len(owner) > 200:
         raise ValueError('Execution owner is required')
     for channel in CHANNELS:
@@ -179,8 +181,7 @@ def execute(document, client, asset_roots, approved_digest, owner, now=time.time
         # Both complete inventories were checked before any public boundary.
         for channel in CHANNELS:
             checkpoint('publishing')
-            evidence_validator(channel, Path(asset_roots[channel]),
-                               document['payload']['channels'][channel]['assets'], derived_assets[channel])
+            evidence_validator(channel=channel)
             entry = document['payload']['channels'][channel]
             release = client.get_release(entry['tag'])
             if (client.tag_target(entry['tag']) != document['payload']['sourceRevision']

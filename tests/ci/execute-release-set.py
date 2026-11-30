@@ -454,12 +454,15 @@ class ExecutionTests(unittest.TestCase):
                 module.main()
         with patch.object(module.controller, 'trusted_context'), \
                 patch.object(module, 'approved', side_effect=authority), \
-                patch.object(module, 'verify_scans'), patch.object(module, 'validate_signed'), \
-                patch.object(module, 'signed_inventory', return_value=(roots, derived)), \
+                patch.object(module, 'verify_scans') as scans, patch.object(module, 'validate_signed') as signed, \
+                patch.object(module, 'signed_inventory', return_value=(roots, derived)) as inventory, \
                 patch.object(module, 'GitHubClient', return_value=remote):
             run('stage-publication', 'old-app')
             self.assertEqual(remote.journal['state'], 'staged')
             self.assertFalse(any(e[0] == 'publish' for e in remote.events))
+            self.assertEqual(scans.call_count, 1)
+            self.assertTrue(inventory.call_args.kwargs['metadata_only'])
+            signed.assert_not_called()
             writes = list(remote.events)
             with self.assertRaisesRegex(ValueError, 'expired'):
                 run('commit-publication', 'old-app')
@@ -468,9 +471,13 @@ class ExecutionTests(unittest.TestCase):
                 run('commit-publication', 'fresh-app')
             self.assertEqual(remote.events, writes)
             revoked[0] = False
+            scans.reset_mock()
             run('commit-publication', 'fresh-app')
             self.assertEqual(remote.journal['state'], 'complete')
             self.assertEqual(sum(e[0] == 'upload' for e in remote.events), 6)
+            self.assertEqual(scans.call_count, 3)
+            self.assertEqual([call.args[0] for call in signed.call_args_list], ['finite', 'finite-dev'])
+            self.assertTrue(all(call.kwargs['metadata_only'] for call in signed.call_args_list))
 
     def test_compact_handoff_keeps_evidence_and_one_copy_of_each_product(self):
         output = self.root / 'execution'
