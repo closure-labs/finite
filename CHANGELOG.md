@@ -6,6 +6,14 @@ All notable changes to Finite are documented here. The format follows
 
 ## [Unreleased]
 
+Development version: `0.8.4-dev`. The next stable release is 0.8.4.
+
+## [0.8.4-dev]
+
+### Changed
+
+- Start the next development cycle after the successful `0.8.3` stable pair.
+
 ## [0.8.3] - 2026-11-30
 
 ### Changed
