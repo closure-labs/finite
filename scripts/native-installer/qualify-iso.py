@@ -19,7 +19,7 @@ RESERVE_MIB = 3072
 DISK_SERIAL = 'FINITEQUALIFICATION'
 MOK_GUID = '605dab50-e046-4300-abb6-3dd810dd8b23'
 GUEST_FAILURE = re.compile(rb'(?:Installation stopped:|Kernel panic|FINITE_NATIVE_FRESH_BOOT_FAILED|'
-                           rb'FINITE_MIGRATION_FAILED)[^\r\n]*\r?\n')
+                           rb'FINITE_MIGRATION_FAILED)[^\r\n]*\r*\n')
 KERNEL_MESSAGE = re.compile(rb'\[ *\d+\.\d{6}\] [^\r\n]*\r?\n')
 
 
