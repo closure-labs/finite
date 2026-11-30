@@ -17,12 +17,13 @@ from security_decisions import canonical_hash, load_json, normalize_findings
 REPO = 'closure-labs/finite'
 WORKFLOW = '.github/workflows/native-recovery-sign.yml'
 PROFILE = 'finite-native'
-IMAGE = 'ghcr.io/closure-labs/finite@sha256:ee927ce84d689f6ff92497f668a9177a477e8fd7b3a6a0f1a1d72176b704c169'
-REVISION = '37c939112f4acb3ab2089556f3e8a44d873bca65'
-ISO = '9316ba473cfd214efb26b2f49468f3d228fbbcefb789dc983f95bdf909048b40'
-QUALIFICATION_RUN = 46106726545
-QUALIFICATION_ARTIFACT = 15250722490
-QUALIFICATION_ARCHIVE = 'sha256:e28e7b7f6a85b14fc269bbb4ec4f3a9d95eb185abdb62bc6a8709fc247277420'
+IMAGE = 'ghcr.io/closure-labs/finite@sha256:325aa3b355aef4c2a58402e0b09352ff2137f04589626372851dd2b06964d7b1'
+REVISION = '1f38154b55f4a6787a0f78e08e64aafed8dfffdf'
+ISO = '3f4ca9d53849fc080b710c7ed926bcca27aa33f77094b3fbd6b0eb756878061e'
+KERNEL_RELEASE = '7.3.6-300.fc45.x86_64'
+QUALIFICATION_RUN = 46444256068
+QUALIFICATION_ARTIFACT = 15402625871
+QUALIFICATION_ARCHIVE = 'sha256:0ca51196b01d1e47c5f815d66ff960c60941180bd7e8a130a53cc5005eed472b'
 REQUEST = 'automation/github/native-recovery-signing.json'
 SHA = re.compile(r'[0-9a-f]{40}')
 DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
@@ -81,12 +82,13 @@ def qualification():
                 raise ValueError('Native acceptance receipt is out of bounds')
             result = json.loads(zipped.read(entry))
     expected = {'profile': PROFILE, 'image': IMAGE, 'isoSha256': ISO, 'sourceRevision': REVISION,
+                'kernelRelease': KERNEL_RELEASE,
                 'validationOnly': False, 'freshAccepted': True, 'secureBoot': True,
                 'encryptedRoot': True, 'recoveryKeyUnlock': True, 'selinuxEnforcing': True,
                 'vcpu': 2, 'memoryMiB': 3072, 'hostReserveMiB': 3072,
                 'bootCertificateDerSha256': load_json(Path('sources/boot-signing.json'))['certificateDerSha256']}
     if any(result.get(key) != value for key, value in expected.items()):
-        raise ValueError('Native acceptance does not match the reviewed recovery image, ISO or certificate')
+        raise ValueError('Native acceptance does not match the reviewed recovery image, ISO, kernel or certificate')
 
 
 def findings(directory):
