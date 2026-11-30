@@ -90,6 +90,97 @@ class Fixture(unittest.TestCase):
         self.assertEqual(sentinel.read_bytes(), b'preserve existing staging on failure')
 
 
+class NativeBackportSwitch(Fixture):
+    """determinate-nix.json nativeBackport: object ships nix-runtime/, null ships none."""
+
+    PINNED = {'version': '3.24.2', 'nativeBackport': {'revision': 'f' * 40, 'patchSha256': 'a' * 64}}
+
+    def pin(self, value, runtime=True):
+        self.archive.unlink(missing_ok=True)
+        pin = self.source / 'determinate-nix.json'
+        pin.unlink(missing_ok=True)
+        if value is not None:
+            pin.write_text(value if isinstance(value, str) else json.dumps(value))
+        if not runtime and (self.source / 'nix-runtime').exists():
+            subprocess.run(['chmod', '-R', 'u+w', str(self.source / 'nix-runtime')], check=True)
+            subprocess.run(['rm', '-rf', str(self.source / 'nix-runtime')], check=True)
+            (self.source / 'native-link').unlink()
+
+    def packed(self):
+        self.result = m.create(self.source, self.archive, self.env)
+        return self.stage()
+
+    def refused(self):
+        with self.assertRaisesRegex(ValueError, 'Expected the materialized image payload'):
+            m.create(self.source, self.archive, self.env)
+        self.assertFalse(self.archive.exists())
+
+    def test_declared_backport_packs_and_stages_the_runtime(self):
+        self.pin(self.PINNED)
+        self.packed()
+        self.assertTrue((self.destination / 'nix-runtime/runtime.json').is_file())
+        self.assertEqual(json.loads((self.destination / 'determinate-nix.json').read_text()), self.PINNED)
+
+    def test_retired_backport_packs_and_stages_without_a_runtime(self):
+        self.pin({'version': '3.25.0', 'nativeBackport': None}, runtime=False)
+        result = self.packed()
+        self.assertEqual(result['artifactId'], '5678')
+        self.assertFalse((self.destination / 'nix-runtime').exists())
+        self.assertTrue((self.destination / 'home-manager-template/config.nix').is_file())
+        with tarfile.open(self.archive) as archive:
+            self.assertFalse([name for name in archive.getnames() if 'nix-runtime' in name])
+
+    def test_pin_and_tree_must_agree_in_both_directions(self):
+        # Declared (or predating the switch) without the runtime.
+        for value in (self.PINNED, {'version': '3.24.2'}, None):
+            with self.subTest(pin=value):
+                self.pin(value, runtime=False)
+                self.refused()
+
+    def test_retired_pin_with_a_leftover_runtime_is_refused(self):
+        self.pin({'version': '3.25.0', 'nativeBackport': None})
+        self.refused()
+
+    def test_malformed_pin_or_switch_is_refused(self):
+        for value in ('not json', '[]', {'nativeBackport': 'yes'}, {'nativeBackport': False},
+                      {'nativeBackport': 0}, {'nativeBackport': []}):
+            with self.subTest(pin=value):
+                self.pin(value)
+                self.refused()
+        self.pin(None)
+        (self.source / 'determinate-nix.json').symlink_to('home-manager-template/config.nix')
+        self.refused()
+
+    def test_retired_payload_cannot_link_into_a_missing_closure(self):
+        self.pin({'version': '3.25.0', 'nativeBackport': None}, runtime=False)
+        (self.source / 'native-link').symlink_to('/nix/store/' + self.runtime + '/bin/nix')
+        with self.assertRaisesRegex(ValueError, 'dangling'):
+            m.create(self.source, self.archive, self.env)
+
+    def test_staging_rechecks_the_extracted_tree_against_its_pin(self):
+        # An archive whose pin says retired while the tree still has a runtime
+        # passes every member check and must still not be staged.
+        self.pin(self.PINNED)
+        self.result = m.create(self.source, self.archive, self.env)
+        retired = json.dumps({'version': '3.25.0', 'nativeBackport': None}).encode()
+        path = self.root / 'disagreeing.tar'
+        with tarfile.open(self.archive) as original, tarfile.open(path, 'w') as changed:
+            for member in original:
+                data = original.extractfile(member).read() if member.isreg() else b''
+                if member.name == './payload/determinate-nix.json':
+                    data = retired
+                    member.size = len(data)
+                changed.addfile(member, io.BytesIO(data) if member.isreg() else None)
+        with path.open('rb') as stream:
+            sha = hashlib.file_digest(stream, 'sha256').hexdigest()
+        self.destination.mkdir(parents=True)
+        (self.destination / 'existing').write_bytes(b'keep')
+        with self.assertRaisesRegex(ValueError, 'Incomplete staged image payload'):
+            self.stage(archive=path, sha=sha)
+        self.assertEqual((self.destination / 'existing').read_bytes(), b'keep')
+        self.assertEqual([p.name for p in self.destination.iterdir()], ['existing'])
+
+
 class Archive(Fixture):
     def test_matches_direct_cp_staging_files_modes_and_symlinks(self):
         direct = self.root / 'direct'

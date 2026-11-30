@@ -136,6 +136,7 @@ def members(archive, expected):
             if target.startswith('/nix/store/'):
                 # Keep native runtime links byte-for-byte, but only to paths
                 # actually present in the exported closure. No host-store copy.
+                # A retired payload has no closure, so any such link dangles.
                 target = 'payload/nix-runtime/store/' + target[len('/nix/store/'):]
             elif target.startswith('/'):
                 raise ValueError('Unexpected absolute payload link')
@@ -339,10 +340,40 @@ def binding(sha, revision, run, attempt, artifact_id, env, api=None):
     return {'repository': own['repository'], 'revision': revision, 'runId': run, 'runAttempt': attempt}
 
 
+def complete(payload):
+    """The Home Manager template, and the native Nix runtime exactly when declared.
+
+    The payload carries its own source pin as determinate-nix.json. Its
+    nativeBackport field is an object while the patched runtime is shipped and
+    null once the backport is retired (docs/native-nix-resume-backport.md).
+    Pin and tree must agree in both directions; a payload without a pin or
+    without the field predates the switch and must ship the runtime.
+    """
+    if not (payload / 'home-manager-template').is_dir():
+        return False
+    pin, runtime, declared = payload / 'determinate-nix.json', payload / 'nix-runtime', True
+    if pin.is_symlink() or (pin.exists() and not pin.is_file()):
+        return False
+    if pin.is_file():
+        try:
+            value = json.loads(pin.read_bytes())
+        except ValueError:
+            return False
+        if not isinstance(value, dict):
+            return False
+        if 'nativeBackport' in value:
+            if value['nativeBackport'] is None:
+                declared = False
+            elif not isinstance(value['nativeBackport'], dict):
+                return False
+    if declared:
+        return not runtime.is_symlink() and (runtime / 'runtime.json').is_file()
+    # Retired: a leftover runtime means the tree and its pin disagree.
+    return not runtime.is_symlink() and not runtime.exists()
+
+
 def create(source, archive, env, drv=None):
-    if (source.is_symlink() or not source.is_dir()
-            or not (source / 'home-manager-template').is_dir()
-            or not (source / 'nix-runtime/runtime.json').is_file()):
+    if source.is_symlink() or not source.is_dir() or not complete(source):
         raise ValueError('Expected the materialized image payload')
     archive.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='finite-payload-') as temporary:
@@ -368,7 +399,7 @@ def stage(archive, sha, revision, run, attempt, artifact_id, destination, env, a
         subprocess.run(['tar', '--no-same-owner', '-C', temporary, '-xf', str(archive.resolve())],
                        check=True, timeout=300)
         payload = Path(temporary) / 'payload'
-        if not (payload / 'home-manager-template').is_dir() or not (payload / 'nix-runtime/runtime.json').is_file():
+        if not complete(payload):
             raise ValueError('Incomplete staged image payload')
         subprocess.run(['chmod', '-R', 'u+w', str(payload)], check=True, timeout=60)
         if destination.exists():
