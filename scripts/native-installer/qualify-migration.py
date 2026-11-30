@@ -101,16 +101,19 @@ def qualify(args):
     def guest_command(disk, vars_file, phase):
         command = iso_harness['qemu_arguments'](firmware, vars_file, disk, 'FINITEMIGRATION')
         command.extend(['-smbios', f'type=1,serial=finite-migration-{phase}'])
-        return command + iso_harness['install_media'](iso, prioritize=phase == 'legacy')
+        command.extend(iso_harness['install_media'](iso, prioritize=phase == 'legacy'))
+        if production:
+            # Keep the same PCI topology on disk and rescue boots. OVMF
+            # can add a BootOrder entry if the helper drive reappears.
+            command.extend(['-drive', f'if=none,id=harness,format=raw,file={harness_media},readonly=on',
+                            '-device', 'virtio-blk-pci,drive=harness,serial=FINITEHARNESS'])
+        return command
 
     def rescue(disk, vars_file, phase, events, *, baseline=None):
         command = guest_command(disk, vars_file, phase)
         if phase == 'legacy':
             command.extend(['-drive', f'if=none,id=inputs,format=raw,file={media},readonly=on',
                             '-device', 'virtio-blk-pci,drive=inputs,serial=FINITEMIGRATIONDATA'])
-        if production:
-            command.extend(['-drive', f'if=none,id=harness,format=raw,file={harness_media},readonly=on',
-                            '-device', 'virtio-blk-pci,drive=harness,serial=FINITEHARNESS'])
         observations = {}
         print('Rehearsal rescue phase ' + phase, flush=True)
         with (args.evidence / f'{phase}-serial.log').open('xb') as log:
