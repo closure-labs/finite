@@ -33,10 +33,11 @@ def artifacts():
             for i, profile in enumerate(mod.PROFILES, 1)]
 
 
-def rules(app_id=123):
+def rules(app_id=123, **queue):
     return [{'type': 'required_status_checks', 'parameters': {'required_status_checks': [
         {'context': 'Maintainer decision authority', 'integration_id': app_id}]}},
-        {'type': 'merge_queue', 'parameters': {'max_entries_to_build': 1, 'max_entries_to_merge': 1}}]
+        {'type': 'merge_queue', 'parameters': {'max_entries_to_build': 3, 'max_entries_to_merge': 1,
+                                               'grouping_strategy': 'ALLGREEN', **queue}}]
 
 
 def proposal():
@@ -225,9 +226,14 @@ class Controller(unittest.TestCase):
             mod.artifacts_for(ORIGIN, artifacts() + artifacts()[:1])
 
     def test_live_app_bound_rule_and_single_pr_queue_are_mandatory(self):
-        with mock.patch.dict(mod.os.environ, {'FINITE_REVIEW_APP_ID': '123'}), mock.patch.object(mod, 'api', return_value=rules()):
-            self.assertEqual(mod.require_live_authority_rule(), 123)
-        for value in (rules(999), [], rules()[:1], [rules()[0], {'type': 'merge_queue', 'parameters': {'max_entries_to_build': 2, 'max_entries_to_merge': 1}}]):
+        for build in (1, 2, 3):
+            with mock.patch.dict(mod.os.environ, {'FINITE_REVIEW_APP_ID': '123'}), mock.patch.object(mod, 'api', return_value=rules(max_entries_to_build=build)):
+                self.assertEqual(mod.require_live_authority_rule(), 123)
+        # Speculative building is bounded; merging stays one all-green entry at a time.
+        unsafe = [rules(max_entries_to_build=value) for value in (0, 4, True, '3', None)]
+        unsafe += [rules(max_entries_to_merge=2), rules(grouping_strategy='HEADGREEN'), rules(grouping_strategy=None),
+                   rules() + rules(max_entries_to_merge=2)[1:]]
+        for value in (rules(999), [], rules()[:1], *unsafe):
             with mock.patch.dict(mod.os.environ, {'FINITE_REVIEW_APP_ID': '123'}), mock.patch.object(mod, 'api', return_value=value), self.assertRaises(ValueError):
                 mod.require_live_authority_rule()
         with mock.patch.dict(mod.os.environ, {'FINITE_REVIEW_APP_ID': ''}), self.assertRaises(ValueError):

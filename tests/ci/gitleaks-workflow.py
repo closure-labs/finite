@@ -62,7 +62,7 @@ class InstallerTests(unittest.TestCase):
         install = next(s for s in steps if s.get('name') == 'Install checksum-pinned upstream Gitleaks')
         self.assertNotIn('if', checkout)
         self.assertLess(steps.index(checkout), steps.index(install))
-        self.assertEqual(install['env']['BASE_SHA'], checkout['with']['ref'])
+        self.assertEqual(install['env']['TRUSTED_SHA'], checkout['with']['ref'])
         with tempfile.TemporaryDirectory() as name:
             root = Path(name); trusted = root/'trusted-scanner'; trusted.mkdir()
             candidate = root/'candidate'; candidate.mkdir()
@@ -77,11 +77,11 @@ class InstallerTests(unittest.TestCase):
                     '-c','user.email=fixture@example.invalid','-c','commit.gpgsign=false',
                     '-c','core.hooksPath=/dev/null','-C',str(trusted),*args],env=env,stderr=subprocess.DEVNULL,text=True).strip()
             git('init','-q');git('add','.');git('commit','-qm','protected installer fixture')
-            env.update(GITHUB_WORKSPACE=str(root), RUNNER_TEMP=str(root), BASE_SHA=git('rev-parse','HEAD'))
+            env.update(GITHUB_WORKSPACE=str(root), RUNNER_TEMP=str(root), TRUSTED_SHA=git('rev-parse','HEAD'))
             result = subprocess.run(['bash','-c',install['run']],cwd=candidate,env=env,capture_output=True)
             self.assertEqual(result.returncode,0)
             self.assertEqual((root/'installer-origin').read_text(),'protected-base')
-            (root/'installer-origin').unlink(); env['BASE_SHA'] = 'f'*40
+            (root/'installer-origin').unlink(); env['TRUSTED_SHA'] = 'f'*40
             result = subprocess.run(['bash','-c',install['run']],cwd=candidate,env=env,capture_output=True)
             self.assertNotEqual(result.returncode,0)
             self.assertFalse((root/'installer-origin').exists())
@@ -155,7 +155,8 @@ class RangeTests(unittest.TestCase):
     def run_scan(self, **values):
         env = dict(self.env, EVENT_NAME='pull_request', BASE_SHA=self.base, HEAD_SHA=self.head,
                    RUNNER_TEMP=str(self.runtime), GITHUB_WORKSPACE=str(self.root), ARG_LOG=str(self.root / 'args.json'),
-                   GITHUB_REPOSITORY='closure-labs/finite', BASE_REPOSITORY='closure-labs/finite', BASE_REF='main')
+                   GITHUB_REPOSITORY='closure-labs/finite', BASE_REPOSITORY='closure-labs/finite', BASE_REF='main',
+                   TRUSTED_SHA=values.get('BASE_SHA', self.base))
         env.update(values)
         return subprocess.run(['bash', '-c', scan_script()], cwd=self.repo, env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -297,6 +298,27 @@ class RangeTests(unittest.TestCase):
 
     def ignored_fingerprints(self):
         return (self.runtime / 'verified-finding-ids.gitleaksignore').read_text().splitlines()
+
+    def test_stacked_queue_uses_protected_main_for_tools_and_existing_exemptions(self):
+        protected = self.head
+        self.git('update-ref', 'refs/remotes/origin/main', protected)
+        path = self.inherit_packet(self.finding_packet())
+        step = next(s for s in scanner()['steps'] if s.get('id') == 'scanner-base')
+        output = self.root / 'scanner-base'
+        env = dict(self.env, EVENT_NAME='merge_group', BASE_SHA=self.base, HEAD_SHA=self.head,
+                   GITHUB_OUTPUT=str(output))
+        result = subprocess.run(['bash', '-c', step['run']], cwd=self.repo, env=env, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output.read_text(), f'revision={protected}\n')
+        result = self.run_scan(EVENT_NAME='merge_group', BASE_REF='refs/heads/main', TRUSTED_SHA=protected)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.ignored_fingerprints(), [])
+        args = json.loads((self.root / 'args.json').read_text())
+        self.assertTrue(any(arg.startswith('--log-opts=') and arg.endswith(f' {self.base}..{self.head}')
+                            for arg in args))
+        result = self.run_scan(EVENT_NAME='merge_group', BASE_REF='refs/heads/main', TRUSTED_SHA=self.base)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(any(path in fingerprint for fingerprint in self.ignored_fingerprints()))
 
     @unittest.skipUnless(shutil.which('gitleaks'), 'Optional cached Gitleaks binary unavailable')
     def test_real_engine_exempts_only_recomputed_base_packet_id(self):
@@ -496,6 +518,7 @@ class NativeGateTests(unittest.TestCase):
         self.assertEqual(checkout['path'], 'candidate')
         env = next(s['env'] for s in steps if s.get('name') == 'Scan complete introduced commit range')
         self.assertEqual(env['BASE_SHA'], '${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}')
+        self.assertEqual(env['TRUSTED_SHA'], '${{ steps.scanner-base.outputs.revision }}')
         self.assertEqual(env['HEAD_SHA'], checkout['ref'])
         self.assertEqual(env['BASE_REF'], '${{ github.event.pull_request.base.ref || github.event.merge_group.base_ref }}')
         self.assertEqual(env['BASE_REPOSITORY'], '${{ github.event.pull_request.base.repo.full_name || github.repository }}')
@@ -544,7 +567,7 @@ class NativeGateTests(unittest.TestCase):
         self.assertNotIn('report', uploads[0]['with']['path'])
         incoming = scan_script()
         self.assertIn('python3 -I -', incoming)
-        self.assertIn('blob(BASE, path)', incoming)
+        self.assertIn('blob(TRUSTED, path)', incoming)
         self.assertIn('blob(commit, path) == oid', incoming)
         self.assertIn("canonical_hash({k: finding[k]", incoming)
         self.assertNotIn('import security_decisions', incoming)
@@ -637,7 +660,7 @@ class NewPacketTests(unittest.TestCase):
         return path
 
     def receipt(self):
-        values = packets.fingerprints(self.repo, self.base, self.head)
+        values = packets.fingerprints(self.repo, self.base, self.head, self.base)
         (self.runtime / 'authenticated-finding-ids.gitleaksignore').write_text(''.join(v + '\n' for v in values))
         return values
 
@@ -769,7 +792,7 @@ class NewPacketTests(unittest.TestCase):
         step = next(s for s in scanner()['steps'] if s.get('name') == 'Classify generated finding IDs')
         result = subprocess.run(['bash', '-c', step['run']], cwd=self.repo,
             env={**self.env, 'RUNNER_TEMP': str(self.runtime), 'GITHUB_WORKSPACE': str(self.root),
-                 'BASE_SHA': self.base, 'HEAD_SHA': head, 'BASE_REPOSITORY': 'closure-labs/finite',
+                 'BASE_SHA': self.base, 'HEAD_SHA': head, 'TRUSTED_SHA': self.base, 'BASE_REPOSITORY': 'closure-labs/finite',
                  'BASE_REF': 'main', 'EVENT_NAME': 'pull_request'}, capture_output=True)
         self.assertEqual(result.returncode, 0)
         self.assertFalse(marker.exists())
@@ -777,7 +800,7 @@ class NewPacketTests(unittest.TestCase):
 
     def test_verifier_wrong_tool_source_clears_receipt_before_any_authentication(self):
         output = self.root / 'receipt';output.write_text('stale-ignore')
-        env = {'BASE_SHA': self.base, 'HEAD_SHA': self.head, 'EVENT_NAME': 'pull_request',
+        env = {'BASE_SHA': self.base, 'HEAD_SHA': self.head, 'TRUSTED_SHA': self.base, 'EVENT_NAME': 'pull_request',
                'BASE_REF': 'main', 'BASE_REPOSITORY': 'closure-labs/finite', 'GITHUB_REPOSITORY': 'closure-labs/finite'}
         with patch.dict(os.environ, env), patch.object(packets, 'git', return_value=b'wrong-source'), \
                 patch.object(packets, 'fingerprints') as authenticate, \
@@ -808,7 +831,7 @@ class NewPacketTests(unittest.TestCase):
     def test_workflow_credentials_belong_only_to_protected_base_verifier(self):
         job = scanner()
         checkout = next(s for s in job['steps'] if s.get('name') == 'Checkout protected base scanner tools')
-        self.assertEqual(checkout['with']['ref'], '${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}')
+        self.assertEqual(checkout['with']['ref'], '${{ steps.scanner-base.outputs.revision }}')
         self.assertIs(checkout['with']['persist-credentials'], False)
         auth = next(s for s in job['steps'] if s.get('name') == 'Classify generated finding IDs')
         scan = next(s for s in job['steps'] if s.get('name') == 'Scan complete introduced commit range')

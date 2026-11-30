@@ -694,6 +694,27 @@ The merge queue allows 240 minutes for required checks. This exceeds the
 delivery-policy contract checks this budget; raising a child job's limit
 requires reviewing the native queue deadline.
 
+The queue builds up to three entries at once and merges one at a time
+(`max_entries_to_build: 3`, `max_entries_to_merge: 1`, `ALLGREEN`). The second
+and third entries are built speculatively on top of the entries ahead of them,
+so a short change no longer waits for a long one to finish before it starts.
+Two properties make this safe and are enforced, not assumed:
+
+- Each queue ref names one pull request, and the validation preflight and the
+  authority check compare only that pull request's governed paths with its
+  approved head. Every entry therefore has to pass on its own. `ALLGREEN` and
+  merging a single entry are what guarantee that; the decision controller
+  refuses to propose anything while the live rule says otherwise, and it caps
+  speculative building at three.
+- The incoming secret scan uses the protected `main` revision fetched with the
+  queued candidate for tools and existing finding-ID exemptions. Both
+  that revision and the event's base must be ancestors of the candidate.
+  The event base still defines the introduced commit range. If an entry ahead
+  is removed, GitHub rebuilds the entries behind it on a new ref.
+
+Heavy changes queued together each build their own payload, images and VMs, so
+runner use rises with the number of speculative entries.
+
 The [CI optimization review](ci-optimization-review.md) records the 30-day
 baseline, confirmed causes, current bottlenecks and ranked follow-up work.
 

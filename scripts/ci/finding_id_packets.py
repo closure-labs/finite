@@ -62,7 +62,7 @@ def proposal_lines(raw, path):
     return value, lines
 
 
-def fingerprints(candidate, base, head):
+def fingerprints(candidate, base, head, trusted):
     if (git(candidate, 'rev-parse', '--is-shallow-repository').decode().strip() != 'false'
             or git(candidate, 'rev-parse', 'HEAD').decode().strip() != head):
         raise ValueError('Candidate differs from declared head')
@@ -77,7 +77,7 @@ def fingerprints(candidate, base, head):
             if not PACKET.fullmatch(path):
                 continue
             # Existing protected-base packet semantics remain wholly unchanged.
-            if git(candidate, 'ls-tree', base, '--', path):
+            if git(candidate, 'ls-tree', trusted, '--', path):
                 continue
             entry = git(candidate, 'ls-tree', commit, '--', path).split(b'\t', 1)[0].split()
             if len(entry) != 3 or entry[:2] != [b'100644', b'blob']:
@@ -116,16 +116,22 @@ def main():
     fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     os.fchmod(fd, 0o600)
     os.close(fd)
-    base, head = os.environ['BASE_SHA'], os.environ['HEAD_SHA']
-    expected_ref = 'main' if os.environ['EVENT_NAME'] == 'pull_request' else 'refs/heads/main'
+    base, head, trusted = (os.environ[name] for name in ('BASE_SHA', 'HEAD_SHA', 'TRUSTED_SHA'))
+    event = os.environ['EVENT_NAME']
+    expected_ref = 'main' if event == 'pull_request' else 'refs/heads/main'
     if (os.environ.get('GITHUB_REPOSITORY') != 'closure-labs/finite'
             or os.environ.get('BASE_REPOSITORY') != 'closure-labs/finite'
             or os.environ.get('BASE_REF') != expected_ref
-            or os.environ['EVENT_NAME'] not in ('pull_request', 'merge_group')
-            or not all(re.fullmatch(r'[0-9a-f]{40}', sha) for sha in (base, head))
-            or git(ROOT, 'rev-parse', 'HEAD').decode().strip() != base):
+            or event not in ('pull_request', 'merge_group')
+            or not all(re.fullmatch(r'[0-9a-f]{40}', sha) for sha in (base, head, trusted))
+            or (event == 'pull_request' and trusted != base)
+            or git(ROOT, 'rev-parse', 'HEAD').decode().strip() != trusted):
         raise ValueError('New packet verifier requires exact protected base tooling')
-    values = fingerprints(args.candidate.resolve(), base, head)
+    candidate = args.candidate.resolve()
+    if event == 'merge_group':
+        for ancestor in {base, trusted}:
+            git(candidate, 'merge-base', '--is-ancestor', ancestor, head)
+    values = fingerprints(candidate, base, head, trusted)
     with tempfile.NamedTemporaryFile(mode='w', dir=args.output.parent, delete=False) as output:
         output.write(''.join(value + '\n' for value in values))
     os.replace(output.name, args.output)
