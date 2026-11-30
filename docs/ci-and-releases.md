@@ -475,6 +475,17 @@ Organization-level variables/secrets also work when their repository access
 includes Finite. Missing credentials or inaccessible settings fail visibly.
 Review the retained JSON result and rotate the App private key periodically.
 
+Drift is tracked in one issue titled **Repository security settings drift**. A
+second job, which holds no audit credential and may only write issues, opens or
+updates it with the drifted keys and closes it on the next clean comparison. A
+run that never completed the comparison (missing credentials, setup or API
+failure) leaves the issue untouched and is still a failed run.
+
+`"coverage": "partial"` in the result is permanent and is not a failure: a
+read-only App cannot see ruleset bypass actors, so that one field is listed
+under `excluded` and needs an administrator's CLI audit. Only a non-empty
+`drift` list fails the run.
+
 ## Hosted diagnostic checks
 
 All six benchmark workflows run on demand. Use them for a specific diagnostic

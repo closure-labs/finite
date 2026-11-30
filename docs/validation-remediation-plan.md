@@ -14,8 +14,8 @@ verified candidate. PRs #154–#156 fixed secret forwarding, scoped registry
 credentials, and the VM signature-rejection matcher/diagnostics. No confirmed
 Critical desktop release blockers were found under the approved policy;
 unresolved advisories remain accepted risk. Other channels require independent
-qualification. Doppler backend adoption waits for the owner's workspace and
-canary allow/deny validation; it does not block this release.
+qualification. The Doppler backend pilot was retired in November 2026; it never
+blocked this release.
 
 Current execution order: [remediation and independent release sequence](release-implementation-sequence.md).
 

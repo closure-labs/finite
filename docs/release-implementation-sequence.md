@@ -42,13 +42,11 @@ remain accepted risk; they are not asserted fixed or harmless. This qualificatio
 covers the standard channel only. Next and development channels need their own
 exact-candidate security, signing and VM receipts; they do not hold standard back.
 
-The GitHub side of the Doppler pilot is deployed, and its exact public OIDC claims
-passed in run38452109711. The owner has no Doppler workspace. The organization
-administrator must create an entitled workspace, a canary-only config and a
-narrowly constrained identity, then supply the three nonsecret variables and
-complete backend allow/deny tests in the [setup guide](doppler-pilot-setup.md).
-Production credentials remain in their protected GitHub environments. Doppler
-adoption is independent of the qualified standard release.
+The Doppler pilot's exact public OIDC claims passed in run38452109711, but no
+Doppler workspace was ever created. The pilot was retired in November 2026: the
+`doppler-pilot` environment and the DopplerHQ action allowlist entry were removed,
+and the [setup guide](../archive/docs/doppler-pilot-setup.md) is archived.
+Production credentials remain in their protected GitHub environments.
 
 ## Historical candidate identity correction
 

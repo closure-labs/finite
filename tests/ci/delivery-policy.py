@@ -2,8 +2,10 @@
 """Keep delivery deadlines and privileged audit boundaries internally consistent."""
 import json
 import fnmatch
+import os
 from pathlib import Path
 import re
+import subprocess
 import unittest
 
 import yaml
@@ -165,13 +167,76 @@ class DeliveryPolicy(unittest.TestCase):
         self.assertEqual(audit_step['env']['GH_TOKEN'], '${{ steps.audit-token.outputs.token }}')
         self.assertNotIn('REPOSITORY_AUDIT_TOKEN', text)
         self.assertNotIn('MERGE_QUEUE_TOKEN', text)
-        self.assertNotIn('pull_request', text)
+        self.assertEqual(set(yaml.load(text, Loader=yaml.BaseLoader)['on']), {'schedule', 'workflow_dispatch'})
         self.assertIn('nix shell --file lib/ci-tools.nix ci-secrets-run ci-repository-security-audit', text)
         self.assertIn('finite-ci-secrets-run repository-read', audit_step['run'])
         self.assertEqual(token['with']['client-id'], '${{ env.SECAUDIT_CLIENTID }}')
         self.assertEqual(token['with']['private-key'], '${{ env.SECAUDIT_PEM }}')
         self.assertNotIn('nix run', text)
         self.assertIn('ci-repository-security-audit = import', (ROOT / 'lib/ci-tools.nix').read_text())
+
+    def test_drift_issue_job_holds_no_audit_or_app_credential(self):
+        audit = workflow('repository-security')
+        self.assertEqual(set(audit['jobs']), {'audit', 'report'})
+        job = audit['jobs']['audit']
+        # The comparison job gains outputs only; it still cannot write anything.
+        self.assertNotIn('permissions', job)
+        self.assertEqual(job['outputs'], {'state': '${{ steps.result.outputs.state }}',
+                                          'drift': '${{ steps.result.outputs.drift }}'})
+        result = next(step for step in job['steps'] if step.get('id') == 'result')
+        self.assertEqual(result['if'], 'always()')
+        self.assertNotIn('env', result)
+        report = audit['jobs']['report']
+        self.assertEqual(report['needs'], ['audit'])
+        self.assertEqual(report['permissions'], {'issues': 'write'})
+        # An incomplete comparison must neither open nor close the issue.
+        self.assertEqual(report['if'], "always() && (needs.audit.outputs.state == 'pass' || needs.audit.outputs.state == 'drift')")
+        self.assertEqual(len(report['steps']), 1)
+        step = report['steps'][0]
+        self.assertNotIn('uses', step)
+        self.assertEqual(step['env'], {
+            'GH_TOKEN': '${{ github.token }}',
+            'STATE': '${{ needs.audit.outputs.state }}',
+            'DRIFT': '${{ needs.audit.outputs.drift }}',
+            'RUN_URL': '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}',
+        })
+        for forbidden in ('secrets.', 'steps.audit-token', 'DECIDER', 'SECAUDIT', '${{'):
+            self.assertNotIn(forbidden, step['run'])
+
+    def test_drift_issue_updates_or_reopens_the_same_record(self):
+        step = workflow('repository-security')['jobs']['report']['steps'][0]
+        cli = '''
+gh() {
+  if [[ $1 == api && $2 == --paginate ]]; then
+    printf '%s' "$TRACKING"
+  else
+    printf '%s\\n' "$@"
+  fi
+}
+'''
+        for state, tracking, expected in (
+            ('pass', '', []),
+            ('pass', '17\tclosed', []),
+            ('pass', '17\topen', ['issue', 'close', '17']),
+            ('drift', '', ['issue', 'create']),
+            ('drift', '17\topen', ['api', '--method', 'PATCH', 'repos/closure-labs/finite/issues/17']),
+            ('drift', '17\tclosed', ['api', '--method', 'PATCH', 'repos/closure-labs/finite/issues/17']),
+        ):
+            with self.subTest(state=state, tracking=tracking):
+                run = subprocess.run(['bash', '-c', cli + step['run']], text=True, capture_output=True,
+                                     env={**os.environ, 'STATE': state, 'TRACKING': tracking,
+                                          'GITHUB_REPOSITORY': 'closure-labs/finite',
+                                          'RUN_URL': 'https://example.invalid/actions/runs/42',
+                                          'DRIFT': 'actions.selected_actions.verified_allowed'})
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertEqual(run.stdout.splitlines()[:len(expected)], expected)
+                if not expected:
+                    self.assertEqual(run.stdout, '')
+                if state == 'drift':
+                    self.assertIn('Drifted keys:\n\n- `actions.selected_actions.verified_allowed`\n', run.stdout)
+                    self.assertIn('https://example.invalid/actions/runs/42', run.stdout)
+                    if tracking:
+                        self.assertIn('\nstate=open\n', run.stdout)
 
 
 if __name__ == '__main__':
