@@ -1,7 +1,9 @@
 # CI and releases
 
-BlueBuild builds the two active recipes against approved Bluefin and Bluefin DX
-`stable` digests committed as `image-version: stable@sha256:…`. Each profile publishes independently to `ghcr.io/closure-labs/finite`.
+BlueBuild uses authenticated Bluefin and Bluefin DX `latest` manifests pinned
+as `image-version: latest@sha256:…`. The OSTree and native recipes for each
+base share its channel and digest. The updater follows the channel recorded
+in the recipes. Each profile publishes independently to `ghcr.io/closure-labs/finite`.
 
 For human findings decisions, start with [security review](security-review.md).
 [Implementation status](ci-maintainer-decisions.md#bootstrap-and-cutover) tracks

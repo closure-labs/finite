@@ -40,6 +40,14 @@ class BaselineTests(unittest.TestCase):
         self.config['config']['Labels']['io.finite.profile'] = 'finite-dev'
         with self.assertRaises(ValueError): baseline.context(self.config, IMAGE, self.receipt)
 
+    def test_latest_labels_are_bound_to_the_same_immutable_publisher_receipt(self):
+        labels = self.config['config']['Labels']
+        labels['org.opencontainers.image.base.name'] = BASE + ':latest@' + DIGEST
+        self.assertEqual(baseline.context(self.config, IMAGE, self.receipt)['baseImage'], BASE + '@' + DIGEST)
+        labels['org.opencontainers.image.base.name'] = BASE + ':latest@sha256:' + '6' * 64
+        with self.assertRaises(ValueError):
+            baseline.context(self.config, IMAGE, self.receipt)
+
     def test_native_scan_keeps_its_distinct_profile_and_bluefin_base(self):
         self.config['config']['Labels']['io.finite.profile'] = 'finite-native'
         result = baseline.context(self.config, IMAGE, self.receipt)

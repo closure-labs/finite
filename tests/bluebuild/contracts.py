@@ -77,7 +77,7 @@ class BlueBuildContracts(unittest.TestCase):
             self.assertEqual(recipe['labels']['io.finite.profile'], profile)
             self.assertEqual(recipe['blue-build-tag'], json.loads((ROOT / 'sources/bluebuild-cli.json').read_text())['version'])
             self.assertEqual(recipe['base-image'], 'ghcr.io/ublue-os/' + foundation)
-            self.assertRegex(recipe['image-version'], r'^stable@sha256:[0-9a-f]{64}$')
+            self.assertRegex(recipe['image-version'], r'^(stable|latest)@sha256:[0-9a-f]{64}$')
             self.assertEqual(recipe['alt-tags'], expected_tags)
             self.assertEqual(recipe['labels']['io.finite.hardware'], hardware)
             tags.extend(recipe['alt-tags'])
