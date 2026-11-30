@@ -2,6 +2,11 @@
   inputs,
   system,
 }: let
+  # The switch lives in the reviewed source pin. This file must only be
+  # imported while sources/determinate-nix.json has a non-null nativeBackport;
+  # lib/image-payload.nix never references it once the backport is retired.
+  pin = builtins.fromJSON (builtins.readFile ../sources/determinate-nix.json);
+  backport = pin.nativeBackport;
   upstream = inputs.native-nix;
   pkgs = import upstream.inputs.nixpkgs {inherit system;};
   # Project this one file: a whole-checkout store reference would rebuild Nix
@@ -24,10 +29,15 @@
     }
   );
 in
-  assert (builtins.fromJSON (builtins.readFile ../sources/determinate-nix.json)).version == "3.24.2";
-  assert upstream.rev == "f43bee4f45c2d42e7d1f4e37908ec5c7bb0fdba1"; {
+  assert backport != null;
+  # The runtime is coupled to one installer release and one source revision.
+  # These assertions never enter a derivation; they only refuse a mismatch.
+  assert pin.version == "3.24.2";
+  assert upstream.rev == backport.revision;
+  assert builtins.hashFile "sha256" ../patches/nix/completed-resume-416.patch == backport.patchSha256; {
     runtime = components.nix-cli;
     library = components.nix-store;
     closure = pkgs.closureInfo {rootPaths = [components.nix-cli];};
     inherit patch;
+    inherit (backport) revision;
   }

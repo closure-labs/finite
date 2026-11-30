@@ -87,6 +87,7 @@ in {
     python3 tests/automation/bluefin-upstream.py
     python3 tests/ci/containerfile-experiment.py
     python3 tests/ci/native-nix-selection.py
+    python3 tests/ci/native-backport-watch.py
     python3 tests/ci/foundation-update.py
     python3 tests/ci/github-api.py
     python3 tests/ci/publisher-health.py

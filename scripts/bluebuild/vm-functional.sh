@@ -11,7 +11,16 @@ if [[ $operation == updated || ($operation == initialize && $phase_name != upgra
   # it must not turn a dependency failure into an OS boot failure.
   ssh "${ssh_args[@]}" sudo tee /var/lib/finite-vm/check-native-nix-nars.py \
     <scripts/bluebuild/check-native-nix-nars.py >/dev/null
-  runtime=$(ssh "${ssh_args[@]}" jq -er .runtime /usr/lib/finite/nix-runtime/runtime.json)
+  # With the native backport retired the image has no runtime manifest, and
+  # the same signed-NAR controls (including complete-body/416) must pass
+  # against the installer-provided Nix selected by the default profile.
+  # check-native-nix-guest.py has already bound which of the two is expected.
+  # shellcheck disable=SC2016 # Expanded by the guest shell.
+  runtime=$(ssh "${ssh_args[@]}" 'if [[ -e /usr/lib/finite/nix-runtime ]]; then
+    jq -er .runtime /usr/lib/finite/nix-runtime/runtime.json
+  else
+    binary=$(readlink -f /nix/var/nix/profiles/default/bin/nix) && printf "%s\n" "${binary%/bin/nix}"
+  fi')
   [[ $runtime =~ ^/nix/store/[a-z0-9]{32}-determinate-nix-[^/]+$ ]]
   ssh "${ssh_args[@]}" sudo python3 /var/lib/finite-vm/check-native-nix-nars.py \
     --runtime "$runtime" >"$state/native-nars-$operation.json"

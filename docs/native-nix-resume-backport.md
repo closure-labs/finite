@@ -6,10 +6,147 @@ response then fails substitution. The temporary native backport accepts only
 a successful GET transfer with prior bytes and a valid Content-Range total
 exactly equal to the delivered length. Other 416 responses remain errors.
 
-Upstream: NixOS/nix#16722; DeterminateSystems/nix-src#750. Recheck releases before
-merging. The installer-version assertion deliberately blocks a newer installer
-from silently being combined with this older runtime; remove the backport when
-the released fix and its guest behavior are verified.
+Upstream: NixOS/nix#16722; DeterminateSystems/nix-src#750. Both were still open
+on 2026-11-29 and the latest release was 3.24.3, so the backport stays. The
+installer-version assertion deliberately blocks a newer installer from silently
+being combined with this older runtime. The backport is retired through the
+switch below once the released fix and its guest behavior are verified.
+
+## The switch
+
+`sources/determinate-nix.json` has a required `nativeBackport` field:
+
+- an object `{"revision", "patchSha256"}` keeps the backport. `revision` must
+  equal the locked `native-nix` flake input and `patchSha256` the bytes of
+  `patches/nix/completed-resume-416.patch`; `lib/native-nix-backport.nix`
+  asserts both, together with installer version 3.24.2.
+- `null` retires it. Nothing else has to change in the same commit.
+
+What each consumer does with the two values:
+
+| Consumer | Object (today) | `null` (retired) |
+| --- | --- | --- |
+| `lib/image-payload.nix` | Adds `nix-runtime/` and `runtime.json` | Adds neither. `native` is referenced only inside the guarded text, so the `native-nix` input is never evaluated or built and the payload is a few fetches and copies |
+| `files/scripts/lib/install-determinate-nix.sh` (image build) | Requires `nix-runtime/`, installs it into the default profile | Requires that `nix-runtime/` is absent and keeps the Nix the pinned installer installed |
+| `install-native-nix-runtime` (`finite-nix-runtime.service`, every boot) | Verifies and selects the pinned runtime | Logs one line and exits 0 without touching the store, database or profile |
+| `scripts/bluebuild/vm-acceptance.sh` | Runs the guest check without arguments | Runs it with `--retired` |
+| `scripts/bluebuild/check-native-nix-guest.py` | Binds client, daemon and libnixstore to `runtime.json` | Requires that no runtime is shipped, that the default profile selects a `determinate-nix` store path, and that the running daemon is that same binary |
+| `scripts/bluebuild/vm-functional.sh` | Signed-NAR controls against the pinned runtime | The same controls, including complete-body/416, against the profile's Nix |
+| `finite-source-update` | Refuses an installer version other than the coupled one | Updates normally and never turns the switch back on |
+
+Payload and pin must agree in both directions. A pin that declares the backport
+with a payload that lacks the runtime fails the image build and the guest
+check; so does a retired pin with a leftover runtime. A pin without the field
+is rejected, not read as retired.
+
+The unit `finite-nix-runtime.service` and its ordering stay in place in both
+states, so no unit dependency changes when the switch flips.
+
+Adding the field changed the payload derivation once: the pin file itself is
+copied into the payload. The native runtime derivations are not affected,
+because the new assertions never enter a derivation and the manifest receives
+the same revision string from the pin that was previously a literal.
+
+### What retiring entails
+
+1. Flip the switch to `null`, normally together with the installer bump to the
+   release that contains the fix. The watcher described in "Upstream watcher"
+   proposes exactly this change.
+2. That change touches `sources/determinate-nix.json`, so it takes the full
+   path: both images and the Secure Boot VMs. The signed-NAR complete-body/416
+   control then runs against stock Nix and is the guest verification this
+   document requires. It must pass before merge.
+3. Prerequisite: `scripts/bluebuild/shared-payload.py` must already accept a
+   payload without `nix-runtime/` when its pin is retired (the `complete()`
+   check, see `docs/shared-image-payload.md`). Confirm that change has merged
+   before the retiring change is queued.
+4. Hosts upgraded from an image with the backport keep the patched 3.24.2
+   runtime already selected in their persistent default profile. The retired
+   service does not replace, downgrade or remove it; it has the fix. Fresh
+   installations get the installer's Nix from the seed.
+5. Afterwards, the manual cleanup in "After the switch pull request merges".
+
+## Upstream watcher
+
+`.github/workflows/update-determinate-nix.yml` runs weekly and on dispatch.
+Before it resolves the installer release it runs
+`finite-source-update native-backport-watch`, which is
+`scripts/ci/native-backport-watch.py`. The watcher is read-only and reports
+`released` only when all four conditions hold, checked in this order:
+
+1. DeterminateSystems/nix-src#750 is closed and NixOS/nix#16722 is merged or
+   closed.
+2. The newest stable nix-src release (`vX.Y.Z`, not a draft or prerelease) was
+   published after #750 closed.
+3. Content proof: `src/libstore/filetransfer.cc` at that tag contains the
+   status `416`, the `content-range` header, the `bytes */` form and a
+   comparison with `writtenToSink`. Issue state alone is never trusted. These
+   tokens match the patched 3.24.3 source and none of them matches the stock
+   3.24.3 source.
+4. Behaviour proof: `tests/nix/completed-resume-416.py` passes against the
+   released binary and reports that release's version.
+
+Conditions 1 to 3 are cheap reads and gate whether condition 4 runs; only
+condition 4 authorises the proposal. The watcher prints JSON with the evidence
+for every condition and writes one line to the step summary.
+
+The released binary is fetched with
+`nix build --max-jobs 0 github:DeterminateSystems/nix-src/<tag>#default`.
+`--max-jobs 0` forbids building, so a cache miss is reported as "not released"
+instead of starting the source build this watcher exists to remove. On
+2026-11-29 that command substituted 3.24.3 from the FlakeHub cache on a
+workstation; whether the workflow's runner can read the same cache is confirmed
+only by the first run that reaches condition 4.
+
+### The reproducer
+
+`tests/nix/completed-resume-416.py [nix-prefetch-url | directory]` needs only
+an installed Nix. A local server sends the whole payload as a chunked 200 with
+`Accept-Ranges: bytes`, closes without the terminating zero-length chunk, and
+answers the resumed range request with 416 and `Content-Range: bytes */<length>`.
+The download goes to a throwaway store below a temporary directory. Exit 0
+means the download succeeded with the right bytes, 1 means the designed
+exchange happened and the download failed, and 2 means the exchange did not
+happen as designed and nothing was proven. Stock Determinate Nix 3.24.3 exits 1
+with `HTTP error 416`. The script is also the regression check for later
+releases: run it against any installed Nix.
+
+### What the workflow does with the result
+
+- Not released: one summary line, for example "Native Nix backport: fix not
+  released; upstream is still open (...)". The workflow skips installer
+  resolution while it waits for a proven release. A direct updater invocation
+  still refuses a newer installer while the switch is set.
+- Released: `finite-source-update determinate-nix` runs with
+  `FINITE_RETIRE_NATIVE_BACKPORT=<proven version>`. It bumps the pin to that
+  release and sets `nativeBackport` to `null` in the same change, and refuses
+  if the latest installer release is not exactly the proven version. The
+  workflow opens the pull request "sources: update Determinate Nix and retire
+  the native Nix backport" on `automation/retire-native-nix-backport` with the
+  evidence as its body. That pull request is never passed to the auto-merge
+  step; it needs the full path described under "What retiring entails" and
+  human approval.
+- Already retired: the watcher reports `retired` and the routine update runs.
+
+A watcher error (GitHub unavailable, unexpected response shape) fails the step
+and changes nothing.
+
+### After the switch pull request merges
+
+Manual, as an ordinary reviewed change:
+
+1. Delete the `native-nix` input from `flake.nix` and `flake.lock`.
+2. Delete `lib/native-nix-backport.nix` and `patches/nix/`, and their entries
+   in `scripts/ci/native-nix-selection.py`, `scripts/ci/vm-selection.py` and
+   the tests that name them.
+3. Delete the guarded text in `lib/image-payload.nix` and the pinned branches
+   in `install-determinate-nix.sh`, `install-native-nix-runtime`,
+   `check-native-nix-guest.py`, `vm-acceptance.sh` and `vm-functional.sh`.
+   Decide then whether `finite-nix-runtime.service` is still wanted.
+4. Delete the `nativeBackport` field, the watcher step, the retiring pull
+   request step, `scripts/ci/native-backport-watch.py` and its test. Keep
+   `tests/nix/completed-resume-416.py` as the regression check.
+5. Archive this document.
 
 ## Source and runtime
 

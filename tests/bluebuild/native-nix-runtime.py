@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -116,6 +117,55 @@ class Migration(unittest.TestCase):
         self.assertNotEqual(self.run_migration().returncode, 0)
         self.assertEqual((self.runtime/'marker').read_text(), 'preserve')
 
+    def test_retired_backport_leaves_the_installer_profile_alone(self):
+        # nativeBackport null: the image has no runtime seed at all. The boot
+        # service must succeed without touching the store, database or profile,
+        # even while a daemon from the installer-provided Nix is already active.
+        shutil.rmtree(self.assets)
+        result = self.run_migration(DAEMON_STATUS='0')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout,
+                         'No image-pinned native Nix runtime: keeping the installer-provided Nix.\n')
+        self.assertFalse((self.root/'calls').exists())
+        self.assertFalse(self.runtime.exists())
+        self.assertFalse((self.profile/'bin/nix').exists())
+        self.assertEqual((self.store/'user-data').read_text(), 'preserve')
+
+    def test_image_build_never_accepts_a_missing_runtime(self):
+        # The image-build caller only runs this script when the pin declares a
+        # backport, so a missing seed there is a broken payload.
+        shutil.rmtree(self.assets)
+        result = subprocess.run(['bash', str(self.script), '--image-build'], env=self.env,
+                                capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root/'calls').exists())
+
+
+class Switch(unittest.TestCase):
+    def test_pin_declares_the_switch_and_image_build_binds_it(self):
+        pin = json.loads((ROOT/'sources/determinate-nix.json').read_text())
+        self.assertIn('nativeBackport', pin)
+        backport = pin['nativeBackport']
+        if backport is not None:
+            self.assertEqual(set(backport), {'patchSha256', 'revision'})
+            self.assertRegex(backport['revision'], r'^[0-9a-f]{40}$')
+            self.assertRegex(backport['patchSha256'], r'^[0-9a-f]{64}$')
+        script = (ROOT/'files/scripts/lib/install-determinate-nix.sh').read_text()
+        pinned = script.index('object)\n\tcp -a "${asset_root}/nix-runtime" /usr/lib/finite/nix-runtime\n'
+                              '\tbash /usr/libexec/finite/install-native-nix-runtime --image-build\n')
+        retired = script.index('null)\n')
+        self.assertLess(pinned, retired)
+        self.assertIn('\ttest ! -e "${asset_root}/nix-runtime"\n', script[retired:])
+        self.assertEqual(script.count('install-native-nix-runtime'), 1)
+
+    def test_host_passes_the_pinned_mode_to_the_guest_check(self):
+        script = (ROOT/'scripts/bluebuild/vm-acceptance.sh').read_text()
+        self.assertIn('null) native_backport_args=(--retired) ;;', script)
+        self.assertIn('sudo python3 - "${native_backport_args[@]}" <scripts/bluebuild/check-native-nix-guest.py', script)
+        functional = (ROOT/'scripts/bluebuild/vm-functional.sh').read_text()
+        self.assertIn('readlink -f /nix/var/nix/profiles/default/bin/nix', functional)
+        self.assertIn('--runtime "$runtime"', functional)
+
 
 class GuestCheck(unittest.TestCase):
     def setUp(self):
@@ -152,10 +202,12 @@ class GuestCheck(unittest.TestCase):
         text = source.read_text()
         # Run the actual guest checker against an isolated filesystem fixture.
         for path in ('/usr/lib/finite/nix-runtime/runtime.json', '/nix/var/nix/profiles/default/bin/nix',
-                     '/sys/fs/cgroup', '/proc', '/var/home/nix/finite-predecessor-fixture',
+                     '/sys/fs/cgroup', '/proc', '/nix/store', '/var/home/nix/finite-predecessor-fixture',
                      '/var/lib/finite-vm/native-nix-verified'):
             text = text.replace(repr(path), repr(str(self.root/path.lstrip('/'))))
         self.checker = compile(text, str(source), 'exec')
+        self.journal = 'Prior native Nix: '+str(self.binary)+'\n'
+        self.arguments = []
 
     def check_output(self, command, **kwargs):
         self.assertEqual(kwargs, {'text': True})
@@ -165,7 +217,7 @@ class GuestCheck(unittest.TestCase):
         if command == ['systemctl', 'show', '--property=ControlGroup', '--value', 'nix-daemon.service']:
             return '/system.slice/nix-daemon.service\n'
         if command == ['journalctl', '-b', '-u', 'finite-nix-runtime.service', '--output=cat', '--no-pager']:
-            return 'Prior native Nix: '+str(self.binary)+'\n'
+            return self.journal
         self.fail('Unexpected guest command: '+repr(command))
 
     def run_guest(self, method='read_text', target=None, error=None):
@@ -179,6 +231,7 @@ class GuestCheck(unittest.TestCase):
         self.verified.unlink(missing_ok=True)
         self.output = io.StringIO()
         with patch.object(Path, method, read), patch('subprocess.check_output', self.check_output), \
+                patch.object(sys, 'argv', ['-']+self.arguments), \
                 patch('subprocess.run') as ping, redirect_stdout(self.output):
             exec(self.checker, {'__name__': '__main__'})
         ping.assert_called_once_with([str(self.binary), '--extra-experimental-features',
@@ -187,8 +240,19 @@ class GuestCheck(unittest.TestCase):
         self.assertEqual(receipt['status'], 'pass')
         self.assertTrue(receipt['runningDaemonMatched'])
         self.assertEqual(receipt['binarySha256'], self.manifest['binarySha256'])
-        self.assertEqual(receipt['librarySha256'], self.manifest['librarySha256'])
+        if self.arguments:
+            self.assertEqual((receipt['nativeBackport'], receipt['librarySha256'], receipt['sourceRevision']),
+                             ('retired', None, None))
+        else:
+            self.assertEqual(receipt['nativeBackport'], 'pinned')
+            self.assertEqual(receipt['librarySha256'], self.manifest['librarySha256'])
         self.assertTrue(self.verified.exists())
+
+    def retire(self):
+        # The retired image has no runtime directory; the service logs one line.
+        shutil.rmtree(self.root/'usr/lib/finite/nix-runtime')
+        self.journal = 'No image-pinned native Nix runtime: keeping the installer-provided Nix.\n'
+        self.arguments = ['--retired']
 
     def assert_failed(self):
         self.assertEqual(self.output.getvalue(), '')
@@ -196,6 +260,60 @@ class GuestCheck(unittest.TestCase):
 
     def test_live_daemon_passes(self):
         self.run_guest()
+
+    def test_retired_backport_binds_the_installer_provided_daemon(self):
+        self.retire()
+        self.run_guest()
+        # Preserved predecessor state is not replaced once the backport is retired.
+        (self.root/'var/home/nix').mkdir(parents=True)
+        (self.root/'var/home/nix/finite-predecessor-fixture').write_text('sha256:'+'e'*64+'\n')
+        self.run_guest()
+        self.assertTrue(json.loads(self.output.getvalue())['predecessorStatePresent'])
+
+    def test_retired_backport_still_requires_a_matching_live_daemon(self):
+        self.retire()
+        executable = self.root/'proc/100/exe'
+        executable.unlink(); executable.symlink_to('/unrelated-program')
+        self.cgroup.write_text('100\n')
+        with self.assertRaisesRegex(AssertionError, 'No running fixed Nix daemon'):
+            self.run_guest()
+        self.assert_failed()
+
+    def test_image_and_pin_must_agree_about_the_runtime(self):
+        # Pin says retired, image still ships the runtime.
+        self.arguments = ['--retired']
+        with self.assertRaisesRegex(AssertionError, 'still ships a runtime'):
+            self.run_guest()
+        self.assert_failed()
+        # Pin says pinned, image has no runtime.
+        self.retire(); self.arguments = []
+        with self.assertRaises(FileNotFoundError):
+            self.run_guest()
+        self.assert_failed()
+
+    def test_service_journal_must_match_the_mode(self):
+        retired_line = 'No image-pinned native Nix runtime: keeping the installer-provided Nix.\n'
+        self.journal = self.journal+retired_line
+        with self.assertRaises(AssertionError):
+            self.run_guest()
+        self.assert_failed()
+        self.retire()
+        for journal in ('', 'Prior native Nix: '+str(self.binary)+'\n'+retired_line, retired_line*2):
+            with self.subTest(journal=journal):
+                self.journal = journal
+                with self.assertRaises(AssertionError):
+                    self.run_guest()
+                self.assert_failed()
+
+    def test_retired_profile_must_select_a_determinate_store_path(self):
+        self.retire()
+        other = self.root/'nix/store'/('f'*32+'-nix-2.35.6')/'bin/nix'
+        other.parent.mkdir(parents=True); other.write_bytes(b'other Nix')
+        profile = self.root/'nix/var/nix/profiles/default/bin/nix'
+        profile.unlink(); profile.symlink_to(other)
+        with self.assertRaisesRegex(AssertionError, 'installer-provided Determinate Nix'):
+            self.run_guest()
+        self.assert_failed()
 
     def test_disappearing_member_still_requires_verified_live_daemon(self):
         for method, name in (('resolve', 'exe'), ('read_text', 'maps'), ('read_bytes', 'exe')):
@@ -212,6 +330,19 @@ class GuestCheck(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, 'No running fixed Nix daemon'):
                     self.run_guest(target=self.root/'proc/100/maps', error=OSError(code, os.strerror(code)))
                 self.assert_failed()
+
+    def test_exiting_member_with_empty_maps_does_not_hide_a_verified_daemon(self):
+        process = self.root/'proc/200'
+        read_text = Path.read_text
+
+        def exit_during_read(path, *args, **kwargs):
+            if path == process/'maps':
+                (process/'exe').unlink()
+                return ''
+            return read_text(path, *args, **kwargs)
+
+        with patch.object(Path, 'read_text', exit_during_read):
+            self.run_guest()
 
     def test_empty_or_unrelated_cgroup_fails_closed(self):
         executable = self.root/'proc/100/exe'
@@ -234,10 +365,12 @@ class GuestCheck(unittest.TestCase):
                     self.assert_failed()
 
     def test_daemon_library_mismatch_fails_even_with_a_verified_daemon(self):
-        (self.root/'proc/200/maps').write_text('/wrong-library\n')
-        with self.assertRaises(AssertionError):
-            self.run_guest()
-        self.assert_failed()
+        for maps in ('', '/wrong-library\n'):
+            with self.subTest(maps=maps):
+                (self.root/'proc/200/maps').write_text(maps)
+                with self.assertRaisesRegex(AssertionError, 'Live Nix daemon PID 200 did not map'):
+                    self.run_guest()
+                self.assert_failed()
 
     def test_daemon_binary_mismatch_fails_even_with_a_verified_daemon(self):
         read_bytes = Path.read_bytes

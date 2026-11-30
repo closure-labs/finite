@@ -28,6 +28,14 @@ if [[ -n $native_predecessor ]]; then
   [[ $local_validation == true && $phase_name == fresh && $pilot == false ]]
   [[ -f $native_predecessor/state.tar && -f $native_predecessor/provenance.json ]]
 fi
+# The checkout's source pin says whether the candidate must carry the patched
+# native Nix runtime; the guest check fails if the image disagrees either way.
+native_backport_args=()
+case $(jq -er 'if has("nativeBackport") then (.nativeBackport | type) else error("nativeBackport is required") end' sources/determinate-nix.json) in
+object) ;;
+null) native_backport_args=(--retired) ;;
+*) exit 1 ;;
+esac
 evidence="$PWD/.bluebuild/vm-$phase_name"
 if [[ $pilot == true ]]; then evidence="$PWD/.bluebuild/pilot-private"; fi
 if [[ $local_validation == true ]]; then evidence="$PWD/.bluebuild/vm-local"; fi
@@ -452,7 +460,7 @@ boot_vm() {
           >"$state/$phase-security.log"
         ssh "${ssh_args[@]}" sudo python3 - <scripts/bluebuild/check-vm-desktop.py \
           >"$state/$phase-desktop.json"
-        ssh "${ssh_args[@]}" sudo python3 - <scripts/bluebuild/check-native-nix-guest.py \
+        ssh "${ssh_args[@]}" sudo python3 - "${native_backport_args[@]}" <scripts/bluebuild/check-native-nix-guest.py \
           >"$state/$phase-native-nix.json"
         ssh "${ssh_args[@]}" sudo bash -s -- /usr/lib/tmpfiles.d/finite-gdm.conf \
           <scripts/bluebuild/check-vm-gdm-labels.sh >"$state/$phase-gdm-labels.log" 2>&1 || {

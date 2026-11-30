@@ -1,4 +1,7 @@
+import hashlib
 import importlib.util
+import json
+import re
 from pathlib import Path
 import sys
 import unittest
@@ -27,6 +30,43 @@ class Selection(unittest.TestCase):
 
     def test_mixed_paths_remain_required(self):
         self.assertTrue(module.required(['docs/README.md', 'flake.lock']))
+
+
+class Switch(unittest.TestCase):
+    """sources/determinate-nix.json nativeBackport: object keeps the backport, null retires it."""
+
+    def test_payload_references_the_backport_only_behind_the_switch(self):
+        text = (ROOT/'lib/image-payload.nix').read_text()
+        start = text.index("nativeRuntime = lib.optionalString (determinate.nativeBackport != null) ''\n")
+        end = text.index("\n  '';\n", start)
+        outside = text[:start]+text[end:]
+        # `native` is bound once (lazily) and used nowhere outside the guarded
+        # text, so a retired payload never evaluates the native-nix input.
+        self.assertEqual(re.findall(r'\bnative\.|\$\{native\b', outside), [])
+        self.assertGreater(len(re.findall(r'\bnative\.', text[start:end])), 0)
+        self.assertIn('native = import ./native-nix-backport.nix {', outside)
+        self.assertNotIn('nix-runtime', outside)
+        self.assertEqual(outside.count('${nativeRuntime}'), 1)
+        self.assertNotIn('native-nix-backport', (ROOT/'lib/ci-payload.nix').read_text())
+        self.assertNotIn('native-nix-backport', (ROOT/'modules/outputs.nix').read_text())
+
+    def test_pin_matches_the_locked_input_and_patch(self):
+        backport = json.loads((ROOT/'sources/determinate-nix.json').read_text())['nativeBackport']
+        if backport is None:
+            return
+        self.assertEqual(set(backport), {'patchSha256', 'revision'})
+        if (ROOT/'flake.nix').is_file():
+            self.assertIn('native-nix.url = "github:DeterminateSystems/nix-src/'+backport['revision']+'";',
+                          (ROOT/'flake.nix').read_text())
+        patch = ROOT/'patches/nix/completed-resume-416.patch'
+        if patch.is_file():  # Not part of every hermetic check source.
+            self.assertEqual(hashlib.sha256(patch.read_bytes()).hexdigest(), backport['patchSha256'])
+        nix = (ROOT/'lib/native-nix-backport.nix').read_text()
+        self.assertIn('assert upstream.rev == backport.revision;', nix)
+        self.assertIn('== backport.patchSha256;', nix)
+
+    def test_switch_file_selects_the_migration_vm(self):
+        self.assertTrue(module.required(['sources/determinate-nix.json']))
 
 
 if __name__ == '__main__': unittest.main()

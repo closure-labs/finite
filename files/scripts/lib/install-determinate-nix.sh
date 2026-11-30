@@ -72,8 +72,25 @@ install -D -m 0444 "${file_contexts}" /usr/share/finite/selinux/nix.fc
 /usr/libexec/finite/require-determinate-nix-version \
 	"${minimum_runtime_version}"
 test ! -e /usr/lib/finite/nix-runtime
-cp -a "${asset_root}/nix-runtime" /usr/lib/finite/nix-runtime
-bash /usr/libexec/finite/install-native-nix-runtime --image-build
+# The source pin owns the native backport switch. The payload and the pin must
+# agree in both directions: a declared backport without its runtime, or a
+# runtime the pin no longer declares, is a broken payload, not a fallback.
+native_backport="$(jq -er 'if has("nativeBackport") then (.nativeBackport | type) else error("nativeBackport is required") end' "${lock}")"
+case "${native_backport}" in
+object)
+	cp -a "${asset_root}/nix-runtime" /usr/lib/finite/nix-runtime
+	bash /usr/libexec/finite/install-native-nix-runtime --image-build
+	;;
+null)
+	# Retired: keep the Nix that the pinned installer just placed in the
+	# default profile. finite-nix-runtime.service then has nothing to select.
+	test ! -e "${asset_root}/nix-runtime"
+	;;
+*)
+	echo 'nativeBackport must be an object or null' >&2
+	exit 1
+	;;
+esac
 
 # The installer emits mutable-host unit overrides. Finite vendors the same
 # unit contracts under /usr/lib/systemd/system and owns the bootc mount order.
