@@ -110,7 +110,7 @@ def qualify(args):
                             '-device', 'virtio-blk-pci,drive=inputs,serial=FINITEMIGRATIONDATA'])
         if production:
             command.extend(['-drive', f'if=none,id=harness,format=raw,file={harness_media},readonly=on',
-                            '-device', 'virtio-blk-pci,drive=harness,serial=FINITEMIGRATIONHARNESS'])
+                            '-device', 'virtio-blk-pci,drive=harness,serial=FINITEHARNESS'])
         observations = {}
         print('Rehearsal rescue phase ' + phase, flush=True)
         with (args.evidence / f'{phase}-serial.log').open('xb') as log:
@@ -121,10 +121,12 @@ def qualify(args):
                     if phase == 'legacy':
                         # Match the disposable ISO's OSTree backend selection
                         # only in the live overlay used to create the fixture.
-                        prepare = ('mkdir -p /etc/ostree && '
+                        prepare = ('udevadm wait --timeout=60 /dev/disk/by-id/virtio-FINITEMIGRATIONDATA && '
+                                   'mkdir -p /etc/ostree && '
                                    "printf '[sysroot]\\nreadonly=true\\n' > /etc/ostree/prepare-root.conf && ")
                     guest.send('mkdir -p /run/finite-harness && '
-                               'device=/dev/disk/by-id/virtio-FINITEMIGRATIONHARNESS && '
+                               'device=/dev/disk/by-id/virtio-FINITEHARNESS && '
+                               'udevadm wait --timeout=60 "$device" /dev/disk/by-id/virtio-FINITEMIGRATION && '
                                'test "$(blockdev --getro "$device")" = 1 && '
                                'mount -o ro,noload,nodev,nosuid,noexec "$device" /run/finite-harness && '
                                + prepare + 'python3 /run/finite-harness/migration-guest.py || '
