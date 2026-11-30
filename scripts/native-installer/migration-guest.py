@@ -29,7 +29,7 @@ UID, GID = 1234, 2345
 ACCOUNT = 'finite-rehearsal'
 HOME_MARKER = f'{ACCOUNT}/documents/example.txt'
 MARKER = 'disposable workstation layout fixture\n'
-OBSERVATION = Path('/usr/libexec/finite/observe-migration.py')
+OBSERVATION = Path(__file__).with_name('observe-migration.py')
 
 
 def run(*args, stdin=None, timeout=120):
@@ -105,7 +105,7 @@ def add_observation(root):
     (etc / 'finite-migration').mkdir(mode=0o700)
     (etc / 'finite-migration/observe.py').write_bytes(OBSERVATION.read_bytes())
     (etc / 'finite-migration/preflight.py').write_bytes(
-        Path('/usr/libexec/finite/systemd-boot-preflight.py').read_bytes())
+        OBSERVATION.with_name('systemd-boot-preflight.py').read_bytes())
     (etc / 'finite-migration/serial_records.py').write_bytes(
         OBSERVATION.with_name('serial_records.py').read_bytes())
     (etc / 'finite-migration/migration_layout.py').write_bytes(

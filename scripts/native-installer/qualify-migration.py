@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Rehearse workstation migration and recovery on capped file-backed guests."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,7 +13,8 @@ import sys
 
 import migration_layout as layout
 
-iso_harness = runpy.run_path(str(Path(__file__).with_name('qualify-iso.py')))
+HERE = Path(__file__).resolve().parent
+iso_harness = runpy.run_path(str(HERE / 'qualify-iso.py'))
 Guest = iso_harness['Guest']
 
 
@@ -21,23 +23,44 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def verify_media(args, iso, record, seal, iso_hash):
+    manifest = iso.parent / 'installation.json'
+    checksum = (iso.parent / 'SHA256SUMS').read_text().splitlines()
+    require(seal['profile'] == 'finite-native'
+            and record['finiteRevision'] == seal['sourceRevision']
+            and f'{iso_hash}  {iso.name}' in checksum
+            and f'{iso_harness["file_sha256"](manifest)}  installation.json' in checksum,
+            'Rescue ISO identity differs')
+    if args.production_input is None:
+        require(record['validationOnly'] is True and record['migrationRehearsal'] is True
+                and seal['validationOnly'] is True and args.module_certificate is not None,
+                'Expected a disposable migration ISO and module certificate')
+        return None
+    proof = json.loads(args.production_input.read_bytes())
+    certificate = subprocess.check_output(
+        ['openssl', 'x509', '-in', args.certificate, '-outform', 'DER'], timeout=30)
+    require(record['validationOnly'] is False and not record.get('migrationRehearsal', False)
+            and seal['validationOnly'] is False and proof['profile'] == seal['profile']
+            and proof['image'] == record['payload']
+            and proof['sourceRevision'] == seal['sourceRevision']
+            and proof['bootableRootDigest'] == seal['bootableRootDigest']
+            and hashlib.sha256(certificate).hexdigest() == proof['bootCertificateDerSha256']
+            == seal['certificateDerSha256'], 'The ISO does not match the verified production seal')
+    return proof
+
+
 def qualify(args):
+    branch = 'qualification/native-production-btrfs' if args.production_input else 'qualification/native-migration'
     require(os.environ.get('GITHUB_ACTIONS') == 'true'
             and os.environ.get('GITHUB_REPOSITORY') == 'closure-labs/finite'
-            and os.environ.get('GITHUB_REF') == 'refs/heads/qualification/native-migration',
-            'Migration rehearsal requires the dedicated hosted branch')
+            and os.environ.get('GITHUB_REF') == 'refs/heads/' + branch,
+            'Migration rehearsal requires its dedicated hosted branch')
     require(os.access('/dev/kvm', os.R_OK | os.W_OK), 'KVM is unavailable')
     iso = args.iso.resolve(strict=True)
     record = json.loads((iso.parent / 'installation.json').read_text())
     seal = json.loads(args.seal.read_text())
     iso_hash = iso_harness['file_sha256'](iso)
-    checksum = (iso.parent / 'SHA256SUMS').read_text().splitlines()
-    require(record['validationOnly'] is True and record['migrationRehearsal'] is True
-            and seal['profile'] == 'finite-native' and seal['validationOnly'] is True
-            and record['finiteRevision'] == seal['sourceRevision']
-            and f'{iso_hash}  {iso.name}' in checksum
-            and f'{iso_harness["file_sha256"](iso.parent / "installation.json")}  installation.json' in checksum,
-            'Rescue ISO identity differs')
+    production = verify_media(args, iso, record, seal, iso_hash)
     _, rescue_partuuid = layout.rescue_esp(json.loads(subprocess.check_output(
         ['sfdisk', '--json', iso], timeout=30)))
     inputs = args.legacy_archive.resolve(strict=True).parent
@@ -53,10 +76,22 @@ def qualify(args):
     variables = state / 'original-vars.fd'
     original = state / 'original.qcow2'
     media = state / 'legacy-input.raw'
+    if production:
+        production_harness = runpy.run_path(str(HERE / 'qualify-production.py'))
+        harness = state / 'harness'
+        harness.mkdir()
+        for name in ('migration-guest.py', 'migration_layout.py', 'migration_steps.py',
+                     'verity_stress.py', 'observe-migration.py', 'serial_records.py'):
+            shutil.copyfile(HERE / name, harness / name)
+        shutil.copyfile(HERE.parent / 'workstation/systemd-boot-preflight.py',
+                        harness / 'systemd-boot-preflight.py')
+        harness_media = state / 'harness.raw'
+        iso_harness['prepare_readonly_inputs'](harness_media, harness, 0)
     guid = iso_harness['MOK_GUID']
+    module_mok = ['--add-mok', guid, args.module_certificate] if args.module_certificate else []
     subprocess.run(['virt-fw-vars', '--input', firmware / 'OVMF_VARS_4M.ms.fd',
                     '--output', variables, '--add-mok', guid, args.certificate,
-                    '--add-mok', guid, args.module_certificate], check=True, timeout=30)
+                    *module_mok], check=True, timeout=30)
     subprocess.run(['qemu-img', 'create', '-f', 'qcow2', original, str(layout.DISK_SECTORS * layout.SECTOR_BYTES)],
                    check=True, timeout=30)
     iso_harness['prepare_readonly_inputs'](media, inputs, args.legacy_archive.stat().st_size)
@@ -73,10 +108,27 @@ def qualify(args):
         if phase == 'legacy':
             command.extend(['-drive', f'if=none,id=inputs,format=raw,file={media},readonly=on',
                             '-device', 'virtio-blk-pci,drive=inputs,serial=FINITEMIGRATIONDATA'])
+        if production:
+            command.extend(['-drive', f'if=none,id=harness,format=raw,file={harness_media},readonly=on',
+                            '-device', 'virtio-blk-pci,drive=harness,serial=FINITEMIGRATIONHARNESS'])
         observations = {}
         print('Rehearsal rescue phase ' + phase, flush=True)
         with (args.evidence / f'{phase}-serial.log').open('xb') as log:
             with Guest(command, log, 2400) as guest:
+                if production:
+                    production_harness['grub_rescue'](guest)
+                    prepare = ''
+                    if phase == 'legacy':
+                        # Match the disposable ISO's OSTree backend selection
+                        # only in the live overlay used to create the fixture.
+                        prepare = ('mkdir -p /etc/ostree && '
+                                   "printf '[sysroot]\\nreadonly=true\\n' > /etc/ostree/prepare-root.conf && ")
+                    guest.send('mkdir -p /run/finite-harness && '
+                               'device=/dev/disk/by-id/virtio-FINITEMIGRATIONHARNESS && '
+                               'test "$(blockdev --getro "$device")" = 1 && '
+                               'mount -o ro,noload,nodev,nosuid,noexec "$device" /run/finite-harness && '
+                               + prepare + 'python3 /run/finite-harness/migration-guest.py || '
+                               'echo FINITE_MIGRATION_FAILED live harness')
                 firmware_boot = guest.record('FINITE_MIGRATION', timeout=300)
                 require(firmware_boot['phase'] == 'rescue-boot'
                         and firmware_boot['kernelRelease'] == seal['kernelRelease'],
@@ -104,10 +156,18 @@ def qualify(args):
 
     def boot(disk, vars_file, phase, name):
         print('Rehearsal disk boot ' + name, flush=True)
+        command = guest_command(disk, vars_file, phase)
+        graphical = production and phase == 'new'
+        if graphical:
+            monitor = state / 'native-unlock.sock'
+            command.extend(['-qmp', f'unix:{monitor},server=on,wait=off'])
         with (args.evidence / f'{name}-serial.log').open('xb') as log:
-            with Guest(guest_command(disk, vars_file, phase), log, 900) as guest:
-                guest.expect_unlock()
-                guest.send(alternate if phase == 'new' else password)
+            with Guest(command, log, 900) as guest:
+                if graphical:
+                    production_harness['unlock'](guest, monitor, state / 'unlock-screen.ppm', alternate)
+                else:
+                    guest.expect_unlock()
+                    guest.send(alternate if phase == 'new' else password)
                 result = guest.record('FINITE_MIGRATION_BOOT')
                 guest.shutdown()
         result['unlockKeyslot'] = 'alternate' if phase == 'new' else 'primary'
@@ -185,8 +245,10 @@ def qualify(args):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('iso', 'seal', 'legacy-archive', 'certificate', 'module-certificate', 'state', 'evidence'):
+    for name in ('iso', 'seal', 'legacy-archive', 'certificate', 'state', 'evidence'):
         parser.add_argument('--' + name, type=Path, required=True)
+    parser.add_argument('--module-certificate', type=Path)
+    parser.add_argument('--production-input', type=Path)
     try:
         qualify(parser.parse_args())
     except (KeyError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:

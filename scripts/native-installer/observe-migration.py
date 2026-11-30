@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """Prove the boot and shared state from inside the migrated rehearsal disk."""
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -57,7 +58,7 @@ def main():
             'Unexpected migration boot phase')
     command_line = Path('/proc/cmdline').read_text().split()
     native = identifier == 'finite-migration-new'
-    root_mount_spec = None
+    root_mount_spec = uki_digest = None
     root_subvolume = run('findmnt', '-n', '-o', 'FSROOT', '--mountpoint', '/sysroot')
     if native:
         preflight = runpy.run_path('/etc/finite-migration/preflight.py')['inspect']()
@@ -73,6 +74,11 @@ def main():
         require(not any(arg.startswith(('root=', 'rootflags=', 'rd.luks.')) for arg in command_line),
                 'Native boot is using machine-specific root or LUKS arguments')
         require(root_subvolume == '/root-native', 'Native sysroot is not in root-native')
+        uki = (Path('/boot') / preflight['stub_image'].replace('\\', '/').lstrip('/')).resolve(strict=True)
+        require(uki.is_relative_to('/boot/EFI/Linux') and uki.suffix.lower() == '.efi',
+                'The running UKI is outside XBOOTLDR')
+        with uki.open('rb') as stream:
+            uki_digest = hashlib.file_digest(stream, 'sha256').hexdigest()
     else:
         roots = [arg.removeprefix('root=') for arg in command_line if arg.startswith('root=')]
         flags = [arg for arg in command_line if arg.startswith('rootflags=')]
@@ -115,7 +121,8 @@ def main():
         'nextRescue': next_rescue, 'rescueEspPartuuid': rescue_partuuid,
         'rootMountSpec': root_mount_spec, 'rootSubvolume': root_subvolume,
         'bootId': Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
-        'preflight': preflight, 'secureBoot': True, 'selinuxEnforcing': True,
+        'preflight': preflight, 'installedUkiSha256': uki_digest,
+        'secureBoot': True, 'selinuxEnforcing': True,
         'uid': 1234, 'gid': 2345, 'sharedHome': True, 'sharedNix': True,
     })
     run('sync')
