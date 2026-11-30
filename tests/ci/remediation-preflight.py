@@ -16,7 +16,7 @@ SPEC.loader.exec_module(mod)
 
 
 class Preflight(unittest.TestCase):
-    def test_probe_follows_each_recipes_exact_stable_digest(self):
+    def test_probe_follows_each_recipes_exact_digest(self):
         for profile, base in (('finite', 'bluefin'), ('finite-dev', 'bluefin-dx')):
             with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
@@ -26,7 +26,7 @@ class Preflight(unittest.TestCase):
                 recipe.write_text(source)
                 self.assertRegex(mod.upstream_image(profile, root),
                                  '^ghcr.io/ublue-os/' + base + r'@sha256:[0-9a-f]{64}$')
-                for changed in (source.replace('image-version: stable@', 'image-version: stable # '),
+                for changed in (source.replace('image-version: ', 'image-version: unpinned # '),
                                 source + '\nbase-image: ghcr.io/untrusted/image\n',
                                 source.replace('ghcr.io/ublue-os/' + base, 'ghcr.io/untrusted/image')):
                     recipe.write_text(changed)

@@ -1,8 +1,8 @@
 # Doppler OIDC canary pilot
 
 > Historical record: October 13 optional OIDC canary experiment. For current operations, use
-> [CI and releases](ci-and-releases.md) and [security review](security-review.md).
-> See [reports](reports.md) for dated evidence and related work.
+> [CI and releases](../../docs/ci-and-releases.md) and [security review](../../docs/security-review.md).
+> See [reports](../../docs/reports.md) for dated evidence and related work.
 
 This manual pilot is independent of release qualification and retrieves no
 production credentials. It executes inline workflow code without checking out

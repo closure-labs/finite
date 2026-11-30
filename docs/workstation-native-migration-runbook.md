@@ -44,11 +44,12 @@ Fedora's `7.3.6-300.fc45` backports an upstream fix for Btrfs verifying
 bytes beyond the completed read range. This is a candidate explanation
 for the intermittent failures. The upstream report describes successful
 userspace reads, while the rehearsal also saw an I/O error. The hosted
-rehearsal pins and authenticates a Bluefin build with the backport and
-checks the actual rescue and native boot kernels. The legacy fixture
-continues to use the stable recipe. The rehearsal image is validation
-media. Before a parallel hardware install, qualify the production image
-and rescue ISO containing the fixed kernel on the same layout.
+rehearsal now uses the committed, authenticated Bluefin foundation pins
+for its OSTree fixture and the native rescue ISO and payload. It records
+the native upstream kernel label and checks it against the seal and the
+actual boot kernels. The rehearsal image is validation media. Before a
+parallel hardware install, qualify the production image and rescue ISO
+containing the fixed kernel on the same layout.
 [Upstream Btrfs fix](https://linux.googlesource.com/linux/kernel/git/torvalds/linux/+/254e15591ee4590064e0c55285cdcb4f4519133c)
 [Fedora kernel changelog](https://packages.fedoraproject.org/pkgs/kernel/kernel-core/fedora-45-updates.html)
 

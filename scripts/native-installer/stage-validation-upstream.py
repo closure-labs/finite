@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage an authenticated Bluefin fixture in a disposable qualification recipe."""
+"""Stage an authenticated lifecycle fixture in a disposable recipe."""
 import argparse
 import json
 from pathlib import Path
@@ -9,24 +9,29 @@ import runpy
 
 def stage(profile, fixture_path, receipt_path, role):
     upstream = runpy.run_path('scripts/ci/bluefin-upstream.py')
-    base = upstream['recipes'](include_native=True)[profile]
-    fixture = json.loads(fixture_path.read_text())[profile]
+    recipe_pin = upstream['recipe'](profile)
+    fixtures = json.loads(fixture_path.read_text())
+    baseline = fixtures['baseline'][profile]
+    fixture = baseline if role == 'baseline' else fixtures[profile]
     candidate = upstream['digest'](fixture['digest'])
-    info = upstream['inspect'](base['base'] + '@' + candidate)
+    if role == 'update' and candidate == baseline['digest']:
+        raise ValueError('The lifecycle update must differ from the baseline')
+    info = upstream['inspect'](recipe_pin['base'] + '@' + candidate)
     packages = json.loads(info['Labels']['dev.hhd.rechunk.info'])['packages']
-    if ((role == 'update' and candidate == base['digest'])
-            or info['Digest'] != candidate or info['Architecture'] != 'amd64'
+    if (info['Digest'] != candidate or info['Architecture'] != 'amd64'
             or info['Os'] != 'linux' or info['Labels']['org.opencontainers.image.version'] != fixture['version']
             or info['Labels']['ostree.linux'] != fixture['kernelRelease'] or 'kmod-v4l2loopback' not in packages):
-        raise ValueError(f'Unexpected upstream qualification fixture identity for {profile}')
-    authentication = upstream['authenticate'](base['base'], candidate)
+        raise ValueError(f'Unexpected upstream lifecycle fixture identity for {profile}')
+    authentication = upstream['authenticate'](recipe_pin['base'], candidate)
     recipe = Path('recipes', profile + '.yml')
-    revised, count = re.subn(r'^image-version: stable@sha256:[0-9a-f]{64}$',
-                             'image-version: latest@' + candidate, recipe.read_text(), flags=re.M)
+    channel = 'stable' if role == 'baseline' else 'latest'
+    prior = re.escape(recipe_pin['channel'] + '@' + recipe_pin['digest'])
+    revised, count = re.subn(r'^image-version: ' + prior + r'$',
+                             'image-version: ' + channel + '@' + candidate, recipe.read_text(), flags=re.M)
     if count != 1:
-        raise ValueError('Expected exactly one pinned stable recipe input')
+        raise ValueError('Expected exactly one pinned recipe input')
     receipt_path.write_text(json.dumps({
-        'profile': profile, 'base': base['base'] + '@' + base['digest'], role: authentication,
+        'profile': profile, 'base': recipe_pin['base'] + '@' + baseline['digest'], role: authentication,
         f'{role}ProvidesZfs': 'kmod-zfs' in packages, **fixture,
     }, indent=2) + '\n')
     recipe.write_text(revised)
@@ -37,6 +42,6 @@ if __name__ == '__main__':
     parser.add_argument('profile', choices=('finite-native', 'finite-native-dev'))
     parser.add_argument('fixture', type=Path)
     parser.add_argument('receipt', type=Path)
-    parser.add_argument('role', choices=('update', 'candidate'))
+    parser.add_argument('role', choices=('baseline', 'update'))
     args = parser.parse_args()
     stage(args.profile, args.fixture, args.receipt, args.role)

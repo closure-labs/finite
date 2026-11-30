@@ -133,7 +133,7 @@ native cost report includes workflow paths and step timings for observed jobs.
 | Area | Current boundary | Finding |
 | --- | --- | --- |
 | Build Finite | PR/queue validation; main push, schedule and manual publication | Validation cancels only superseded validation; `finite-publication` does not cancel active publication |
-| Human decisions | Trusted main collector, configured App check and current Super Admin approval | Live main rules bind `Maintainer decision authority` to App 5384448 and `CI gate` to GitHub Actions; single-entry queue enforced |
+| Human decisions | Trusted main collector, configured App check and current Super Admin approval | Live main rules bind `Maintainer decision authority` to App 5384448 and `CI gate` to GitHub Actions; single-entry queue enforced (since November 2026: one all-green entry merges at a time, up to three build speculatively) |
 | Early validation | Shared exact Git-tree comparison before setup and again before image setup | Fixed: changed governed paths, rename sources, contents, modes, additions/deletions and moved heads fail early with rebase/review guidance; no authority granted |
 | Decision reconciliation | Serialized workflow, CAS journal, 900-second lease, native dispatch marker | Existing lost-response recovery and duplicate prevention retained; added a publication-busy recheck after claiming and before dispatch |
 | Paired preparation | Separate serialized workflow and same-source qualification/ISO requirements | Fixed: a successful preparation no longer automatically redispatches when its proposal is not visible; inspect/recover its packet explicitly |

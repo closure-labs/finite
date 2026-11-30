@@ -30,8 +30,14 @@ class BlueBuildContracts(unittest.TestCase):
     def test_obsolete_publication_stops_before_expensive_setup_without_gating_prs(self):
         image = read('.github/workflows/image.yml')['jobs']['build']['steps']
         security = read('.github/workflows/publication.yml')['jobs']['security']['steps']
+        payload = read('.github/workflows/build.yml')['jobs']['payload']['steps']
+        stop = next(step for step in payload if step.get('name') == 'Stop obsolete publication before the payload build')
+        # Only trusted main publication is checked; queue payloads stay ungated.
+        self.assertEqual(stop['if'], "github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && "
+                         "(github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')")
         for steps, name, expensive in (
-                (image, 'Stop obsolete publication before image setup', 'Make room for the image build'),
+                (payload, 'Stop obsolete publication before the payload build', 'Build the common locked payload once'),
+                (image,'Stop obsolete publication before image setup', 'Make room for the image build'),
                 (security, 'Stop obsolete publication before security setup', 'Reuse authenticated publisher evidence from this build')):
             index = next(i for i, step in enumerate(steps) if step.get('name') == name)
             self.assertEqual(steps[index - 1]['uses'], '$/.github/actions/setup-nix')
@@ -61,7 +67,7 @@ class BlueBuildContracts(unittest.TestCase):
             self.assertEqual(recipe['labels']['io.finite.profile'], profile)
             self.assertEqual(recipe['blue-build-tag'], json.loads((ROOT / 'sources/bluebuild-cli.json').read_text())['version'])
             self.assertEqual(recipe['base-image'], 'ghcr.io/ublue-os/' + foundation)
-            self.assertRegex(recipe['image-version'], r'^stable@sha256:[0-9a-f]{64}$')
+            self.assertRegex(recipe['image-version'], r'^(stable|latest)@sha256:[0-9a-f]{64}$')
             self.assertEqual(recipe['alt-tags'], expected_tags)
             self.assertEqual(recipe['labels']['io.finite.hardware'], hardware)
             tags.extend(recipe['alt-tags'])

@@ -32,7 +32,7 @@ jobs:
       - uses: $/.github/actions/setup-nix
         with:
           job-profile: controller
-      - name: Resolve stable linux/amd64 digests
+      - name: Resolve configured Bluefin linux/amd64 digests
         id: resolve
         run: nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py update
       - name: Save successful check evidence
@@ -75,7 +75,8 @@ jobs:
           commit-message: "sources: update Bluefin base digests"
           title: "sources: update Bluefin base digests"
           body: |
-            Pins the current stable linux/amd64 Bluefin and Bluefin DX manifests.
+            Pins the current linux/amd64 manifests from the configured Bluefin
+            and Bluefin DX channels.
             Only profiles whose approved base digest changed are rebuilt.
 
             Validation builds use these exact digests. The protected merge queue
@@ -88,7 +89,7 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           EXPECTED_AUTHOR: ${{ vars.AUTOMATION_UPDATE_LOGIN || 'app/github-actions' }}
           EXPECTED_BRANCH: automation/update-bluefin
-          EXPECTED_FILES: recipes/finite.yml,recipes/finite-dev.yml
+          EXPECTED_FILES: recipes/finite.yml,recipes/finite-dev.yml,recipes/finite-native.yml,recipes/finite-native-dev.yml
           EXPECTED_TITLE: "sources: update Bluefin base digests"
           GH_TOKEN: ${{ env.MERGE_QUEUE_TOKEN }}
           PR_NUMBER: ${{ steps.update.outputs.pull-request-number }}

@@ -80,7 +80,6 @@ importer_version=$("$importer/bin/bootc" --version)
 printf 'Runner-built importer: %s, sha256:%s (%s)\n' "$importer_version" "$importer_sha" "$importer"
 [[ $importer_version == "$(jq -er .bootcVersion "$verifier")" ]]
 fixture=sources/native-lifecycle-fixture.json
-migration_fixture=sources/native-migration-fixture.json
 context="$work/validation-context"
 mkdir -p "$context/loader"
 cp scripts/native-installer/{Validation.Containerfile,validation-guest.py,validation-guest.service,serial_records.py} "$context/"
@@ -138,19 +137,36 @@ if [[ $lifecycle == true ]]; then
     --output "$work/older-loader.rpm" "$loader_url"
   printf '%s  %s\n' "$(jq -er .baselineLoader.rpmSha256 "$fixture")" "$work/older-loader.rpm" | sha256sum --check
   jq -e .baselineLoader "$fixture" > "$evidence/baseline-loader.json"
-fi
-if [[ $migration == true ]]; then
-  # Use the Fedora Btrfs fs-verity backport for both the rescue ISO and the
-  # native deployment. The legacy fixture still uses the stable recipe.
   cp -- "recipes/$profile.yml" "$work/recipe.before"
   python3 scripts/native-installer/stage-validation-upstream.py \
-    "$profile" "$migration_fixture" "$evidence/migration-upstream.json" candidate
+    "$profile" "$fixture" "$evidence/baseline-upstream.json" baseline
   nice -n 19 bluebuild validate "recipes/$profile.yml"
 fi
-build_sealed_archive "$work/sealed.oci.tar" "$work/seal" "$work/module.pem"
 if [[ $migration == true ]]; then
+  python3 - "$profile" <<'PY' > "$evidence/migration-upstream.json"
+import json
+import runpy
+import sys
+
+profile = sys.argv[1]
+upstream = runpy.run_path('scripts/ci/bluefin-upstream.py')
+pin = upstream['recipe'](profile)
+reference = pin['base'] + '@' + pin['digest']
+info = upstream['inspect'](reference)
+if info['Digest'] != pin['digest'] or info['Os'] != 'linux' or info['Architecture'] != 'amd64':
+    raise ValueError('Migration upstream does not match the authenticated recipe pin')
+print(json.dumps({'profile': profile, 'image': reference, 'channel': pin['channel'],
+                  'kernelRelease': info['Labels']['ostree.linux']}, indent=2))
+PY
+fi
+build_sealed_archive "$work/sealed.oci.tar" "$work/seal" "$work/module.pem"
+if [[ $lifecycle == true ]]; then
   mv -- "$work/recipe.before" "recipes/$profile.yml"
-  jq -e --arg expected "$(jq -er --arg profile "$profile" '.[$profile].kernelRelease' "$migration_fixture")" \
+  jq -e --arg expected "$(jq -er --arg profile "$profile" '.baseline[$profile].kernelRelease' "$fixture")" \
+    '.kernelRelease == $expected' "$work/seal/sealed.json" >/dev/null
+fi
+if [[ $migration == true ]]; then
+  jq -e --arg expected "$(jq -er .kernelRelease "$evidence/migration-upstream.json")" \
     '.kernelRelease == $expected' "$work/seal/sealed.json" >/dev/null
 fi
 rm -f -- "$work/older-loader.rpm" "$context/loader/systemd-bootx64.efi"

@@ -12,7 +12,8 @@ DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
 REVISION = re.compile(r'[0-9a-f]{40}')
 IDENTITY = re.compile(r'v1:[0-9a-f]{64}')
 PROFILES = {'finite': 'bluefin',
-            'finite-dev': 'bluefin-dx'}
+            'finite-dev': 'bluefin-dx',
+            'finite-native': 'bluefin'}
 
 
 def read(path):
@@ -55,7 +56,8 @@ def image_identity(inspected):
         raise ValueError('Missing exact Finite source/profile/build identity')
     base = 'ghcr.io/ublue-os/' + PROFILES[profile]
     digest = labels.get('org.opencontainers.image.base.digest', '')
-    if not DIGEST.fullmatch(digest) or labels.get('org.opencontainers.image.base.name') != base + ':stable@' + digest:
+    names = (f'{base}:stable@{digest}', f'{base}:latest@{digest}')
+    if not DIGEST.fullmatch(digest) or labels.get('org.opencontainers.image.base.name') not in names:
         raise ValueError('Image does not declare the approved profile-specific Bluefin source')
     return {'profile': profile, 'sourceRevision': revision, 'buildIdentity': identity, 'baseImage': base + '@' + digest}
 

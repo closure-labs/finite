@@ -45,7 +45,7 @@ compete for resources. Existing command sequencing remains unchanged.
 | Qualified release evidence and rescan | Shared setup; signing job has its own pinned Cosign installer |
 | Image-tools benchmark | Same resource detector, pinned Determinate installer and verification, with no Actions store cache |
 | VM acceptance and candidate qualification | Host tools use apt and the pinned CLI; guest tests use the image's installed Determinate Nix and budget from guest resources |
-| ISO, kernel checks, RPM diagnostics, desktop evidence, Doppler | Host steps do not invoke Nix; no additional installer is needed |
+| ISO, kernel checks, RPM diagnostics, desktop evidence | Host steps do not invoke Nix; no additional installer is needed |
 
 The guest verifies Nix initialization through the existing policy/state/daemon
 unit checks. Its temporary test-session configuration preserves inherited

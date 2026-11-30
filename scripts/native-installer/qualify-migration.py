@@ -130,6 +130,8 @@ def qualify(args):
     require(before['rootMountSpec'] == root_spec and before['rootSubvolume'] == '/root',
             'Original firmware path did not boot the exact legacy Btrfs root')
     boots = {'legacyBefore': before}
+    require(before['kernelRelease'] == seal['kernelRelease'],
+            'The legacy fixture and the native seal do not use the shared upstream kernel')
     recovery = {}
     # A measurement, not a gate: staging has failed intermittently with
     # fs-verity corruption on this Btrfs, and this looks for it directly.

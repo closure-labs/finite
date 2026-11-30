@@ -97,8 +97,10 @@ class BluefinTests(unittest.TestCase):
 
     def test_unchanged_poll_is_noop(self):
         before = self.snapshot()
-        with patch.object(upstream, 'resolve', side_effect=lambda base: self.observed[base]):
+        with patch.object(upstream, 'resolve', side_effect=lambda base, _: self.observed[base]) as resolve:
             self.assertFalse(upstream.update(self.root)['changed'])
+        self.assertEqual({call.args for call in resolve.call_args_list},
+                         {(recipe['base'], recipe['channel']) for recipe in self.approved.values()})
         self.assertEqual(before, self.snapshot())
 
     def test_changed_foundation_updates_only_its_active_profile(self):
@@ -403,7 +405,7 @@ class BluefinTests(unittest.TestCase):
         self.prepare()
         recipe = upstream.yaml.safe_load((self.root / 'recipes/finite.yml').read_text())
         self.assertEqual(recipe['alt-tags'], ['candidate-finite'])
-        self.assertEqual(recipe['image-version'], 'stable@' + self.approved['finite']['digest'])
+        self.assertEqual(recipe['image-version'], self.approved['finite']['channel'] + '@' + self.approved['finite']['digest'])
         record = json.loads((self.root / '.bluebuild/finite-publication.json').read_text())
         self.assertEqual(record['tags'], ['finite', 'latest'])
 
@@ -672,7 +674,7 @@ class PublisherAuthentication(unittest.TestCase):
     def test_native_verification_refuses_a_recipe_digest_that_diverges(self):
         recipe_file = self.root / 'recipes/finite-native.yml'
         recipe = yaml.safe_load(recipe_file.read_text())
-        recipe['image-version'] = 'stable@' + NEW
+        recipe['image-version'] = upstream.recipe('finite-native', self.root)['channel'] + '@' + NEW
         recipe_file.write_text(yaml.safe_dump(recipe))
         with patch.object(upstream.subprocess, 'run') as run:
             self.assertEqual(len(upstream.verify(self.root)['verified']), 2)

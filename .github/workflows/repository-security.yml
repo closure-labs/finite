@@ -21,6 +21,9 @@ jobs:
     if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    outputs:
+      state: ${{ steps.result.outputs.state }}
+      drift: ${{ steps.result.outputs.drift }}
     steps:
       - name: Check audit App configuration
         env:
@@ -69,6 +72,32 @@ jobs:
           set -o pipefail
           nix shell --file lib/ci-tools.nix ci-secrets-run ci-repository-security-audit -c finite-ci-secrets-run repository-read -- finite-repository-security-audit \
             --read-only-app --repository "$GITHUB_REPOSITORY" | tee repository-security-audit.json
+      # Only a complete comparison may open or close the tracking issue. A run
+      # that stopped earlier (credentials, setup, API) reports nothing here.
+      - name: Summarize the comparison for the tracking issue
+        id: result
+        if: always()
+        run: |
+          python3 - <<'PY_RESULT'
+          import json, os, re
+          state, drift = '', []
+          try:
+              with open('repository-security-audit.json') as source:
+                  report = json.load(source)
+              drift = report['drift']
+              if (report.get('schema') != 1 or not isinstance(drift, list)
+                      or any(not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,120}', key) for key in drift)):
+                  raise ValueError('Unexpected audit report')
+              if report.get('status') == 'pass' and not drift:
+                  state = 'pass'
+              elif report.get('status') == 'drift' and drift:
+                  state = 'drift'
+          except (OSError, KeyError, TypeError, ValueError):
+              state, drift = '', []
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              print('state=' + state, file=output)
+              print('drift=' + ','.join(sorted(drift)[:40]), file=output)
+          PY_RESULT
       - name: Save audit result
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -76,3 +105,56 @@ jobs:
           name: repository-security-${{ github.run_id }}-${{ github.run_attempt }}
           path: repository-security-audit.json
           retention-days: 30
+
+  # A red scheduled run was the only drift signal and nothing consumed it.
+  # This job holds no audit credential: it receives two strings and may only
+  # write issues, so the comparison itself stays read-only.
+  report:
+    name: Track drift in one issue
+    needs: [audit]
+    if: always() && (needs.audit.outputs.state == 'pass' || needs.audit.outputs.state == 'drift')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open, update or close the drift issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATE: ${{ needs.audit.outputs.state }}
+          DRIFT: ${{ needs.audit.outputs.drift }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title='Repository security settings drift'
+          issues="repos/$GITHUB_REPOSITORY/issues"
+          # Use the repository listing so newly created issues are visible without search indexing.
+          tracking=$(gh api --paginate --slurp "$issues?state=all&per_page=100" --jq \
+            "flatten | map(select(.pull_request == null and .user.login == \"github-actions[bot]\" and .title == \"$title\")) |
+             (map(select(.state == \"open\")) + .) | first // empty | [.number, .state] | @tsv")
+          IFS=$'\t' read -r number issue_state <<<"$tracking"
+          if [[ $STATE == pass ]]; then
+            if [[ $issue_state == open ]]; then
+              gh issue close "$number" --repo "$GITHUB_REPOSITORY" \
+                --comment "Live settings match the reviewed policy again: $RUN_URL"
+            fi
+            exit 0
+          fi
+          body=$(cat <<'BODY'
+          The daily audit found live repository settings that differ from `automation/github/repository-security.json` or the reviewed main ruleset.
+
+          Drifted keys:
+          BODY
+          )
+          body+=$'\n\n'
+          IFS=, read -r -a keys <<<"$DRIFT"
+          for key in "${keys[@]}"; do
+            printf -v line -- "- \`%s\`\n" "$key"
+            body+="$line"
+          done
+          body+="$(printf '\nLatest run: %s\n\nEither restore the live setting or change the reviewed policy in a pull request. See docs/dependency-review.md. This issue closes itself on the next clean audit.' "$RUN_URL")"
+          if [[ -n $number ]]; then
+            gh api --method PATCH "$issues/$number" -f body="$body" -f state=open --silent
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          fi

@@ -98,8 +98,8 @@ class Applicability(unittest.TestCase):
         (self.evidence / 'image-config.json').write_bytes(config)
         (self.evidence / 'image-manifest.json').write_bytes(raw)
 
-    def collect(self):
-        return app.collect(self.rootfs, self.evidence, self.image, 'finite', REVISION, IDENTITY, self.ledger)
+    def collect(self, profile='finite'):
+        return app.collect(self.rootfs, self.evidence, self.image, profile, REVISION, IDENTITY, self.ledger)
 
     def test_actual_bytes_platform_and_build_metadata_are_positive_evidence(self):
         result = app.inspect(self.binary)
@@ -179,6 +179,17 @@ class Applicability(unittest.TestCase):
         self.assertEqual(result['dispositionsGranted'], [])
         self.assertFalse(result['releaseEligible'])
         self.assertEqual(result['vulnerabilityClearance'], 'not-assessed')
+
+    def test_native_recovery_scan_requires_the_native_manifest_profile(self):
+        with self.assertRaisesRegex(ValueError, 'expected source/platform/profile/identity'):
+            self.collect('finite-native')
+        self.config['config']['Labels']['io.finite.profile'] = 'finite-native'
+        self.bind()
+        result = self.collect('finite-native')
+        self.assertEqual(result['profile'], 'finite-native')
+        self.assertFalse(result['releaseEligible'])
+        with self.assertRaisesRegex(ValueError, 'expected source/platform/profile/identity'):
+            self.collect()
 
     def test_every_selected_path_attempted_missing_and_symlink_paths_remain_unknown(self):
         self.ledger['findings'][0]['locations'].extend(['/missing', '/usr/bin/alias'])

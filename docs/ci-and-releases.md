@@ -1,7 +1,9 @@
 # CI and releases
 
-BlueBuild builds the two active recipes against approved Bluefin and Bluefin DX
-`stable` digests committed as `image-version: stable@sha256:…`. Each profile publishes independently to `ghcr.io/closure-labs/finite`.
+BlueBuild uses authenticated Bluefin and Bluefin DX `latest` manifests pinned
+as `image-version: latest@sha256:…`. The OSTree and native recipes for each
+base share its channel and digest. The updater follows the channel recorded
+in the recipes. Each profile publishes independently to `ghcr.io/closure-labs/finite`.
 
 For human findings decisions, start with [security review](security-review.md).
 [Implementation status](ci-maintainer-decisions.md#bootstrap-and-cutover) tracks
@@ -196,6 +198,27 @@ Payload dependency comparison and the full check aggregate still run. Resolved
 dependency changes, boot/installer changes and unavailable or malformed lock
 comparisons retain VM validation for both profiles. Unknown lock versions also
 retain validation.
+
+Workflow changes are selected by what they can affect before merge:
+
+- `build.yml` and `image.yml` are the only workflows that assemble an image
+  before merge. A change confined to them builds the `finite` image once and
+  boots no guest.
+- Every other workflow file runs the source checks only. It cannot run before
+  merge unless `build.yml` calls it, and that call is a `build.yml` change.
+  `qualification.yml` runs only on `main`, so a premerge guest never exercised
+  it.
+- A workflow or composite action whose whole diff is immutable action pins and
+  their version comments is treated as a pin update: it selects no image and no
+  guest by itself. This is how an Actions version bump avoids the full path.
+  Any other edit to a composite action keeps the conservative route.
+- Mixed changes take the union. A pin update never excuses a recipe, system
+  file or guest-harness change in the same pull request.
+
+This relies on the publication path: `main` builds, scans, signs and qualifies
+both profiles on a Secure Boot guest before any channel tag moves. A workflow
+defect that only a guest would reveal therefore stalls publication on `main`
+and never reaches an installed system.
 
 Hosted checks evaluate the aggregate derivation in one process, then build that
 exact derivation in a separate process. This releases the Home Manager evaluation
@@ -454,6 +477,17 @@ Organization-level variables/secrets also work when their repository access
 includes Finite. Missing credentials or inaccessible settings fail visibly.
 Review the retained JSON result and rotate the App private key periodically.
 
+Drift is tracked in one issue titled **Repository security settings drift**. A
+second job, which holds no audit credential and may only write issues, opens or
+updates it with the drifted keys and closes it on the next clean comparison. A
+run that never completed the comparison (missing credentials, setup or API
+failure) leaves the issue untouched and is still a failed run.
+
+`"coverage": "partial"` in the result is permanent and is not a failure: a
+read-only App cannot see ruleset bypass actors, so that one field is listed
+under `excluded` and needs an administrator's CLI audit. Only a non-empty
+`drift` list fails the run.
+
 ## Hosted diagnostic checks
 
 All six benchmark workflows run on demand. Use them for a specific diagnostic
@@ -662,6 +696,27 @@ The merge queue allows 240 minutes for required checks. This exceeds the
 delivery-policy contract checks this budget; raising a child job's limit
 requires reviewing the native queue deadline.
 
+The queue builds up to three entries at once and merges one at a time
+(`max_entries_to_build: 3`, `max_entries_to_merge: 1`, `ALLGREEN`). The second
+and third entries are built speculatively on top of the entries ahead of them,
+so a short change no longer waits for a long one to finish before it starts.
+Two properties make this safe and are enforced, not assumed:
+
+- Each queue ref names one pull request, and the validation preflight and the
+  authority check compare only that pull request's governed paths with its
+  approved head. Every entry therefore has to pass on its own. `ALLGREEN` and
+  merging a single entry are what guarantee that; the decision controller
+  refuses to propose anything while the live rule says otherwise, and it caps
+  speculative building at three.
+- The incoming secret scan uses the protected `main` revision fetched with the
+  queued candidate for tools and existing finding-ID exemptions. Both
+  that revision and the event's base must be ancestors of the candidate.
+  The event base still defines the introduced commit range. If an entry ahead
+  is removed, GitHub rebuilds the entries behind it on a new ref.
+
+Heavy changes queued together each build their own payload, images and VMs, so
+runner use rises with the number of speculative entries.
+
 The [CI optimization review](ci-optimization-review.md) records the 30-day
 baseline, confirmed causes, current bottlenecks and ranked follow-up work.
 
@@ -707,6 +762,14 @@ Image, signing, policy, workflow and VM harness changes still require qualificat
 at the new revision. Sequence those merges after active publication finishes to
 avoid discarding completed work. In particular, a successful diagnostic run does
 not replace the production qualification record.
+
+A main run that was already superseded when its turn arrived fails in `Stage
+shared image payload`, at the step `Stop obsolete publication before the payload
+build`, before any compilation. This is the same ancestry rule the image,
+security and qualification jobs apply later; it costs about a minute instead of
+the twenty-minute payload build. Such a failure needs no action: the newest main
+run publishes. A run that becomes obsolete after this step still stops at the
+next job boundary.
 
 ## Delivery resilience and release readiness
 
