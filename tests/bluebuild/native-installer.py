@@ -574,6 +574,32 @@ class Media(unittest.TestCase):
         self.assertEqual(json.loads(channel.write.call_args.args[0]),
                          {'execute': 'send-key', 'arguments': {'hold-time': 30}})
 
+    def test_production_observer_uses_bounded_private_unlock_checkpoints(self):
+        production = runpy.run_path(str(self.directory / 'qualify-production.py'))
+        guest = Mock()
+        with patch('builtins.print') as progress:
+            production['setup_observer'](guest, 'disposable-password')
+        actions = guest.method_calls
+        self.assertEqual(actions[0].args[0], production['LIVE_SHELL'])
+        self.assertEqual(actions[1][0], 'send')
+        self.assertIn('observer bootstrap failed', actions[1].args[0])
+        self.assertEqual(actions[2].args[0], rb'FINITE_PRODUCTION_OBSERVER_UNLOCK\r*\n')
+        self.assertEqual(actions[3].args, ('disposable-password',))
+        self.assertEqual([action.args[0] for action in actions[4:]], [
+            rb'FINITE_PRODUCTION_OBSERVER_UNLOCKED\r*\n',
+            rb'FINITE_PRODUCTION_OBSERVER_MOUNTED\r*\n',
+            rb'FINITE_PRODUCTION_OBSERVER_CONFIGURED\r*\n',
+            rb'FINITE_PRODUCTION_OBSERVER_READY\r*\n',
+        ])
+        self.assertTrue(all(action.kwargs.get('timeout') for action in actions if action[0] == 'expect'))
+        self.assertNotIn('disposable-password', str(progress.call_args_list))
+        setup = (self.directory / 'production-observer-setup.sh').read_text()
+        self.assertIn('IFS= read -rs passphrase', setup)
+        self.assertIn('cryptsetup open --type luks2 --key-file -', setup)
+        self.assertIn('unset passphrase', setup)
+        self.assertRegex(b'FINITE_NATIVE_FRESH_BOOT_FAILED observer setup failed at unlock\r\r\n',
+                         production['ISO']['GUEST_FAILURE'])
+
     def test_production_workflow_keeps_branch_readiness_outside_signing(self):
         import yaml
 

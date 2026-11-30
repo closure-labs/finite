@@ -19,6 +19,7 @@ HERE = Path(__file__).resolve().parent
 ISO = runpy.run_path(str(HERE / 'qualify-iso.py'))
 RECOVERY_KEY = rb'(?:[cbdefghijklnrtuv]{8}-){7}[cbdefghijklnrtuv]{8}'
 UNLOCK_SCREEN = re.compile(r'pass\s*(?:phrase|word)|unlock\s+(?:disk|volume)', re.IGNORECASE)
+LIVE_SHELL = rb'(?:bash|sh)-[0-9.]+# '
 
 
 def require(condition, message):
@@ -43,9 +44,32 @@ def grub_rescue(guest):
         result = guest.expect(rb'grub>|error:')
         require(result.group() == b'grub>', 'Production ISO GRUB could not load the live environment')
     guest.send('boot')
-    guest.expect(rb'(?:bash|sh)-[0-9.]+# ')
+    guest.expect(LIVE_SHELL)
     guest.send("stty -echo; printf '%s%s\\n' FINITE_PRODUCTION_ LIVE_READY")
     guest.expect(rb'FINITE_PRODUCTION_LIVE_READY')
+
+
+def setup_observer(guest, password):
+    # Finish the installer command before sending a shell command through the
+    # same UART. Keep credentials on the private console, and report only
+    # fixed checkpoints outside the private transcript.
+    guest.expect(LIVE_SHELL, filter_kernel_messages=True, timeout=90)
+    guest.send('mkdir -p /run/finite-observation && '
+               'mount -o ro,noload,nodev,nosuid,noexec /dev/disk/by-id/virtio-FINITEOBSERVATION /run/finite-observation && '
+               'cp /run/finite-observation/production-observer-setup.sh /run/finite-production-setup.sh && '
+               'umount /run/finite-observation && bash /run/finite-production-setup.sh '
+               "|| printf '%s%s\\n' FINITE_NATIVE_ 'FRESH_BOOT_FAILED observer bootstrap failed'")
+    guest.expect(rb'FINITE_PRODUCTION_OBSERVER_UNLOCK\r*\n', filter_kernel_messages=True, timeout=90)
+    guest.send(password)
+    for stage, message, timeout in (
+        (b'UNLOCKED', 'unlocked the disposable target', 120),
+        (b'MOUNTED', 'mounted the installed deployment', 240),
+        (b'CONFIGURED', 'configured the installed observer', 180),
+        (b'READY', 'unmounted the target and closed its LUKS mapping', 180),
+    ):
+        guest.expect(rb'FINITE_PRODUCTION_OBSERVER_' + stage + rb'\r*\n',
+                     filter_kernel_messages=True, timeout=timeout)
+        print('Production observer: ' + message, flush=True)
 
 
 def install(guest, password):
@@ -63,13 +87,7 @@ def install(guest, password):
     recovery = guest.expect(RECOVERY_KEY, filter_kernel_messages=True).group().decode('ascii')
     guest.expect(rb'Installation complete\.')
     print('Exact ISO completed installation and generated a recovery key', flush=True)
-    guest.send('mkdir -p /run/finite-observation && '
-               'mount -o ro,noload,nodev,nosuid,noexec /dev/disk/by-id/virtio-FINITEOBSERVATION /run/finite-observation && '
-               'cp /run/finite-observation/production-observer-setup.sh /run/finite-production-setup.sh && '
-               'umount /run/finite-observation && bash /run/finite-production-setup.sh')
-    guest.expect_unlock()
-    guest.send(password)
-    guest.expect(rb'FINITE_PRODUCTION_OBSERVER_READY')
+    setup_observer(guest, password)
     guest.send('systemctl --no-block poweroff')
     guest.shutdown()
     return recovery
