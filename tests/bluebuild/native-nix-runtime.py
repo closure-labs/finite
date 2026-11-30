@@ -331,6 +331,19 @@ class GuestCheck(unittest.TestCase):
                     self.run_guest(target=self.root/'proc/100/maps', error=OSError(code, os.strerror(code)))
                 self.assert_failed()
 
+    def test_exiting_member_with_empty_maps_does_not_hide_a_verified_daemon(self):
+        process = self.root/'proc/200'
+        read_text = Path.read_text
+
+        def exit_during_read(path, *args, **kwargs):
+            if path == process/'maps':
+                (process/'exe').unlink()
+                return ''
+            return read_text(path, *args, **kwargs)
+
+        with patch.object(Path, 'read_text', exit_during_read):
+            self.run_guest()
+
     def test_empty_or_unrelated_cgroup_fails_closed(self):
         executable = self.root/'proc/100/exe'
         executable.unlink()
@@ -352,10 +365,12 @@ class GuestCheck(unittest.TestCase):
                     self.assert_failed()
 
     def test_daemon_library_mismatch_fails_even_with_a_verified_daemon(self):
-        (self.root/'proc/200/maps').write_text('/wrong-library\n')
-        with self.assertRaises(AssertionError):
-            self.run_guest()
-        self.assert_failed()
+        for maps in ('', '/wrong-library\n'):
+            with self.subTest(maps=maps):
+                (self.root/'proc/200/maps').write_text(maps)
+                with self.assertRaisesRegex(AssertionError, 'Live Nix daemon PID 200 did not map'):
+                    self.run_guest()
+                self.assert_failed()
 
     def test_daemon_binary_mismatch_fails_even_with_a_verified_daemon(self):
         read_bytes = Path.read_bytes

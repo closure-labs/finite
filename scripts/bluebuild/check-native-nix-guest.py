@@ -52,11 +52,15 @@ for pid in pids:
     assert pid.isdecimal()
     try:
         process = Path('/proc')/pid
-        if (process/'exe').resolve() != binary:
+        executable = process/'exe'
+        if executable.resolve() != binary:
             continue
-        if library is not None:
-            assert str(library) in (process/'maps').read_text()
-        assert digest(process/'exe') == manifest['binarySha256']
+        if library is not None and str(library) not in (process/'maps').read_text():
+            # An exiting worker can leave an empty maps entry after losing its executable.
+            if executable.resolve(strict=True) != binary:
+                continue
+            raise AssertionError(f'Live Nix daemon PID {pid} did not map the pinned library: {library}')
+        assert digest(executable) == manifest['binarySha256']
         matched.append(pid)
     except (FileNotFoundError, ProcessLookupError):
         # A cgroup member can exit while its procfs files are being inspected.
