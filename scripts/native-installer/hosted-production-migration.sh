@@ -15,7 +15,8 @@ legacy=ghcr.io/closure-labs/finite@sha256:8f8bbf898e8b7564139f0d55a18222e63a08e0
 cosign verify --new-bundle-format=false --key cosign.pub "$native" > "$evidence/native-cosign.json"
 cosign verify --new-bundle-format=false --key cosign.pub "$legacy" > "$evidence/legacy-cosign.json"
 nice -n 19 python3 scripts/native-installer/stage-production-migration.py "$work/media"
-cp -- "$work/media"/{installation.json,SHA256SUMS} "$work/media/receipts/"*.json "$evidence/"
+cp -- "$work/media"/{installation.json,SHA256SUMS} \
+  "$work/media/receipts"/{production-acceptance.json,production-input.json,finite-native-native-seal.json} "$evidence/"
 
 # Preserve the amd64 OCI manifest bytes from the signed legacy index. Using
 # the published fixture avoids building either OS while holding the VM cap.
