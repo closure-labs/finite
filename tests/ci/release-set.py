@@ -121,7 +121,7 @@ class ReleaseSetTests(unittest.TestCase):
 
     def run_release(self, owner='run-1', phase='publish'):
         return execute(self.doc, self.remote, self.roots, payload_digest(self.doc), owner, now=lambda: 100,
-                       derived_assets=self.derived, evidence_validator=lambda *args: None, phase=phase)
+                       derived_assets=self.derived, evidence_validator=lambda **kwargs: None, phase=phase)
 
     def test_github_gets_have_no_body_and_mutations_keep_structured_json(self):
         result = types.SimpleNamespace(returncode=0, stdout='HTTP/2.0 200 OK\n\n{}', stderr='')
@@ -226,15 +226,16 @@ class ReleaseSetTests(unittest.TestCase):
 
     def test_authority_withdrawal_after_first_publication_stops_second_and_records_partial(self):
         calls = []
-        def authority_guard(channel, *args):
+        def authority_guard(*, channel=None):
             calls.append(channel)
-            # Two preflight calls, then first publication, then revoked authority.
-            if len(calls) == 4:
+            # The paired preflight and the first publication passed.
+            if channel == 'finite-dev':
                 raise ValueError('Human authority was revoked during upload')
         with self.assertRaisesRegex(ValueError, 'revoked'):
             execute(self.doc, self.remote, self.roots, payload_digest(self.doc), 'run-1',
                     derived_assets=self.derived, evidence_validator=authority_guard)
         self.assertEqual(self.remote.journal['state'], 'partial')
+        self.assertEqual(calls, [None, 'finite', 'finite-dev'])
         self.assertFalse(self.remote.releases['finite-1.2.3']['draft'])
         self.assertTrue(self.remote.releases['finite-dev-1.2.3']['draft'])
 

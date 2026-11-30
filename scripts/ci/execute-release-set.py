@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import time
 import tempfile
 
 import decision_controller as controller
@@ -446,7 +447,9 @@ def main():
         if document['payload'] != proposal['payload']:
             raise ValueError('Execution payload differs from current human authority')
         validate_evidence(document)
-        verify_scans(output, document)
+        publication = args.phase in ('stage-publication', 'commit-publication', 'publish')
+        if not publication:
+            verify_scans(output, document)
         if args.phase == 'signing-request':
             release_handoff.create(output, args.request_directory, proposal, initial)
         if args.metadata_only:
@@ -469,17 +472,24 @@ def main():
                 if os.environ.get('GITHUB_STEP_SUMMARY'):
                     with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
                         summary.write('Signed exact-byte recovery packet: `' + reference['reference'] + '`\n')
-        if args.phase in ('stage-publication', 'commit-publication', 'publish'):
-            roots, derived = signed_inventory(output, document)
+        if publication:
+            # execute hashes every local asset against these signed digests.
+            # Verify the signed metadata here without reading the ISO parts again.
+            roots, derived = signed_inventory(output, document, metadata_only=True)
             client = GitHubClient(controller.REPOSITORY, token=os.environ['RELEASE_PUBLISH_TOKEN'])
-            def publication_guard(channel, directory, core, evidence):
-                # Large uploads can outlive an approval or evidence freshness.
-                # Recheck live authority at each actual public release boundary.
-                fresh, _, _ = approved(args.proposal_hash)
-                if fresh['payload'] != document['payload']:
-                    raise ValueError('Release authority changed during staging')
+            def publication_guard(*, channel=None):
+                started = time.monotonic()
+                if channel is not None:
+                    # The draft uploads can outlive an approval. Recheck it
+                    # before each public release, then verify the remote assets.
+                    fresh, _, _ = approved(args.proposal_hash)
+                    if fresh['payload'] != document['payload']:
+                        raise ValueError('Release authority changed during staging')
+                    core = document['payload']['channels'][channel]['assets']
+                    validate_signed(channel, roots[channel], core, derived[channel], document, metadata_only=True)
                 verify_scans(output, document)
-                validate_signed(channel, directory, core, evidence, document)
+                boundary = 'paired preflight' if channel is None else 'publish ' + channel
+                print(f'Release evidence verified for {boundary} in {time.monotonic() - started:.1f}s', flush=True)
             result = execute(document, client, roots, payload_digest(document),
                              owner=os.environ['GITHUB_RUN_ID'] + '-' + os.environ['GITHUB_RUN_ATTEMPT'],
                              derived_assets=derived, evidence_validator=publication_guard, phase=args.phase)
