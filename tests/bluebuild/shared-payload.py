@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Native archive equivalence, adversarial transport, and workflow contracts."""
+from contextlib import contextmanager
+import copy
+from datetime import datetime, timezone
 import hashlib
 import importlib.util
 import io
@@ -12,6 +15,7 @@ import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
+import zipfile
 
 import yaml
 
@@ -21,7 +25,11 @@ m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 
 
-class Archive(unittest.TestCase):
+DRV = '/nix/store/' + 'b' * 32 + '-finite-image-payload-0.8.3-dev.drv'
+MAIN = {'GITHUB_REPOSITORY_ID': '77', 'GITHUB_REF': 'refs/heads/main', 'GITHUB_EVENT_NAME': 'push'}
+
+
+class Fixture(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -81,6 +89,8 @@ class Archive(unittest.TestCase):
         self.assertEqual(set(self.destination.rglob('*')), before)
         self.assertEqual(sentinel.read_bytes(), b'preserve existing staging on failure')
 
+
+class Archive(Fixture):
     def test_matches_direct_cp_staging_files_modes_and_symlinks(self):
         direct = self.root / 'direct'
         subprocess.run(['cp', '-a', str(self.source), str(direct)], check=True)
@@ -88,6 +98,7 @@ class Archive(unittest.TestCase):
         result = self.stage()
         self.assertEqual(result['artifactId'], '5678')
         self.assertEqual(result['consumerAttempt'], '2')
+        self.assertEqual(result['consumerRun'], '1234')
         self.assertEqual({p.relative_to(direct) for p in direct.rglob('*')},
                          {p.relative_to(self.destination) for p in self.destination.rglob('*')})
         for original in direct.rglob('*'):
@@ -202,7 +213,7 @@ class Archive(unittest.TestCase):
                    '--run', self.env['GITHUB_RUN_ID'], '--attempt', '2', '--artifact-id']
         good = subprocess.run([*command, '5678'], env={**os.environ, **self.env}, capture_output=True)
         self.assertEqual(good.returncode, 0, good.stderr)
-        self.assertEqual(json.loads(good.stdout), m.context(self.env))
+        self.assertEqual(json.loads(good.stdout), {key: m.context(self.env)[key] for key in m.CORE})
         bad = subprocess.run([*command, ''], env={**os.environ, **self.env}, capture_output=True)
         self.assertNotEqual(bad.returncode, 0)
         self.assertFalse(self.destination.exists())
@@ -218,6 +229,382 @@ class Archive(unittest.TestCase):
         self.blocked_before_extract(path)
 
 
+class Reuse(Fixture):
+    """A trusted main run (1234) and the queue run (1000) of the same commit."""
+    NOW = datetime(2026, 11, 29, 12, 10, tzinfo=timezone.utc)
+
+    def setUp(self):
+        super().setUp()
+        self.consumer = {**self.env, **MAIN}
+        self.queue = {**self.env, 'GITHUB_RUN_ID': '1000', 'GITHUB_RUN_ATTEMPT': '1'}
+        self.produced = self.root / 'produced.tar'
+        self.summary = m.create(self.source, self.produced, self.queue, DRV)
+        head = self.env['GITHUB_SHA']
+        repository = {'full_name': 'closure-labs/finite', 'id': 77}
+        base = {'path': '.github/workflows/build.yml', 'head_sha': head,
+                'repository': repository, 'head_repository': repository}
+        self.world = {
+            'consumer': {**base, 'id': 1234, 'event': 'push', 'head_branch': 'main', 'run_attempt': 2,
+                         'created_at': '2026-11-29T12:00:00Z'},
+            'runs': [{**base, 'id': 1000, 'event': 'merge_group', 'run_attempt': 1,
+                      'head_branch': 'gh-readonly-queue/main/pr-12-' + 'c' * 40,
+                      'status': 'completed', 'conclusion': 'success',
+                      'created_at': '2026-11-29T11:00:00Z', 'updated_at': '2026-11-29T11:50:00Z'}],
+            'jobs': [{'id': 5, 'name': 'Stage shared image payload', 'status': 'completed',
+                      'conclusion': 'success', 'run_id': 1000, 'run_attempt': 1, 'head_sha': head,
+                      'labels': ['ubuntu-24.04'], 'completed_at': '2026-11-29T11:40:00Z'}],
+            'artifacts': [{'id': 4321, 'name': 'image-payload-1000-1', 'expired': False,
+                           'workflow_run': {'id': 1000, 'head_sha': head, 'repository_id': 77,
+                                            'head_repository_id': 77}}]}
+        self.pack(self.produced)
+        self.calls = []
+
+    def pack(self, path, name='payload.tar', extra=None):
+        raw = io.BytesIO()
+        with zipfile.ZipFile(raw, 'w') as zipped:
+            zipped.writestr(name, Path(path).read_bytes())
+            if extra:
+                zipped.writestr(extra, b'x')
+        self.zip = raw.getvalue()
+        self.world['artifacts'][0].update(size_in_bytes=len(self.zip),
+                                          digest='sha256:' + hashlib.sha256(self.zip).hexdigest())
+
+    def api(self, endpoint):
+        self.calls.append(endpoint)
+        world = copy.deepcopy(self.world)
+        if endpoint.endswith('/actions/runs/1234'):
+            return world['consumer']
+        if '/workflows/build.yml/runs?' in endpoint:
+            self.assertIn('event=merge_group&status=success&head_sha=' + 'a' * 40, endpoint)
+            return {'total_count': world.get('run_count', len(world['runs'])), 'workflow_runs': world['runs']}
+        if endpoint.endswith('/actions/runs/1000/attempts/1/jobs?per_page=100'):
+            return {'total_count': len(world['jobs']), 'jobs': world['jobs']}
+        if endpoint.endswith('/actions/runs/1000/artifacts?per_page=100'):
+            return {'total_count': len(world['artifacts']), 'artifacts': world['artifacts']}
+        raise AssertionError('Unexpected endpoint ' + endpoint)
+
+    @contextmanager
+    def reader(self, artifact):
+        self.assertEqual(artifact['id'], 4321)
+        yield io.BytesIO(self.zip)
+
+    def lookup(self, env=None, drv=DRV, now=None):
+        return m.lookup(env or self.consumer, drv, self.api, self.reader, now or self.NOW)
+
+    def refused(self, **values):
+        with self.assertRaises((ValueError, KeyError, TypeError, AttributeError, zipfile.BadZipFile, tarfile.TarError)):
+            self.lookup(**values)
+        # The public entry point turns every such doubt into a normal build.
+        record = m.decide({**(values.get('env') or self.consumer), 'FINITE_PAYLOAD_REUSE': 'on'},
+                          values.get('drv', DRV), self.api, self.reader, values.get('now') or self.NOW)
+        self.assertEqual((record['hit'], record['eligible'], record['reason'], record['producer']),
+                         (False, None, 'lookup-unavailable', None))
+
+    def test_verified_queue_payload_exports_the_producers_own_identity(self):
+        result = self.lookup()
+        self.assertEqual((result['eligible'], result['reason']), (True, 'verified-exact-queue-payload'))
+        with self.produced.open('rb') as stream:
+            sha = hashlib.file_digest(stream, 'sha256').hexdigest()
+        self.assertEqual(result['producer'], {
+            'runId': 1000, 'runAttempt': 1, 'jobId': 5, 'artifactId': 4321,
+            'artifactDigest': self.world['artifacts'][0]['digest'], 'revision': 'a' * 40, 'drvPath': DRV,
+            **self.summary})
+        self.assertEqual(result['producer']['sha256'], sha)
+
+    def test_every_trusted_main_event_may_consume_and_nothing_else(self):
+        for event in ('push', 'schedule', 'workflow_dispatch'):
+            self.world['consumer']['event'] = event
+            self.assertTrue(self.lookup(env={**self.consumer, 'GITHUB_EVENT_NAME': event})['eligible'])
+        self.world['consumer']['event'] = 'push'
+        for change in ({'GITHUB_EVENT_NAME': 'merge_group'}, {'GITHUB_EVENT_NAME': 'pull_request'},
+                       {'GITHUB_REF': 'refs/heads/feature'}, {'GITHUB_REPOSITORY': 'fork/finite'},
+                       {'GITHUB_REPOSITORY_ID': '78'}, {'GITHUB_RUN_ATTEMPT': '3'}, {'GITHUB_SHA': 'b' * 40}):
+            with self.subTest(change=change):
+                self.calls.clear()
+                with self.assertRaises((ValueError, AssertionError)):
+                    self.lookup(env={**self.consumer, **change})
+        for field, value in (('event', 'pull_request'), ('head_branch', 'feature'), ('head_sha', 'b' * 40),
+                             ('path', '.github/workflows/other.yml'), ('id', 1235)):
+            with self.subTest(consumer=field):
+                original = self.world['consumer'][field]
+                self.world['consumer'][field] = value
+                self.refused()
+                self.world['consumer'][field] = original
+
+    def test_no_queue_run_is_a_known_miss(self):
+        self.world['runs'] = []
+        self.assertEqual(self.lookup(), {'eligible': False, 'reason': 'no-exact-queue-payload'})
+
+    def test_producer_run_must_be_the_finished_successful_native_queue_run(self):
+        foreign = {'full_name': 'fork/finite', 'id': 78}
+        for field, value in (('event', 'push'), ('event', 'workflow_dispatch'), ('conclusion', 'failure'),
+                             ('conclusion', 'cancelled'), ('status', 'in_progress'),
+                             ('path', '.github/workflows/image.yml'), ('head_sha', 'b' * 40),
+                             ('head_branch', 'main'), ('head_branch', None), ('repository', foreign),
+                             ('head_repository', foreign), ('id', 1234), ('id', '1000'), ('run_attempt', 0),
+                             ('created_at', '2026-11-29T12:00:00Z'), ('created_at', '2026-11-29T12:05:00Z'),
+                             ('updated_at', '2026-11-29T12:00:02Z'), ('updated_at', '2026-11-28T12:09:59Z'),
+                             ('updated_at', 'yesterday'), ('updated_at', '2026-11-29T11:50:00')):
+            with self.subTest(field=field, value=value):
+                original = self.world['runs'][0][field]
+                self.world['runs'][0][field] = value
+                self.refused()
+                self.world['runs'][0][field] = original
+        self.assertTrue(self.lookup()['eligible'])
+
+    def test_age_limit_is_24_hours_and_never_future_dated(self):
+        self.world['runs'][0].update(created_at='2026-11-28T11:00:00Z', updated_at='2026-11-28T12:10:00Z')
+        self.world['jobs'][0]['completed_at'] = '2026-11-28T12:00:00Z'
+        self.assertTrue(self.lookup()['eligible'])
+        self.refused(now=datetime(2026, 11, 29, 12, 10, 1, tzinfo=timezone.utc))
+        self.refused(now=datetime(2026, 11, 28, 12, 9, tzinfo=timezone.utc))
+
+    def test_incomplete_or_ambiguous_inventories_are_refused(self):
+        self.world['run_count'] = 2
+        self.refused()
+        del self.world['run_count']
+        self.world['runs'] = self.world['runs'] * 6
+        self.refused()
+        self.world['runs'] = self.world['runs'][:1]
+        for key in ('jobs', 'artifacts'):
+            with self.subTest(key=key):
+                original = self.world[key]
+                self.world[key] = []
+                self.refused()
+                self.world[key] = original * 2
+                self.refused()
+                self.world[key] = original
+
+    def test_producer_job_must_have_succeeded_in_that_exact_attempt(self):
+        for field, value in (('conclusion', 'failure'), ('status', 'in_progress'), ('run_id', 999),
+                             ('run_attempt', 2), ('head_sha', 'b' * 40), ('labels', ['self-hosted']),
+                             ('name', 'Nix and runtime contracts'), ('id', 0),
+                             ('completed_at', '2026-11-29T12:00:02Z')):
+            with self.subTest(field=field, value=value):
+                original = self.world['jobs'][0][field]
+                self.world['jobs'][0][field] = value
+                self.refused()
+                self.world['jobs'][0][field] = original
+
+    def test_artifact_identity_origin_and_digest_come_from_the_api(self):
+        good = self.world['artifacts'][0]
+        for field, value in (('expired', True), ('expired', None), ('name', 'image-payload-1000-2'),
+                             ('name', 'payload-observations-1000-1'), ('id', 0), ('id', '4321'),
+                             ('digest', None), ('digest', 'sha256:' + '0' * 64), ('digest', 'sha512:' + '0' * 64),
+                             ('size_in_bytes', 0), ('size_in_bytes', good['size_in_bytes'] + 1),
+                             ('size_in_bytes', m.MAX_BYTES + 1024**2 + 1), ('workflow_run', None),
+                             ('workflow_run', {**good['workflow_run'], 'id': 999}),
+                             ('workflow_run', {**good['workflow_run'], 'head_sha': 'b' * 40}),
+                             ('workflow_run', {**good['workflow_run'], 'repository_id': 78}),
+                             ('workflow_run', {**good['workflow_run'], 'head_repository_id': 78})):
+            with self.subTest(field=field, value=value):
+                original = good[field]
+                good[field] = value
+                self.refused()
+                good[field] = original
+        self.assertTrue(self.lookup()['eligible'])
+
+    def test_transferred_bytes_must_match_the_api_digest_and_hold_one_archive(self):
+        api_digest = dict(self.world['artifacts'][0])
+        self.zip = self.zip[:-1] + bytes([self.zip[-1] ^ 1])
+        self.refused()
+        self.pack(self.produced, extra='second')
+        self.refused()
+        self.pack(self.produced, name='other.tar')
+        self.refused()
+        self.zip = b'not a zip'
+        self.world['artifacts'][0].update(size_in_bytes=len(self.zip),
+                                          digest='sha256:' + hashlib.sha256(self.zip).hexdigest())
+        self.refused()
+        # A valid archive of other bytes cannot be passed off under the API digest.
+        self.pack(self.archive)
+        self.world['artifacts'][0].update(api_digest)
+        self.refused()
+
+    def test_archive_context_must_name_that_producer_run_and_attempt(self):
+        for change in ({'GITHUB_RUN_ID': '999'}, {'GITHUB_RUN_ATTEMPT': '2'}, {'GITHUB_SHA': 'b' * 40}):
+            with self.subTest(change=change):
+                other = self.root / 'other.tar'
+                m.create(self.source, other, {**self.queue, **change}, DRV)
+                self.pack(other)
+                self.refused()
+
+    def test_derivation_must_be_recorded_and_equal_the_fresh_evaluation(self):
+        other = DRV.replace('b' * 32, 'c' * 32)
+        self.assertEqual(self.lookup(drv=other), {'eligible': False, 'reason': 'derivation-mismatch'})
+        for invalid in (None, '', '/nix/store/x.drv', DRV + '\n', '/nix/store/' + 'b' * 32 + '-other.drv'):
+            with self.subTest(drv=invalid):
+                self.refused(drv=invalid)
+        legacy = self.root / 'legacy.tar'
+        m.create(self.source, legacy, self.queue)
+        self.pack(legacy)
+        self.assertEqual(self.lookup(), {'eligible': False, 'reason': 'derivation-unrecorded'})
+        record = m.decide({**self.consumer, 'FINITE_PAYLOAD_REUSE': 'on'}, DRV, self.api, self.reader, self.NOW)
+        self.assertEqual((record['hit'], record['eligible'], record['producer']), (False, False, None))
+
+    def test_modes_off_shadow_on_and_invalid(self):
+        for mode in ('', 'off'):
+            record = m.decide({**self.consumer, 'FINITE_PAYLOAD_REUSE': mode}, DRV, self.api, self.reader, self.NOW)
+            self.assertEqual((record['mode'], record['hit'], record['reason']), ('off', False, 'disabled'))
+        for mode in ('enabled', 'true', 'ON', 'shadow '):
+            record = m.decide({**self.consumer, 'FINITE_PAYLOAD_REUSE': mode}, DRV, self.api, self.reader, self.NOW)
+            self.assertEqual((record['mode'], record['hit'], record['reason']), ('off', False, 'invalid-mode'))
+        self.assertEqual(self.calls, [])
+        shadow = m.decide({**self.consumer, 'FINITE_PAYLOAD_REUSE': 'shadow'}, DRV, self.api, self.reader, self.NOW)
+        self.assertEqual((shadow['mode'], shadow['hit'], shadow['eligible']), ('shadow', False, True))
+        on = m.decide({**self.consumer, 'FINITE_PAYLOAD_REUSE': 'on'}, DRV, self.api, self.reader, self.NOW)
+        self.assertEqual((on['mode'], on['hit'], on['eligible']), ('on', True, True))
+        self.assertEqual((on['runId'], on['runAttempt']), ('1234', '2'))
+        self.assertEqual((on['producer']['runId'], on['producer']['runAttempt']), (1000, 1))
+        self.assertIs(on['authorizesPublication'], False)
+        self.assertLessEqual({shadow['reason'], on['reason']}, m.REASONS)
+
+    def test_untrusted_events_and_missing_token_never_look_up(self):
+        for change in ({'GITHUB_EVENT_NAME': 'merge_group'}, {'GITHUB_REF': 'refs/heads/x'},
+                       {'GITHUB_REPOSITORY': 'fork/finite'}):
+            record = m.decide({**self.consumer, **change, 'FINITE_PAYLOAD_REUSE': 'on'}, DRV, self.api, self.reader)
+            self.assertEqual((record['hit'], record['reason']), (False, 'not-trusted-main'))
+        with patch.object(m.subprocess, 'run', side_effect=AssertionError('No transport without a token')):
+            record = m.decide({**self.consumer, 'FINITE_PAYLOAD_REUSE': 'on'}, DRV)
+        self.assertEqual((record['hit'], record['reason']), (False, 'lookup-auth-unavailable'))
+        self.assertEqual(self.calls, [])
+
+    def test_api_failure_falls_back_without_raising(self):
+        def broken(endpoint):
+            raise RuntimeError('GitHub GET unavailable')
+        record = m.decide({**self.consumer, 'FINITE_PAYLOAD_REUSE': 'on'}, DRV, broken, self.reader, self.NOW)
+        self.assertEqual((record['hit'], record['eligible'], record['reason']), (False, None, 'lookup-unavailable'))
+        self.assertIn('RuntimeError', record['detail'])
+
+    def test_shadow_compares_payload_trees_not_run_bound_archive_digests(self):
+        shadow = m.decide({**self.consumer, 'FINITE_PAYLOAD_REUSE': 'shadow'}, DRV, self.api, self.reader, self.NOW)
+        built = m.create(self.source, self.root / 'built.tar', self.consumer, DRV)
+        # context.json names the run, so equal payloads never give equal archives.
+        self.assertNotEqual(built['sha256'], shadow['producer']['sha256'])
+        record = m.compare(copy.deepcopy(shadow), built)
+        self.assertIs(record['shadowMatch'], True)
+        self.assertEqual(record['built']['sha256'], built['sha256'])
+        for change in ('content', 'mode', 'link', 'extra'):
+            with self.subTest(change=change):
+                source = self.root / ('changed-' + change)
+                subprocess.run(['cp', '-a', str(self.source), str(source)], check=True)
+                subprocess.run(['chmod', '-R', 'u+w', str(source)], check=True)
+                if change == 'content':
+                    (source / 'nix-runtime/registration').write_bytes(b'different')
+                elif change == 'mode':
+                    (source / 'nix-runtime/registration').chmod(0o555)
+                elif change == 'link':
+                    (source / 'native-link').unlink()
+                    (source / 'native-link').symlink_to('home-manager-template')
+                else:
+                    (source / 'extra').write_bytes(b'')
+                other = m.create(source, self.root / (change + '.tar'), self.consumer, DRV)
+                self.assertIs(m.compare(copy.deepcopy(shadow), other)['shadowMatch'], False)
+        miss = m.decide({**self.consumer, 'FINITE_PAYLOAD_REUSE': 'shadow'}, DRV.replace('b' * 32, 'c' * 32),
+                        self.api, self.reader, self.NOW)
+        self.assertIsNone(m.compare(miss, built)['shadowMatch'])
+        self.assertIsNone(m.compare(copy.deepcopy(shadow), {'sha256': 'x'})['shadowMatch'])
+
+    def stage_reused(self, **values):
+        args = {'archive': self.produced, 'sha': self.summary['sha256'], 'revision': 'a' * 40, 'run': '1000',
+                'attempt': '1', 'artifact_id': '4321', 'destination': self.destination, 'env': self.consumer,
+                'api': self.api}
+        return m.stage(**{**args, **values})
+
+    def test_image_job_stages_the_verified_producer_without_relabelling_it(self):
+        result = self.stage_reused()
+        self.assertEqual((result['runId'], result['runAttempt'], result['artifactId']), ('1000', '1', '4321'))
+        self.assertEqual((result['consumerRun'], result['consumerAttempt']), ('1234', '2'))
+        self.assertEqual((result['schema'], result['drvPath']), (2, DRV))
+        self.assertTrue((self.destination / 'nix-runtime/runtime.json').is_file())
+        # A later attempt of the consumer still accepts the carried result.
+        self.world['consumer']['run_attempt'] = 3
+        later = self.stage_reused(env={**self.consumer, 'GITHUB_RUN_ATTEMPT': '3'})
+        self.assertEqual((later['runAttempt'], later['consumerAttempt']), ('1', '3'))
+
+    def test_image_job_refuses_cross_run_outputs_the_api_does_not_confirm(self):
+        def blocked(**values):
+            with patch.object(m.subprocess, 'run', side_effect=AssertionError('No extraction may start')):
+                with self.assertRaises(ValueError):
+                    self.stage_reused(**values)
+            self.assertFalse(self.destination.exists())
+        for values in ({'run': '999'}, {'attempt': '2'}, {'artifact_id': '4322'}, {'revision': 'b' * 40},
+                       {'sha': '0' * 64}, {'api': None},
+                       {'env': {**self.consumer, 'GITHUB_EVENT_NAME': 'merge_group'}},
+                       {'env': {**self.consumer, 'GITHUB_EVENT_NAME': 'pull_request'}},
+                       {'env': {**self.consumer, 'GITHUB_REF': 'refs/heads/feature'}},
+                       {'env': {key: value for key, value in self.consumer.items() if key != 'GITHUB_REPOSITORY_ID'}},
+                       {'api': lambda endpoint: (_ for _ in ()).throw(RuntimeError('unavailable'))}):
+            with self.subTest(values=sorted(values)):
+                blocked(**values)
+        for key, field, value in (('runs', 'conclusion', 'failure'), ('runs', 'event', 'push'),
+                                  ('runs', 'head_sha', 'b' * 40), ('runs', 'updated_at', '2026-11-29T12:05:00Z'),
+                                  ('jobs', 'conclusion', 'failure'), ('artifacts', 'expired', True)):
+            with self.subTest(key=key, field=field):
+                original = self.world[key][0][field]
+                self.world[key][0][field] = value
+                blocked()
+                self.world[key][0][field] = original
+        self.world['runs'] = []
+        blocked()
+
+    def test_same_run_schema_two_archive_stages_and_binds_its_derivation(self):
+        archive = self.root / 'own.tar'
+        summary = m.create(self.source, archive, self.env, DRV)
+        result = m.stage(archive, summary['sha256'], 'a' * 40, '1234', '2', '5678', self.destination, self.env)
+        self.assertEqual((result['schema'], result['drvPath'], result['runId']), (2, DRV, '1234'))
+        context = {**m.context(self.env, drv=DRV)}
+        for change in ({'drvPath': 'relative.drv'}, {'drvPath': None}, {'extra': 1}, {'schema': 3}):
+            with self.subTest(change=change):
+                self.archive = archive
+                self.blocked_before_extract(self.rewrite(context=json.dumps({**context, **change}).encode()))
+        with self.assertRaises(ValueError):
+            m.create(self.source, self.root / 'bad.tar', self.env, '/nix/store/not-a-payload.drv')
+
+    def run_cli(self, command, env, *arguments):
+        output = self.root / 'github-output'
+        output.write_text('')
+        result = subprocess.run(
+            ['python3', str(ROOT / 'scripts/bluebuild/shared-payload.py'), command, *arguments],
+            env={**os.environ, **env, 'GITHUB_OUTPUT': str(output), 'GITHUB_STEP_SUMMARY': str(self.root / 'summary'),
+                 'GH_TOKEN': '', 'GITHUB_TOKEN': ''}, cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return dict(line.split('=', 1) for line in output.read_text().splitlines())
+
+    def test_cli_lookup_never_fails_the_job_and_only_a_hit_exports_outputs(self):
+        (self.root / '.bluebuild').mkdir()
+        (self.root / '.bluebuild/payload-drv').write_text(DRV)
+        record = self.root / '.bluebuild/payload-reuse.json'
+        self.assertEqual(self.run_cli('reuse', self.consumer), {'mode': 'off', 'shadow': 'false', 'hit': 'false'})
+        self.assertEqual(json.loads(record.read_text())['reason'], 'disabled')
+        for mode, shadow in (('shadow', 'true'), ('on', 'false')):
+            outputs = self.run_cli('reuse', {**self.consumer, 'FINITE_PAYLOAD_REUSE': mode})
+            self.assertEqual(outputs, {'mode': mode, 'shadow': shadow, 'hit': 'false'})
+            self.assertEqual(json.loads(record.read_text())['reason'], 'lookup-auth-unavailable')
+        self.assertIn('lookup-auth-unavailable', (self.root / 'summary').read_text())
+        (self.root / '.bluebuild/payload-drv').unlink()
+        self.assertEqual(self.run_cli('reuse', {**self.consumer, 'FINITE_PAYLOAD_REUSE': 'bogus'})['hit'], 'false')
+        self.assertEqual(self.run_cli('reuse', {'FINITE_PAYLOAD_REUSE': 'on'})['hit'], 'false')
+        # Unwritable record: still exit 0, and no output that could skip the build.
+        self.assertEqual(self.run_cli('reuse', self.consumer, '--record', '/proc/finite/none.json'), {})
+        self.assertEqual(self.run_cli('compare', self.consumer), {})
+        record.write_text('{')
+        self.assertEqual(self.run_cli('compare', self.consumer), {})
+
+    def test_cli_hit_exports_exactly_the_five_producer_outputs(self):
+        record = m.decide({**self.consumer, 'FINITE_PAYLOAD_REUSE': 'on'}, DRV, self.api, self.reader, self.NOW)
+        output = self.root / 'github-output'
+        args = type('Args', (), {'drv_file': self.root / 'drv', 'record': self.root / 'record.json'})
+        args.drv_file.write_text(DRV + '\n')
+        with patch.object(m, 'decide', return_value=record) as decide:
+            m.reuse_command(args, {**self.consumer, 'GITHUB_OUTPUT': str(output)})
+        self.assertEqual(decide.call_args.args[1], DRV)
+        self.assertEqual(dict(line.split('=', 1) for line in output.read_text().splitlines()), {
+            'mode': 'on', 'shadow': 'false', 'hit': 'true', 'artifact_id': '4321',
+            'sha256': self.summary['sha256'], 'revision': 'a' * 40, 'run': '1000', 'attempt': '1'})
+        self.assertEqual(json.loads(args.record.read_text()), json.loads(json.dumps(record)))
+
+
 def workflow(name):
     return yaml.safe_load((ROOT / '.github/workflows' / (name + '.yml')).read_text())
 
@@ -227,7 +614,7 @@ class Wiring(unittest.TestCase):
         jobs = workflow('build')['jobs']
         producer = jobs['payload']
         self.assertEqual(producer['needs'], ['impact', 'docs', 'checks'])
-        self.assertEqual(producer['permissions'], {'contents': 'read'})
+        self.assertEqual(producer['permissions'], {'contents': 'read', 'actions': 'read'})
         self.assertNotIn('secrets', producer)
         for name in ('images', 'publish'):
             self.assertIn('payload', jobs[name]['needs'])
@@ -254,7 +641,7 @@ class Wiring(unittest.TestCase):
             self.assertEqual(workflow('publication')['jobs']['build']['with']['payload_'+key],
                              '${{ inputs.payload_'+key+' }}')
         steps = workflow('image')['jobs']['build']['steps']
-        validate = next(s for s in steps if s.get('name', '').startswith('Validate same-run payload'))
+        validate = next(s for s in steps if s.get('name') == 'Validate payload outputs before setup or download')
         download = next(s for s in steps if s.get('uses', '').startswith('actions/download-artifact@'))
         stage = next(s for s in steps if s.get('name') == 'Stage pinned payload')
         setup = next(s for s in steps if s.get('uses') == '$/.github/actions/setup-nix')
@@ -262,7 +649,13 @@ class Wiring(unittest.TestCase):
         self.assertLess(steps.index(validate), steps.index(download))
         self.assertLess(steps.index(download), steps.index(stage))
         self.assertEqual(download['with']['artifact-ids'], '${{ inputs.payload_artifact_id }}')
-        self.assertEqual(download['with']['run-id'], '${{ github.run_id }}')
+        # The producer run is taken only from the outputs validated above.
+        self.assertEqual(download['with']['run-id'], '${{ inputs.payload_run }}')
+        self.assertNotIn('github.run_id', json.dumps(download))
+        cross_run_only = "${{ inputs.payload_run != format('{0}', github.run_id) && github.token || '' }}"
+        for step in (validate, stage):
+            self.assertEqual(step['env'], {'GH_TOKEN': cross_run_only})
+            self.assertIn('--run "$PAYLOAD_RUN" --attempt "$PAYLOAD_ATTEMPT"', step['run'])
         self.assertEqual(download['with']['github-token'], '${{ github.token }}')
         for step in (validate, download, stage):
             self.assertEqual(step['if'], "inputs.resume_run == '' && inputs.resume_digest == ''")
@@ -272,6 +665,51 @@ class Wiring(unittest.TestCase):
         retain = next(s for s in steps if s.get('name') == 'Save build evidence')
         self.assertIn('!.bluebuild/shared-payload/**', retain['with']['path'])
         self.assertIn('.bluebuild/shared-payload.json', stage['run'])
+
+    def test_reuse_lookup_is_trusted_main_only_optional_and_cannot_fail_the_job(self):
+        producer = workflow('build')['jobs']['payload']
+        steps = producer['steps']
+        names = [step.get('name') for step in steps]
+        order = ['Stop obsolete publication before the payload build', 'Evaluate the locked payload derivation',
+                 'Look up the queue payload for this exact commit', 'Make room for the native payload build',
+                 'Build the common locked payload once', 'Archive the exact same-run payload',
+                 'Record the shadow comparison with the queue payload', 'Upload one immutable payload artifact',
+                 'Retain payload build and archive measurements']
+        self.assertEqual([name for name in names if name in order], order)
+        step = dict(zip(names, steps))
+        lookup = step['Look up the queue payload for this exact commit']
+        self.assertEqual(lookup['if'], step['Stop obsolete publication before the payload build']['if'])
+        self.assertEqual(lookup['id'], 'reuse')
+        self.assertIs(lookup['continue-on-error'], True)
+        self.assertEqual(lookup['env'], {'GH_TOKEN': '${{ github.token }}',
+                                         'FINITE_PAYLOAD_REUSE': '${{ vars.FINITE_PAYLOAD_REUSE }}'})
+        self.assertEqual(lookup['run'], 'python3 scripts/bluebuild/shared-payload.py reuse')
+        # Only the lookup holds a token; the compiling and packing steps hold none.
+        for name in order[3:7]:
+            self.assertNotIn('GH_TOKEN', step[name].get('env', {}))
+        for name in ('Make room for the native payload build', 'Build the common locked payload once',
+                     'Archive the exact same-run payload', 'Upload one immutable payload artifact'):
+            self.assertEqual(step[name]['if'], "steps.reuse.outputs.hit != 'true'")
+        self.assertNotIn('if', step['Evaluate the locked payload derivation'])
+        self.assertIn('--raw payload.drvPath >.bluebuild/payload-drv', step['Evaluate the locked payload derivation']['run'])
+        self.assertIn('create --drv-file .bluebuild/payload-drv', step['Archive the exact same-run payload']['run'])
+        shadow = step['Record the shadow comparison with the queue payload']
+        self.assertEqual(shadow['if'], "steps.reuse.outputs.shadow == 'true'")
+        self.assertIs(shadow['continue-on-error'], True)
+        retain = step['Retain payload build and archive measurements']
+        self.assertEqual(retain['if'], 'always()')
+        for path in ('.bluebuild/payload-reuse.json', '.bluebuild/payload-drv', '.bluebuild/payload-archive.json'):
+            self.assertIn(path, retain['with']['path'])
+        self.assertEqual(producer['outputs'], {
+            'artifact_id': '${{ steps.reuse.outputs.artifact_id || steps.upload.outputs.artifact-id }}',
+            'sha256': '${{ steps.reuse.outputs.sha256 || steps.pack.outputs.sha256 }}',
+            'revision': '${{ steps.reuse.outputs.revision || steps.pack.outputs.revision }}',
+            'run': '${{ steps.reuse.outputs.run || steps.pack.outputs.runId }}',
+            'attempt': '${{ steps.reuse.outputs.attempt || steps.pack.outputs.runAttempt }}'})
+        # The switch stays out of the hashed public options: flipping it must
+        # not invalidate exact-commit source proofs.
+        self.assertNotIn('FINITE_PAYLOAD_REUSE', (ROOT / 'scripts/ci/ci-options.py').read_text())
+        self.assertEqual((m.REUSE_OPTION, m.MODES), ('FINITE_PAYLOAD_REUSE', ('off', 'shadow', 'on')))
 
 
 if __name__ == '__main__':
