@@ -632,6 +632,26 @@ class Media(unittest.TestCase):
         self.assertRegex(b'FINITE_NATIVE_FRESH_BOOT_FAILED observer setup failed at unlock\r\r\n',
                          production['ISO']['GUEST_FAILURE'])
 
+    def test_production_graphics_rejects_different_uki_or_reused_boot(self):
+        production = runpy.run_path(str(self.directory / 'qualify-production.py'))
+        qualify = production['qualify_graphical_boots']
+        baseline = {'bootId': 'baseline', 'installedUkiSha256': 'sealed'}
+        graphical = {**baseline, 'bootId': 'graphical'}
+        details = {**baseline, 'bootId': 'details'}
+        proof = {'profile': 'finite-native'}
+        with patch.dict(qualify.__globals__, graphical_guest=Mock(side_effect=(graphical, details))) as scope, \
+                patch.dict(production['ISO'], validate_boot_facts=Mock()), patch('builtins.print'):
+            self.assertEqual(qualify([], Path('.'), Path('.'), 'recovery', proof, baseline),
+                             {'graphical': graphical, 'details': details})
+            self.assertEqual([call.args[-2:] for call in scope['graphical_guest'].call_args_list],
+                             [('graphical', 'recovery'), ('details', 'recovery')])
+        for invalid in ({**details, 'installedUkiSha256': 'other'}, graphical, baseline):
+            with self.subTest(invalid=invalid), \
+                    patch.dict(qualify.__globals__, graphical_guest=Mock(side_effect=(graphical, invalid))), \
+                    patch.dict(production['ISO'], validate_boot_facts=Mock()), patch('builtins.print'):
+                with self.assertRaisesRegex(ValueError, 'distinct boot of the same production UKI'):
+                    qualify([], Path('.'), Path('.'), 'recovery', proof, baseline)
+
     def test_production_workflow_keeps_branch_readiness_outside_signing(self):
         import yaml
 
@@ -660,6 +680,8 @@ class Media(unittest.TestCase):
         self.assertEqual(consumer['env']['DIGEST'], '${{ needs.seal.outputs.digest }}')
         self.assertEqual(consumer['env']['SEAL_ARTIFACT'], '${{ needs.seal.outputs.evidence }}')
         self.assertEqual(consumer['env']['SOURCE_REVISION'], '${{ needs.root.outputs.source_revision }}')
+        self.assertEqual(consumer['env']['GRAPHICAL_UNLOCK'], '${{ inputs.graphical_unlock }}')
+        self.assertNotIn('GRAPHICAL_UNLOCK', jobs['seal']['env'])
         self.assertEqual(jobs['exact-media']['permissions']['packages'], 'read')
         self.assertNotIn('secrets', jobs['exact-media'])
         self.assertNotIn('always()', jobs['exact-media']['steps'][-1].get('if', ''))
