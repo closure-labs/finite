@@ -40,6 +40,20 @@ class RecoverySigning(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'exact qualified native image'):
                 recovery.findings(Path('scan'))
 
+    def test_graphical_receipt_requires_both_paths_with_the_same_uki(self):
+        facts = {'installedUkiSha256': recovery.UKI, 'bootableRootDigest': '1' * 128,
+                 'kernelRelease': recovery.KERNEL_RELEASE, 'secureBoot': True, 'encryptedRoot': True,
+                 'selinuxEnforcing': True, 'displayManagerActive': True}
+        graphical = dict(facts, bootId='graphical')
+        details = dict(facts, bootId='details')
+        result = dict(facts, bootId='baseline', graphicalUnlockBoots={'graphical': graphical, 'details': details})
+        recovery.require_graphical_boots(result)
+        for bad in ({'graphical': graphical},
+                    {'graphical': graphical, 'details': dict(details, installedUkiSha256='0' * 64)},
+                    {'graphical': graphical, 'details': dict(details, bootId='baseline')}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                recovery.require_graphical_boots(dict(result, graphicalUnlockBoots=bad))
+
     def test_signing_requires_a_reviewed_request_before_reading_the_scan(self):
         with tempfile.TemporaryDirectory() as directory:
             request = Path(directory) / 'missing.json'
