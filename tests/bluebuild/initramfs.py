@@ -11,11 +11,17 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'files/system/usr/libexec/finite/check-initramfs'
 RELEASE = '7.2.6-300.fc45.x86_64'
 MODULES = ['ostree', 'crypt', 'systemd-cryptsetup', 'fido2']
+NATIVE_MODULES = ['bootc', 'crypt', 'systemd-cryptsetup', 'systemd-ask-password', 'fido2']
 CONTENTS = f'lrwxrwxrwx 1 root root 23 init -> usr/lib/systemd/systemd\nusr/lib/modules/{RELEASE}/kernel/dm-crypt.ko.xz\n'
+CONSOLE_PATH = ('lrwxrwxrwx 1 root root 36 usr/lib/systemd/system/sysinit.target.wants/'
+                'systemd-ask-password-console.path -> ../systemd-ask-password-console.path\n')
+CONSOLE_SERVICE = '-rw-r--r-- 1 root root 846 usr/lib/systemd/system/systemd-ask-password-console.service\n'
+NATIVE_CONTENTS = CONTENTS + CONSOLE_PATH + CONSOLE_SERVICE
 
 
 class Initramfs(unittest.TestCase):
-    def check(self, *, missing=None, empty=False, modules=MODULES, contents=CONTENTS, unreadable=False, backend='ostree'):
+    def check(self, *, missing=None, empty=False, modules=MODULES, contents=CONTENTS, unreadable=False,
+              backend='ostree', timeout_dropin='[Unit]\nJobRunningTimeoutSec=2min\n'):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             kernel = root / 'modules' / RELEASE
@@ -25,9 +31,15 @@ class Initramfs(unittest.TestCase):
                     (kernel / name).write_bytes(b'' if empty else b'fixture')
             (root / 'included').write_text('\n'.join(modules) + '\n')
             (root / 'contents').write_text(contents)
+            (root / 'timeout').write_text(timeout_dropin)
             tool = root / 'lsinitrd'
             tool.write_text('#!' + shutil.which('bash') + '\n' + ('exit 1\n' if unreadable else
-                            'if [[ $1 == -m ]]; then cat "$FIXTURE/included"; else cat "$FIXTURE/contents"; fi\n'))
+                            'case "$1" in\n'
+                            '  -m) cat "$FIXTURE/included" ;;\n'
+                            "  -f) [[ $2 == 'usr/lib/systemd/system/dev-gpt\\x2dauto\\x2droot.device.d/90-finite-unlock.conf' ]] "
+                            '&& cat "$FIXTURE/timeout" ;;\n'
+                            '  *) cat "$FIXTURE/contents" ;;\n'
+                            'esac\n'))
             tool.chmod(0o755)
             return subprocess.run(['bash', str(SCRIPT), RELEASE, str(root / 'modules'), backend],
                                   env={**os.environ, 'PATH': str(root) + ':' + os.environ['PATH'],
@@ -38,10 +50,28 @@ class Initramfs(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_native_backend_requires_bootc_and_rejects_ostree(self):
-        native = ['bootc', 'crypt', 'systemd-cryptsetup', 'fido2']
-        self.assertEqual(self.check(modules=native, backend='native').returncode, 0)
+        self.assertEqual(self.check(modules=NATIVE_MODULES, contents=NATIVE_CONTENTS, backend='native').returncode, 0)
         self.assertNotEqual(self.check(backend='native').returncode, 0)
-        self.assertNotEqual(self.check(modules=[*native, 'ostree'], backend='native').returncode, 0)
+        self.assertNotEqual(self.check(modules=[*NATIVE_MODULES, 'ostree'], contents=NATIVE_CONTENTS,
+                                       backend='native').returncode, 0)
+
+    def test_native_backend_requires_enabled_console_agent_without_plymouth(self):
+        for modules in ([*NATIVE_MODULES, 'plymouth'], [m for m in NATIVE_MODULES if m != 'systemd-ask-password']):
+            with self.subTest(modules=modules):
+                result = self.check(modules=modules, contents=NATIVE_CONTENTS, backend='native')
+                self.assertIn('must use the console password agent', result.stderr)
+        for missing in (CONSOLE_PATH, CONSOLE_SERVICE):
+            result = self.check(modules=NATIVE_MODULES, contents=NATIVE_CONTENTS.replace(missing, ''), backend='native')
+            self.assertIn('lacks the enabled console password agent', result.stderr)
+
+    def test_native_backend_requires_time_to_unlock_gpt_root(self):
+        for timeout in ('', '[Unit]\nJobRunningTimeoutSec=45s\n'):
+            with self.subTest(timeout=timeout):
+                result = self.check(modules=NATIVE_MODULES, contents=NATIVE_CONTENTS, backend='native',
+                                    timeout_dropin=timeout)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('lacks the GPT root unlock timeout', result.stderr)
+        self.assertEqual(self.check(timeout_dropin='').returncode, 0)
 
     def test_missing_or_empty_boot_payload(self):
         for missing in ('vmlinuz', 'initramfs.img'):

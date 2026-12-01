@@ -30,7 +30,26 @@ if [[ $backend == native ]] && grep -Fx ostree <<<"$included" >/dev/null; then
   echo 'Native initramfs must not include the OSTree root setup module' >&2
   exit 1
 fi
+if [[ $backend == native ]]; then
+  if grep -Fx plymouth <<<"$included" >/dev/null || ! grep -Fx systemd-ask-password <<<"$included" >/dev/null; then
+    echo 'Native initramfs must use the console password agent' >&2
+    exit 1
+  fi
+  timeout_dropin='usr/lib/systemd/system/dev-gpt\x2dauto\x2droot.device.d/90-finite-unlock.conf'
+  if [[ $(lsinitrd -f "$timeout_dropin" "$image") != $'[Unit]\nJobRunningTimeoutSec=2min' ]]; then
+    echo 'Native initramfs lacks the GPT root unlock timeout' >&2
+    exit 1
+  fi
+fi
 contents=$(lsinitrd "$image")
+if [[ $backend == native ]]; then
+  unitdir='usr/lib/systemd/system'
+  if ! grep -F " $unitdir/sysinit.target.wants/systemd-ask-password-console.path -> " <<<"$contents" >/dev/null ||
+    ! grep -F " $unitdir/systemd-ask-password-console.service" <<<"$contents" >/dev/null; then
+    echo 'Native initramfs lacks the enabled console password agent' >&2
+    exit 1
+  fi
+fi
 grep -E ' init( -> .*)?$' <<<"$contents" >/dev/null || {
   echo "Initramfs for $release lacks /init" >&2
   exit 1
