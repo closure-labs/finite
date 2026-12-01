@@ -1,19 +1,22 @@
 name: Validate native installer media
 on:
   push:
-    branches: [qualification/native-iso]
+    branches: [qualification/native-iso, qualification/native-graphical-unlock]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: finite-native-iso-validation
+  group: finite-native-iso-validation-${{ github.ref }}
   cancel-in-progress: true
 env:
   FINITE_CI_VARS: ${{ toJSON(vars) }}
 jobs:
   media:
     name: Qualify both native profiles in sequence
-    if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/qualification/native-iso'
+    if: >-
+      github.repository == 'closure-labs/finite' &&
+      (github.ref == 'refs/heads/qualification/native-iso' ||
+       github.ref == 'refs/heads/qualification/native-graphical-unlock')
     runs-on: ubuntu-24.04
     # The observed two-ISO build took 200 minutes before either guest installed.
     # Leave 55 minutes per guest for install and first boot, plus evidence upload.
@@ -61,10 +64,10 @@ jobs:
           include-hidden-files: true
           retention-days: 7
       - name: Build and test finite-native-dev
-        if: ${{ !cancelled() && steps.kvm.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.kvm.outcome == 'success' && github.ref == 'refs/heads/qualification/native-iso' }}
         run: python3 scripts/native-installer/watch-memory.py bash scripts/native-installer/hosted-validation.sh finite-native-dev
       - name: Retain finite-native-dev evidence
-        if: always()
+        if: ${{ always() && github.ref == 'refs/heads/qualification/native-iso' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-iso-validation-${{ github.run_id }}-${{ github.run_attempt }}-finite-native-dev

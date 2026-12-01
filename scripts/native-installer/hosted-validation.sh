@@ -3,8 +3,10 @@
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REPOSITORY:-} == closure-labs/finite ]]
 migration=false
+graphical=false
 case ${GITHUB_REF:-} in
   refs/heads/qualification/native-iso) lifecycle=false ;;
+  refs/heads/qualification/native-graphical-unlock) lifecycle=false; graphical=true ;;
   refs/heads/qualification/native-lifecycle) lifecycle=true ;;
   refs/heads/qualification/native-migration) lifecycle=false; migration=true ;;
   *) exit 2 ;;
@@ -12,6 +14,7 @@ esac
 profile=${1:?native profile required}
 [[ $profile == finite-native || $profile == finite-native-dev ]]
 [[ $migration == false || $profile == finite-native ]]
+[[ $graphical == false || $profile == finite-native ]]
 [[ ${GITHUB_SHA:?} == "$(git rev-parse HEAD)" ]]
 umask 077
 output="$PWD/.bluebuild/native-iso/$profile"
@@ -70,6 +73,10 @@ cp files/bootc-runtime/receipt.json "$evidence/runtime.json"
 tools=$(nice -n 19 nix build "${nix_args[@]}" --file lib/ci-tools.nix native-boot-tools --no-link --print-out-paths)
 importer=$(nice -n 19 nix build "${nix_args[@]}" --file lib/ci-tools.nix native-bootc --no-link --print-out-paths)
 export PATH="$importer/bin:$PATH"
+if [[ $graphical == true ]]; then
+  ocr=$(nice -n 19 nix build "${nix_args[@]}" --file lib/ci-tools.nix native-console-ocr --no-link --print-out-paths)
+  export PATH="$ocr/bin:$PATH"
+fi
 verifier=sources/native-composefs-verifier.json
 importer_sha=$(sha256sum "$importer/bin/bootc" | cut -d' ' -f1)
 if [[ $lifecycle == true && $importer_sha != "$(jq -er .bootcSha256 "$verifier")" ]]; then
@@ -105,6 +112,7 @@ build_sealed_archive() {
   fi
   docker build --pull=false --file "$context/Validation.Containerfile" \
     --build-arg "NATIVE_ROOT=localhost/finite-validation-root:$profile" \
+    --build-arg "GRAPHICAL_UNLOCK=$graphical" \
     --tag "localhost/finite-validation:$profile" "$context"
   # This container is only a filesystem source for docker cp. The bootable
   # image may omit CMD, and the placeholder command is never started.
@@ -208,6 +216,7 @@ if [[ $migration == true ]]; then
   exit
 fi
 printf 'Booting the %s installer in the capped VM\n' "$profile"
+if [[ $graphical == true ]]; then update_args+=(--graphical-unlock); fi
 nice -n 19 python3 scripts/native-installer/qualify-iso.py \
   --iso "$output/finite-native-installer-$profile.iso" \
   --seal "$work/seal/sealed.json" --certificate "$work/vm.pem" --module-certificate "$work/module.pem" \

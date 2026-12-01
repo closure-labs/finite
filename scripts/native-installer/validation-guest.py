@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 from finite_mok import enrolled_mok_certificates
 from serial_records import emit_record
@@ -138,7 +139,8 @@ def main():
             'fallbackLoaderSha256': sha256(Path('/efi/EFI/BOOT/grubx64.efi')),
             'persistence': {str(path): path.is_file() and path.read_text() == SENTINEL for path in SENTINELS},
         })
-    if identifier == 'finite-production-boot':
+    graphical = identifier in {'finite-graphical-graphical', 'finite-graphical-details'}
+    if identifier == 'finite-production-boot' or graphical:
         loader = efi_string('LoaderInfo')
         loader_path = efi_string('LoaderImageIdentifier')
         stub = efi_string('StubInfo')
@@ -150,8 +152,14 @@ def main():
         facts.update({'loaderInfo': loader, 'loaderPath': loader_path, 'stubInfo': stub, 'ukiPath': uki_path,
                       'installedUkiSha256': sha256(uki), 'kernelRelease': capture('uname', '-r'),
                       'bootId': Path('/proc/sys/kernel/random/boot_id').read_text().strip()})
+    if graphical:
+        deadline = time.monotonic() + 90
+        while capture('systemctl', 'show', '--property=ActiveState', '--value', 'display-manager.service') != 'active':
+            require(time.monotonic() < deadline, 'Display manager did not become active')
+            time.sleep(1)
+        facts['displayManagerActive'] = True
     emit_record('FINITE_NATIVE_FRESH_BOOT', facts)
-    if identifier == 'finite-production-boot':
+    if identifier == 'finite-production-boot' or graphical:
         capture('sync')
         capture('systemctl', '--no-block', 'poweroff')
     if phase != identifier:
