@@ -48,6 +48,7 @@ QUALIFICATION_ONLY = {
     'scripts/bluebuild/publication-current.py',
     'scripts/bluebuild/qualification-context.py', 'scripts/bluebuild/reuse-qualification.py',
     'scripts/bluebuild/prune-qualified-isos.py', 'scripts/bluebuild/reuse-predecessor-iso.py',
+    'scripts/ci/build-native-recovery-addon.sh', 'scripts/ci/sign-native-recovery-addon.sh',
     'scripts/ci/inventory-evidence.py', 'scripts/ci/reuse-image-inventory.py',
     'scripts/ci/nix-cache.py', 'scripts/ci/cache-publish.py', 'scripts/ci/devenv_cache.py',
     'scripts/ci/cache-sqlite.py',
