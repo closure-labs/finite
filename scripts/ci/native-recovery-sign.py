@@ -17,13 +17,14 @@ from security_decisions import canonical_hash, load_json, normalize_findings
 REPO = 'closure-labs/finite'
 WORKFLOW = '.github/workflows/native-recovery-sign.yml'
 PROFILE = 'finite-native'
-IMAGE = 'ghcr.io/closure-labs/finite@sha256:325aa3b355aef4c2a58402e0b09352ff2137f04589626372851dd2b06964d7b1'
-REVISION = '1f38154b55f4a6787a0f78e08e64aafed8dfffdf'
-ISO = '3f4ca9d53849fc080b710c7ed926bcca27aa33f77094b3fbd6b0eb756878061e'
+IMAGE = 'ghcr.io/closure-labs/finite@sha256:c6b9de59d408f1f99c275139abda9a9bc3fb864ebb1e8de991ed9c9a6c4dbf60'
+REVISION = 'ecacfb0c6f56b2c4f2f8de518fc3f2ecada995b8'
+ISO = '5bab6496e7e516f58a473660f6cd9c77876cda26c9994498a55529403cf7228f'
 KERNEL_RELEASE = '7.3.6-300.fc45.x86_64'
-QUALIFICATION_RUN = 46444256068
-QUALIFICATION_ARTIFACT = 15402625871
-QUALIFICATION_ARCHIVE = 'sha256:0ca51196b01d1e47c5f815d66ff960c60941180bd7e8a130a53cc5005eed472b'
+UKI = 'f8ff25c1b3dfbdd372b572973ea0629566090152a01a51245750b1ccca9f68d0'
+QUALIFICATION_RUN = 46727572831
+QUALIFICATION_ARTIFACT = 15543891954
+QUALIFICATION_ARCHIVE = 'sha256:79aa1fa86105e3997a7eab2b669cbc8cfea26a48dd801e0ee4ea059d9eff0c76'
 REQUEST = 'automation/github/native-recovery-signing.json'
 SHA = re.compile(r'[0-9a-f]{40}')
 DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
@@ -82,13 +83,28 @@ def qualification():
                 raise ValueError('Native acceptance receipt is out of bounds')
             result = json.loads(zipped.read(entry))
     expected = {'profile': PROFILE, 'image': IMAGE, 'isoSha256': ISO, 'sourceRevision': REVISION,
-                'kernelRelease': KERNEL_RELEASE,
+                'kernelRelease': KERNEL_RELEASE, 'installedUkiSha256': UKI, 'unlockPromptDelaySeconds': 55,
                 'validationOnly': False, 'freshAccepted': True, 'secureBoot': True,
                 'encryptedRoot': True, 'recoveryKeyUnlock': True, 'selinuxEnforcing': True,
                 'vcpu': 2, 'memoryMiB': 3072, 'hostReserveMiB': 3072,
                 'bootCertificateDerSha256': load_json(Path('sources/boot-signing.json'))['certificateDerSha256']}
     if any(result.get(key) != value for key, value in expected.items()):
-        raise ValueError('Native acceptance does not match the reviewed recovery image, ISO, kernel or certificate')
+        raise ValueError('Native acceptance does not match the reviewed recovery image, ISO, UKI or certificate')
+    require_graphical_boots(result)
+
+
+def require_graphical_boots(result):
+    boots = result.get('graphicalUnlockBoots')
+    expected = {'installedUkiSha256': UKI, 'bootableRootDigest': result['bootableRootDigest'],
+                'kernelRelease': KERNEL_RELEASE, 'secureBoot': True, 'encryptedRoot': True,
+                'selinuxEnforcing': True, 'displayManagerActive': True}
+    if (not isinstance(boots, dict) or set(boots) != {'graphical', 'details'}
+            or any(not isinstance(boot, dict) or any(boot.get(key) != value for key, value in expected.items())
+                   for boot in boots.values())):
+        raise ValueError('Native acceptance is missing both unlock paths for the exact graphical UKI')
+    boot_ids = [result.get('bootId'), *(boot.get('bootId') for boot in boots.values())]
+    if any(not isinstance(boot_id, str) or not boot_id for boot_id in boot_ids) or len(set(boot_ids)) != 3:
+        raise ValueError('Native acceptance must identify three distinct completed boots')
 
 
 def findings(directory):
