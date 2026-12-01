@@ -1,0 +1,58 @@
+name: Sign reviewed native console recovery add-on
+on:
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: finite-native-console-recovery-addon
+  cancel-in-progress: false
+env:
+  FINITE_CI_VARS: ${{ toJSON(vars) }}
+
+jobs:
+  sign:
+    if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    environment: boot-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: controller
+          cache-mode: none
+      - name: Reproduce the reviewed add-on before resolving signing credentials
+        run: |
+          test "$GITHUB_SHA" = "$(git rev-parse HEAD)"
+          jq -e '
+            .installedUkiSha256 == "c33908ae28c1d4d1182589f55430ba4b60e6c8dec02a4dc37ae76cb21fa8f9ac"
+            and .unsignedAddonSha256 == "03422d6aad86af12d735cc34e8942b4aec2db2722385a0e94361442b237453d9"
+            and .secureBoot and .selinuxEnforcing and .verityRequired
+            and .rootSubvolume == "/root-native" and .validationOnlyAddonSignature
+            and .waitSecondsFromFirstVisiblePrompt >= 55
+            and .vcpu == 2 and .memoryMiB == 3072 and .hostReserveMiB == 3072
+          ' automation/github/native-console-recovery-qualification.json >/dev/null
+          nix build --file lib/ci-tools.nix native-boot-tools --out-link "$RUNNER_TEMP/recovery-tools" --cores 2 --max-jobs 1
+          nix build --file lib/ci-tools.nix ci-secrets-run --out-link "$RUNNER_TEMP/recovery-resolver" --cores 2 --max-jobs 1
+          export PATH="$RUNNER_TEMP/recovery-tools/bin:$PATH"
+          bash scripts/ci/build-native-recovery-addon.sh "$RUNNER_TEMP/recovery.unsigned.efi"
+      - name: Sign only the reviewed recovery PE and verify the signature
+        env:
+          FINITE_BOOT_SIGNING_KEY: ${{ secrets.FINITE_BOOT_SIGNING_KEY }}
+        run: |
+          export PATH="$RUNNER_TEMP/recovery-tools/bin:$RUNNER_TEMP/recovery-resolver/bin:$PATH"
+          finite-ci-secrets-run boot-signing -- bash scripts/ci/sign-native-recovery-addon.sh
+      - name: Retain the signed add-on and its provenance
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-console-recovery-addon-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-console-recovery-signed/
+          if-no-files-found: error
+          retention-days: 14

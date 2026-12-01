@@ -1,0 +1,22 @@
+{
+  "installedUkiSha256": "c33908ae28c1d4d1182589f55430ba4b60e6c8dec02a4dc37ae76cb21fa8f9ac",
+  "composefsDigest": "e294a884d6392cba163cce9b45bcf616dc2253a83d5aab496a35eeb2016128dd03935fa04b1c2fb94f3d197535bece63b8e13763d025e03ef6ca658172382e9c",
+  "addonSha256": "54e9d203975c71e8fba16133942775540be99d5d35aeb075ee34ed71f3162348",
+  "secureBoot": true,
+  "selinuxEnforcing": true,
+  "lockdown": "none [integrity] confidentiality",
+  "rootSubvolume": "/root-native",
+  "verityRequired": true,
+  "sharedHome": true,
+  "kernel": "7.3.6-300.fc45.x86_64",
+  "loader": "systemd-boot 262.2-1.fc45",
+  "stub": "systemd-stub 262.2-1.fc45",
+  "scope": "exact installed production UKI with VM-signed add-on on synthetic LUKS Btrfs NVMe",
+  "validationOnlyAddonSignature": true,
+  "waitSecondsFromFirstVisiblePrompt": 55,
+  "secondsFromVmLaunchToPassphrase": 77.1,
+  "vcpu": 2,
+  "memoryMiB": 3072,
+  "hostReserveMiB": 3072,
+  "unsignedAddonSha256": "03422d6aad86af12d735cc34e8942b4aec2db2722385a0e94361442b237453d9"
+}
