@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Install the exact production ISO in a capped guest and observe its sealed boot."""
 import argparse
+import csv
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -108,7 +110,7 @@ def qmp_command(channel, command, **arguments):
     raise RuntimeError(f'QEMU monitor closed during {command}')
 
 
-def unlock(guest, monitor, screenshot, recovery, *, wait_seconds=0):
+def unlock(guest, monitor, screenshot, recovery, *, wait_seconds=0, mode=None):
     deadline = min(guest.deadline, time.monotonic() + 300)
     with socket.socket(socket.AF_UNIX) as connection:
         connection.settimeout(10)
@@ -120,7 +122,11 @@ def unlock(guest, monitor, screenshot, recovery, *, wait_seconds=0):
         with connection.makefile('rwb') as channel:
             require('QMP' in json.loads(channel.readline()), 'Invalid QEMU monitor greeting')
             qmp_command(channel, 'qmp_capabilities')
-            wait_for_unlock_screen(guest, channel, screenshot, deadline, wait_seconds)
+            if mode == 'details':
+                wait_for_unlock_screen(guest, channel, screenshot.with_name('before-escape.ppm'),
+                                       deadline, 0, layout='graphical')
+                qmp_command(channel, 'send-key', keys=[{'type': 'qcode', 'data': 'esc'}])
+            wait_for_unlock_screen(guest, channel, screenshot, deadline, wait_seconds, layout=mode)
             for key in [*recovery, 'ret']:
                 qmp_command(channel, 'send-key', **{
                     'hold-time': 30, 'keys': [{'type': 'qcode', 'data': 'minus' if key == '-' else key}],
@@ -128,7 +134,35 @@ def unlock(guest, monitor, screenshot, recovery, *, wait_seconds=0):
                 time.sleep(0.08)
 
 
-def wait_for_unlock_screen(guest, channel, screenshot, deadline, wait_seconds):
+def prompt_in_layout(screenshot, ocr, layout):
+    # QMP screendump writes a binary PPM with the pixel dimensions on line two.
+    with screenshot.open('rb') as image:
+        if image.readline().strip() != b'P6':
+            raise ValueError('QMP screendump is not a binary PPM')
+        width, height = map(int, image.readline().split())
+    lines = {}
+    for word in csv.DictReader(io.StringIO(ocr), delimiter='\t'):
+        if word['level'] == '5' and word['text'].strip():
+            key = tuple(word[field] for field in ('block_num', 'par_num', 'line_num'))
+            lines.setdefault(key, []).append(word)
+    text_lines = [' '.join(word['text'] for word in words) for words in lines.values()]
+    require(not UNLOCK_FAILURE.search('\n'.join(text_lines).encode()),
+            'The native boot reached emergency mode or timed out before unlocking root')
+    for words, line in zip(lines.values(), text_lines, strict=True):
+        if not UNLOCK_SCREEN.search(line):
+            continue
+        left = min(int(word['left']) for word in words)
+        right = max(int(word['left']) + int(word['width']) for word in words)
+        top = min(int(word['top']) for word in words)
+        if layout == 'graphical' and 0.35 * width <= (left + right) / 2 <= 0.65 * width and (
+                0.2 * height <= top <= 0.8 * height and left >= 0.08 * width):
+            return True
+        if layout == 'details' and left < 0.08 * width:
+            return True
+    return False
+
+
+def wait_for_unlock_screen(guest, channel, screenshot, deadline, wait_seconds, *, layout=None):
     # Delay entry from the first visible prompt, then require the prompt to
     # still be on screen. A short root-device timeout can kill the boot while
     # the password agent is still waiting for input.
@@ -138,10 +172,14 @@ def wait_for_unlock_screen(guest, channel, screenshot, deadline, wait_seconds):
         require(not UNLOCK_FAILURE.search(guest.output),
                 'The native boot reached emergency mode or timed out before unlocking root')
         qmp_command(channel, 'screendump', filename=str(screenshot))
-        screen = subprocess.check_output(['tesseract', str(screenshot), 'stdout', '--psm', '11'],
+        ocr = ['tesseract', str(screenshot), 'stdout', '--psm', '11']
+        if layout:
+            ocr.append('tsv')
+        screen = subprocess.check_output(ocr,
                                          text=True, stderr=subprocess.DEVNULL, timeout=15,
                                          env={**os.environ, 'OMP_THREAD_LIMIT': '1'})
-        if UNLOCK_SCREEN.search(screen):
+        visible = prompt_in_layout(screenshot, screen, layout) if layout else UNLOCK_SCREEN.search(screen)
+        if visible:
             now = time.monotonic()
             if first_seen is None:
                 first_seen = now
@@ -149,7 +187,7 @@ def wait_for_unlock_screen(guest, channel, screenshot, deadline, wait_seconds):
                 return
         if not guest.read_console(2):
             raise RuntimeError('QEMU stopped while waiting for the LUKS prompt')
-    raise RuntimeError('Timed out waiting for the LUKS prompt on the guest display')
+    raise RuntimeError(f'Timed out waiting for the {layout or "visible"} LUKS prompt on the guest display')
 
 
 def qualify(args):

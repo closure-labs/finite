@@ -11,17 +11,23 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'files/system/usr/libexec/finite/check-initramfs'
 RELEASE = '7.2.6-300.fc45.x86_64'
 MODULES = ['ostree', 'crypt', 'systemd-cryptsetup', 'fido2']
-NATIVE_MODULES = ['bootc', 'crypt', 'systemd-cryptsetup', 'systemd-ask-password', 'fido2']
+NATIVE_MODULES = ['bootc', 'crypt', 'systemd-cryptsetup', 'systemd-ask-password', 'fido2', 'plymouth']
 CONTENTS = f'lrwxrwxrwx 1 root root 23 init -> usr/lib/systemd/systemd\nusr/lib/modules/{RELEASE}/kernel/dm-crypt.ko.xz\n'
 CONSOLE_PATH = ('lrwxrwxrwx 1 root root 36 usr/lib/systemd/system/sysinit.target.wants/'
                 'systemd-ask-password-console.path -> ../systemd-ask-password-console.path\n')
 CONSOLE_SERVICE = '-rw-r--r-- 1 root root 846 usr/lib/systemd/system/systemd-ask-password-console.service\n'
-NATIVE_CONTENTS = CONTENTS + CONSOLE_PATH + CONSOLE_SERVICE
+GRAPHICAL_FILES = ('usr/lib/systemd/system/plymouth-start.service',
+                   'usr/lib/systemd/system/systemd-ask-password-plymouth.path',
+                   'usr/lib/systemd/system/systemd-ask-password-plymouth.service',
+                   'usr/share/plymouth/themes/spinner/spinner.plymouth')
+NATIVE_CONTENTS = CONTENTS + CONSOLE_PATH + CONSOLE_SERVICE + ''.join(
+    f'-rw-r--r-- 1 root root 100 {path}\n' for path in GRAPHICAL_FILES)
 
 
 class Initramfs(unittest.TestCase):
     def check(self, *, missing=None, empty=False, modules=MODULES, contents=CONTENTS, unreadable=False,
-              backend='ostree', timeout_dropin='[Unit]\nJobRunningTimeoutSec=2min\n'):
+              backend='ostree', timeout_dropin='[Unit]\nJobRunningTimeoutSec=2min\n',
+              theme='[Daemon]\nTheme=spinner\n'):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             kernel = root / 'modules' / RELEASE
@@ -32,12 +38,17 @@ class Initramfs(unittest.TestCase):
             (root / 'included').write_text('\n'.join(modules) + '\n')
             (root / 'contents').write_text(contents)
             (root / 'timeout').write_text(timeout_dropin)
+            (root / 'theme').write_text(theme)
             tool = root / 'lsinitrd'
             tool.write_text('#!' + shutil.which('bash') + '\n' + ('exit 1\n' if unreadable else
                             'case "$1" in\n'
                             '  -m) cat "$FIXTURE/included" ;;\n'
-                            "  -f) [[ $2 == 'usr/lib/systemd/system/dev-gpt\\x2dauto\\x2droot.device.d/90-finite-unlock.conf' ]] "
-                            '&& cat "$FIXTURE/timeout" ;;\n'
+                            '  -f) case "$2" in\n'
+                            "    'usr/lib/systemd/system/dev-gpt\\x2dauto\\x2droot.device.d/90-finite-unlock.conf') "
+                            'cat "$FIXTURE/timeout" ;;\n'
+                            '    etc/plymouth/plymouthd.conf) cat "$FIXTURE/theme" ;;\n'
+                            '    *) exit 1 ;;\n'
+                            '  esac ;;\n'
                             '  *) cat "$FIXTURE/contents" ;;\n'
                             'esac\n'))
             tool.chmod(0o755)
@@ -55,14 +66,24 @@ class Initramfs(unittest.TestCase):
         self.assertNotEqual(self.check(modules=[*NATIVE_MODULES, 'ostree'], contents=NATIVE_CONTENTS,
                                        backend='native').returncode, 0)
 
-    def test_native_backend_requires_enabled_console_agent_without_plymouth(self):
-        for modules in ([*NATIVE_MODULES, 'plymouth'], [m for m in NATIVE_MODULES if m != 'systemd-ask-password']):
-            with self.subTest(modules=modules):
-                result = self.check(modules=modules, contents=NATIVE_CONTENTS, backend='native')
-                self.assertIn('must use the console password agent', result.stderr)
+    def test_native_backend_requires_graphical_and_console_agents(self):
+        for missing in ('plymouth', 'systemd-ask-password'):
+            with self.subTest(module=missing):
+                result = self.check(modules=[m for m in NATIVE_MODULES if m != missing],
+                                    contents=NATIVE_CONTENTS, backend='native')
+                self.assertIn('lacks required graphical or console unlock module: ' + missing, result.stderr)
         for missing in (CONSOLE_PATH, CONSOLE_SERVICE):
             result = self.check(modules=NATIVE_MODULES, contents=NATIVE_CONTENTS.replace(missing, ''), backend='native')
             self.assertIn('lacks the enabled console password agent', result.stderr)
+
+    def test_native_backend_requires_spinner_and_graphical_agent_files(self):
+        result = self.check(modules=NATIVE_MODULES, contents=NATIVE_CONTENTS, backend='native',
+                            theme='[Daemon]\nTheme=bgrt\n')
+        self.assertIn('does not select the Plymouth spinner', result.stderr)
+        for missing in GRAPHICAL_FILES:
+            result = self.check(modules=NATIVE_MODULES, contents=NATIVE_CONTENTS.replace(missing, ''),
+                                backend='native')
+            self.assertIn('lacks graphical unlock file: ' + missing, result.stderr)
 
     def test_native_backend_requires_time_to_unlock_gpt_root(self):
         for timeout in ('', '[Unit]\nJobRunningTimeoutSec=45s\n'):

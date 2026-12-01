@@ -592,6 +592,20 @@ class Media(unittest.TestCase):
                 wait(guest, None, Path('screen.ppm'), 80, 55)
         read_screen.assert_not_called()
 
+    def test_graphical_unlock_requires_the_requested_screen_layout(self):
+        production = runpy.run_path(str(self.directory / 'qualify-production.py'))
+        classify = production['prompt_in_layout']
+        columns = 'level\tblock_num\tpar_num\tline_num\tleft\ttop\twidth\ttext\n'
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / 'frame.ppm'
+            image.write_bytes(b'P6\n1024 768\n255\n')
+            for left, top, mode in ((365, 290, 'graphical'), (4, 702, 'details')):
+                row = f'5\t1\t1\t1\t{left}\t{top}\t220\tEnter passphrase for disk\n'
+                self.assertTrue(classify(image, columns + row, mode))
+                other = 'details' if mode == 'graphical' else 'graphical'
+                self.assertFalse(classify(image, columns + row, other))
+            self.assertFalse(classify(image, columns + '5\t1\t1\t1\t400\t280\t200\tLogin\n', 'graphical'))
+
     def test_production_observer_uses_bounded_private_unlock_checkpoints(self):
         production = runpy.run_path(str(self.directory / 'qualify-production.py'))
         guest = Mock()

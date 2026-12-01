@@ -31,13 +31,19 @@ if [[ $backend == native ]] && grep -Fx ostree <<<"$included" >/dev/null; then
   exit 1
 fi
 if [[ $backend == native ]]; then
-  if grep -Fx plymouth <<<"$included" >/dev/null || ! grep -Fx systemd-ask-password <<<"$included" >/dev/null; then
-    echo 'Native initramfs must use the console password agent' >&2
-    exit 1
-  fi
+  for module in plymouth systemd-ask-password; do
+    if ! grep -Fx "$module" <<<"$included" >/dev/null; then
+      echo "Native initramfs lacks required graphical or console unlock module: $module" >&2
+      exit 1
+    fi
+  done
   timeout_dropin='usr/lib/systemd/system/dev-gpt\x2dauto\x2droot.device.d/90-finite-unlock.conf'
   if [[ $(lsinitrd -f "$timeout_dropin" "$image") != $'[Unit]\nJobRunningTimeoutSec=2min' ]]; then
     echo 'Native initramfs lacks the GPT root unlock timeout' >&2
+    exit 1
+  fi
+  if [[ $(lsinitrd -f etc/plymouth/plymouthd.conf "$image") != $'[Daemon]\nTheme=spinner' ]]; then
+    echo 'Native initramfs does not select the Plymouth spinner' >&2
     exit 1
   fi
 fi
@@ -49,6 +55,13 @@ if [[ $backend == native ]]; then
     echo 'Native initramfs lacks the enabled console password agent' >&2
     exit 1
   fi
+  for path in "$unitdir/plymouth-start.service" "$unitdir/systemd-ask-password-plymouth.path" \
+    "$unitdir/systemd-ask-password-plymouth.service" usr/share/plymouth/themes/spinner/spinner.plymouth; do
+    if ! grep -F " $path" <<<"$contents" >/dev/null; then
+      echo "Native initramfs lacks graphical unlock file: $path" >&2
+      exit 1
+    fi
+  done
 fi
 grep -E ' init( -> .*)?$' <<<"$contents" >/dev/null || {
   echo "Initramfs for $release lacks /init" >&2
