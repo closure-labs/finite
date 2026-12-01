@@ -449,6 +449,30 @@ exercise after a sealed-UKI VM test, keeping both existing secrets available.
 | EFI updater stopped with a prepared journal | From verified rescue media reopen LUKS, mount `/root-native` at the staging target and its deployment with `bootc install mount`. Mount p1 at the target's `/efi`. Recover the exact prepared journal as shown below, then verify the saved Fedora, rEFInd and fallback files before entering the old system. |
 | Native entry failed or boot hung after firmware handed off | Reboot via F12 into the proved original path. If BootNext remains armed, clear only that variable with `efibootmgr --delete-bootnext` from rescue and recheck the original BootOrder. |
 
+### A LUKS prompt first appears in Dracut emergency mode
+
+Capture the first error and, when available, `/run/initramfs/rdsosreport.txt`
+before rebooting through Fedora GRUB. If the root device has already timed out,
+the normal boot transaction has failed. Capture the report before attempting
+manual activation, which can race the still-running cryptsetup service.
+
+The sealed native UKI uses systemd GPT auto-discovery to unlock the LUKS root
+before bootc verifies and mounts composefs. The native initramfs selects the
+systemd console password agent and allows two minutes for the discovered root
+device. Use the physical keyboard and confirm the prompt appears before
+emergency mode. Keep the existing Btrfs subvolumes, partition table, and
+LUKS header. [systemd GPT auto-discovery](https://www.freedesktop.org/software/systemd/man/262/systemd-gpt-auto-generator.html)
+
+For a system already staged with an affected UKI, repair the boot path with
+reviewed, signed media that binds the exact composefs digest. An approved
+per-UKI recovery add-on can get the staged deployment into userspace. Verify
+the active native deployment, then use bootc there to stage the rebuilt
+image and its matching signed UKI. Run the acceptance checks above and verify
+the shared home and application state before removing the temporary recovery
+add-on. [systemd-stub add-ons](https://www.freedesktop.org/software/systemd/man/262/systemd-stub.html)
+
+### Recover an interrupted EFI update
+
 In the EFI case, verify the disk, partitions, LUKS UUID and rescue media again.
 Compare the current GPT to `native.gpt.json`. If the original rescue session
 is gone, mount the staging paths again with the following commands. `disk`,

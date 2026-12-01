@@ -574,6 +574,24 @@ class Media(unittest.TestCase):
         self.assertEqual(json.loads(channel.write.call_args.args[0]),
                          {'execute': 'send-key', 'arguments': {'hold-time': 30}})
 
+    def test_production_unlock_waits_and_rejects_a_prompt_after_emergency(self):
+        production = runpy.run_path(str(self.directory / 'qualify-production.py'))
+        wait = production['wait_for_unlock_screen']
+        prompt = 'Please enter passphrase for disk'
+        guest = Mock(output=b'')
+        guest.read_console.return_value = True
+        with patch.dict(wait.__globals__, {'qmp_command': Mock()}), \
+                patch('time.monotonic', side_effect=(0, 0, 30, 30, 56, 57, 57)), \
+                patch('subprocess.check_output', side_effect=(prompt, prompt, 'boot log', prompt)):
+            wait(guest, None, Path('screen.ppm'), 80, 55)
+        self.assertEqual(guest.read_console.call_count, 3)
+
+        guest.output = b'Entering emergency mode. Exit the shell to continue.'
+        with patch('time.monotonic', return_value=60), patch('subprocess.check_output') as read_screen:
+            with self.assertRaisesRegex(ValueError, 'before unlocking root'):
+                wait(guest, None, Path('screen.ppm'), 80, 55)
+        read_screen.assert_not_called()
+
     def test_production_observer_uses_bounded_private_unlock_checkpoints(self):
         production = runpy.run_path(str(self.directory / 'qualify-production.py'))
         guest = Mock()

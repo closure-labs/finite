@@ -19,6 +19,9 @@ HERE = Path(__file__).resolve().parent
 ISO = runpy.run_path(str(HERE / 'qualify-iso.py'))
 RECOVERY_KEY = rb'(?:[cbdefghijklnrtuv]{8}-){7}[cbdefghijklnrtuv]{8}'
 UNLOCK_SCREEN = re.compile(r'pass\s*(?:phrase|word)|unlock\s+(?:disk|volume)', re.IGNORECASE)
+UNLOCK_FAILURE = re.compile(rb'Entering emergency mode|Timed out waiting for device /dev/gpt-auto-root',
+                            re.IGNORECASE)
+UNLOCK_DELAY_SECONDS = 55
 LIVE_SHELL = rb'(?:bash|sh)-[0-9.]+# '
 
 
@@ -105,32 +108,48 @@ def qmp_command(channel, command, **arguments):
     raise RuntimeError(f'QEMU monitor closed during {command}')
 
 
-def unlock(guest, monitor, screenshot, recovery):
+def unlock(guest, monitor, screenshot, recovery, *, wait_seconds=0):
     deadline = min(guest.deadline, time.monotonic() + 300)
     with socket.socket(socket.AF_UNIX) as connection:
         connection.settimeout(10)
         while not monitor.is_socket() and time.monotonic() < deadline:
             if not guest.read_console(0.25):
                 raise RuntimeError('QEMU stopped before opening its local monitor')
+        require(monitor.is_socket(), 'Timed out waiting for the local QEMU monitor')
         connection.connect(str(monitor))
         with connection.makefile('rwb') as channel:
             require('QMP' in json.loads(channel.readline()), 'Invalid QEMU monitor greeting')
             qmp_command(channel, 'qmp_capabilities')
-            while time.monotonic() < deadline:
-                qmp_command(channel, 'screendump', filename=str(screenshot))
-                screen = subprocess.check_output(['tesseract', str(screenshot), 'stdout', '--psm', '11'],
-                                                 text=True, stderr=subprocess.DEVNULL, timeout=15)
-                if UNLOCK_SCREEN.search(screen):
-                    for key in [*recovery, 'ret']:
-                        qmp_command(channel, 'send-key', **{
-                            'hold-time': 30, 'keys': [{'type': 'qcode', 'data': 'minus' if key == '-' else key}],
-                        })
-                        time.sleep(0.08)
-                    return
-                guest.check_failure()
-                if not guest.read_console(1):
-                    raise RuntimeError('QEMU stopped before asking for the recovery key')
-    raise RuntimeError('Timed out waiting for the graphical LUKS prompt')
+            wait_for_unlock_screen(guest, channel, screenshot, deadline, wait_seconds)
+            for key in [*recovery, 'ret']:
+                qmp_command(channel, 'send-key', **{
+                    'hold-time': 30, 'keys': [{'type': 'qcode', 'data': 'minus' if key == '-' else key}],
+                })
+                time.sleep(0.08)
+
+
+def wait_for_unlock_screen(guest, channel, screenshot, deadline, wait_seconds):
+    # Delay entry from the first visible prompt, then require the prompt to
+    # still be on screen. A short root-device timeout can kill the boot while
+    # the password agent is still waiting for input.
+    first_seen = None
+    while time.monotonic() < deadline:
+        guest.check_failure()
+        require(not UNLOCK_FAILURE.search(guest.output),
+                'The native boot reached emergency mode or timed out before unlocking root')
+        qmp_command(channel, 'screendump', filename=str(screenshot))
+        screen = subprocess.check_output(['tesseract', str(screenshot), 'stdout', '--psm', '11'],
+                                         text=True, stderr=subprocess.DEVNULL, timeout=15,
+                                         env={**os.environ, 'OMP_THREAD_LIMIT': '1'})
+        if UNLOCK_SCREEN.search(screen):
+            now = time.monotonic()
+            if first_seen is None:
+                first_seen = now
+            if now - first_seen >= wait_seconds:
+                return
+        if not guest.read_console(2):
+            raise RuntimeError('QEMU stopped while waiting for the LUKS prompt')
+    raise RuntimeError('Timed out waiting for the LUKS prompt on the guest display')
 
 
 def qualify(args):
@@ -190,7 +209,7 @@ def qualify(args):
     boot = [*command, '-smbios', 'type=1,serial=finite-production-boot', '-qmp', f'unix:{monitor},server=on,wait=off']
     with (args.evidence / 'production-boot-serial.log').open('xb') as log:
         with ISO['Guest'](boot, log, 900) as guest:
-            unlock(guest, monitor, state / 'screen.ppm', recovery)
+            unlock(guest, monitor, state / 'screen.ppm', recovery, wait_seconds=UNLOCK_DELAY_SECONDS)
             facts = guest.record('FINITE_NATIVE_FRESH_BOOT')
             guest.shutdown()
     ISO['validate_boot_facts'](facts, proof)
@@ -199,6 +218,7 @@ def qualify(args):
     report = {'schema': 1, 'scope': 'production candidate and fresh encrypted installation',
               'validationOnly': False, 'image': proof['image'], 'sourceRevision': proof['sourceRevision'],
               'isoSha256': iso_hash, 'freshAccepted': True, 'recoveryKeyUnlock': True,
+              'unlockPromptDelaySeconds': UNLOCK_DELAY_SECONDS,
               'bootCertificateDerSha256': proof['bootCertificateDerSha256'], 'vcpu': 2,
               'memoryMiB': ISO['MEMORY_MIB'], 'hostReserveMiB': ISO['RESERVE_MIB'], **facts}
     (args.evidence / 'production-acceptance.json').write_text(json.dumps(report, indent=2) + '\n')
