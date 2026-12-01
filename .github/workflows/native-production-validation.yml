@@ -10,6 +10,10 @@ on:
         required: true
         default: finite-native
         options: [finite-native, finite-native-dev]
+      graphical_unlock:
+        description: Also qualify Plymouth's graphical and Escape details prompts
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -261,6 +265,7 @@ jobs:
           DIGEST: ${{ needs.seal.outputs.digest }}
           SOURCE_REVISION: ${{ needs.root.outputs.source_revision }}
           SEAL_ARTIFACT: ${{ needs.seal.outputs.evidence }}
+          GRAPHICAL_UNLOCK: ${{ inputs.graphical_unlock }}
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/native-installer/watch-memory.py bash scripts/native-installer/hosted-production.sh
       - name: Retain production candidate and VM evidence

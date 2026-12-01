@@ -190,6 +190,37 @@ def wait_for_unlock_screen(guest, channel, screenshot, deadline, wait_seconds, *
     raise RuntimeError(f'Timed out waiting for the {layout or "visible"} LUKS prompt on the guest display')
 
 
+def graphical_guest(command, state, evidence, mode, passphrase):
+    # The legacy UART makes Plymouth choose its details view. The separate
+    # virtio channel still carries the guest's boot evidence.
+    display_boot = command.copy()
+    display_boot[display_boot.index('-serial') + 1] = 'none'
+    monitor = state / f'{mode}.sock'
+    boot = [*display_boot, '-vga', 'std', '-qmp', f'unix:{monitor},server=on,wait=off',
+            '-smbios', f'type=1,serial=finite-graphical-{mode}']
+    with (evidence / f'{mode}-qemu.log').open('xb') as log, ISO['Guest'](boot, log, 900) as guest:
+        unlock(guest, monitor, evidence / f'{mode}-prompt.ppm', passphrase,
+               wait_seconds=UNLOCK_DELAY_SECONDS, mode=mode)
+        facts = guest.record('FINITE_NATIVE_FRESH_BOOT')
+        guest.shutdown()
+    require(facts.get('displayManagerActive') is True, f'{mode}: display-manager startup was not verified')
+    return facts
+
+
+def qualify_graphical_boots(command, state, evidence, recovery, proof, baseline):
+    boot_ids = {baseline['bootId']}
+    observed = {}
+    for mode in ('graphical', 'details'):
+        print(f'Checking the production UKI with Plymouth in {mode} mode', flush=True)
+        facts = graphical_guest(command, state, evidence, mode, recovery)
+        ISO['validate_boot_facts'](facts, proof)
+        require(facts['installedUkiSha256'] == baseline['installedUkiSha256'] and facts['bootId'] not in boot_ids,
+                f'{mode}: expected a distinct boot of the same production UKI')
+        boot_ids.add(facts['bootId'])
+        observed[mode] = facts
+    return observed
+
+
 def qualify(args):
     require(os.environ.get('GITHUB_ACTIONS') == 'true'
             and os.environ.get('GITHUB_WORKFLOW_REF') == (
@@ -259,6 +290,8 @@ def qualify(args):
               'unlockPromptDelaySeconds': UNLOCK_DELAY_SECONDS,
               'bootCertificateDerSha256': proof['bootCertificateDerSha256'], 'vcpu': 2,
               'memoryMiB': ISO['MEMORY_MIB'], 'hostReserveMiB': ISO['RESERVE_MIB'], **facts}
+    if args.graphical_unlock:
+        report['graphicalUnlockBoots'] = qualify_graphical_boots(command, state, args.evidence, recovery, proof, facts)
     (args.evidence / 'production-acceptance.json').write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report, indent=2))
 
@@ -267,6 +300,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('iso', 'production-input', 'certificate', 'module-certificate', 'state', 'evidence'):
         parser.add_argument('--' + name, type=Path, required=True)
+    parser.add_argument('--graphical-unlock', action='store_true')
     try:
         qualify(parser.parse_args())
     except (KeyError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:

@@ -265,26 +265,13 @@ def qualify_lifecycle(args, state, common, password, base, update):
 
 def qualify_graphical_unlock(args, state, common, password, seal):
     production = runpy.run_path(str(Path(__file__).with_name('qualify-production.py')))
-    # A legacy UART makes Plymouth choose its details view even with rhgb.
-    # Keep the virtio evidence port, but match a workstation's display console.
-    display_boot = common.copy()
-    display_boot[display_boot.index('-serial') + 1] = 'none'
     observed = {}
     for mode in ('graphical', 'details'):
-        monitor = state / f'{mode}.sock'
-        command = [*display_boot, '-vga', 'std', '-qmp', f'unix:{monitor},server=on,wait=off',
-                   '-smbios', f'type=1,serial=finite-graphical-{mode}']
-        with (args.evidence / f'{mode}-qemu.log').open('xb') as log:
-            with Guest(command, log, 900) as guest:
-                production['unlock'](guest, monitor, args.evidence / f'{mode}-prompt.ppm',
-                                     password, mode=mode, wait_seconds=production['UNLOCK_DELAY_SECONDS'])
-                facts = guest.record('FINITE_NATIVE_FRESH_BOOT')
-                validate_boot_facts(facts, seal)
-                if not facts.get('displayManagerActive') or facts['installedUkiSha256'] not in {
-                        uki['sha256'] for uki in seal['integrity']['ukis']}:
-                    raise ValueError(f'{mode}: the tested UKI or display-manager handoff does not match')
-                guest.shutdown()
-                observed[mode] = facts
+        facts = production['graphical_guest'](common, state, args.evidence, mode, password)
+        validate_boot_facts(facts, seal)
+        if facts['installedUkiSha256'] not in {uki['sha256'] for uki in seal['integrity']['ukis']}:
+            raise ValueError(f'{mode}: the tested UKI does not match the native seal')
+        observed[mode] = facts
     report = {'validationOnly': True, 'unlockPromptDelaySeconds': production['UNLOCK_DELAY_SECONDS'],
               'vcpus': 2, 'memoryMiB': MEMORY_MIB, 'hostReserveMiB': RESERVE_MIB, 'boots': observed}
     (args.evidence / 'graphical-unlock-acceptance.json').write_text(json.dumps(report, indent=2) + '\n')

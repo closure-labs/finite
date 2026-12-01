@@ -131,6 +131,14 @@ verify Secure Boot and SELinux, and record the encrypted mounts and EFI update.
 Only a successful qualification uploads the exact ISO. Publication, production
 MOK enrollment through MokManager and physical acceptance remain separate gates.
 
+Select `graphical_unlock` when qualifying the native spinner. After the existing
+recovery-key boot, the capped VM boots the same installed production UKI twice
+with VGA and the legacy UART disabled. It waits 55 seconds at each prompt,
+first using Plymouth's graphical dialog and then pressing Escape to use its
+details view. Both boots must report the sealed UKI and root, Secure Boot,
+encrypted storage, enforcing SELinux and the active display manager. The
+report includes separate boot IDs and retains each prompt before key entry.
+
 The disposable console rehearsal at `96befe78` passed with the production
 UKI command line and a temporary signing certificate. The first attempt
 reached the installer prompts and timed out before observing a key. The

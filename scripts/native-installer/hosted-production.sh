@@ -6,6 +6,12 @@ set -euo pipefail
 [[ ${GITHUB_REF:-} == refs/heads/main && $SOURCE_REVISION == "$GITHUB_SHA" && $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
 [[ $PROFILE == finite-native || $PROFILE == finite-native-dev ]]
 [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ && $SEAL_ARTIFACT == "image-$PROFILE-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]]
+graphical_args=()
+case ${GRAPHICAL_UNLOCK:-false} in
+  true) graphical_args+=(--graphical-unlock) ;;
+  false) ;;
+  *) exit 2 ;;
+esac
 umask 077
 work=$(mktemp -d "$RUNNER_TEMP/native-production.XXXXXXXX")
 evidence="$PWD/.bluebuild/native-production-evidence"
@@ -51,4 +57,4 @@ openssl x509 -inform DER -in "$work/module.der" -out "$work/module.pem"
 sudo podman image rm "localhost/finite-native-installer:$PROFILE" "$repository:$PROFILE"
 python3 scripts/native-installer/qualify-production.py --iso "$output/finite-native-installer-$PROFILE.iso" \
   --production-input "$work/production-input.json" --certificate "$certificate" --module-certificate "$work/module.pem" \
-  --state "$work/guest" --evidence "$evidence"
+  --state "$work/guest" --evidence "$evidence" "${graphical_args[@]}"
