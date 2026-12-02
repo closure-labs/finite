@@ -16,6 +16,7 @@ PROFILE = 'finite-native-dev'
 REPOSITORY = publication.upstream.REPOSITORY
 WORKFLOW = 'closure-labs/finite/.github/workflows/native-production-validation.yml@refs/heads/main'
 BOOT_FLAGS = ('secureBoot', 'encryptedRoot', 'selinuxEnforcing', 'efiUpdaterSucceeded')
+BOOT_ID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 
 
 def read(path, binary=False):
@@ -28,6 +29,8 @@ def read(path, binary=False):
 def matching_boot(facts, proof):
     return (facts.get('profile') == PROFILE and facts.get('bootableRootDigest') == proof['bootableRootDigest']
             and facts.get('installedUkiSha256') in {uki['sha256'] for uki in proof['ukis']}
+            and BOOT_ID.fullmatch(str(facts.get('bootId')))
+            and facts.get('loaderPath') == r'\EFI\finite\grubx64.efi'
             and all(facts.get(flag) is True for flag in BOOT_FLAGS))
 
 
@@ -72,7 +75,6 @@ def validate_vm(directory, record, image, run, attempt, seal):
                 or set(boots) != set(expected)
                 or any(not matching_boot(boots[name], expected[name]) for name in expected)
                 or len({acceptance.get('bootId'), *(boot.get('bootId') for boot in boots.values())}) != 4
-                or any(not re.fullmatch(r'[0-9a-f-]{36}', str(boot.get('bootId'))) for boot in boots.values())
                 or any(boot.get('persistence') != {'/etc/finite-validation-persistence': True,
                         '/var/lib/finite-validation-persistence': True} for boot in boots.values())):
             raise ValueError('Native developer image lacks exact update and rollback evidence for the public predecessor')

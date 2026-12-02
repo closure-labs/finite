@@ -174,7 +174,7 @@ class NativeDevPromotion(unittest.TestCase):
     def boot(self, proof, prefix):
         return dict(profile='finite-native-dev', bootableRootDigest=proof['bootableRootDigest'],
                     installedUkiSha256=proof['ukis'][0]['sha256'], bootId=prefix + '0000000-0000-0000-0000-000000000000',
-                    secureBoot=True, encryptedRoot=True, selinuxEnforcing=True, efiUpdaterSucceeded=True,
+                    loaderPath=r'\EFI\finite\grubx64.efi', secureBoot=True, encryptedRoot=True, selinuxEnforcing=True, efiUpdaterSucceeded=True,
                     persistence={'/etc/finite-validation-persistence': True, '/var/lib/finite-validation-persistence': True})
 
     def validate(self):

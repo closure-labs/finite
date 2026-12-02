@@ -283,7 +283,8 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 14
-      - name: Retain the VM-qualified ISO for this exact candidate
+      - name: Retain the VM-qualified ISO for manual dispatches
+        if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-production-iso-${{ inputs.channel || 'finite-native-dev' }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -418,13 +419,15 @@ jobs:
           set -euo pipefail
           set +x
           [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
-          [[ $(timeout 30s cosign public-key --key env://COSIGN_PRIVATE_KEY 2>/dev/null) == "$(cat cosign.pub)" ]]
           [[ $(gh api repos/closure-labs/finite/git/ref/heads/main --jq .object.sha) == "$GITHUB_SHA" ]]
-          [[ $(cat .bluebuild/finite-native-dev-image-ref.txt) == "ghcr.io/closure-labs/finite@$DIGEST" ]]
-          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
-          printf '%s' "$REGISTRY_TOKEN" | docker login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
           image="ghcr.io/closure-labs/finite@$DIGEST"
-          cosign sign --yes --new-bundle-format=false --use-signing-config=false --key env://COSIGN_PRIVATE_KEY "$image"
+          [[ $(cat .bluebuild/finite-native-dev-image-ref.txt) == "$image" ]]
+          if ! cosign verify --new-bundle-format=false --key cosign.pub "$image" >/dev/null 2>&1; then
+            [[ $(timeout 30s cosign public-key --key env://COSIGN_PRIVATE_KEY 2>/dev/null) == "$(cat cosign.pub)" ]]
+            trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+            printf '%s' "$REGISTRY_TOKEN" | docker login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+            cosign sign --yes --new-bundle-format=false --use-signing-config=false --key env://COSIGN_PRIVATE_KEY "$image"
+          fi
           cosign verify --new-bundle-format=false --key cosign.pub "$image" >/dev/null
           SIGN_NATIVE_IMAGE
 

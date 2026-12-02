@@ -59,7 +59,8 @@ publication retains `image-*`. Setup actions declare the current workload roles.
 `image.yml` and seals the resulting digest in its protected `seal` job. This
 workflow writes an isolated candidate tag for qualification.
 The protected workflow schedules `finite-native-dev` daily and accepts manual
-dispatches on main. Native Dev has a separate promotion path. It requires
+dispatches on main. Scheduled runs retain qualification receipts. Manual runs
+also retain the tested ISO. Native Dev has a separate promotion path. It requires
 fresh encrypted Secure Boot and both graphical unlock observations for the
 exact production digest. Once the channel exists, each different candidate
 must also boot from an update of the signed public predecessor and roll back
