@@ -333,6 +333,10 @@ jobs:
         with:
           skip-if-available: "80G"
       - name: Collect authenticated native developer security evidence
+        env:
+          # Inventory reuse admits the regular image workflow only. Generate
+          # inventory directly from this sealed production candidate.
+          FINITE_REUSE_INVENTORY: 'false'
         run: |
           [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
           # The bounded scanner inventories an extracted directory. Bind the
