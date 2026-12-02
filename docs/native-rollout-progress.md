@@ -58,8 +58,21 @@ publication retains `image-*`. Setup actions declare the current workload roles.
 `native-production-validation.yml` passes same-run payload identities to
 `image.yml` and seals the resulting digest in its protected `seal` job. This
 workflow writes an isolated candidate tag for qualification.
-`publication.py promote` explicitly rejects the native profiles until dedicated
-native acceptance exists. Do not remove that guard just to get a green run.
+The protected workflow schedules `finite-native-dev` daily and accepts manual
+dispatches on main. Scheduled runs retain qualification receipts. Manual runs
+also retain the tested ISO. Native Dev has a separate promotion path. It requires
+fresh encrypted Secure Boot and both graphical unlock observations for the
+exact production digest. Once the channel exists, each different candidate
+must also boot from an update of the signed public predecessor and roll back
+to that predecessor with configuration and persistent state intact.
+
+CI scans the sealed image and attests the exact digest. The existing maintainer
+decision process covers Native Dev in its own review scope. New or worsened
+findings require an approved decision before registry signing. Scheduled runs
+can reuse active decisions that cover their findings. When a decision changes,
+the next native run builds from current main and scans again. The publication step
+checks main, the live review authority and the public predecessor before
+changing the tag. A failed job leaves the tag at its last accepted digest.
 
 The [installer operator guide](../scripts/native-installer/README.md) describes
 the prototype and its gaps. It now targets the correct native tags, verifies the

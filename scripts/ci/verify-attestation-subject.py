@@ -30,7 +30,7 @@ inventory = module('attestation_inventory', ROOT / 'scripts/ci/inventory-evidenc
 
 
 def verify(directory, profile, digest):
-    if profile not in security.PROFILES or not isinstance(digest, str) or not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
+    if profile not in security.SCANNED_PROFILES or not isinstance(digest, str) or not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
         raise ValueError('Attestation requires an exact supported immutable subject')
     directory = Path(directory)
     image = 'ghcr.io/closure-labs/finite@' + digest

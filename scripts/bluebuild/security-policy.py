@@ -20,6 +20,7 @@ RELATED_ADVISORY = re.compile(r'(?:' + ADVISORY.pattern + r'|FEDORA(?:-EPEL)?-[0
 RISK_CLASSES = {'desktop-takeover', 'local-privilege-escalation', 'container-escape',
                 'authentication-bypass', 'tls-identity-bypass', 'major-data-loss', 'unresolved-serious'}
 PROFILES = {'finite', 'finite-dev'}
+SCANNED_PROFILES = PROFILES | {'finite-native-dev'}
 RISK_MODES = {'upstream-maintained-risk', 'desktop-critical-only', 'maintainer-decision'}
 DECISION_MODE = 'maintainer-decision'
 DECISION_FIELDS = {'schema', 'mode', 'maxDatabaseAgeHours', 'maxEvidenceAgeHours',
@@ -326,7 +327,8 @@ def scanner_fix(fix):
 
 def baseline_context(context, image):
     """Check binding of a caller-authenticated publisher receipt, never infer trust from distro."""
-    foundations = {'finite': 'bluefin', 'finite-dev': 'bluefin-dx', 'finite-native': 'bluefin'}
+    foundations = {'finite': 'bluefin', 'finite-dev': 'bluefin-dx',
+                   'finite-native': 'bluefin', 'finite-native-dev': 'bluefin-dx'}
     fields = {'schema', 'status', 'image', 'profile', 'sourceRevision', 'buildIdentity',
               'baseImage', 'trustPolicySha256'}
     if (not isinstance(context, dict) or set(context) != fields or type(context['schema']) is not int

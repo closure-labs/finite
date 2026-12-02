@@ -2,6 +2,8 @@ name: Qualify protected production native candidate
 on:
   push:
     branches: [qualification/native-production-readiness]
+  schedule:
+    - cron: '37 10 * * *'
   workflow_dispatch:
     inputs:
       channel:
@@ -18,7 +20,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: finite-production-native-${{ github.ref }}-${{ inputs.channel }}
+  group: finite-production-native-${{ github.ref }}-${{ inputs.channel || 'finite-native-dev' }}
   cancel-in-progress: false
 env:
   FINITE_CI_VARS: ${{ toJSON(vars) }}
@@ -84,8 +86,8 @@ jobs:
       actions: read
     uses: $/.github/workflows/image.yml
     with:
-      profile: ${{ inputs.channel }}
-      channel: ${{ inputs.channel }}
+      profile: ${{ inputs.channel || 'finite-native-dev' }}
+      channel: ${{ inputs.channel || 'finite-native-dev' }}
       publish: true
       force_qualification: true
       payload_artifact_id: ${{ needs.inputs.outputs.payload_id }}
@@ -97,7 +99,7 @@ jobs:
   seal:
     name: Seal the exact native root in the protected environment
     needs: root
-    if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
     permissions:
       contents: read
       packages: write
@@ -109,7 +111,7 @@ jobs:
       digest: ${{ steps.finalize.outputs.digest }}
       evidence: ${{ steps.finalize.outputs.evidence }}
     env:
-      PROFILE: ${{ inputs.channel }}
+      PROFILE: ${{ inputs.channel || 'finite-native-dev' }}
       SOURCE_DIGEST: ${{ needs.root.outputs.digest }}
       SOURCE_REVISION: ${{ needs.root.outputs.source_revision }}
       BUILD_IDENTITY: ${{ needs.root.outputs.identity }}
@@ -223,7 +225,7 @@ jobs:
       - name: Save sealed build evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: image-${{ inputs.channel }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: image-${{ inputs.channel || 'finite-native-dev' }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: .bluebuild/
           include-hidden-files: true
           retention-days: 14
@@ -240,7 +242,7 @@ jobs:
       packages: read
       actions: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 210
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -253,6 +255,9 @@ jobs:
         with:
           job-profile: image
           resource-mode: native-qualification
+      - uses: $/.github/actions/setup-cosign
+        with:
+          cosign-release: v3.1.3
       - name: Prepare the pinned Secure Boot VM tools
         run: python3 scripts/native-installer/watch-memory.py python3 scripts/ci/vm_tools.py # zizmor: ignore[github-env]
       - name: Check KVM access on the ephemeral runner
@@ -261,26 +266,28 @@ jobs:
           test -r /dev/kvm && test -w /dev/kvm
       - name: Independently verify the same-run seal and qualify its exact ISO
         env:
-          PROFILE: ${{ inputs.channel }}
+          PROFILE: ${{ inputs.channel || 'finite-native-dev' }}
           DIGEST: ${{ needs.seal.outputs.digest }}
           SOURCE_REVISION: ${{ needs.root.outputs.source_revision }}
           SEAL_ARTIFACT: ${{ needs.seal.outputs.evidence }}
-          GRAPHICAL_UNLOCK: ${{ inputs.graphical_unlock }}
+          PREVIOUS_DIGEST: ${{ needs.root.outputs.previous }}
+          GRAPHICAL_UNLOCK: ${{ (inputs.channel || 'finite-native-dev') == 'finite-native-dev' || inputs.graphical_unlock }}
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/native-installer/watch-memory.py bash scripts/native-installer/hosted-production.sh
       - name: Retain production candidate and VM evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-production-evidence-${{ inputs.channel }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: native-production-evidence-${{ inputs.channel || 'finite-native-dev' }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: .bluebuild/native-production-evidence/
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 14
-      - name: Retain the VM-qualified ISO for this exact candidate
+      - name: Retain the VM-qualified ISO for manual dispatches
+        if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-production-iso-${{ inputs.channel }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: native-production-iso-${{ inputs.channel || 'finite-native-dev' }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             .bluebuild/native-iso/*.iso
             .bluebuild/native-iso/SHA256SUMS
@@ -288,3 +295,210 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 7
+
+  security:
+    name: Scan the exact sealed native developer image
+    needs: [root, seal]
+    if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && (inputs.channel || 'finite-native-dev') == 'finite-native-dev'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+      actions: read
+    env:
+      PROFILE: finite-native-dev
+      DIGEST: ${{ needs.seal.outputs.digest }}
+      IDENTITY: ${{ needs.root.outputs.identity }}
+      REVISION: ${{ needs.root.outputs.source_revision }}
+      SEALED_EVIDENCE: ${{ needs.seal.outputs.evidence }}
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: image
+      - name: Recheck main and download the same-run upstream verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ $SEALED_EVIDENCE == "image-$PROFILE-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]]
+          python3 scripts/bluebuild/qualification-preflight.py --revision "$GITHUB_SHA"
+          gh run download "$GITHUB_RUN_ID" --name "$SEALED_EVIDENCE" --dir .bluebuild/sealed
+      - uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
+        with:
+          skip-if-available: "80G"
+      - name: Collect authenticated native developer security evidence
+        run: |
+          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
+          # The bounded scanner inventories an extracted directory. Bind the
+          # SPDX name and version to the same OCI subject as the native scan.
+          (umask 077; set -o noclobber
+            printf 'source:\n  name: "ghcr.io/closure-labs/finite"\n  version: "%s"\n' "$DIGEST" > .syft.yaml)
+          trap 'rm -f -- .syft.yaml' EXIT
+          nix develop --file lib/ci-tools.nix release --command bash scripts/bluebuild/security-run.sh \
+            "ghcr.io/closure-labs/finite@$DIGEST" ".bluebuild/security-$PROFILE" --profile "$PROFILE" \
+            --identity "$IDENTITY" --source-revision "$REVISION" \
+            --upstream-receipt .bluebuild/sealed/upstream-verified.json
+      - name: Retain digest-bound security evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: security-finite-native-dev-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .bluebuild/security-finite-native-dev/
+          if-no-files-found: warn
+          retention-days: 90
+
+  attest:
+    needs: [seal, security]
+    if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && (inputs.channel || 'finite-native-dev') == 'finite-native-dev'
+    uses: $/.github/workflows/attest-image.yml
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+      id-token: write
+      attestations: write
+    with:
+      profile: finite-native-dev
+      digest: ${{ needs.seal.outputs.digest }}
+      evidence: security-finite-native-dev-${{ github.run_id }}-${{ github.run_attempt }}
+
+  registry-sign:
+    name: Sign the qualified native developer digest for bootc
+    needs: [seal, exact-media, security, attest]
+    if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && (inputs.channel || 'finite-native-dev') == 'finite-native-dev'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: image-signing
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+    env:
+      DIGEST: ${{ needs.seal.outputs.digest }}
+      SEALED_EVIDENCE: ${{ needs.seal.outputs.evidence }}
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: controller
+          cache-mode: none
+      - uses: $/.github/actions/setup-cosign
+        with:
+          cosign-release: v3.1.3
+      - name: Generate a short-lived read-only authority token
+        id: review-token
+        uses: $/.github/actions/review-app-token
+        with:
+          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
+          private-key: ${{ secrets.DECIDER_KEY }}
+          reason: Native developer publication authority
+          permissions: |
+            contents: read
+            actions: read
+            pull-requests: read
+            administration: read
+            members: read
+      - name: Verify exact VM, build and security evidence before loading signing credentials
+        env:
+          GH_TOKEN: ${{ steps.review-token.outputs.token }}
+          FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
+        run: |
+          bash scripts/bluebuild/native-publication-evidence.sh
+          nix develop --file lib/ci-tools.nix shell --command python3 scripts/bluebuild/native-publication.py \
+            verify --vm .bluebuild/native-production-evidence
+      - name: Prepare the scoped signing credential resolver
+        run: | # zizmor: ignore[github-env]
+          resolver=$(nix build --file lib/ci-tools.nix ci-secrets-run --no-link --print-out-paths)
+          [[ $resolver =~ ^/nix/store/[a-z0-9]{32}-finite-ci-secrets-run$ ]]
+          echo "$resolver/bin" >>"$GITHUB_PATH"
+      - name: Sign only the independently accepted immutable digest
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+          REGISTRY_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          finite-ci-secrets-run image-signing -- bash <<'SIGN_NATIVE_IMAGE'
+          set -euo pipefail
+          set +x
+          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ $(gh api repos/closure-labs/finite/git/ref/heads/main --jq .object.sha) == "$GITHUB_SHA" ]]
+          image="ghcr.io/closure-labs/finite@$DIGEST"
+          [[ $(cat .bluebuild/finite-native-dev-image-ref.txt) == "$image" ]]
+          if ! cosign verify --new-bundle-format=false --key cosign.pub "$image" >/dev/null 2>&1; then
+            [[ $(timeout 30s cosign public-key --key env://COSIGN_PRIVATE_KEY 2>/dev/null) == "$(cat cosign.pub)" ]]
+            trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+            printf '%s' "$REGISTRY_TOKEN" | docker login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+            cosign sign --yes --new-bundle-format=false --use-signing-config=false --key env://COSIGN_PRIVATE_KEY "$image"
+          fi
+          cosign verify --new-bundle-format=false --key cosign.pub "$image" >/dev/null
+          SIGN_NATIVE_IMAGE
+
+  promote:
+    name: Publish the verified native developer update channel
+    needs: [seal, exact-media, security, registry-sign]
+    if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && (inputs.channel || 'finite-native-dev') == 'finite-native-dev'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+    env:
+      DIGEST: ${{ needs.seal.outputs.digest }}
+      SEALED_EVIDENCE: ${{ needs.seal.outputs.evidence }}
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: controller
+      - name: Generate a short-lived read-only authority token
+        id: review-token
+        uses: $/.github/actions/review-app-token
+        with:
+          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
+          private-key: ${{ secrets.DECIDER_KEY }}
+          reason: Native developer publication authority
+          permissions: |
+            contents: read
+            actions: read
+            pull-requests: read
+            administration: read
+            members: read
+      - name: Recheck evidence and update the public tag
+        env:
+          GH_TOKEN: ${{ steps.review-token.outputs.token }}
+          FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/bluebuild/native-publication-evidence.sh
+          auth=$(mktemp -d "$RUNNER_TEMP/native-publication.XXXXXXXX")
+          trap 'rm -rf -- "$auth"' EXIT
+          export REGISTRY_AUTH_FILE="$auth/auth.json"
+          printf '%s' "$REGISTRY_TOKEN" | nix develop --file lib/ci-tools.nix shell --command \
+            skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          nix develop --file lib/ci-tools.nix shell --command python3 scripts/bluebuild/native-publication.py \
+            promote --vm .bluebuild/native-production-evidence
+      - name: Retain public native developer channel evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-developer-promoted-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .bluebuild/finite-native-dev-promoted.json
+          if-no-files-found: error
+          retention-days: 90

@@ -90,6 +90,7 @@ scripts/bluebuild/release-evidence.py scripts/bluebuild/sign-release.sh
 scripts/bluebuild/audit-published.sh scripts/bluebuild/security-policy.py
 scripts/bluebuild/security-scan.py scripts/bluebuild/security-run.sh
 scripts/bluebuild/prune-qualified-isos.py automation/security/image-policy.json
+scripts/bluebuild/native-publication.py scripts/bluebuild/native-publication-evidence.sh
  automation/security/decision-proposal.schema.json
 ''')
 # The report intentionally does not claim that these source projections close

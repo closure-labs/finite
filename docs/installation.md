@@ -88,6 +88,28 @@ channel in the command; the DX channel is `finite-dev`. To leave a retired Next
 variant, switch to the corresponding active channel with the same signature
 enforcement and review the staged deployment before rebooting.
 
+## Switch an existing native installation to Finite Dev
+
+After the protected workflow publishes the `finite-native-dev` channel,
+download and verify a signed deployment from that channel:
+
+```bash
+sudo bootc switch --enforce-container-sigpolicy --download-only ghcr.io/closure-labs/finite:finite-native-dev
+sudo bootc status --verbose
+```
+
+Check that the staged image is `finite-native-dev` before unlocking it for the
+next reboot. The download-only deployment requires an explicit apply.
+
+```bash
+sudo bootc switch --from-downloaded
+sudo systemctl reboot
+```
+
+After reboot, check `bootc status` and `/usr/share/finite/profile.json` for the
+new image and the `bluefin-dx` foundation. The prior deployment remains
+available through bootc rollback.
+
 ## Update your system
 
 Fetch and stage the next image on your current channel:

@@ -221,6 +221,67 @@ def qualify_graphical_boots(command, state, evidence, recovery, proof, baseline)
     return observed
 
 
+def qualify_publication_lifecycle(args, state, command, recovery, proof, fresh):
+    predecessor = json.loads(args.predecessor_proof.read_text())
+    require(predecessor.get('profile') == proof['profile']
+            and predecessor.get('bootCertificateDerSha256') == proof['bootCertificateDerSha256']
+            and predecessor['bootableRootDigest'] != proof['bootableRootDigest'],
+            'The verified public predecessor must use the same profile and production boot certificate')
+    observed = {}
+    boot_ids = {fresh['bootId']}
+    phases = (
+        ('stage-predecessor', proof, ('predecessor', args.predecessor_archive, predecessor)),
+        ('stage-candidate', predecessor, ('candidate', args.candidate_archive, proof)),
+        ('rollback', proof, None),
+        ('restored', predecessor, None),
+    )
+    for phase, expected, transition in phases:
+        print(f'{proof["profile"]}: observing exact production lifecycle phase {phase}', flush=True)
+        monitor = state / f'{phase}.sock'
+        boot = [*command, '-smbios', f'type=1,serial=finite-production-lifecycle-{phase}',
+                '-qmp', f'unix:{monitor},server=on,wait=off']
+        if transition:
+            name, archive, update = transition
+            require(ISO['file_sha256'](archive) == update['archiveSha256'],
+                    'Lifecycle media differs from its independently verified OCI archive')
+            inputs = state / f'{name}-inputs'
+            inputs.mkdir()
+            (inputs / 'update.oci.tar').hardlink_to(archive)
+            (inputs / 'update.json').write_text(json.dumps({'archiveSha256': update['archiveSha256']}))
+            media = state / f'{name}.raw'
+            ISO['prepare_readonly_inputs'](media, inputs, archive.stat().st_size)
+            boot += ['-drive', f'if=none,id=update,format=raw,readonly=on,file={media}',
+                     '-device', 'virtio-blk-pci,drive=update,serial=FINITEUPDATE']
+        with (args.evidence / f'production-{phase}.log').open('xb') as log, ISO['Guest'](
+                boot, log, 2400 if transition else 900) as guest:
+            unlock(guest, monitor, state / f'{phase}.ppm', recovery)
+            facts = guest.record('FINITE_NATIVE_FRESH_BOOT')
+            ISO['validate_boot_facts'](facts, expected)
+            require(facts['installedUkiSha256'] in {uki['sha256'] for uki in expected['ukis']}
+                    and facts['bootId'] not in boot_ids, f'{phase}: different UKI or repeated boot')
+            if phase != 'stage-predecessor':
+                require(set(facts['persistence']) == {'/etc/finite-validation-persistence',
+                                                     '/var/lib/finite-validation-persistence'}
+                        and all(facts['persistence'].values()), f'{phase}: persistence differs')
+            if transition or phase == 'rollback':
+                receipt = guest.record('FINITE_NATIVE_TRANSITION')
+                require(receipt['phase'] == phase, f'{phase}: incorrect bootc transition')
+                if transition:
+                    staged = receipt['status'].get('staged') or {}
+                    require(staged.get('composefs', {}).get('verity') == update['bootableRootDigest'],
+                            f'{phase}: staged root differs from the verified image')
+            require(guest.record('FINITE_NATIVE_SHUTDOWN')['phase'] == phase, f'{phase}: shutdown differs')
+            guest.shutdown()
+        if transition:
+            media.unlink()
+        boot_ids.add(facts['bootId'])
+        observed[phase] = facts
+    return {'schema': 1, 'image': proof['image'], 'predecessor': predecessor,
+            'switchAccepted': True, 'rollbackAccepted': True,
+            'boots': {'predecessor': observed['stage-candidate'],
+                      'candidate': observed['rollback'], 'rollback': observed['restored']}}
+
+
 def qualify(args):
     require(os.environ.get('GITHUB_ACTIONS') == 'true'
             and os.environ.get('GITHUB_WORKFLOW_REF') == (
@@ -292,6 +353,11 @@ def qualify(args):
               'memoryMiB': ISO['MEMORY_MIB'], 'hostReserveMiB': ISO['RESERVE_MIB'], **facts}
     if args.graphical_unlock:
         report['graphicalUnlockBoots'] = qualify_graphical_boots(command, state, args.evidence, recovery, proof, facts)
+    if any((args.candidate_archive, args.predecessor_archive, args.predecessor_proof)):
+        require(all((args.candidate_archive, args.predecessor_archive, args.predecessor_proof)),
+                'Production lifecycle requires both exact archives and the predecessor proof')
+        lifecycle = qualify_publication_lifecycle(args, state, command, recovery, proof, facts)
+        (args.evidence / 'production-lifecycle.json').write_text(json.dumps(lifecycle, indent=2) + '\n')
     (args.evidence / 'production-acceptance.json').write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report, indent=2))
 
@@ -301,6 +367,8 @@ if __name__ == '__main__':
     for name in ('iso', 'production-input', 'certificate', 'module-certificate', 'state', 'evidence'):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--graphical-unlock', action='store_true')
+    for name in ('candidate-archive', 'predecessor-archive', 'predecessor-proof'):
+        parser.add_argument('--' + name, type=Path)
     try:
         qualify(parser.parse_args())
     except (KeyError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:

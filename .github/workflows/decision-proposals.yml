@@ -1,7 +1,7 @@
 name: Reconcile maintainer decisions
 on:
   workflow_run: # zizmor: ignore[dangerous-triggers] Only trusted main code handles authenticated native artifacts.
-    workflows: [Build Finite, Audit published image security]
+    workflows: [Build Finite, Audit published image security, Qualify protected production native candidate]
     types: [completed]
   push:
     branches: [main]
