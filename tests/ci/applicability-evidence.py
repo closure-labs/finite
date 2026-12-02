@@ -180,16 +180,19 @@ class Applicability(unittest.TestCase):
         self.assertFalse(result['releaseEligible'])
         self.assertEqual(result['vulnerabilityClearance'], 'not-assessed')
 
-    def test_native_recovery_scan_requires_the_native_manifest_profile(self):
+    def test_native_scans_require_the_matching_manifest_profile(self):
         with self.assertRaisesRegex(ValueError, 'expected source/platform/profile/identity'):
             self.collect('finite-native')
-        self.config['config']['Labels']['io.finite.profile'] = 'finite-native'
-        self.bind()
-        result = self.collect('finite-native')
-        self.assertEqual(result['profile'], 'finite-native')
-        self.assertFalse(result['releaseEligible'])
-        with self.assertRaisesRegex(ValueError, 'expected source/platform/profile/identity'):
-            self.collect()
+        for profile, other in [('finite-native', 'finite-native-dev'), ('finite-native-dev', 'finite-native')]:
+            with self.subTest(profile=profile):
+                self.config['config']['Labels']['io.finite.profile'] = profile
+                self.bind()
+                result = self.collect(profile)
+                self.assertEqual(result['profile'], profile)
+                self.assertFalse(result['releaseEligible'])
+                for mismatched in ('finite', other):
+                    with self.assertRaisesRegex(ValueError, 'expected source/platform/profile/identity'):
+                        self.collect(mismatched)
 
     def test_every_selected_path_attempted_missing_and_symlink_paths_remain_unknown(self):
         self.ledger['findings'][0]['locations'].extend(['/missing', '/usr/bin/alias'])
