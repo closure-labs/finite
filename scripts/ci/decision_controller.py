@@ -17,9 +17,15 @@ from security_decisions import canonical_hash, load_json, normalize_findings, co
 ROOT = Path(__file__).resolve().parents[2]
 REPOSITORY = 'closure-labs/finite'
 PROFILES = ('finite', 'finite-dev')
-PRODUCERS = {'build.yml': {'push', 'schedule', 'workflow_dispatch'},
-             'image-security.yml': {'schedule', 'workflow_dispatch'},
-             'release-set.yml': {'workflow_dispatch'}}
+NATIVE_PRODUCTION = 'native-production-validation.yml'
+SCAN_PRODUCERS = {'build.yml': {'push', 'schedule', 'workflow_dispatch'},
+                  'image-security.yml': {'schedule', 'workflow_dispatch'},
+                  NATIVE_PRODUCTION: {'schedule', 'workflow_dispatch'}}
+PRODUCERS = {**SCAN_PRODUCERS, 'release-set.yml': {'workflow_dispatch'}}
+
+
+def scan_profiles(origin):
+    return ('finite-native-dev',) if origin['workflow'] == NATIVE_PRODUCTION else PROFILES
 
 
 def module(name, path):
@@ -262,16 +268,17 @@ def skipped_image_work(origin):
                     for name in ('Select checks', 'Documentation checks', 'CI gate')))
 
 
-def artifacts_for(origin, artifacts, profiles=PROFILES):
-    """Require both profile archives from the exact trusted run and attempt."""
+def artifacts_for(origin, artifacts, profiles=None):
+    """Require the release scope's exact profile archives from one trusted run attempt."""
+    profiles = scan_profiles(origin) if profiles is None else profiles
     result = {}
     seen = set()
     for profile in profiles:
-        prefix = 'security' if origin['workflow'] == 'build.yml' else 'published-security'
+        prefix = 'published-security' if origin['workflow'] == 'image-security.yml' else 'security'
         name = f'{prefix}-{profile}-{origin["runId"]}-{origin["runAttempt"]}'
         selected = [a for a in artifacts if isinstance(a, dict) and a.get('name') == name]
         if len(selected) != 1:
-            raise ValueError('Both exact profile scan artifacts are required')
+            raise ValueError('The exact profile scan artifacts are required')
         artifact = selected[0]
         if (artifact.get('expired') is not False or type(artifact.get('id')) is not int
                 or artifact['id'] < 1 or artifact['id'] in seen
@@ -302,21 +309,24 @@ def extract_artifact(artifact, target):
 
 
 def collect(run_id, directory):
-    """Authenticate both same-attempt artifact bytes before proposing a decision."""
-    origin = producer(run_id, {'build.yml', 'image-security.yml'})
+    """Authenticate the same-attempt scan archives before proposing a scoped decision."""
+    origin = producer(run_id, SCAN_PRODUCERS)
     artifacts = collection(f'repos/{REPOSITORY}/actions/runs/{run_id}/artifacts', 'artifacts')
     if (origin['workflow'] == 'build.yml'
             and not any(isinstance(a, dict) and isinstance(a.get('name'), str)
                         and a['name'].startswith('security-') for a in artifacts)
             and skipped_image_work(origin)):
         raise NoImageWork(origin)
-    expected = {profile: f'security-{profile}-{run_id}-{origin["runAttempt"]}' for profile in PROFILES}
+    profiles = scan_profiles(origin)
+    expected = {profile: f'security-{profile}-{run_id}-{origin["runAttempt"]}' for profile in profiles}
     present = [profile for profile, name in expected.items()
                if sum(isinstance(a, dict) and a.get('name') == name for a in artifacts) == 1]
     missing = [profile for profile, name in expected.items()
                if not any(isinstance(a, dict) and a.get('name') == name for a in artifacts)]
     if origin['workflow'] == 'build.yml' and len(present) == 1 and len(missing) == 1:
         raise ConsolidationRequired(origin)
+    if origin['workflow'] == NATIVE_PRODUCTION and len(missing) == len(profiles):
+        raise NoImageWork(origin)
     selected = artifacts_for(origin, artifacts)
     window = producer_window(origin)
     directory = Path(directory)
@@ -357,7 +367,7 @@ def request_fresh_scans(origin):
             'requestedProfiles': list(PROFILES), 'authorizesPublication': False}
 
 
-def decision_ids():
+def decision_ids(profiles=PROFILES):
     import security_admission
     directory = ROOT / 'automation/decisions/security'
     if directory.is_symlink():
@@ -370,21 +380,22 @@ def decision_ids():
         if path.is_symlink() or not path.is_file() or path.stat().st_size > 8 * 1024**2:
             raise ValueError('Decision record must be a bounded regular file')
         proposal = load_json(path)
-        security_admission.validate_proposal(proposal, REPOSITORY)
+        payload = security_admission.validate_proposal(proposal, REPOSITORY)
         identity = canonical_hash(proposal)
         if path.name != identity + '.json':
             raise ValueError('Decision record filename differs from canonical identity')
-        result.append(identity)
+        if set(payload['profiles']).intersection(profiles):
+            result.append(identity)
     return result
 
 
-def current_admission(directory):
-    """Never create another approval request when live authority covers both scans."""
+def current_admission(directory, profiles=PROFILES):
+    """Never create another approval request when live authority covers the scans."""
     import security_admission
     bot = os.environ.get('FINITE_REVIEW_BOT_LOGIN')
     authority.validate_context(REPOSITORY, bot)
     result = {}
-    for profile in PROFILES:
+    for profile in profiles:
         # This is a newly collected scan; publication-style current freshness
         # applies here. The PR check separately supports historical snapshots.
         native = native_result(Path(directory) / profile, profile=profile)
@@ -397,7 +408,7 @@ def current_admission(directory):
     return result
 
 
-def pending_proposal(findings, supersedes):
+def pending_proposal(findings, supersedes, profiles=PROFILES):
     """Deduplicate requests only; an unmerged PR never authorizes publication."""
     bot = os.environ.get('FINITE_REVIEW_BOT_LOGIN')
     authority.validate_context(REPOSITORY, bot)
@@ -422,7 +433,7 @@ def pending_proposal(findings, supersedes):
         if authority.proposal_path(proposal) != path or proposal['kind'] != 'security-findings':
             continue
         payload = proposal['payload']
-        if (payload.get('profiles') != list(PROFILES) or payload.get('disposition') != 'accepted'
+        if (payload.get('profiles') != list(profiles) or payload.get('disposition') != 'accepted'
                 or not isinstance(payload.get('supersedes'), list)
                 or not set(supersedes).issubset(payload['supersedes'])):
             continue
@@ -513,13 +524,16 @@ def validate_proposal_packet(proposal):
         return
     payload = proposal['payload']
     if (set(payload) != {'profiles', 'findings', 'disposition', 'supersedes', 'packet', 'rationale'}
-            or payload['profiles'] != list(PROFILES) or payload['disposition'] not in ('accepted', 'rejected', 'revoked')
+            or payload['disposition'] not in ('accepted', 'rejected', 'revoked')
             or not isinstance(payload['rationale'], str) or not payload['rationale'].strip()
             or not isinstance(payload['supersedes'], list)
             or any(not re.fullmatch(r'[0-9a-f]{64}', p) for p in payload['supersedes'])):
         raise ValueError('Unsupported complete security decision proposal')
     packet = payload['packet']
-    live = producer(packet['producer']['runId'], {'build.yml', 'image-security.yml'})
+    live = producer(packet['producer']['runId'], SCAN_PRODUCERS)
+    profiles = scan_profiles(live)
+    if payload['profiles'] != list(profiles):
+        raise ValueError('Proposal profiles differ from the authenticated scan producer scope')
     for key in ('repository', 'workflow', 'runId', 'runAttempt', 'headSha'):
         if live[key] != packet['producer'][key]:
             raise ValueError('Proposal producer identity changed')
@@ -529,7 +543,7 @@ def validate_proposal_packet(proposal):
     exact = [{key: artifact[key] for key in ('id', 'name', 'digest')}
              for artifact in selected.values()]
     if packet['producer']['artifacts'] != exact:
-        raise ValueError('Proposal must bind both exact unexpired profile artifacts')
+        raise ValueError('Proposal must bind the exact unexpired profile artifacts')
     with tempfile.TemporaryDirectory() as temporary:
         directory = Path(temporary) / 'packet'
         manifest = decision_packets.fetch(packet['reference'], directory, packet['sha256'])
@@ -544,7 +558,7 @@ def validate_proposal_packet(proposal):
                 raise ValueError('Packet native bytes differ from authenticated Actions archive')
             current.extend(normalize_findings(native_result(original, artifact_clock(artifact, window), window[0], profile=profile), profile))
         # Extra root/member files cannot smuggle alternative evidence or profiles.
-        expected_files = {f'{profile}/{name}': item for profile in PROFILES
+        expected_files = {f'{profile}/{name}': item for profile in profiles
                           for name, item in decision_packets.inventory(directory / profile).items()}
         if manifest['files'] != expected_files:
             raise ValueError('Security packet contains unexpected profile or root evidence')
@@ -611,7 +625,7 @@ def summary(proposal):
         lines += ['Proposed disposition: **' + payload['disposition'] + '**', '', safe_markdown(payload['rationale'][:4000]), '',
                   f'Total normalized findings: {len(payload["findings"])}. All severities require review.', '',
                   '| Profile | Findings by severity |', '| --- | --- |']
-        for profile in PROFILES:
+        for profile in payload['profiles']:
             counts = {}
             for finding in payload['findings']:
                 if finding['profile'] == profile:

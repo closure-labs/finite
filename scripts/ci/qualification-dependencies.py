@@ -91,7 +91,6 @@ scripts/bluebuild/audit-published.sh scripts/bluebuild/security-policy.py
 scripts/bluebuild/security-scan.py scripts/bluebuild/security-run.sh
 scripts/bluebuild/prune-qualified-isos.py automation/security/image-policy.json
 scripts/bluebuild/native-publication.py scripts/bluebuild/native-publication-evidence.sh
-automation/security/native-dev-image-policy.json
  automation/security/decision-proposal.schema.json
 ''')
 # The report intentionally does not claim that these source projections close
@@ -115,8 +114,7 @@ DIRECTORIES = ('scripts/bluebuild', 'files/installer', 'files/system/usr/libexec
 SUPPLEMENTAL = frozenset(('sources/bluebuild-cli.pub', 'flake.lock', 'lib/ci-tools.nix',
     'lib/mk-pkgs.nix', 'lib/project-policy.nix', 'scripts/ci/qualification-dependencies.py',
     'scripts/ci/image_identity.py', 'scripts/ci/impact.py',
-    'automation/security/image-policy.json', 'automation/security/native-dev-image-policy.json',
-    'automation/security/decision-proposal.schema.json'))
+    'automation/security/image-policy.json', 'automation/security/decision-proposal.schema.json'))
 
 
 def load_qualification(root):

@@ -51,7 +51,6 @@ jobs:
             scripts/ci/inventory-evidence.py
             scripts/bluebuild/security-policy.py
             automation/security/image-policy.json
-            automation/security/native-dev-image-policy.json
             .github/actions/setup-nix/
             flake.lock
             secretspec.toml

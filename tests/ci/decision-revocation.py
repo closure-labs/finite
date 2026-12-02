@@ -97,7 +97,7 @@ class Revocations(unittest.TestCase):
         directory = self.root / 'fresh-packet'
         with patch.object(sys, 'argv', ['decision-controller.py', 'collect', '--run', '5', '--packet-directory', str(directory),
                                        '--disposition', 'rejected', '--rationale', 'Reject actual exposed risk']), \
-                patch.object(controller, 'trusted_context'), patch.object(controller, 'collect', return_value=({'runId': 5}, [])), \
+                patch.object(controller, 'trusted_context'), patch.object(controller, 'collect', return_value=({'runId': 5, 'workflow': 'build.yml'}, [])), \
                 patch.object(controller, 'current_admission', side_effect=AssertionError('Covered cannot suppress rejection')), \
                 patch.object(controller, 'pending_proposal', side_effect=AssertionError('Pending acceptance cannot suppress rejection')), \
                 patch.object(controller, 'has_reused_evidence', return_value=False), \

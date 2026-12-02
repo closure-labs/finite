@@ -49,23 +49,26 @@ def main():
         except controller.ConsolidationRequired as required:
             print(json.dumps(controller.request_consolidation(required.origin)))
             return
+        profiles = controller.scan_profiles(origin)
         if args.disposition == 'accepted':
-            admission = controller.current_admission(args.packet_directory)
+            admission = controller.current_admission(args.packet_directory, profiles)
             if all(result['status'] == 'covered' for result in admission.values()):
-                print(json.dumps({'status': 'covered', 'profiles': list(controller.PROFILES), 'proposalRequired': False}))
+                print(json.dumps({'status': 'covered', 'profiles': list(profiles), 'proposalRequired': False}))
                 return
-        if any(controller.has_reused_evidence(args.packet_directory / profile) for profile in controller.PROFILES):
+        if any(controller.has_reused_evidence(args.packet_directory / profile) for profile in profiles):
+            if origin['workflow'] == controller.NATIVE_PRODUCTION:
+                raise ValueError('Native developer proposals require fresh same-run scan evidence')
             print(json.dumps(controller.request_fresh_scans(origin)))
             return
         # Every current profile leaf must be explicitly superseded by this full snapshot.
-        prior = controller.decision_ids()
-        pending = controller.pending_proposal(findings, prior) if args.disposition == 'accepted' else None
+        prior = controller.decision_ids(profiles)
+        pending = controller.pending_proposal(findings, prior, profiles) if args.disposition == 'accepted' else None
         if pending:
             print(json.dumps(pending))
             return
         packet = decision_packets.push(args.packet_directory, origin)
         proposal = {'schema': 1, 'kind': 'security-findings', 'payload': {
-            'profiles': list(controller.PROFILES), 'findings': findings, 'disposition': args.disposition,
+            'profiles': list(profiles), 'findings': findings, 'disposition': args.disposition,
             'supersedes': prior, 'packet': packet,
             'rationale': args.rationale or 'Proposed acceptance of the complete native scan snapshot. A human maintainer must assess exposure and approve this PR.'}}
     else:

@@ -452,6 +452,41 @@ class Controller(unittest.TestCase):
         workflow = (ROOT / '.github/workflows/decision-proposals.yml').read_text()
         self.assertLess(workflow.index('decision-controller.py collect'), workflow.index('reconcile-decisions.py'))
 
+    def test_native_developer_scope_requires_its_exact_attempt_and_profile(self):
+        native = {**ORIGIN, 'workflow': mod.NATIVE_PRODUCTION}
+        artifact = {**artifacts()[0], 'name': 'security-finite-native-dev-7-2'}
+        self.assertEqual(mod.scan_profiles(native), ('finite-native-dev',))
+        self.assertEqual(mod.artifacts_for(native, [*artifacts(), artifact]), {'finite-native-dev': artifact})
+        for leftovers in (artifacts(), [{**artifact, 'name': 'security-finite-native-dev-7-1'}]):
+            with self.subTest(leftovers=leftovers), self.assertRaises(ValueError):
+                mod.artifacts_for(native, leftovers)
+        with mock.patch.object(mod, 'producer', return_value=native), \
+                mock.patch.object(mod, 'collection', return_value=artifacts()), \
+                self.assertRaises(mod.NoImageWork):
+            mod.collect(7, Path('/unused'))
+
+    def test_native_developer_admission_does_not_supersede_grub_decisions(self):
+        import security_admission
+        legacy = proposal()
+        native = copy.deepcopy(legacy)
+        native['payload']['profiles'] = ['finite-native-dev']
+        native['payload']['packet']['producer']['workflow'] = mod.NATIVE_PRODUCTION
+        security_admission.validate_proposal(native, mod.REPOSITORY)
+        with mock.patch.object(mod, 'producer', return_value={**ORIGIN, 'workflow': mod.NATIVE_PRODUCTION}), \
+                self.assertRaisesRegex(ValueError, 'authenticated scan producer scope'):
+            mod.validate_proposal_packet(legacy)
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary, 'automation/decisions/security')
+            directory.mkdir(parents=True)
+            for document in (legacy, native):
+                (directory / (mod.canonical_hash(document) + '.json')).write_text(json.dumps(document))
+            with mock.patch.object(mod, 'ROOT', Path(temporary)):
+                self.assertEqual(mod.decision_ids(), [mod.canonical_hash(legacy)])
+                self.assertEqual(mod.decision_ids(('finite-native-dev',)), [mod.canonical_hash(native)])
+        native['payload']['profiles'] = ['finite-dev', 'finite-native-dev']
+        with self.assertRaisesRegex(ValueError, 'explicit and unique'):
+            security_admission.validate_proposal(native, mod.REPOSITORY)
+
     def test_collect_does_not_mistake_full_build_missing_scan_for_valid_partial_packet(self):
         with mock.patch.object(mod, 'producer', return_value=ORIGIN), \
                 mock.patch.object(mod, 'collection', return_value=artifacts()[:1]), self.assertRaises(mod.ConsolidationRequired):

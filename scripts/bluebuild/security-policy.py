@@ -29,11 +29,6 @@ DECISION_FIELDS = {'schema', 'mode', 'maxDatabaseAgeHours', 'maxEvidenceAgeHours
 SEVERITIES = {'Unknown', 'Negligible', 'Low', 'Medium', 'High', 'Critical'}
 
 
-def policy_for_profile(profile, root=ROOT):
-    name = 'native-dev-image-policy.json' if profile == 'finite-native-dev' else 'image-policy.json'
-    return root / 'automation/security' / name
-
-
 def timestamp(value):
     result = datetime.fromisoformat(value.replace('Z', '+00:00'))
     if result.tzinfo is None:

@@ -66,12 +66,13 @@ exact production digest. Once the channel exists, each different candidate
 must also boot from an update of the signed public predecessor and roll back
 to that predecessor with configuration and persistent state intact.
 
-CI scans the sealed image, applies the native developer security policy,
-attests the exact digest and signs it with the registry key before moving
-`finite-native-dev`. The publication step checks main and the public
-predecessor again immediately before changing the tag. A failed job leaves the
-public tag at its last accepted digest. The legacy publisher retains its own
-qualification and security decision checks.
+CI scans the sealed image and attests the exact digest. The existing maintainer
+decision process covers Native Dev in its own review scope. New or worsened
+findings require an approved decision before registry signing. Scheduled runs
+can reuse active decisions that cover their findings. When a decision changes,
+the next native run builds from current main and scans again. The publication step
+checks main, the live review authority and the public predecessor before
+changing the tag. A failed job leaves the tag at its last accepted digest.
 
 The [installer operator guide](../scripts/native-installer/README.md) describes
 the prototype and its gaps. It now targets the correct native tags, verifies the

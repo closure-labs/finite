@@ -451,7 +451,7 @@ def main():
             raise ValueError('Candidate scan requires an exact image source revision')
         if args.source_revision and not args.profile:
             raise ValueError('An explicit image source revision requires a candidate profile')
-        policy = policy_module.load_policy(policy_module.policy_for_profile(args.profile))
+        policy = policy_module.load_policy(policy_module.ROOT / 'automation/security/image-policy.json')
         risk_mode = policy.get('mode') in policy_module.RISK_MODES
         baseline = None
         receipt = None
@@ -544,7 +544,7 @@ def main():
                 raise ValueError('Materialized configuration differs from inspected approved baseline')
             (directory / 'approved-baseline.json').write_text(json.dumps(bound, indent=2) + '\n')
             (directory / 'upstream-verification.json').write_text(json.dumps(receipt, indent=2) + '\n')
-        policy = policy_module.load_policy(policy_module.policy_for_profile(args.profile))
+        policy = policy_module.load_policy(policy_module.ROOT / 'automation/security/image-policy.json')
         sbom = json.loads((directory / 'sbom.syft.json').read_text())
         coverage = policy_module.inventory(sbom, args.image, policy, manifests)
         (directory / 'coverage.json').write_text(json.dumps(coverage, indent=2) + '\n')

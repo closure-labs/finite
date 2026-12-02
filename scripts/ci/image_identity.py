@@ -17,7 +17,6 @@ QUALIFICATION_ONLY = {
     # Host timing observations do not enter the assembled OS filesystem.
     'scripts/bluebuild/measure.py',
     "scripts/bluebuild/check-vm-gdm-labels.sh", "scripts/bluebuild/local-vm.sh",
-    'automation/security/native-dev-image-policy.json',
     'scripts/bluebuild/native-publication.py', 'scripts/bluebuild/native-publication-evidence.sh',
     'automation/security/image-policy.json', 'automation/security/decision-proposal.schema.json', '.github/workflows/publication.yml',
     '.github/workflows/iso.yml', '.github/workflows/vm-acceptance.yml',

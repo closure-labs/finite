@@ -684,6 +684,11 @@ class Media(unittest.TestCase):
         self.assertLess(next(i for i, step in enumerate(signer['steps']) if 'native-publication.py' in step.get('run', '')),
                         next(i for i, step in enumerate(signer['steps']) if 'COSIGN_PRIVATE_KEY' in step.get('env', {})))
         self.assertIn('registry-sign', jobs['promote']['needs'])
+        for job in (signer, jobs['promote']):
+            review = next(step for step in job['steps'] if step.get('id') == 'review-token')
+            admission = next(step for step in job['steps'] if 'native-publication.py' in step.get('run', ''))
+            self.assertLess(job['steps'].index(review), job['steps'].index(admission))
+            self.assertIn('steps.review-token.outputs.token', admission['env']['GH_TOKEN'])
         self.assertNotIn('always()', jobs['promote']['if'])
         upload = next(step['run'] for step in seal['steps'] if 'skopeo' in step.get('run', '')
                       and 'copy --preserve-digests' in step['run'])

@@ -59,7 +59,7 @@ def verify(directory, profile, digest):
     if baseline['profile'] != profile:
         raise ValueError('Attestation profile differs from immutable image configuration')
     native = inventory.read(directory / 'sbom.syft.json', inventory.FILES['sbom.syft.json'] * 1024**2)
-    policy = security.load_policy(security.policy_for_profile(profile))
+    policy = security.load_policy(ROOT / 'automation/security/image-policy.json')
     security.inventory(native, image, policy, manifests)
     spdx = inventory.read(directory / 'sbom.spdx.json', inventory.FILES['sbom.spdx.json'] * 1024**2)
     if (spdx.get('spdxVersion') not in ('SPDX-2.2', 'SPDX-2.3') or spdx.get('SPDXID') != 'SPDXRef-DOCUMENT'

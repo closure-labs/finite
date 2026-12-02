@@ -100,8 +100,7 @@ def prepare(evidence, vm, revision, run, attempt, root):
     receipt = read(evidence / f'{PROFILE}-native-seal.json', binary=True)
     publication.validate_boot_seal(record, receipt, digest, revision, root)
     validate_vm(vm, record, image, run, attempt, json.loads(receipt))
-    publication.security.verify(evidence / f'security-{PROFILE}', image,
-                                publication.security.policy_for_profile(PROFILE, root))
+    publication.security.verify(evidence / f'security-{PROFILE}', image)
     return record, image, digest
 
 
