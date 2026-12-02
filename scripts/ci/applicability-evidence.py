@@ -22,9 +22,8 @@ ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location('applicability_security', ROOT / 'scripts/bluebuild/security-policy.py')
 security = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(security)
-# Diagnostic scans also serve the pinned native recovery signer. This profile
-# does not enter the paired OSTree admission and publication logic.
-SCAN_PROFILES = security.PROFILES | {'finite-native'}
+# Diagnostic scans also serve the pinned finite-native recovery signer.
+SCAN_PROFILES = security.SCANNED_PROFILES | {'finite-native'}
 MAX_BINARY = 256 * 1024 * 1024
 MAX_METADATA = 1024 * 1024
 TARGETS = {'GO-2026-6604', 'GO-2026-4871', 'GO-2026-4984', 'GO-2026-6179', 'GO-2026-6180'}
