@@ -1,0 +1,25 @@
+{
+  "requiredProviders": [
+    "fedora",
+    "kev"
+  ],
+  "requiredReleasePackage": "fedora-release-common",
+  "coverageProbePackage": "openssl",
+  "schema": 1,
+  "minimumRpmPackages": 100,
+  "maxDatabaseAgeHours": 48,
+  "maxEvidenceAgeHours": 24,
+  "distributionAliases": {
+    "fedora": "fedora",
+    "bluefin": "fedora"
+  },
+  "mode": "upstream-maintained-risk",
+  "maxExceptionDays": 14,
+  "blockedFixableSeverities": [
+    "Critical"
+  ],
+  "blockKnownExploited": true,
+  "exceptions": [],
+  "seriousAdvisories": [],
+  "reviewedDispositions": []
+}

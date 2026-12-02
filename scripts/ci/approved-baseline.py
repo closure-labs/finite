@@ -13,7 +13,7 @@ REVISION = re.compile(r'[0-9a-f]{40}')
 IDENTITY = re.compile(r'v1:[0-9a-f]{64}')
 PROFILES = {'finite': 'bluefin',
             'finite-dev': 'bluefin-dx',
-            'finite-native': 'bluefin'}
+            'finite-native': 'bluefin', 'finite-native-dev': 'bluefin-dx'}
 
 
 def read(path):

@@ -56,6 +56,8 @@ QUALIFICATION_ONLY = {
     'secretspec.toml', 'devenv.nix', 'devenv.yaml', 'devenv-tasks.nix',
     'scripts/ci/prune-ci-caches.py', '.github/workflows/cache-maintenance.yml',
     'scripts/ci/reuse-candidate-security.py',
+    'automation/security/native-dev-image-policy.json',
+    'scripts/bluebuild/native-publication.py', 'scripts/bluebuild/native-publication-evidence.sh',
     'automation/security/image-policy.json',
     'scripts/ci/approved-baseline.py', 'scripts/ci/security-remediation-diff.py',
     # Reviewed decision controls run after image assembly. Keep their source

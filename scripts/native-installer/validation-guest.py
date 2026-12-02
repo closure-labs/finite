@@ -42,7 +42,7 @@ def sha256(path):
 
 
 def lifecycle(phase):
-    if phase == 'stage':
+    if phase in {'stage', 'stage-predecessor', 'stage-candidate'}:
         media = Path('/dev/disk/by-id/virtio-FINITEUPDATE')
         require(capture('blockdev', '--getro', media) == '1', 'Update disk is writable')
         mount = Path('/var/mnt/finite-validation')
@@ -53,8 +53,11 @@ def lifecycle(phase):
             receipt = json.loads((mount / 'update.json').read_text())
             require(sha256(archive) == receipt['archiveSha256'], 'Update archive hash differs')
             for path in SENTINELS:
-                with path.open('x') as stream:
-                    stream.write(SENTINEL)
+                if phase == 'stage-candidate':
+                    require(path.is_file() and path.read_text() == SENTINEL, 'Persistence sentinel differs')
+                else:
+                    with path.open('x') as stream:
+                        stream.write(SENTINEL)
             subprocess.run(['bootc', 'switch', '--transport', 'oci-archive', archive], check=True, timeout=1800)
         finally:
             capture('umount', mount)
@@ -62,7 +65,7 @@ def lifecycle(phase):
         subprocess.run(['bootc', 'rollback'], check=True, timeout=180)
     else:
         require(phase in {'updated', 'restored', 'verified'}, 'Unexpected lifecycle phase')
-    if phase in {'stage', 'rollback'}:
+    if phase in {'stage', 'stage-predecessor', 'stage-candidate', 'rollback'}:
         status = json.loads(capture('bootc', 'status', '--json'))['status']
         emit_record('FINITE_NATIVE_TRANSITION', {'phase': phase, 'status': status})
     capture('sync')
@@ -129,7 +132,9 @@ def main():
         'encryptedRoot': True, 'efiUpdaterSucceeded': True, 'zfsProvided': zfs_provided, 'signedModules': modules,
         'espBytes': 600 * 1024**2, 'xbootldrBytes': 4 * 1024**3,
     }
-    phase = identifier.removeprefix('finite-lifecycle-')
+    production_lifecycle = identifier.startswith('finite-production-lifecycle-')
+    phase = (identifier.removeprefix('finite-production-lifecycle-') if production_lifecycle
+             else identifier.removeprefix('finite-lifecycle-'))
     if phase != identifier:
         facts.update({
             'kernelRelease': capture('uname', '-r'),
@@ -140,7 +145,7 @@ def main():
             'persistence': {str(path): path.is_file() and path.read_text() == SENTINEL for path in SENTINELS},
         })
     graphical = identifier in {'finite-graphical-graphical', 'finite-graphical-details'}
-    if identifier == 'finite-production-boot' or graphical:
+    if identifier == 'finite-production-boot' or graphical or production_lifecycle:
         loader = efi_string('LoaderInfo')
         loader_path = efi_string('LoaderImageIdentifier')
         stub = efi_string('StubInfo')

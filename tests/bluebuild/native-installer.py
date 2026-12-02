@@ -658,7 +658,7 @@ class Media(unittest.TestCase):
         document = yaml.safe_load((ROOT / '.github/workflows/native-production-validation.yml').read_text())
         self.assertEqual(document['permissions'], {'contents': 'read'})
         jobs = document['jobs']
-        for name in ('inputs', 'root', 'seal', 'exact-media'):
+        for name in ('inputs', 'root', 'seal', 'exact-media', 'security', 'attest', 'registry-sign', 'promote'):
             self.assertIn("github.ref == 'refs/heads/main'", jobs[name]['if'])
         self.assertIn("github.ref == 'refs/heads/qualification/native-production-readiness'", jobs['importer-readiness']['if'])
         seal = jobs['seal']
@@ -669,8 +669,22 @@ class Media(unittest.TestCase):
         secret_steps = [(name, step['name'], key) for name, job in jobs.items()
                         for step in job.get('steps', []) for key, value in step.get('env', {}).items()
                         if 'secrets.' in value]
-        self.assertEqual(secret_steps, [('seal', 'Seal native archive with scoped production key',
-                                        'FINITE_BOOT_SIGNING_KEY')])
+        self.assertEqual(secret_steps, [
+            ('seal', 'Seal native archive with scoped production key', 'FINITE_BOOT_SIGNING_KEY'),
+            ('registry-sign', 'Sign only the independently accepted immutable digest', 'COSIGN_PRIVATE_KEY'),
+            ('registry-sign', 'Sign only the independently accepted immutable digest', 'COSIGN_PASSWORD'),
+        ])
+        triggers = document.get('on', document.get(True))
+        self.assertIn('schedule', triggers)
+        self.assertIn("github.event_name == 'schedule'", seal['if'])
+        self.assertIn("inputs.channel || 'finite-native-dev'", document['concurrency']['group'])
+        signer = jobs['registry-sign']
+        self.assertEqual(signer['needs'], ['seal', 'exact-media', 'security', 'attest'])
+        self.assertEqual(signer['environment'], 'image-signing')
+        self.assertLess(next(i for i, step in enumerate(signer['steps']) if 'native-publication.py' in step.get('run', '')),
+                        next(i for i, step in enumerate(signer['steps']) if 'COSIGN_PRIVATE_KEY' in step.get('env', {})))
+        self.assertIn('registry-sign', jobs['promote']['needs'])
+        self.assertNotIn('always()', jobs['promote']['if'])
         upload = next(step['run'] for step in seal['steps'] if 'skopeo' in step.get('run', '')
                       and 'copy --preserve-digests' in step['run'])
         self.assertIn('python3 scripts/bluebuild/native_oci.py', upload)
@@ -680,7 +694,7 @@ class Media(unittest.TestCase):
         self.assertEqual(consumer['env']['DIGEST'], '${{ needs.seal.outputs.digest }}')
         self.assertEqual(consumer['env']['SEAL_ARTIFACT'], '${{ needs.seal.outputs.evidence }}')
         self.assertEqual(consumer['env']['SOURCE_REVISION'], '${{ needs.root.outputs.source_revision }}')
-        self.assertEqual(consumer['env']['GRAPHICAL_UNLOCK'], '${{ inputs.graphical_unlock }}')
+        self.assertEqual(consumer['env']['GRAPHICAL_UNLOCK'], "${{ (inputs.channel || 'finite-native-dev') == 'finite-native-dev' || inputs.graphical_unlock }}")
         self.assertNotIn('GRAPHICAL_UNLOCK', jobs['seal']['env'])
         self.assertEqual(jobs['exact-media']['permissions']['packages'], 'read')
         self.assertNotIn('secrets', jobs['exact-media'])

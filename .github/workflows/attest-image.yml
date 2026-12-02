@@ -40,7 +40,7 @@ jobs:
           DIGEST: ${{ inputs.digest }}
           EVIDENCE: ${{ inputs.evidence }}
         run: |
-          [[ $PROFILE == finite || $PROFILE == finite-dev ]]
+          [[ $PROFILE == finite || $PROFILE == finite-dev || $PROFILE == finite-native-dev ]]
           [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
           [[ $EVIDENCE == "security-$PROFILE-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]]
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -51,6 +51,7 @@ jobs:
             scripts/ci/inventory-evidence.py
             scripts/bluebuild/security-policy.py
             automation/security/image-policy.json
+            automation/security/native-dev-image-policy.json
             .github/actions/setup-nix/
             flake.lock
             secretspec.toml

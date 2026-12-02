@@ -141,6 +141,86 @@ class Handoff(unittest.TestCase):
             run.assert_not_called()
 
 
+class NativeDevPromotion(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+        self.module = runpy.run_path(str(ROOT / 'scripts/bluebuild/native-publication.py'))
+        self.revision = 'a' * 40
+        self.image = 'ghcr.io/closure-labs/finite@sha256:' + 'b' * 64
+        self.previous = 'sha256:' + '1' * 64
+        self.record = {'revision': self.revision, 'publishedDigest': ''}
+        self.seal = {'certificateDerSha256': 'c' * 64, 'bootableRootDigest': 'd' * 128,
+                     'integrity': {'ukis': [{'sha256': 'e' * 64}]}}
+        self.proof = dict(schema=1, profile='finite-native-dev', image=self.image, producerRun='10',
+                          producerAttempt='2', sourceRevision=self.revision,
+                          bootCertificateDerSha256=self.seal['certificateDerSha256'],
+                          bootableRootDigest=self.seal['bootableRootDigest'], ukis=self.seal['integrity']['ukis'])
+        self.acceptance = dict(self.boot(self.proof, '1'), schema=1, validationOnly=False,
+                              image=self.image, sourceRevision=self.revision, freshAccepted=True,
+                              bootCertificateDerSha256=self.seal['certificateDerSha256'], recoveryKeyUnlock=True,
+                              graphicalUnlockBoots={mode: dict(self.boot(self.proof, key), displayManagerActive=True)
+                                                    for mode, key in (('graphical', '5'), ('details', '6'))})
+        self.installation = {'payload': self.image, 'validationOnly': False, 'finiteRevision': self.revision,
+                             'payloadTag': 'ghcr.io/closure-labs/finite:finite-native-dev'}
+        for name, value in (('production-input', self.proof), ('production-acceptance', self.acceptance),
+                            ('installation', self.installation)):
+            self.save(name, value)
+
+    def save(self, name, value):
+        (self.directory / (name + '.json')).write_text(json.dumps(value))
+
+    def boot(self, proof, prefix):
+        return dict(profile='finite-native-dev', bootableRootDigest=proof['bootableRootDigest'],
+                    installedUkiSha256=proof['ukis'][0]['sha256'], bootId=prefix + '0000000-0000-0000-0000-000000000000',
+                    secureBoot=True, encryptedRoot=True, selinuxEnforcing=True, efiUpdaterSucceeded=True,
+                    persistence={'/etc/finite-validation-persistence': True, '/var/lib/finite-validation-persistence': True})
+
+    def validate(self):
+        return self.module['validate_vm'](self.directory, self.record, self.image, '10', '2', self.seal)
+
+    def test_first_release_requires_the_same_run_digest_and_production_facts(self):
+        self.validate()
+        for key, value in (('validationOnly', True), ('secureBoot', False), ('encryptedRoot', False),
+                           ('installedUkiSha256', 'f' * 64), ('image', self.image + '0')):
+            with self.subTest(key=key):
+                self.save('production-acceptance', {**self.acceptance, key: value})
+                with self.assertRaisesRegex(ValueError, 'exact production encrypted Secure Boot receipt'):
+                    self.validate()
+        self.save('production-acceptance', {**self.acceptance, 'graphicalUnlockBoots': {}})
+        with self.assertRaisesRegex(ValueError, 'requires both authenticated graphical unlock modes'):
+            self.validate()
+        self.save('production-acceptance', self.acceptance)
+        self.save('production-input', {**self.proof, 'producerAttempt': '1'})
+        with self.assertRaisesRegex(ValueError, 'exact production encrypted Secure Boot receipt'):
+            self.validate()
+
+    def test_channel_update_requires_exact_previous_image_update_and_rollback(self):
+        self.record['publishedDigest'] = self.previous
+        with self.assertRaises(ValueError):
+            self.validate()
+        predecessor = {**self.proof, 'image': 'ghcr.io/closure-labs/finite@' + self.previous,
+                       'bootableRootDigest': '2' * 128, 'ukis': [{'sha256': '3' * 64}]}
+        lifecycle = dict(schema=1, image=self.image, predecessor=predecessor,
+                         switchAccepted=True, rollbackAccepted=True,
+                         boots={'predecessor': self.boot(predecessor, '2'),
+                                'candidate': self.boot(self.proof, '3'),
+                                'rollback': self.boot(predecessor, '4')})
+        self.save('production-lifecycle', lifecycle)
+        self.validate()
+        for key, value in (('rollbackAccepted', False), ('predecessor', self.proof), ('boots', {})):
+            with self.subTest(key=key):
+                self.save('production-lifecycle', {**lifecycle, key: value})
+                with self.assertRaisesRegex(ValueError, 'exact update and rollback evidence'):
+                    self.validate()
+        rollback = lifecycle['boots']['rollback']
+        rollback['persistence']['/var/lib/finite-validation-persistence'] = False
+        self.save('production-lifecycle', lifecycle)
+        with self.assertRaisesRegex(ValueError, 'exact update and rollback evidence'):
+            self.validate()
+
+
 class HistoricalSignatures(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

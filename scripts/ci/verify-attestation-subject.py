@@ -30,7 +30,7 @@ inventory = module('attestation_inventory', ROOT / 'scripts/ci/inventory-evidenc
 
 
 def verify(directory, profile, digest):
-    if profile not in security.PROFILES or not isinstance(digest, str) or not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
+    if profile not in security.SCANNED_PROFILES or not isinstance(digest, str) or not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
         raise ValueError('Attestation requires an exact supported immutable subject')
     directory = Path(directory)
     image = 'ghcr.io/closure-labs/finite@' + digest
@@ -59,7 +59,7 @@ def verify(directory, profile, digest):
     if baseline['profile'] != profile:
         raise ValueError('Attestation profile differs from immutable image configuration')
     native = inventory.read(directory / 'sbom.syft.json', inventory.FILES['sbom.syft.json'] * 1024**2)
-    policy = security.load_policy(ROOT / 'automation/security/image-policy.json')
+    policy = security.load_policy(security.policy_for_profile(profile))
     security.inventory(native, image, policy, manifests)
     spdx = inventory.read(directory / 'sbom.spdx.json', inventory.FILES['sbom.spdx.json'] * 1024**2)
     if (spdx.get('spdxVersion') not in ('SPDX-2.2', 'SPDX-2.3') or spdx.get('SPDXID') != 'SPDXRef-DOCUMENT'
