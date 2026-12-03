@@ -230,9 +230,13 @@ class Reconciliation(unittest.TestCase):
         self.ambiguous_dispatch = False
         self.verify_results = None
         self.verifications = 0
-        self.native_scan = {'status': 'complete', 'scannerHealth': 'healthy', 'image': IMAGE}
+        self.build_identity = 'v1:' + 'e' * 64
+        self.native_scan = {'status': 'complete', 'scannerHealth': 'healthy', 'image': IMAGE,
+                            'approvedBaseline': {'profile': 'finite', 'sourceRevision': SHA,
+                                                 'buildIdentity': self.build_identity}}
         self.fetches = []
         self.patches = [patch.object(reconcile, 'completion', return_value=None),patch.object(reconcile.controller, 'ROOT', self.root),
+                        patch.object(reconcile, 'current_build_identity', return_value=self.build_identity),
                         patch.object(reconcile.controller, 'api', side_effect=self.api),
                         patch.object(reconcile.controller, 'collection', side_effect=self.collection),
                         patch.object(reconcile.decision_packets, 'fetch', side_effect=self.fetch),
@@ -707,6 +711,24 @@ class Reconciliation(unittest.TestCase):
         self.execute()
         self.assertEqual(len(self.dispatched), 2)
         self.assertNotIn('resume_run', self.dispatched[-1]['inputs'])
+        self.assertNotEqual(first, self.dispatched[-1]['inputs']['decision_request'])
+        self.execute()
+        self.assertEqual(len(self.dispatched), 2)
+
+    def test_incompatible_retained_candidate_dispatches_fresh_build(self):
+        reconcile.current_build_identity.return_value = 'v1:' + 'a' * 64
+        self.assertEqual(self.execute()[0]['status'], 'dispatched')
+        self.assertEqual(set(self.dispatched[0]['inputs']), {'target', 'decision_request'})
+        self.assertEqual(self.verifications, 2)
+
+    def test_already_failed_incompatible_resume_can_fall_back_once(self):
+        self.execute()
+        first = self.dispatched[0]['inputs']['decision_request']
+        self.observed[0].update(status='completed', conclusion='failure')
+        reconcile.current_build_identity.return_value = 'v1:' + 'a' * 64
+        self.execute()
+        self.assertEqual(len(self.dispatched), 2)
+        self.assertEqual(set(self.dispatched[-1]['inputs']), {'target', 'decision_request'})
         self.assertNotEqual(first, self.dispatched[-1]['inputs']['decision_request'])
         self.execute()
         self.assertEqual(len(self.dispatched), 2)
