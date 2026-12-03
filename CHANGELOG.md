@@ -6,7 +6,27 @@ All notable changes to Finite are documented here. The format follows
 
 ## [Unreleased]
 
-Development version: `0.8.4-dev`. The next stable release is 0.8.4.
+## [0.8.5] - 2026-12-03
+
+### Changed
+
+- Pin Finite and Finite Dev to the authenticated Bluefin and Bluefin DX
+  `latest-45.20261203.1` manifests, which include the fixed `libgsf` package.
+- Reuse authenticated shared payloads from the merge queue when the main
+  revision and Nix derivation match. Build a fresh payload when reuse is
+  unavailable.
+- Deduplicate validation of the signed handoff for paired release publication.
+- Show Plymouth during native LUKS unlock and qualify the graphical prompt
+  against the production-signed UKI.
+
+### Fixed
+
+- Give users traversal access to the root-owned Finite state directory while
+  keeping the EFI recovery journal private. Select the EFI and GRUB services
+  from the active boot path.
+- Recognize a complete styled LUKS prompt when it interrupts kernel output
+  during VM qualification.
+- Correct native unlock drop-in permissions and recovery log capture.
 
 ## [0.8.4-dev]
 
@@ -639,7 +659,8 @@ protected signing requirements as stable releases.
 - The required `CI gate` now validates repository policy, selected image and
   installer jobs, merge candidates, and trusted dependency-update automation.
 
-[Unreleased]: https://github.com/closure-labs/finite/compare/finite-0.8.1...HEAD
+[Unreleased]: https://github.com/closure-labs/finite/compare/finite-0.8.5...HEAD
+[0.8.5]: https://github.com/closure-labs/finite/compare/finite-0.8.3...finite-0.8.5
 [0.8.1]: https://github.com/closure-labs/finite/releases/tag/finite-0.8.1
 [0.8.0]: https://github.com/closure-labs/finite/releases/tag/finite-finite-0.8.0
 [0.7.0]: https://github.com/closure-labs/finite/compare/v0.6.0...finite-finite-0.7.0
