@@ -49,6 +49,13 @@ if [[ $backend == native ]]; then
 fi
 contents=$(lsinitrd "$image")
 if [[ $backend == native ]]; then
+  if ! TIMEOUT_DROPIN="$timeout_dropin" awk '
+    $1 == "-rw-r--r--" && $NF == ENVIRON["TIMEOUT_DROPIN"] { found = 1 }
+    END { exit !found }
+  ' <<<"$contents"; then
+    echo 'Native initramfs GPT root unlock timeout drop-in must be a regular file with mode 0644' >&2
+    exit 1
+  fi
   unitdir='usr/lib/systemd/system'
   if ! grep -F " $unitdir/sysinit.target.wants/systemd-ask-password-console.path -> " <<<"$contents" >/dev/null ||
     ! grep -F " $unitdir/systemd-ask-password-console.service" <<<"$contents" >/dev/null; then
