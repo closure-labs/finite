@@ -60,6 +60,7 @@ class Reads(unittest.TestCase):
                 with self.assertRaisesRegex(api.GitHubReadError, f'HTTP {status}.*not retrying') as caught:
                     api.get_json(ENDPOINT)
                 self.assertFalse(caught.exception.transient)
+                self.assertIsNone(caught.exception.retry_at)
                 self.assertEqual(run.call_count, 1)
 
     def test_rate_limit_retry_after_and_primary_reset(self):
@@ -72,6 +73,7 @@ class Reads(unittest.TestCase):
                 api.get_json(ENDPOINT)
             self.assertTrue(caught.exception.rate_limited)
             self.assertTrue(caught.exception.transient)
+            self.assertEqual(caught.exception.retry_at, 1800000060)
             self.assertEqual(run.call_count, 1)
             self.sleep.assert_not_called()
 
@@ -115,6 +117,15 @@ class Reads(unittest.TestCase):
             self.assertIn('rate-reset=1800003600', str(caught.exception))
             self.assertNotIn('PRIVATE_BODY', str(caught.exception))
             self.assertTrue(caught.exception.rate_limited)
+            self.assertEqual(caught.exception.retry_at, 1800003600)
+
+    def test_final_rate_limited_attempt_preserves_server_retry_time(self):
+        responses = [reply(502), reply(503),
+                     reply(403, X_Ratelimit_Remaining=0, X_Ratelimit_Reset=1800003600, Retry_After=3660)]
+        with self.assertRaises(api.GitHubReadError) as caught:
+            self.call(responses)
+        self.assertEqual(caught.exception.retry_at, self.clock.wall() + self.clock.monotonic() + 3660)
+        self.assertEqual(self.run.call_count, 3)
 
     def test_late_success_cannot_escape_the_monotonic_budget(self):
         def late(*args, **kwargs):

@@ -51,6 +51,7 @@ class RetryBudget:
         self.epoch = (wall or time.time)()
         self.deadline, self.attempts = self.start + total, attempts
         self.reason = None
+        self.rate_limit_not_before = None
 
     def remaining(self, cap=30.0):
         remaining = min(cap, self.deadline - self.clock())
@@ -61,12 +62,10 @@ class RetryBudget:
     def wait(self, attempt, status=None, headers=None, category=None):
         if type(attempt) is not int or not 1 <= attempt <= self.attempts:
             raise ValueError('Invalid GET retry attempt')
+        self.rate_limit_not_before = None
         headers = headers or {}
         if status == 403 and category == 'permission-denied':
             self.reason = 'not-retryable'
-            return False
-        if attempt >= self.attempts:
-            self.reason = 'attempt-limit'
             return False
         now = self.epoch + self.clock() - self.start
         after_present = b'retry-after' in headers
@@ -83,17 +82,21 @@ class RetryBudget:
             self.reason = 'not-retryable'
             return False
         delay = float(2 ** (attempt - 1))
+        # GitHub's documented fallback for secondary throttling is >=60s.
+        rate_limit_delay = 60.0 if after is None and (status == 429 or secondary) else after
         if primary:
             reset = number(headers.get(b'x-ratelimit-reset'))
             if reset is None or reset <= now:
                 self.reason = 'missing-or-stale-reset'
                 return False
-            delay = max(delay, reset - now)
-        if after is not None:
-            delay = max(delay, after)
-        elif status == 429 or secondary:
-            # GitHub's documented fallback for secondary throttling is >=60s.
-            delay = max(delay, 60.0)
+            rate_limit_delay = max(rate_limit_delay or 0, reset - now)
+        if rate_limit_delay is not None:
+            delay = max(delay, rate_limit_delay)
+            if primary or secondary or status in (403, 429):
+                self.rate_limit_not_before = now + rate_limit_delay
+        if attempt >= self.attempts:
+            self.reason = 'attempt-limit'
+            return False
         jitter = self.jitter()
         if not isinstance(jitter, (int, float)) or not math.isfinite(jitter):
             self.reason = 'invalid-jitter'
