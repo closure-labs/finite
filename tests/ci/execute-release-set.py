@@ -21,6 +21,90 @@ spec.loader.exec_module(module)
 from release_set import prepare
 
 
+class ReleaseAuthorityChecksTests(unittest.TestCase):
+    def throttled(self, retry_at=1800000900):
+        read_error = module.GitHubReadError('GitHub rate limit', transient=True, rate_limited=True, retry_at=retry_at)
+        wrapped = ValueError('Authority read failed')
+        wrapped.__cause__ = read_error
+        return wrapped
+
+    def test_restarts_read_only_verification_once_after_quota_reset(self):
+        checks = module.ReleaseAuthorityChecks()
+        results = iter([self.throttled(), 'fresh receipt', self.throttled()])
+        calls = []
+
+        def verify(proposal):
+            calls.append(proposal)
+            result = next(results)
+            if isinstance(result, ValueError):
+                raise result
+            return result
+
+        with patch.object(module.time, 'time', return_value=1800000000), \
+             patch.object(module.time, 'sleep') as sleep, \
+             patch.object(module, 'report_release_status') as report:
+            self.assertEqual(checks.run(verify, 'same immutable proposal'), 'fresh receipt')
+            with self.assertRaises(ValueError):
+                checks.run(verify, 'same immutable proposal')
+        self.assertEqual(calls, ['same immutable proposal'] * 3)
+        sleep.assert_called_once_with(901)
+        self.assertIn('2027-01-15 08:15:01 UTC', report.call_args.args[0])
+        self.assertIn('signed recovery packet', report.call_args.args[0])
+
+    def test_long_delay_and_lease_boundary_report_retry_without_sleep(self):
+        with patch.object(module.time, 'time', return_value=1800000000), \
+             patch.object(module.time, 'sleep') as sleep, \
+             patch.object(module, 'report_release_status') as report:
+            for can_wait, error in ((True, self.throttled(1800003600)), (False, self.throttled())):
+                def verify():
+                    raise error
+                with self.subTest(can_wait=can_wait), self.assertRaises(ValueError):
+                    module.ReleaseAuthorityChecks().run(verify, can_wait=can_wait)
+        sleep.assert_not_called()
+        self.assertEqual(report.call_count, 2)
+
+    def test_policy_denials_permission_errors_and_unknown_reset_never_retry(self):
+        for error in (ValueError('Maintainer approval missing'),
+                      module.GitHubReadError('Permission denied'),
+                      self.throttled(retry_at=None)):
+            def verify():
+                raise error
+            with self.subTest(error=error), patch.object(module.time, 'sleep') as sleep, \
+                 patch.object(module, 'report_release_status') as report, self.assertRaises(type(error)):
+                module.ReleaseAuthorityChecks().run(verify)
+            sleep.assert_not_called()
+            if error.__cause__ is None:
+                report.assert_not_called()
+            else:
+                self.assertIn('without a usable retry time', report.call_args.args[0])
+
+
+class PairedAdmissionTests(unittest.TestCase):
+    def test_reports_both_blocked_channels_with_concrete_requirements(self):
+        policy = module.module('release_execution_policy', ROOT / 'scripts/bluebuild/security-policy.py')
+        document = {'payload': {'channels': {'finite': {'imageDigest': 'sha256:' + 'a' * 64},
+                                             'finite-dev': {'imageDigest': 'sha256:' + 'b' * 64}}}}
+        findings = [{'advisory': 'CVE-2026-1234', 'severity': 'Critical'}] * 2
+        stable = policy.MaintainerAdmissionDenied({'status': 'review-required', 'decision': None,
+                                                   'new': findings, 'worsened': []})
+        development = policy.MaintainerAdmissionDenied({'status': 'revoked', 'decision': {'proposalHash': 'c' * 64},
+                                                        'new': [], 'worsened': [{'finding': findings[0]}]})
+        with patch.object(module, 'module', return_value=policy), \
+             patch.object(policy, 'verify', side_effect=[stable, development]) as verify, \
+             patch.object(module, 'report_release_status') as report, \
+             self.assertRaisesRegex(ValueError, 'failed for finite, finite-dev'):
+            module.verify_scans(Path('/trusted/execution'), document)
+        self.assertEqual([call.args[0].name for call in verify.call_args_list], ['security-finite', 'security-finite-dev'])
+        first, second = (call.args[0] for call in report.call_args_list)
+        self.assertIn('2 uncovered findings, 0 worsened findings', first)
+        self.assertEqual(first.count('CVE-2026-1234'), 1)
+        self.assertIn('decision absent', first)
+        self.assertIn('exact scan', first)
+        self.assertIn('revoked', second)
+        self.assertIn('0 uncovered findings, 1 worsened findings', second)
+        self.assertIn('superseding', second)
+
+
 class ArchiveDownloadTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

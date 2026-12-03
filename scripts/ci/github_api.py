@@ -14,10 +14,11 @@ from github_retry import RetryBudget, RetryDeadline, number, retry_after
 
 
 class GitHubReadError(RuntimeError):
-    def __init__(self, message, *, transient=False, rate_limited=False):
+    def __init__(self, message, *, transient=False, rate_limited=False, retry_at=None):
         super().__init__(message)
         self.transient = transient
         self.rate_limited = rate_limited
+        self.retry_at = retry_at
 
 
 def response_parts(output):
@@ -127,7 +128,7 @@ def get_json(endpoint, *, environment=None, missing=False, public=False, deadlin
                 transient = False
             suffix = '; retry budget exhausted' if transient else '; not retrying'
             raise GitHubReadError(message + suffix + '; reason=' + str(budget.reason),
-                                  transient=transient, rate_limited=limited)
+                                  transient=transient, rate_limited=limited, retry_at=budget.rate_limit_not_before)
         print(message + '; retrying fresh GET', file=sys.stderr)
     raise AssertionError('Unreachable retry state')
 

@@ -6,6 +6,7 @@ Signing is a separate phase so workflows can verify authority before exposing ke
 """
 import argparse
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import importlib.util
 import json
 import os
@@ -22,10 +23,12 @@ import release_artifact
 import release_origin
 import release_handoff
 import archive_read
+from github_api import GitHubReadError
 from release_set import CHANNELS, GitHubClient, execute, payload_digest, sha256, validate_evidence
 from security_decisions import canonical_hash, load_json
 
 ROOT = Path(__file__).resolve().parents[2]
+AUTHORITY_RETRY_LIMIT_SECONDS = 30 * 60
 
 
 def module(name, path):
@@ -44,8 +47,12 @@ def approved(proposal_hash, github=None):
     authority = controller.authority
     repository, bot = controller.REPOSITORY, os.environ.get('FINITE_REVIEW_BOT_LOGIN')
     number = authority.find_origin_pr(proposal, repository, bot, github=github)
-    receipt = authority.verify_proposal(proposal, number, repository, bot,
-                                        require_merged=True, github=github)
+    try:
+        receipt = authority.verify_proposal(proposal, number, repository, bot,
+                                            require_merged=True, github=github)
+    except authority.HumanDecisionRequired as error:
+        report_release_status(f'Release proposal #{number} requires current human authorization. {error}')
+        raise
     api = github or authority.github_api
     pull = api(f'repos/{repository}/pulls/{number}')
     references = re.findall(r'^Initial durable product packet: `(ghcr\.io/closure-labs/finite-decisions@sha256:[0-9a-f]{64})`\s*$',
@@ -132,18 +139,88 @@ def check_signed_packet(packet, proposal, manifest, github=None, *, original_ref
     return document
 
 
+def report_release_status(message):
+    print(message, flush=True)
+    if os.environ.get('GITHUB_STEP_SUMMARY'):
+        with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+            summary.write(message + '\n\n')
+
+
+class ReleaseAuthorityChecks:
+    """Restart read-only authority validation once after authenticated throttling."""
+
+    def __init__(self):
+        self.retried = False
+
+    def run(self, check, *args, can_wait=True):
+        while True:
+            try:
+                return check(*args)
+            except (ValueError, GitHubReadError) as error:
+                read_error = error
+                while not isinstance(read_error, GitHubReadError) and read_error.__cause__ is not None:
+                    read_error = read_error.__cause__
+                if not isinstance(read_error, GitHubReadError) or not read_error.rate_limited:
+                    raise
+                if not read_error.transient or read_error.retry_at is None:
+                    report_release_status(
+                        'GitHub rate-limited release authority verification without a usable retry time. '
+                        'Check the release App quota and retry once it recovers.')
+                    raise
+                retry_at = read_error.retry_at + 1
+                delay = max(0, retry_at - time.time())
+                retry_time = datetime.fromtimestamp(retry_at, tz=timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')
+                if not can_wait or self.retried or delay > AUTHORITY_RETRY_LIMIT_SECONDS:
+                    report_release_status(
+                        f'GitHub rate-limited release authority verification. Retry after {retry_time}. '
+                        'If main advanced, dispatch the publisher on current main with the approved proposal '
+                        'and reuse its signed recovery packet when one exists.')
+                    raise
+                self.retried = True
+                report_release_status(
+                    f'GitHub rate-limited release authority verification. '
+                    f'Restarting the read-only checks at {retry_time}.')
+                time.sleep(delay)
+
+
 def verify_scans(output, document):
     policy = module('release_execution_policy', ROOT / 'scripts/bluebuild/security-policy.py')
     configuration = policy.load_policy(ROOT / 'automation/security/image-policy.json')
     if configuration.get('mode') != 'maintainer-decision':
         raise ValueError('Release-set publication requires completed maintainer-decision cutover')
     receipts = {}
+    blocked = []
     for channel in CHANNELS:
         image = 'ghcr.io/closure-labs/finite@' + document['payload']['channels'][channel]['imageDigest']
-        result = policy.verify(output / ('security-' + channel), image)
+        try:
+            result = policy.verify(output / ('security-' + channel), image)
+        except policy.MaintainerAdmissionDenied as error:
+            admission = error.admission
+            decision = admission['decision']
+            status = admission['status']
+            if status in ('rejected', 'revoked'):
+                action = 'Obtain an authenticated security decision superseding this disposition for the candidate.'
+            elif decision is None:
+                action = 'Obtain an authenticated maintainer security decision for this profile and its exact scan.'
+            else:
+                action = 'Remediate the changed findings or obtain an authenticated decision covering them.'
+            critical = sorted({finding['advisory'] for finding in admission['new']
+                               if finding['severity'] == 'Critical'})
+            report_release_status(
+                f'Security admission for {channel} ({image}) is {status}. '
+                f'Active decision {decision["proposalHash"] if decision else "absent"}. '
+                f'{len(admission["new"])} uncovered findings, {len(admission["worsened"])} worsened findings. '
+                + (f'Uncovered Critical advisories include {", ".join(critical[:8])}. ' if critical else '')
+                + action)
+            blocked.append(channel)
+            continue
+        except (OSError, ValueError, GitHubReadError) as error:
+            raise ValueError(f'Cannot verify security evidence for {channel} ({image}): {error}') from error
         if result.get('admission', {}).get('status') != 'covered':
-            raise ValueError('Release findings lack current authenticated acceptance')
+            raise ValueError(f'{channel} release findings lack current authenticated acceptance')
         receipts[channel] = result['admission']
+    if blocked:
+        raise ValueError('Release security admission failed for ' + ', '.join(blocked))
     return receipts
 
 
@@ -390,7 +467,8 @@ def main():
             release_handoff.validate(output, proposal, load_json(output / 'handoff.json')['productReference'])
         sign(output, document, metadata_only=args.metadata_only)
         return
-    proposal, receipt, initial = approved(args.proposal_hash)
+    authority_checks = ReleaseAuthorityChecks()
+    proposal, receipt, initial = authority_checks.run(approved, args.proposal_hash)
     if args.phase == 'identity':
         # Discovery only. Consumers still authenticate native artifact binding;
         # neither this metadata nor the monitor grants release authority.
@@ -427,11 +505,17 @@ def main():
             with artifact_reader_credentials():
                 document, recovered = materialize_products(output, proposal, args.packet_ref or initial, original_reference=initial)
         for channel in CHANNELS:
-            print('Release phase: fresh security scan and current admission for ' + channel, flush=True)
+            print('Release phase: fresh security scan for ' + channel, flush=True)
             image = 'ghcr.io/closure-labs/finite@' + document['payload']['channels'][channel]['imageDigest']
-            subprocess.run(['bash', str(ROOT / 'scripts/bluebuild/security-run.sh'), image,
-                            str(output / ('security-' + channel))], check=True, timeout=3600)
-        receipts = verify_scans(output, document)
+            try:
+                subprocess.run(['bash', str(ROOT / 'scripts/bluebuild/security-run.sh'), image,
+                                str(output / ('security-' + channel))], check=True, timeout=3600)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                report_release_status(
+                    f'Fresh security scan for {channel} ({image}) did not complete. '
+                    'Resolve the scanner failure shown in the job log and retry to obtain a fresh scan.')
+                raise
+        receipts = authority_checks.run(verify_scans, output, document)
         (output / 'release-set.json').write_text(json.dumps(document, sort_keys=True, indent=2) + '\n')
         if recovered:
             shutil.copytree(output / 'packet/signed', output / 'signed', copy_function=os.link)
@@ -449,7 +533,7 @@ def main():
         validate_evidence(document)
         publication = args.phase in ('stage-publication', 'commit-publication', 'publish')
         if not publication:
-            verify_scans(output, document)
+            authority_checks.run(verify_scans, output, document)
         if args.phase == 'signing-request':
             release_handoff.create(output, args.request_directory, proposal, initial)
         if args.metadata_only:
@@ -477,8 +561,7 @@ def main():
             # Verify the signed metadata here without reading the ISO parts again.
             roots, derived = signed_inventory(output, document, metadata_only=True)
             client = GitHubClient(controller.REPOSITORY, token=os.environ['RELEASE_PUBLISH_TOKEN'])
-            def publication_guard(*, channel=None):
-                started = time.monotonic()
+            def verify_publication_evidence(channel):
                 if channel is not None:
                     # The draft uploads can outlive an approval. Recheck it
                     # before each public release, then verify the remote assets.
@@ -488,6 +571,12 @@ def main():
                     core = document['payload']['channels'][channel]['assets']
                     validate_signed(channel, roots[channel], core, derived[channel], document, metadata_only=True)
                 verify_scans(output, document)
+
+            def publication_guard(*, channel=None):
+                started = time.monotonic()
+                # A quota delay can outlive the CAS lease. Wait only during
+                # preflight, before execute acquires the publication lease.
+                authority_checks.run(verify_publication_evidence, channel, can_wait=channel is None)
                 boundary = 'paired preflight' if channel is None else 'publish ' + channel
                 print(f'Release evidence verified for {boundary} in {time.monotonic() - started:.1f}s', flush=True)
             result = execute(document, client, roots, payload_digest(document),

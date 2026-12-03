@@ -196,6 +196,23 @@ tags and complete asset hashes before publishing, with fresh authority checks at
 each channel boundary. Commit cannot create tags, drafts, upload or delete assets.
 The combined `publish` command remains a compatibility entry point.
 
+When current security admission blocks either image, the publisher checks both
+profiles and reports the affected image digests, active decision IDs, uncovered
+and worsened finding counts, and the next action in the run summary. New or
+worsened findings require a remediated candidate or an authenticated decision
+that covers them. A rejected or revoked decision remains binding until a
+maintainer explicitly supersedes it with an authenticated decision.
+Scanner, evidence and authority read errors stop verification before a
+maintainer decision can be applied.
+
+When GitHub rate-limits authority reads with a valid retry time, the publisher
+can wait up to 30 minutes once per process before restarting read-only
+verification. During a publication lease, or if the retry cannot fit, the
+summary reports the earliest UTC retry time. If main advanced, run the
+publisher on current main with the merged proposal and the signed recovery
+packet when available. The publisher reconciles existing releases and checks
+all current authority again before writing.
+
 Uploads use single streaming POSTs with a 300-second limit. After each ambiguous
 response, remote state is reconciled before another write (at most three POSTs).
 A completed matching upload succeeds even if its response was lost. Under the

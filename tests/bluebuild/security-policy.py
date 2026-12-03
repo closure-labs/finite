@@ -1744,8 +1744,10 @@ class MaintainerDecisionPolicy(unittest.TestCase):
                         self.assertEqual(result['status'], 'complete')
                         self.assertEqual(result['admission']['status'], 'covered')
                     else:
-                        with self.assertRaisesRegex(ValueError, 'maintainer security decision'):
+                        with self.assertRaisesRegex(security.MaintainerAdmissionDenied,
+                                                    'maintainer security decision') as rejected:
                             security.verify(directory, self.image, policy)
+                        self.assertEqual(rejected.exception.admission['status'], status)
                     self.assertEqual(admission.call_count, 1)
                     self.assertEqual(admission.call_args.args[0]['scannerHealth'], 'healthy')
 

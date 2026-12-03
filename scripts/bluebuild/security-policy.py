@@ -29,6 +29,14 @@ DECISION_FIELDS = {'schema', 'mode', 'maxDatabaseAgeHours', 'maxEvidenceAgeHours
 SEVERITIES = {'Unknown', 'Negligible', 'Low', 'Medium', 'High', 'Critical'}
 
 
+class MaintainerAdmissionDenied(ValueError):
+    """A healthy scan was checked against authenticated security authority."""
+
+    def __init__(self, admission):
+        super().__init__('Candidate requires an authenticated maintainer security decision')
+        self.admission = admission
+
+
 def timestamp(value):
     result = datetime.fromisoformat(value.replace('Z', '+00:00'))
     if result.tzinfo is None:
@@ -758,7 +766,7 @@ def verify(directory, image, policy_path=ROOT / 'automation/security/image-polic
         result['policySha256'] = hashlib.sha256(policy_path.read_bytes()).hexdigest()
         result['admission'] = maintainer_admission(result)
         if result['admission'].get('status') != 'covered':
-            raise ValueError('Candidate requires an authenticated maintainer security decision')
+            raise MaintainerAdmissionDenied(result['admission'])
     elif result['status'] != 'pass':
         raise ValueError('Candidate violates image vulnerability policy')
     return result
