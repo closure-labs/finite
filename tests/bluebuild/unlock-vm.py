@@ -22,6 +22,12 @@ ROLLBACK_PROMPT = (
     b'[    3.169889] bochs-drm 0000:00:01.0: [drm] Registered 1 planes with drm panic\r\n'
 )
 
+UPGRADE_PROMPT = (
+    b'[    2.969774] dracut-initqueue[463]: Failed to start systemd-cryptsetup@luks\\x2'
+    b'\x1b[0;1;39mPlease enter passphrase for disk luks-00000000-1111-2222-3333-444444444444: '
+    b'(press TAB for no echo) \x1b[0m'
+)
+
 
 class UnlockConsole(unittest.TestCase):
     secret = b'a1' * 32
@@ -48,6 +54,13 @@ class UnlockConsole(unittest.TestCase):
     def test_actual_interleaved_rollback_prompt_keeps_raw_log(self):
         self.assertIsNone(unlock.PROMPT.search(ROLLBACK_PROMPT))
         self.assertEqual(self.exercise([ROLLBACK_PROMPT]), ROLLBACK_PROMPT)
+
+    def test_styled_cryptsetup_prompt_after_unfinished_kernel_record(self):
+        self.assertEqual(self.exercise([bytes([byte]) for byte in UPGRADE_PROMPT]), UPGRADE_PROMPT)
+
+    def test_incomplete_styled_prompt_after_kernel_record_does_not_unlock(self):
+        incomplete = UPGRADE_PROMPT.removesuffix(b'\x1b[0m')
+        self.assertEqual(self.exercise([incomplete], accepted=False), incomplete)
 
     def test_kernel_timestamp_message_and_line_ending_can_fragment(self):
         positions = [ROLLBACK_PROMPT.index(b'[') + 1,
