@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import uuid
@@ -179,6 +180,21 @@ def refresh_root(install_root, esp, state, command_line, ostree_booted):
     return root
 
 
+def prepare_shared_state(directory):
+    # The live installer can run before tmpfiles. Set the shared directory mode
+    # explicitly, since the updater uses a private umask for its journal.
+    directory.mkdir(mode=0o711, exist_ok=True)
+    descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(descriptor)
+        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise ValueError('Finite shared state must be administrator-owned and protected from writes')
+        if stat.S_IMODE(info.st_mode) != 0o711:
+            os.fchmod(descriptor, 0o711)
+    finally:
+        os.close(descriptor)
+
+
 def main():
     os.umask(0o077)
     p = argparse.ArgumentParser(description=__doc__)
@@ -210,6 +226,9 @@ def main():
         state = (args.state or Path('/var/lib/finite/efi-updates')).resolve()
         if state.is_relative_to(esp):
             raise ValueError('Recovery journal must remain outside the ESP')
+        shared = root / 'var/lib/finite'
+        if state.is_relative_to(shared):
+            prepare_shared_state(shared)
         state.mkdir(mode=0o700, parents=True, exist_ok=True)
         if state.stat().st_uid != 0 or state.stat().st_mode & 0o077:
             raise ValueError('EFI recovery state must be root-private')
