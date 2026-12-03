@@ -8,12 +8,21 @@ import sys
 import time
 
 PROMPT = re.compile(rb'Please enter passphrase for disk [^\r\n]{1,1024}:')
+STYLED_LUKS_PROMPT = re.compile(
+    rb'\x1b\[0;1;39mPlease enter passphrase for disk '
+    rb'luks-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}: '
+    rb'\(press TAB for no echo\) \x1b\[0m'
+)
 KERNEL_RECORD = re.compile(rb'\[[ \t]*[0-9]+\.[0-9]+\][^\r\n]*\r?\n')
 KERNEL_TAIL = re.compile(rb'\[[ \t]*[0-9]+\.[0-9]+\][^\r\n]*\r?$')
 PROMPT_WINDOW = 8192
 
 
 def disk_prompt(buffer):
+    # A complete systemd password prompt can begin before printk ends its line.
+    # Require the terminal framing and the full LUKS prompt on that path.
+    if STYLED_LUKS_PROMPT.search(buffer):
+        return True
     # Kernel printk can interrupt even a word in the cryptsetup prompt. Strip
     # only complete timestamped records for detection, retaining the raw window
     # so a record fragmented across socket reads can be recognized next time.
