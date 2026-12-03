@@ -1,0 +1,63 @@
+#!/usr/bin/python3
+"""Identify the active Finite boot path for bootloader-specific services."""
+
+import argparse
+from pathlib import Path
+import re
+import sys
+
+
+EFI_VARIABLES = 'sys/firmware/efi/efivars'
+BOOT_LOADER_GUID = '4a67b082-0a4c-41cf-b6c7-440b29bb8c4f'
+COMPOSEFS_DIGEST = re.compile(r'composefs\.digest=v1-sha512-12:[0-9a-f]{128}')
+
+
+def efi_string(root, name):
+    variable = root / EFI_VARIABLES / f'{name}-{BOOT_LOADER_GUID}'
+    try:
+        data = variable.read_bytes()
+    except FileNotFoundError:
+        return None
+    # efivarfs prefixes the EFI variable data with four attribute bytes.
+    return data[4:].decode('utf-16-le').rstrip('\0')
+
+
+def bootloader_aspect(root=Path('/')):
+    cmdline = (root / 'proc/cmdline').read_text().split()
+    composefs = [arg for arg in cmdline if arg.startswith('composefs.digest=')]
+    ostree = (root / 'run/ostree-booted').exists()
+    loader = efi_string(root, 'LoaderInfo')
+    stub = efi_string(root, 'StubInfo')
+
+    if composefs:
+        if (not ostree and len(composefs) == 1 and COMPOSEFS_DIGEST.fullmatch(composefs[0])
+                and (loader or '').startswith('systemd-boot ')
+                and (stub or '').startswith('systemd-stub ')):
+            return 'systemd-boot-uki'
+        return 'unknown'
+
+    # Finite's legacy OSTree images use GRUB, which may publish no LoaderInfo.
+    loader_name = (loader or '').lower().partition(' ')[0]
+    if ostree and stub is None and (loader is None or loader_name in ('grub', 'grub2')):
+        return 'grub'
+    return 'unknown'
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('require', nargs='?', choices=('systemd-boot-uki', 'grub'))
+    args = parser.parse_args()
+    try:
+        aspect = bootloader_aspect()
+    except (OSError, UnicodeError) as error:
+        print(f'Finite bootloader detection: {error}', file=sys.stderr)
+        aspect = 'unknown'
+
+    if args.require is not None:
+        return int(aspect != args.require)
+    print(aspect)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

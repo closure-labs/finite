@@ -8,6 +8,7 @@ ConditionPathExists=/usr/lib/finite/efi/manifest.json
 
 [Service]
 Type=oneshot
+ExecCondition=/usr/libexec/finite/bootloader-aspect systemd-boot-uki
 ExecStart=/usr/bin/python3 /usr/libexec/finite/update-efi
 UMask=0077
 PrivateTmp=yes

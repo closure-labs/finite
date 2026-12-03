@@ -48,6 +48,12 @@ read-only after releasing the deployment. Offline mode requires the native-media
 kernel argument, a mounted native deployment and explicit ESP and state paths.
 The ordinary runtime guard still requires a strict native composefs boot.
 
+The installed `/usr/libexec/finite/bootloader-aspect` reports the active boot
+path. The native EFI service requires a sealed composefs digest and the EFI
+variables from systemd-boot and systemd-stub. The inherited GRUB services run
+only on the legacy OSTree/GRUB path. Detection uses the EFI variables even
+when shim loads systemd-boot from `grubx64.efi`.
+
 On first boot, complete the queued MokManager enrollment using the one-time
 password entered on the installer console. Retain the production boot certificate
 and existing module-signing certificate. Missing enrollment prevents shim from

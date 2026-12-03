@@ -11,6 +11,20 @@ SHA-256 values. A user-generated requirement never authorizes itself. Each new
 version requires a separate privileged invocation; no automatic or passwordless
 privilege grant is installed.
 
+The image provisions `/var/lib/finite` as root-owned with mode `0711` so Home
+Manager and browsers can traverse to the wrapper. The native installer uses
+the same mode for the parent and mode `0700` for the EFI recovery journal.
+On a running native workstation, the following validates the active bootloader
+and repairs a parent created by an older deployment. Pass the canonical
+requirement from `foundation home apply` to check that exact helper as well.
+
+```sh
+sudo scripts/workstation/validate-native-boot-state.sh --repair
+```
+
+Run `foundation home apply` as your usual user after validation. If the selected
+helper is missing, review the request and use the installer command it prints.
+
 The utility validates immutable source paths and content, copies only the pinned
 native security wrapper, uses root ownership with group `onepassword` and mode
 `2755`, and retains GC roots for the package and wrapper closures. It does not

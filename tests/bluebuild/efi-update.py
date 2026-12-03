@@ -3,16 +3,21 @@
 import importlib.machinery
 import importlib.util
 import json
+import os
 from pathlib import Path
+import runpy
+import stat
 import tempfile
 import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
-loader = importlib.machinery.SourceFileLoader('efi', str(ROOT / 'files/system/usr/libexec/finite/update-efi'))
+SYSTEM = ROOT / 'files/system/usr'
+loader = importlib.machinery.SourceFileLoader('efi', str(SYSTEM / 'libexec/finite/update-efi'))
 spec = importlib.util.spec_from_loader(loader.name, loader)
 efi = importlib.util.module_from_spec(spec)
 loader.exec_module(efi)
+aspect = runpy.run_path(str(SYSTEM / 'libexec/finite/bootloader-aspect'))
 
 
 def setup(root):
@@ -33,6 +38,72 @@ def snapshot(directory):
 
 
 class EFIUpdate(unittest.TestCase):
+    def test_bootloader_aspects_use_the_active_boot_instead_of_installed_files(self):
+        digest = 'composefs.digest=v1-sha512-12:' + 'a' * 128
+        systemd = 'systemd-boot 262'
+        uki = 'systemd-stub 262'
+        cases = (
+            (digest, False, systemd, uki, 'systemd-boot-uki'),
+            ('rw', True, None, None, 'grub'),
+            ('rw', True, 'GRUB 2.12', None, 'grub'),
+            ('rw', True, systemd, None, 'unknown'),
+            ('rw', True, None, uki, 'unknown'),
+            ('rw', False, None, None, 'unknown'),
+            (digest, False, 'GRUB 2.12', uki, 'unknown'),
+            (digest, False, systemd, None, 'unknown'),
+            (digest, True, systemd, uki, 'unknown'),
+            (f'{digest} composefs.digest=?optional', False, systemd, uki, 'unknown'),
+            ('composefs.digest=?optional', True, None, None, 'unknown'),
+        )
+        for cmdline, ostree, loader_name, stub, expected in cases:
+            with self.subTest(cmdline=cmdline, ostree=ostree, loader=loader_name, stub=stub), \
+                    tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / 'proc').mkdir()
+                (root / 'proc/cmdline').write_text(cmdline)
+                if ostree:
+                    (root / 'run').mkdir()
+                    (root / 'run/ostree-booted').touch()
+                variables = root / aspect['EFI_VARIABLES']
+                variables.mkdir(parents=True)
+                for name, value in (('LoaderInfo', loader_name), ('StubInfo', stub)):
+                    if value is not None:
+                        variable = variables / f"{name}-{aspect['BOOT_LOADER_GUID']}"
+                        variable.write_bytes(b'\x07\0\0\0' + (value + '\0').encode('utf-16-le'))
+                self.assertEqual(aspect['bootloader_aspect'](root), expected)
+
+    def test_systemd_units_use_the_matching_aspect(self):
+        units = SYSTEM / 'lib/systemd'
+        self.assertIn('ExecCondition=/usr/libexec/finite/bootloader-aspect systemd-boot-uki',
+                      (units / 'system/finite-efi-update.service').read_text())
+        for unit in ('system/bootloader-update', 'system/grub-boot-indeterminate',
+                     'system/grub2-systemd-integration', 'user/grub-boot-success'):
+            config = units / (unit + '.service.d') / 'finite-grub-only.conf'
+            self.assertIn('ExecCondition=/usr/libexec/finite/bootloader-aspect grub', config.read_text())
+
+    def test_shared_state_is_traversable_with_private_efi_journal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            shared = Path(directory) / 'finite'
+            mask = os.umask(0o077)
+            try:
+                efi.prepare_shared_state(shared)
+                journal = shared / 'efi-updates'
+                journal.mkdir(mode=0o700)
+                self.assertEqual(stat.S_IMODE(shared.stat().st_mode), 0o711)
+                shared.chmod(0o700)
+                efi.prepare_shared_state(shared)
+                self.assertEqual(stat.S_IMODE(shared.stat().st_mode), 0o711)
+                self.assertEqual(stat.S_IMODE(journal.stat().st_mode), 0o700)
+                shared.chmod(0o777)
+                with self.assertRaisesRegex(ValueError, 'protected from writes'):
+                    efi.prepare_shared_state(shared)
+                alias = Path(directory) / 'alias'
+                alias.symlink_to(shared, target_is_directory=True)
+                with self.assertRaises(OSError):
+                    efi.prepare_shared_state(alias)
+            finally:
+                os.umask(mask)
+
     def test_runtime_refresh_still_requires_a_strict_native_boot(self):
         good = ['rw', 'composefs.digest=v1-sha512-12:' + 'a' * 128]
         self.assertEqual(efi.refresh_root(None, None, None, good, False), Path('/'))
