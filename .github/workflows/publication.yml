@@ -330,8 +330,19 @@ jobs:
             exit 1
           }
           unset derived_public_key
-          [[ $CANDIDATE_DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
-          [[ $(gh api repos/closure-labs/finite/git/ref/heads/main --jq .object.sha) == "$GITHUB_SHA" ]]
+          if [[ ! $CANDIDATE_DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo 'Image signing requires the exact SHA-256 digest from the completed security scan.' >&2
+            exit 1
+          fi
+          if ! main_head=$(gh api repos/closure-labs/finite/git/ref/heads/main --jq .object.sha) ||
+              [[ ! $main_head =~ ^[0-9a-f]{40}$ ]]; then
+            echo 'Image signing could not verify the current main revision. Check GitHub and retry if main is unchanged.' >&2
+            exit 1
+          fi
+          if [[ $main_head != "$GITHUB_SHA" ]]; then
+            printf 'Main advanced to %s before image signing. Follow its build instead of retrying this revision.\n' "$main_head" >&2
+            exit 1
+          fi
           image="ghcr.io/closure-labs/finite@$CANDIDATE_DIGEST"
           trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
           printf '%s' "$REGISTRY_TOKEN" | docker login --username "$REGISTRY_USER" --password-stdin ghcr.io
