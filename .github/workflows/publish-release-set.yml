@@ -116,9 +116,22 @@ jobs:
           trap 'oras logout ghcr.io >/dev/null 2>&1 || true' EXIT
           python3 scripts/ci/execute-release-set.py prepare --staged --proposal-hash "$PROPOSAL_HASH" --packet-ref "$PACKET_REF"
           PREPARE
+      - name: Renew the authority token after security scans
+        id: request-authority-token
+        uses: $/.github/actions/review-app-token
+        with:
+          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
+          private-key: ${{ secrets.DECIDER_KEY }}
+          reason: Finite release signing request authority after security scans
+          permissions: |
+            administration: read
+            members: read
+            actions: read
+            contents: read
+            pull-requests: read
       - name: Create a bounded signing request without product bytes
         env:
-          GH_TOKEN: ${{ steps.authority-token.outputs.token }}
+          GH_TOKEN: ${{ steps.request-authority-token.outputs.token }}
           PROPOSAL_HASH: ${{ steps.prepare.outputs.proposal_hash }}
         run: >-
           nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/execute-release-set.py
