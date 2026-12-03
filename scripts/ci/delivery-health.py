@@ -228,7 +228,7 @@ def inspect_history(revision, version, bot, api, now, observe):
             and run.get('event') in ('push', 'schedule', 'workflow_dispatch')]
     active, active_problems, active_blockers = [], [], []
     channels = {channel: {'qualified': None, 'promoted': None} for channel in CHANNELS}
-    failures, selected, completed_index = [], None, 0
+    latest_failed_build, selected, completed_index = None, None, 0
     for run, jobs in job_inventories(runs, observe):
         if run.get('status') != 'completed':
             if run.get('status') not in ('queued', 'in_progress', 'waiting', 'pending', 'requested'):
@@ -267,6 +267,9 @@ def inspect_history(revision, version, bot, api, now, observe):
                                                    'completedAt': completion}
         if index == 0 and run.get('conclusion') == 'failure':
             failures = failed_phases(jobs['jobs'])
+            if failures:
+                latest_failed_build = {'runId': run_id, 'runAttempt': attempt, 'revision': run['head_sha'],
+                                       'event': run['event'], 'failedPhases': failures}
         if selected is None and run['head_sha'] == revision and run.get('conclusion') == 'success':
             artifacts = observe(PREFIX + f'/actions/runs/{run_id}/artifacts?per_page=100')
             if artifacts['total_count'] > 100 or len(artifacts['artifacts']) != artifacts['total_count']:
@@ -274,8 +277,8 @@ def inspect_history(revision, version, bot, api, now, observe):
             if eligible_build(run, jobs['jobs'], artifacts['artifacts'], revision):
                 selected = run_id
     problems = active_problems
-    if failures:
-        problems.append('Latest main build failed: ' + ', '.join(failures))
+    if latest_failed_build:
+        problems.append('Latest main build failed: ' + ', '.join(latest_failed_build['failedPhases']))
     for channel, states in channels.items():
         promoted = states['promoted']
         if promoted is None:
@@ -316,7 +319,8 @@ def inspect_history(revision, version, bot, api, now, observe):
         if release['state'] == 'recovery':
             problems.append(release['reason'])
     return {'schema': 1, 'healthy': not problems, 'blockers': blockers, 'problems': problems, 'channels': channels,
-            'version': version, 'release': release, 'buildRun': selected, 'activeBuilds': active, 'buildHistory': history}
+            'version': version, 'release': release, 'buildRun': selected, 'activeBuilds': active,
+            'latestFailedBuild': latest_failed_build, 'buildHistory': history}
 
 
 def dispatch(report, revision, api=get_json):
@@ -357,6 +361,10 @@ def summary(report):
         lines += ['', f'Active main run [{run["runId"]}]({url}): {run["status"]}.']
         lines.extend('- Failed phase: ' + phase for phase in run['failedPhases'])
         lines.extend('- Running phase: ' + phase for phase in run['runningPhases'])
+    if run := report.get('latestFailedBuild'):
+        url = f'https://github.com/closure-labs/finite/actions/runs/{run["runId"]}/attempts/{run["runAttempt"]}'
+        lines += ['', f'Latest completed main build failure was [run {run["runId"]}]({url}) '
+                      f'(`{run["event"]}`, revision `{run["revision"][:12]}`).']
     if history := report.get('buildHistory'):
         lines += ['', f'Build history: {history["runs"]} runs across {history["pages"]} pages ({history["state"]}).']
     release = report['release']

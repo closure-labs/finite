@@ -85,6 +85,17 @@ class Resume(unittest.TestCase):
         return pub.validate_candidate(self.profile, self.digest, self.source, self.record, self.image,
                                       self.info, self.recipe, self.identity)
 
+    def test_candidate_runtime_drift_explains_which_inputs_require_a_fresh_build(self):
+        self.record['buildIdentity'] = 'v1:' + 'a' * 64
+        self.record['digest'] = 'sha256:' + 'b' * 64
+        with self.assertRaisesRegex(ValueError, r'runtime inputs differ.*build identity, base image digest.*full build'):
+            self.candidate()
+
+    def test_candidate_wrong_digest_points_to_the_origin_image_evidence(self):
+        self.image = pub.upstream.REPOSITORY + '@sha256:' + 'a' * 64
+        with self.assertRaisesRegex(ValueError, 'Requested digest differs.*digest recorded in that run'):
+            self.candidate()
+
     def test_failed_security_run_can_supply_successful_original_build(self):
         artifact, job = self.metadata()
         self.assertEqual(artifact, self.artifact)

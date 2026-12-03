@@ -426,11 +426,16 @@ class DeliveryHistory(unittest.TestCase):
 
     def test_true_latest_failure_is_preserved_alongside_older_promotions(self):
         self.add_run(2, conclusion='failure')
+        self.runs[0]['event'] = 'workflow_dispatch'
         self.jobs[2] = [{'name': 'Publish (finite-dev) / promote', 'conclusion': 'failure'}]
         self.add_run(1, ready.CHANNELS)
         report = self.inspect()
         self.assertFalse(report['healthy'])
         self.assertIn('Latest main build failed: Publish (finite-dev) / promote', report['problems'])
+        self.assertEqual(report['latestFailedBuild']['runId'], 2)
+        self.assertEqual(report['latestFailedBuild']['event'], 'workflow_dispatch')
+        self.assertIn('/actions/runs/2/attempts/1', delivery.summary(report))
+        self.assertIn('`workflow_dispatch`', delivery.summary(report))
 
     def test_missing_native_completion_cannot_invent_freshness(self):
         self.add_run(1, ready.CHANNELS)
