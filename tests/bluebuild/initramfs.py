@@ -20,7 +20,9 @@ GRAPHICAL_FILES = ('usr/lib/systemd/system/plymouth-start.service',
                    'usr/lib/systemd/system/systemd-ask-password-plymouth.path',
                    'usr/lib/systemd/system/systemd-ask-password-plymouth.service',
                    'usr/share/plymouth/themes/spinner/spinner.plymouth')
-NATIVE_CONTENTS = CONTENTS + CONSOLE_PATH + CONSOLE_SERVICE + ''.join(
+TIMEOUT_PATH = r'usr/lib/systemd/system/dev-gpt\x2dauto\x2droot.device.d/90-finite-unlock.conf'
+TIMEOUT_FILE = f'-rw-r--r-- 1 root root 34 {TIMEOUT_PATH}\n'
+NATIVE_CONTENTS = CONTENTS + CONSOLE_PATH + CONSOLE_SERVICE + TIMEOUT_FILE + ''.join(
     f'-rw-r--r-- 1 root root 100 {path}\n' for path in GRAPHICAL_FILES)
 
 
@@ -93,6 +95,14 @@ class Initramfs(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('lacks the GPT root unlock timeout', result.stderr)
         self.assertEqual(self.check(timeout_dropin='').returncode, 0)
+
+    def test_native_backend_requires_public_read_permissions_for_timeout_dropin(self):
+        for entry in ('', TIMEOUT_FILE.replace('-rw-r--r--', '-rw-------')):
+            with self.subTest(entry=entry):
+                result = self.check(modules=NATIVE_MODULES, backend='native',
+                                    contents=NATIVE_CONTENTS.replace(TIMEOUT_FILE, entry))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('timeout drop-in must be a regular file with mode 0644', result.stderr)
 
     def test_missing_or_empty_boot_payload(self):
         for missing in ('vmlinuz', 'initramfs.img'):

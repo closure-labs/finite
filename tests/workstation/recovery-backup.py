@@ -19,6 +19,51 @@ backup = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(backup)
 
 
+class RecoveryEsp(unittest.TestCase):
+    def find(self, *, native='', legacy='', filesystem='vfat', parent='nvme0n1',
+             parttype='c12a7328-f81f-11d2-ba4b-00a0c93ec93b'):
+        command = '''
+source "$1"
+findmnt() {
+  local mounted
+  case "$4" in /efi) mounted=$NATIVE ;; /boot/efi) mounted=$LEGACY ;; *) return 1 ;; esac
+  [[ -n $mounted ]] || return 1
+  case "$2" in SOURCE) printf '%s\\n' "$mounted" ;; FSTYPE) printf '%s\\n' "$FILESYSTEM" ;; esac
+}
+lsblk() {
+  [[ $2 == TYPE,PKNAME,PARTTYPE ]] || return 1
+  printf 'part %s %s\\n' "$PARENT" "$PARTTYPE"
+}
+find_recovery_esp nvme0n1
+'''
+        return subprocess.run(
+            ['bash', '-c', command, 'recovery-esp-test', str(ROOT / 'scripts/workstation/capture-recovery.sh')],
+            env={**os.environ, 'NATIVE': native, 'LEGACY': legacy, 'FILESYSTEM': filesystem,
+                 'PARENT': parent, 'PARTTYPE': parttype},
+            capture_output=True, text=True,
+        )
+
+    def test_native_and_legacy_mounts(self):
+        for mode, mount in [('native', '/efi'), ('legacy', '/boot/efi')]:
+            with self.subTest(mode=mode):
+                result = self.find(**{mode: '/dev/nvme0n1p1'})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), mount)
+
+    def test_wrong_filesystem_disk_or_partition_type(self):
+        for override in ({'filesystem': 'ext4'}, {'parent': 'nvme1n1'}, {'parttype': 'other'}):
+            with self.subTest(override=override):
+                result = self.find(native='/dev/nvme0n1p1', **override)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Expected a mounted VFAT EFI system partition', result.stderr)
+
+    def test_missing_and_ambiguous_mounts(self):
+        self.assertIn('No mounted EFI system partition', self.find().stderr)
+        result = self.find(native='/dev/nvme0n1p1', legacy='/dev/nvme0n1p2')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Multiple EFI system partition mounts', result.stderr)
+
+
 class RecoveryBackup(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

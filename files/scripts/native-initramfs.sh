@@ -16,6 +16,7 @@ trap 'rm -f -- "$root_timeout"' EXIT
 # GPT discovery waits for the unlocked root alias. Give the operator time
 # to answer the prompt without changing timeouts for other devices.
 printf '%s\n' '[Unit]' 'JobRunningTimeoutSec=2min' > "$root_timeout"
+chmod 0644 "$root_timeout"
 # Plymouth handles the splash and details prompt. Keep the console agent
 # in the archive for boots where the Plymouth daemon does not start.
 dracut --force --no-hostonly --omit ostree --add 'bootc crypt systemd-cryptsetup systemd-ask-password fido2 plymouth' \
