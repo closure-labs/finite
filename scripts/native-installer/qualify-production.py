@@ -15,6 +15,7 @@ import socket
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 
 HERE = Path(__file__).resolve().parent
@@ -25,6 +26,8 @@ UNLOCK_FAILURE = re.compile(rb'Entering emergency mode|Timed out waiting for dev
                             re.IGNORECASE)
 UNLOCK_DELAY_SECONDS = 55
 LIVE_SHELL = rb'(?:bash|sh)-[0-9.]+# '
+INSTALL_PROGRESS = re.compile(rb'\[([1-9][0-9]?)/([1-9][0-9]?)\] (.{1,120})')
+INSTALL_FAILURE = re.compile(rb'Installation stopped: Step failed \((.{1,120})\) with exit status (-?[0-9]{1,3})\..*')
 
 
 def require(condition, message):
@@ -96,6 +99,29 @@ def install(guest, password):
     guest.send('systemctl --no-block poweroff')
     guest.shutdown()
     return recovery
+
+
+def installer_diagnostics(transcript):
+    # Only describe stages present in the trusted plan. The private transcript
+    # contains a generated recovery key and must never be retained here.
+    plan = runpy.run_path(str(HERE / 'finite-native-install'))['plan']
+    steps = plan(SimpleNamespace(path='/dev/vda'), {'sourceImgref': '', 'targetImgref': ''})
+    stage = None
+    for raw_line in transcript:
+        line = raw_line.rstrip(b'\r\n')
+        if line.startswith(b'Installation complete.'):
+            return {'phase': 'setup installed observer'}
+        progress = INSTALL_PROGRESS.fullmatch(line)
+        if progress:
+            index, total = map(int, progress.group(1, 2))
+            if total == len(steps) and 1 <= index <= total:
+                description = steps[index - 1].description
+                if progress[3] == description.encode():
+                    stage = {'phase': 'install', 'step': index, 'totalSteps': total, 'description': description}
+        failure = INSTALL_FAILURE.fullmatch(line)
+        if failure and stage and failure[1] == stage['description'].encode():
+            return {**stage, 'exitStatus': int(failure[2])}
+    return stage or {'phase': 'start installer'}
 
 
 def qmp_command(channel, command, **arguments):
@@ -333,7 +359,15 @@ def qualify(args):
                 # Copy only the transcript that precedes the generated LUKS key.
                 shutil.copyfile(log.name, args.evidence / 'live-preinstall-serial.log')
             print('The ISO shim and GRUB reached the live installer console', flush=True)
-            recovery = install(guest, password)
+            try:
+                recovery = install(guest, password)
+            except RuntimeError:
+                with Path(log.name).open('rb') as transcript:
+                    diagnostics = installer_diagnostics(transcript)
+                report = json.dumps(diagnostics)
+                (args.evidence / 'installer-diagnostics.json').write_text(report + '\n')
+                print('Native installer checkpoint ' + report, flush=True)
+                raise
     print('Booting the installed production UKI with its generated recovery key', flush=True)
     monitor = state / 'qmp.sock'
     boot = [*command, '-smbios', 'type=1,serial=finite-production-boot', '-qmp', f'unix:{monitor},server=on,wait=off']

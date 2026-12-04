@@ -20,9 +20,8 @@ SCRIPT = ROOT / 'scripts/native-installer/finite-native-install'
 loader = SourceFileLoader('finite_native_install', str(SCRIPT))
 spec = importlib.util.spec_from_loader(loader.name, loader)
 installer = importlib.util.module_from_spec(spec)
-with patch.object(sys, 'path', [str(ROOT / 'files/system/usr/libexec/finite'), *sys.path]):
-    loader.exec_module(installer)
-sys.path.insert(0, str(ROOT / 'scripts/native-installer'))
+sys.path[:0] = [str(ROOT / 'scripts/native-installer'), str(ROOT / 'files/system/usr/libexec/finite')]
+loader.exec_module(installer)
 import serial_records
 
 GIB = 1024**3
@@ -210,7 +209,7 @@ class Execute(unittest.TestCase):
             return Result(1 if argv[0] == 'mkfs.fat' else 0)
 
         steps = installer.plan(disk(), PINS, fido2=True)
-        with self.assertRaisesRegex(installer.InstallError, 'Format the ESP'):
+        with self.assertRaisesRegex(installer.InstallError, r'Format the ESP\) with exit status 1'):
             installer.execute(steps, 'correct horse battery', run=run, say=lambda _: None)
         by_tool = {}
         for argv, stdin, password in calls:
@@ -573,6 +572,22 @@ class Media(unittest.TestCase):
         self.assertEqual(production['qmp_command'](channel, 'send-key', **{'hold-time': 30}), {})
         self.assertEqual(json.loads(channel.write.call_args.args[0]),
                          {'execute': 'send-key', 'arguments': {'hold-time': 30}})
+
+    def test_production_installer_diagnostics_retain_only_validated_checkpoint_fields(self):
+        diagnostics = runpy.run_path(str(self.directory / 'qualify-production.py'))['installer_diagnostics']
+        steps = installer.plan(disk(), PINS)
+        description = 'Install shim, MokManager and the signed systemd-boot'
+        index = next(number for number, step in enumerate(steps, 1) if step.description == description)
+        progress = f'[{index}/{len(steps)}] {description}\r\n'.encode()
+        failure = f'Installation stopped: Step failed ({description}) with exit status 1. '.encode()
+        secret = b'cbdefghi-jklnrtuv-cbdefghi-jklnrtuv-cbdefghi-jklnrtuv-cbdefghi-jklnrtuv'
+        raw = BytesIO(secret + b'\r\n' + progress + b'[1/99] ' + secret + b'\r\n' + failure + secret + b'\r\n')
+        checkpoint = {'phase': 'install', 'step': index, 'totalSteps': len(steps), 'description': description}
+        self.assertEqual(diagnostics(raw), {**checkpoint, 'exitStatus': 1})
+        self.assertEqual(diagnostics(BytesIO(progress + secret + b'\r\n')), checkpoint)
+        self.assertEqual(diagnostics(BytesIO(secret + b'\r\n')), {'phase': 'start installer'})
+        self.assertEqual(diagnostics(BytesIO(progress + b'Installation complete.\r\n')),
+                         {'phase': 'setup installed observer'})
 
     def test_production_unlock_waits_and_rejects_a_prompt_after_emergency(self):
         production = runpy.run_path(str(self.directory / 'qualify-production.py'))

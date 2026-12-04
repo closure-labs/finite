@@ -22,8 +22,6 @@ import re
 import subprocess
 import sys
 
-from finite_mok import enrolled_mok_certificates
-
 ESP_MIB = 600
 XBOOTLDR_MIB = 4096
 MIN_DISK_BYTES = 64 * 1024**3
@@ -392,7 +390,8 @@ def execute(steps, secret, run=subprocess.run, say=print):
             stdin = secret if step.secret == 'stdin' else step.stdin
             result = run(list(step.argv), input=stdin, text=True, env=env)
         if result.returncode != 0:
-            raise InstallError(f'Step failed ({step.description}); the disk may be partially written. '
+            raise InstallError(f'Step failed ({step.description}) with exit status {result.returncode}. '
+                               'The disk may be partially written. '
                                'Rerun the installer to start over.')
 
 
@@ -401,6 +400,8 @@ def load_pins(path=PINS):
 
 
 def enroll_mok(run=subprocess.run):
+    from finite_mok import enrolled_mok_certificates
+
     enrolled = enrolled_mok_certificates(run)
     missing = [str(cert) for cert in (MOK_BOOT_CERT, MODULE_CERT) if cert.read_bytes() not in enrolled]
     if missing:
