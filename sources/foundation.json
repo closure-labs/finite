@@ -1,12 +1,12 @@
 {
   "compatibility": 1,
-  "narHash": "sha256-fvVlJhkSn/hJFJcTC6Rztq9rU3JT2P/6e8zd4MY5Zjk=",
-  "rev": "813ca6ce266f5e60f4c0baab7635ebe4cca43bdd",
+  "narHash": "sha256-+Sge73Vg/tHH9j/VyV+Jhk7T4sba3Y6mquqrz3s3JuQ=",
+  "rev": "53f279bc4d6d62515035718a657e91b67ca92f09",
   "schema": 1,
   "upstreamCI": {
     "runAttempt": 1,
-    "runId": 46440561636,
-    "url": "https://github.com/closure-labs/foundation/actions/runs/46440561636",
+    "runId": 47199914416,
+    "url": "https://github.com/closure-labs/foundation/actions/runs/47199914416",
     "workflow": ".github/workflows/check.yml"
   },
   "version": "0.5.1"

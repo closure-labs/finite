@@ -151,11 +151,11 @@
     },
     "foundation": {
       "locked": {
-        "lastModified": 1796049295,
-        "narHash": "sha256-fvVlJhkSn/hJFJcTC6Rztq9rU3JT2P/6e8zd4MY5Zjk=",
+        "lastModified": 1796330398,
+        "narHash": "sha256-+Sge73Vg/tHH9j/VyV+Jhk7T4sba3Y6mquqrz3s3JuQ=",
         "owner": "closure-labs",
         "repo": "foundation",
-        "rev": "813ca6ce266f5e60f4c0baab7635ebe4cca43bdd",
+        "rev": "53f279bc4d6d62515035718a657e91b67ca92f09",
         "type": "github"
       },
       "original": {
