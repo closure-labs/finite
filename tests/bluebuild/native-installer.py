@@ -589,6 +589,36 @@ class Media(unittest.TestCase):
         self.assertEqual(diagnostics(BytesIO(progress + b'Installation complete.\r\n')),
                          {'phase': 'setup installed observer'})
 
+    def test_production_update_removes_only_the_exact_inactive_test_candidate(self):
+        guest = runpy.run_path(str(self.directory / 'validation-guest.py'))
+        production = runpy.run_path(str(self.directory / 'qualify-production.py'))
+        identity = production['deployment_identity']
+        predecessor = identity({'image': 'example@sha256:' + 'a' * 64, 'bootableRootDigest': 'a' * 128})
+        candidate = identity({'image': 'example@sha256:' + 'b' * 64, 'bootableRootDigest': 'b' * 128})
+        receipt = {'booted': predecessor, 'target': candidate}
+
+        def deployment(value):
+            return {'image': {'imageDigest': value['imageDigest']}, 'composefs': {'verity': value['verity']},
+                    'pinned': False}
+
+        before = {'booted': deployment(predecessor), 'rollback': deployment(candidate),
+                  'staged': None, 'rollbackQueued': False}
+        after = {**before, 'rollback': None}
+        remove = guest['remove_test_candidate']
+        with patch.dict(remove.__globals__, bootc_status=Mock(side_effect=[before, after])), \
+                patch('subprocess.run') as run:
+            remove(receipt)
+            run.assert_called_once_with(['bootc', 'delete-deployment', candidate['verity']], check=True, timeout=300)
+
+        for changes in ({'rollbackQueued': True}, {'staged': deployment(candidate)},
+                        {'booted': deployment(candidate)}, {'rollback': deployment(predecessor)},
+                        {'rollback': {**deployment(candidate), 'pinned': True}}):
+            with self.subTest(changes=changes), patch.dict(remove.__globals__, bootc_status=Mock(
+                    return_value={**before, **changes})), patch('subprocess.run') as run:
+                with self.assertRaisesRegex(ValueError, 'inactive, unpinned copy of the candidate'):
+                    remove(receipt)
+                run.assert_not_called()
+
     def test_production_unlock_waits_and_rejects_a_prompt_after_emergency(self):
         production = runpy.run_path(str(self.directory / 'qualify-production.py'))
         wait = production['wait_for_unlock_screen']

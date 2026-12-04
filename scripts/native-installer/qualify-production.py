@@ -247,6 +247,10 @@ def qualify_graphical_boots(command, state, evidence, recovery, proof, baseline)
     return observed
 
 
+def deployment_identity(proof):
+    return {'imageDigest': proof['image'].split('@', 1)[1], 'verity': proof['bootableRootDigest']}
+
+
 def qualify_publication_lifecycle(args, state, command, recovery, proof, fresh):
     predecessor = json.loads(args.predecessor_proof.read_text())
     require(predecessor.get('profile') == proof['profile']
@@ -273,7 +277,8 @@ def qualify_publication_lifecycle(args, state, command, recovery, proof, fresh):
             inputs = state / f'{name}-inputs'
             inputs.mkdir()
             (inputs / 'update.oci.tar').hardlink_to(archive)
-            (inputs / 'update.json').write_text(json.dumps({'archiveSha256': update['archiveSha256']}))
+            (inputs / 'update.json').write_text(json.dumps({'archiveSha256': update['archiveSha256'],
+                'booted': deployment_identity(expected), 'target': deployment_identity(update)}))
             media = state / f'{name}.raw'
             ISO['prepare_readonly_inputs'](media, inputs, archive.stat().st_size)
             boot += ['-drive', f'if=none,id=update,format=raw,readonly=on,file={media}',
@@ -294,8 +299,10 @@ def qualify_publication_lifecycle(args, state, command, recovery, proof, fresh):
                 require(receipt['phase'] == phase, f'{phase}: incorrect bootc transition')
                 if transition:
                     staged = receipt['status'].get('staged') or {}
-                    require(staged.get('composefs', {}).get('verity') == update['bootableRootDigest'],
-                            f'{phase}: staged root differs from the verified image')
+                    target = deployment_identity(update)
+                    require(staged.get('composefs', {}).get('verity') == target['verity']
+                            and staged.get('image', {}).get('imageDigest') == target['imageDigest'],
+                            f'{phase}: bootc did not stage the verified image and ComposeFS root')
             require(guest.record('FINITE_NATIVE_SHUTDOWN')['phase'] == phase, f'{phase}: shutdown differs')
             guest.shutdown()
         if transition:
