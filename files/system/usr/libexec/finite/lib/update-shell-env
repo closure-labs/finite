@@ -4,5 +4,16 @@
 # Keep upstream's conditional pipeline/optional-variable behavior unchanged.
 unset BASH_ENV
 set -e
+
+# Bluefin currently selects rpm-ostree from its layering config alone.
+# Redirect only its bare upgrade command on a host without an OSTree boot.
+rpm-ostree() {
+    if [[ $# -eq 1 && $1 == upgrade && ! -e /run/ostree-booted ]]; then
+        sudo bootc upgrade
+    else
+        command rpm-ostree "$@"
+    fi
+}
+
 printf 'ready\n' > "${FINITE_UPDATE_SHELL_MARKER:?Missing Finite update marker}"
 unset FINITE_UPDATE_SHELL_MARKER
