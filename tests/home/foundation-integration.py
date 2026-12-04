@@ -338,7 +338,11 @@ class UpdateSequence(unittest.TestCase):
         self.log = self.root / "events.jsonl"
         self.upstream = self.root / "update.just"
         self.wrapper = self.root / "custom.just"
-        self.hook = ROOT / "files/system/usr/libexec/finite/lib/update-shell-env"
+        self.ostree_booted = self.root / "ostree-booted"
+        self.ostree_booted.touch()
+        self.hook = self.root / "update-shell-env"
+        original_hook = ROOT / "files/system/usr/libexec/finite/lib/update-shell-env"
+        self.hook.write_text(original_hook.read_text().replace("/run/ostree-booted", str(self.ostree_booted)))
         self.policy = self.root / "rpm-ostreed.conf"
         self.policy.write_text("LockLayering=false\n")
         config = self.root / "config/home-manager"
@@ -413,6 +417,14 @@ if os.environ.get("UPDATE_FAIL") == stage:
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(actions, ["os", "system-flatpak", "user-flatpak", "brew", "foundation"])
                 self.assertTrue(any(event[0] == os_command for event in events))
+
+    def test_non_ostree_boot_routes_layering_config_to_bootc(self):
+        self.ostree_booted.unlink()
+        result, events, actions = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(actions, ["os", "system-flatpak", "user-flatpak", "brew", "foundation"])
+        self.assertIn(["sudo", "bootc", "upgrade"], events)
+        self.assertNotIn(["rpm-ostree", "upgrade"], events)
 
     def test_each_failed_update_blocks_all_later_stages(self):
         stages = ["os", "system-flatpak", "user-flatpak", "brew", "foundation"]
