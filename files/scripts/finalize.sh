@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+update-ca-trust extract
+python3 "$CONFIG_DIRECTORY/scripts/check-emsign-distrust.py"
 python3 /usr/libexec/finite/desktop-integration image
 test -s /usr/share/finite/profile.json
 test -s /usr/lib/finite/determinate-nix-seed/receipt.json
