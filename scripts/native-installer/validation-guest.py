@@ -41,6 +41,34 @@ def sha256(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+def bootc_status():
+    return json.loads(capture('bootc', 'status', '--json'))['status']
+
+
+def matches_deployment(deployment, identity):
+    deployment = deployment or {}
+    return (deployment.get('image', {}).get('imageDigest') == identity['imageDigest']
+            and deployment.get('composefs', {}).get('verity') == identity['verity'])
+
+
+def remove_test_candidate(receipt):
+    # This VM first installed the candidate. After booting the predecessor,
+    # drop that exact inactive test deployment so switch has to stage it anew.
+    predecessor, candidate = receipt['booted'], receipt['target']
+    status = bootc_status()
+    require(status['staged'] is None and status['rollbackQueued'] is False
+            and predecessor['verity'] != candidate['verity']
+            and matches_deployment(status['booted'], predecessor)
+            and matches_deployment(status['rollback'], candidate)
+            and status['rollback']['pinned'] is False,
+            'Expected the verified predecessor and an inactive, unpinned copy of the candidate')
+    subprocess.run(['bootc', 'delete-deployment', candidate['verity']], check=True, timeout=300)
+    status = bootc_status()
+    require(status['rollback'] is None and status['staged'] is None
+            and matches_deployment(status['booted'], predecessor),
+            'Expected only the verified predecessor after removing the inactive test candidate')
+
+
 def lifecycle(phase):
     if phase in {'stage', 'stage-predecessor', 'stage-candidate'}:
         media = Path('/dev/disk/by-id/virtio-FINITEUPDATE')
@@ -58,6 +86,8 @@ def lifecycle(phase):
                 else:
                     with path.open('x') as stream:
                         stream.write(SENTINEL)
+            if phase == 'stage-candidate':
+                remove_test_candidate(receipt)
             subprocess.run(['bootc', 'switch', '--transport', 'oci-archive', archive], check=True, timeout=1800)
         finally:
             capture('umount', mount)
@@ -66,8 +96,7 @@ def lifecycle(phase):
     else:
         require(phase in {'updated', 'restored', 'verified'}, 'Unexpected lifecycle phase')
     if phase in {'stage', 'stage-predecessor', 'stage-candidate', 'rollback'}:
-        status = json.loads(capture('bootc', 'status', '--json'))['status']
-        emit_record('FINITE_NATIVE_TRANSITION', {'phase': phase, 'status': status})
+        emit_record('FINITE_NATIVE_TRANSITION', {'phase': phase, 'status': bootc_status()})
     capture('sync')
     emit_record('FINITE_NATIVE_SHUTDOWN', {'phase': phase})
     capture('systemctl', '--no-block', 'poweroff')
