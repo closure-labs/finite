@@ -300,9 +300,13 @@ def qualify_publication_lifecycle(args, state, command, recovery, proof, fresh):
                 if transition:
                     staged = receipt['status'].get('staged') or {}
                     target = deployment_identity(update)
-                    require(staged.get('composefs', {}).get('verity') == target['verity']
-                            and staged.get('image', {}).get('imageDigest') == target['imageDigest'],
-                            f'{phase}: bootc did not stage the verified image and ComposeFS root')
+                    require(staged, f'{phase}: bootc switch returned success but staged no deployment '
+                            f'for {target["imageDigest"]}')
+                    staged_verity = (staged.get('composefs') or {}).get('verity')
+                    staged_digest = (staged.get('image') or {}).get('imageDigest')
+                    require(staged_verity == target['verity'] and staged_digest == target['imageDigest'],
+                            f'{phase}: expected staged image {target["imageDigest"]} with ComposeFS root '
+                            f'{target["verity"]}, got image {staged_digest} with root {staged_verity}')
             require(guest.record('FINITE_NATIVE_SHUTDOWN')['phase'] == phase, f'{phase}: shutdown differs')
             guest.shutdown()
         if transition:

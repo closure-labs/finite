@@ -73,7 +73,9 @@ def lifecycle(phase):
     if phase in {'stage', 'stage-predecessor', 'stage-candidate'}:
         media = Path('/dev/disk/by-id/virtio-FINITEUPDATE')
         require(capture('blockdev', '--getro', media) == '1', 'Update disk is writable')
-        mount = Path('/var/mnt/finite-validation')
+        # bootc tracks the archive path as the image source across boots.
+        # Give each transition a different source even when the media layout matches.
+        mount = Path('/var/mnt/finite-validation') / phase
         mount.mkdir(parents=True, exist_ok=True)
         capture('mount', '-t', 'ext4', '-o', 'ro,noload,nodev,nosuid,noexec', media, mount)
         try:

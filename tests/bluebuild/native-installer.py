@@ -619,6 +619,34 @@ class Media(unittest.TestCase):
                     remove(receipt)
                 run.assert_not_called()
 
+    def test_production_update_registers_distinct_archive_sources_with_bootc(self):
+        lifecycle = runpy.run_path(str(self.directory / 'validation-guest.py'))['lifecycle']
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            mounts = root / 'mounts'
+            phases = ('stage-predecessor', 'stage-candidate')
+            archives = [mounts / phase / 'update.oci.tar' for phase in phases]
+            for archive in archives:
+                archive.parent.mkdir(parents=True)
+                archive.write_bytes(archive.parent.name.encode())
+                (archive.parent / 'update.json').write_text(json.dumps({
+                    'archiveSha256': lifecycle.__globals__['sha256'](archive),
+                }))
+            capture = Mock(return_value='1')
+            with patch.dict(lifecycle.__globals__, {
+                'Path': lambda path: mounts if path == '/var/mnt/finite-validation' else Path(path),
+                'SENTINELS': (root / 'persistence',),
+                'capture': capture,
+                'bootc_status': Mock(),
+                'emit_record': Mock(),
+                'remove_test_candidate': Mock(),
+            }), patch('subprocess.run') as run:
+                for phase in phases:
+                    lifecycle(phase)
+                self.assertEqual([call.args[0] for call in run.call_args_list], [
+                    ['bootc', 'switch', '--transport', 'oci-archive', archive] for archive in archives
+                ])
+
     def test_production_unlock_waits_and_rejects_a_prompt_after_emergency(self):
         production = runpy.run_path(str(self.directory / 'qualify-production.py'))
         wait = production['wait_for_unlock_screen']
