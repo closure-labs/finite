@@ -253,6 +253,27 @@ class Remediation(unittest.TestCase):
             inventory.assert_not_called()
             self.assertEqual(run.call_count, 1)
 
+    def test_fedora45_uses_the_reviewed_security_updates_for_installed_packages(self):
+        updates = mod.load_policy(ROOT / 'files/scripts/security-remediation-fedora45.json')
+        before = {'freerdp-libs': [('2:3.33.1-1.fc45', 'x86_64')],
+                  'libwinpr': [('2:3.33.1-1.fc45', 'x86_64')],
+                  'rpm-sequoia': [('0:1.10.3-1.fc45', 'x86_64')]}
+        after = {'freerdp-libs': [('2:3.34.1-1.fc45', 'x86_64')],
+                 'libwinpr': [('2:3.34.1-1.fc45', 'x86_64')],
+                 'rpm-sequoia': [('0:1.10.3-2.fc45', 'x86_64')]}
+        for fedora in ('44', '45'):
+            with self.subTest(fedora=fedora), patch.object(mod, 'base_fedora', return_value=fedora), \
+                    patch.object(mod, 'inventory', side_effect=[before, after]), \
+                    patch.object(mod, 'compare', fixture_compare), patch.object(mod, 'run') as run:
+                mod.remediate(POLICY, updates)
+                if fedora == '45':
+                    command = run.call_args.args[0]
+                    self.assertIn('--releasever=45', command)
+                    self.assertEqual(command[-3:], ['freerdp-libs >= 2:3.34.1-1.fc45', 'libwinpr >= 2:3.34.1-1.fc45',
+                                                   'rpm-sequoia >= 0:1.10.3-2.fc45'])
+                else:
+                    run.assert_not_called()
+
     def test_native_rpm_comparison_if_available(self):
         import shutil
         if not shutil.which('rpm'):

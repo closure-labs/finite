@@ -86,10 +86,13 @@ def base_fedora(runner=None):
     return value
 
 
-def remediate(policy):
+def remediate(policy, release_policy=None):
     fedora = base_fedora()
     before = inventory()
-    targets = {name: entry['minimumEVR'] for name, entry in policy['packages'].items() if name in before}
+    packages = policy['packages']
+    if release_policy and str(release_policy['fedora']) == fedora:
+        packages = {**packages, **release_policy['packages']}
+    targets = {name: entry['minimumEVR'] for name, entry in packages.items() if name in before}
     outdated = {name: floor for name, floor in targets.items() if any(compare(evr, floor) < 0 for evr, _ in before[name])}
     if not outdated:
         print('Reviewed security RPM floors already satisfied; no repository access required')
@@ -108,7 +111,7 @@ def remediate(policy):
             raise ValueError(f'Security floor not satisfied: {name} >= {floor}')
         if {arch for _, arch in before[name]} != {arch for _, arch in after[name]}:
             raise ValueError(f'Security transaction changed installed architectures: {name}')
-    for name, entry in policy['packages'].items():
+    for name, entry in packages.items():
         if name in after and any(compare(evr, entry['minimumEVR']) < 0 for evr, _ in after[name]):
             raise ValueError(f'Security floor not satisfied for dependency: {name}')
     print('Reviewed security RPM floors satisfied')
@@ -116,6 +119,8 @@ def remediate(policy):
 
 if __name__ == '__main__':
     try:
-        remediate(load_policy(Path(os.environ['CONFIG_DIRECTORY']) / 'scripts/security-remediation.json'))
+        scripts = Path(os.environ['CONFIG_DIRECTORY']) / 'scripts'
+        remediate(load_policy(scripts / 'security-remediation.json'),
+                  load_policy(scripts / 'security-remediation-fedora45.json'))
     except (ValueError, KeyError, TypeError, OSError, subprocess.CalledProcessError) as error:
         sys.exit(f'Security RPM remediation failed: {error}')
