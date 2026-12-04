@@ -181,8 +181,14 @@ def refresh_root(install_root, esp, state, command_line, ostree_booted):
 
 
 def prepare_shared_state(directory):
-    # The live installer can run before tmpfiles. Set the shared directory mode
-    # explicitly, since the updater uses a private umask for its journal.
+    # A fresh deployment can have an empty /var before tmpfiles runs. Create
+    # traversable parents without changing the modes of existing directories.
+    mask = os.umask(0o022)
+    try:
+        directory.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    finally:
+        os.umask(mask)
+    # The shared directory is traversable while its journal stays private.
     directory.mkdir(mode=0o711, exist_ok=True)
     descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:

@@ -104,6 +104,23 @@ class EFIUpdate(unittest.TestCase):
             finally:
                 os.umask(mask)
 
+    def test_shared_state_can_be_created_in_a_fresh_deployment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            var = Path(directory) / 'var'
+            var.mkdir(mode=0o750)
+            shared = var / 'lib/finite'
+            mask = os.umask(0o077)
+            try:
+                efi.prepare_shared_state(shared)
+                journal = shared / 'efi-updates'
+                journal.mkdir(mode=0o700)
+            finally:
+                os.umask(mask)
+            self.assertEqual(stat.S_IMODE(var.stat().st_mode), 0o750)
+            self.assertEqual(stat.S_IMODE(shared.parent.stat().st_mode), 0o755)
+            self.assertEqual(stat.S_IMODE(shared.stat().st_mode), 0o711)
+            self.assertEqual(stat.S_IMODE(journal.stat().st_mode), 0o700)
+
     def test_runtime_refresh_still_requires_a_strict_native_boot(self):
         good = ['rw', 'composefs.digest=v1-sha512-12:' + 'a' * 128]
         self.assertEqual(efi.refresh_root(None, None, None, good, False), Path('/'))
