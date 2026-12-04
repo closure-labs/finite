@@ -123,20 +123,30 @@ def origin_files(artifact, profile, native=False):
 
 def validate_candidate(profile, digest, source_revision, record, image_ref, info, recipe, identity):
     image = upstream.REPOSITORY + '@' + digest
-    if (image_ref.strip() != image or record.get('publish') is not True
+    if image_ref.strip() != image:
+        raise ValueError('Requested digest differs from the selected origin run. '
+                         'Use the digest recorded in that run’s image evidence.')
+    if (record.get('publish') is not True
             or record.get('profile') != profile or record.get('revision') != source_revision
             or record.get('sourceRevision', source_revision) != source_revision
-            or 'resumeOrigin' in record or record.get('buildIdentity') != identity
-            or record.get('base') != recipe['base'] or record.get('digest') != recipe['digest']
-            or record.get('tags') != recipe['tags'] or record.get('qualificationMode') != 'enforce'
-            or info.get('Digest') != digest or info.get('Os') != 'linux' or info.get('Architecture') != 'amd64'):
-        raise ValueError('Origin candidate does not match the requested digest and current runtime inputs')
+            or 'resumeOrigin' in record or record.get('qualificationMode') != 'enforce'):
+        raise ValueError('Selected run lacks original, publication-eligible evidence for this profile and revision. '
+                         'Choose an original protected main build for this profile.')
+    current = {'buildIdentity': identity, 'base': recipe['base'], 'digest': recipe['digest'], 'tags': recipe['tags']}
+    labels = {'buildIdentity': 'build identity', 'base': 'base image', 'digest': 'base image digest', 'tags': 'publication tags'}
+    changed = [labels[key] for key, value in current.items() if record.get(key) != value]
+    if changed:
+        raise ValueError('Origin runtime inputs differ from current main (' + ', '.join(changed)
+                         + '). Run a full build on main or select an origin with matching inputs.')
+    if info.get('Digest') != digest or info.get('Os') != 'linux' or info.get('Architecture') != 'amd64':
+        raise ValueError('Registry evidence must identify the requested digest for linux/amd64.')
     expected = {'io.finite.profile': profile, 'io.finite.build-inputs': identity,
                 'org.opencontainers.image.revision': source_revision,
                 'org.opencontainers.image.base.digest': recipe['digest'],
                 'org.opencontainers.image.source': 'https://github.com/' + REPOSITORY}
-    if any((info.get('Labels') or {}).get(key) != value for key, value in expected.items()):
-        raise ValueError('Resume candidate labels do not match its trusted origin and current inputs')
+    mismatched = [key for key, value in expected.items() if (info.get('Labels') or {}).get(key) != value]
+    if mismatched:
+        raise ValueError('Registry labels differ from trusted origin and current inputs (' + ', '.join(mismatched) + ').')
 
 
 def validate_boot_seal(record, receipt_bytes, digest, source_revision, root):

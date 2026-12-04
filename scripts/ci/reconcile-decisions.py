@@ -15,7 +15,7 @@ import time
 
 import decision_controller as controller
 import decision_packets
-from recovery_completion import completion
+from recovery_completion import completion, current_build_identity
 from release_set import GitHubClient
 from security_admission import authority, verify
 from security_decisions import canonical_hash, load_json
@@ -98,8 +98,8 @@ class Observation:
             self.save()
 
 
-def build_inputs(profile, origin):
-    """Expired or superseded retained artifacts require a fresh full build."""
+def build_inputs(profile, origin, baseline):
+    """Resume only a retained candidate with inputs that still match main."""
     inputs = {'target': profile}
     if origin['workflow'].removeprefix('.github/workflows/') != 'build.yml':
         return inputs
@@ -117,6 +117,14 @@ def build_inputs(profile, origin):
     selected = [artifact for artifact in artifacts if artifact.get('name') in expected]
     if (len(selected) != len(expected) or {artifact.get('name') for artifact in selected} != expected
             or any(artifact.get('expired') is not False for artifact in selected)):
+        return inputs
+    identity = baseline.get('buildIdentity') if isinstance(baseline, dict) else None
+    if (not isinstance(identity, str) or not re.fullmatch(r'v1:[0-9a-f]{64}', identity)
+            or baseline.get('profile') != profile or baseline.get('sourceRevision') != origin['headSha']):
+        print(f'{profile} recovery requires a fresh build because the origin has no matching build identity.', file=sys.stderr)
+        return inputs
+    if identity != current_build_identity(profile):
+        print(f'{profile} recovery requires a fresh build because the origin build identity differs from main.', file=sys.stderr)
         return inputs
     inputs['resume_run'] = str(run_id)
     return inputs
@@ -249,7 +257,7 @@ def _reconcile_profiles(records, bot, journal, now, staging, observer, historica
         request_id = canonical_hash({'decision': identity, 'profile': profile, 'image': scan['image']})
         state, version = observer.call('journal-read', journal.read_journal, request_id)
         origin = packet['producer']
-        inputs = observer.call('producer-inputs', build_inputs, profile, origin)
+        inputs = observer.call('producer-inputs', build_inputs, profile, origin, scan.get('approvedBaseline'))
         if 'resume_run' in inputs:
             # Existing trusted build/resume contracts reauthenticate ancestry,
             # image identity and native evidence; stale evidence is rescanned.
