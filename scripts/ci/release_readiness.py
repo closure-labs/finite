@@ -157,19 +157,62 @@ def release_status(version, api=get_json, bot=None):
     return {'state': 'unprepared', 'reason': 'Version has no published products or pending paired proposal.'}
 
 
-def eligible_build(run, jobs, artifacts, revision):
+def read_build_run(reference, api=get_json):
+    match = re.fullmatch(r'([1-9][0-9]{0,19})(?:/([1-9][0-9]{0,9}))?', reference)
+    if not match:
+        raise ValueError('Build producer must be RUN_ID or RUN_ID/ATTEMPT')
+    run_id, attempt = match.groups()
+    path = PREFIX + '/actions/runs/' + run_id
+    run = api(path + ('/attempts/' + attempt if attempt else ''))
+    if (not isinstance(run, dict) or type(run.get('id')) is not int or run['id'] != int(run_id)
+            or type(run.get('run_attempt')) is not int or run['run_attempt'] < 1
+            or attempt and run['run_attempt'] != int(attempt)):
+        raise ValueError('GitHub build identity differs from the requested run or attempt')
+    return run
+
+
+def isolated_failure(run, jobs, *, allow_prepare):
+    """Only an independent native lane or a later preparation can have failed."""
+    if run.get('status') != 'completed' or run.get('conclusion') != 'failure':
+        return False
+    allowed = ('Build native tools / ', 'Native production / ')
+    if allow_prepare:
+        allowed += ('Prepare release / ',)
+    failed = [job for job in jobs if job.get('conclusion') not in ('success', 'skipped')]
+    return bool(failed) and all(
+        job.get('status') == 'completed' and job.get('name', '').startswith(allowed)
+        and job.get('conclusion') in ('failure', 'timed_out', 'cancelled') for job in failed)
+
+
+def eligible_build(run, jobs, artifacts, revision, *, active_run=None):
     if (run.get('path') != '.github/workflows/build.yml' or run.get('head_sha') != revision
-            or run.get('head_branch') != 'main' or run.get('status') != 'completed'
-            or run.get('conclusion') != 'success' or run.get('event') not in ('push', 'schedule', 'workflow_dispatch')
+            or run.get('head_branch') != 'main'
+            or run.get('event') not in ('push', 'schedule', 'workflow_dispatch')
             or run.get('head_repository', {}).get('full_name') != REPOSITORY
             or type(run.get('id')) is not int or type(run.get('run_attempt')) is not int):
         return False
-    # These names and artifact identities are discovery only; preparation still
-    # authenticates the complete native evidence and exact product bytes.
-    success = {job['name'] for job in jobs if job.get('conclusion') == 'success'}
-    for channel in CHANNELS:
-        if not {f'Publish ({channel}) / qualification / aggregate', f'Publish ({channel}) / promote'} <= success:
+    required = {f'Publish ({channel}) / {phase}' for channel in CHANNELS
+                for phase in ('qualification / aggregate', 'promote')}
+    recovering = isolated_failure(run, jobs, allow_prepare=True)
+    if active_run is not None or recovering:
+        if active_run is not None and (active_run != (str(run['id']), str(run['run_attempt'])) or run.get('status') != 'in_progress'
+                or run.get('conclusion') is not None):
             return False
+        jobs = [job for job in jobs if job.get('run_id') == run['id']
+                and job.get('run_attempt') == run['run_attempt'] and job.get('head_sha') == revision]
+        preparing = [job for job in jobs if job.get('name') == 'Prepare release / prepare']
+        if active_run is not None and (len(preparing) != 1 or preparing[0].get('status') != 'in_progress'):
+            return False
+        required.add('CI gate')
+        jobs = [job for job in jobs if job.get('status') == 'completed']
+    elif run.get('status') != 'completed' or run.get('conclusion') != 'success':
+        return False
+    # The caller authenticates product bytes after this inexpensive readiness check.
+    for name in required:
+        matched = [job for job in jobs if job.get('name') == name]
+        if len(matched) != 1 or matched[0].get('conclusion') != 'success':
+            return False
+    for channel in CHANNELS:
         name = f'finite-qualified-iso-{channel}-{run["id"]}-{run["run_attempt"]}'
         if not any(item.get('name') == name and item.get('expired') is False for item in artifacts):
             return False

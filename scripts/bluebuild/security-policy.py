@@ -725,7 +725,7 @@ def evaluate(sbom, scan, image, policy, now=None, database_coverage=None, manife
     return result
 
 
-def maintainer_admission(result):
+def maintainer_admission(result, historical=None):
     """Only a trusted consumer outside the scanner may resolve live human authority."""
     scripts = str(ROOT / 'scripts/ci')
     sys.path.insert(0, scripts)
@@ -736,11 +736,12 @@ def maintainer_admission(result):
     finally:
         sys.path.remove(scripts)
     return admission.verify(result, result['approvedBaseline']['profile'],
-                            os.environ.get('GITHUB_REPOSITORY', ''), os.environ.get('FINITE_REVIEW_BOT_LOGIN'))
+                            os.environ.get('GITHUB_REPOSITORY', ''), os.environ.get('FINITE_REVIEW_BOT_LOGIN'),
+                            historical=historical)
 
 
-def verify(directory, image, policy_path=ROOT / 'automation/security/image-policy.json',
-           approved_baseline=None):
+def evaluate_evidence(directory, image, policy_path=ROOT / 'automation/security/image-policy.json',
+                      approved_baseline=None):
     policy = load_policy(policy_path)
     # Representative local copies are useful diagnostics, but cannot qualify
     # registry candidates for signing or release even when native policy passes.
@@ -764,7 +765,14 @@ def verify(directory, image, policy_path=ROOT / 'automation/security/image-polic
                       manifests=manifests, approved_baseline=approved_baseline)
     if policy.get('mode') == DECISION_MODE:
         result['policySha256'] = hashlib.sha256(policy_path.read_bytes()).hexdigest()
-        result['admission'] = maintainer_admission(result)
+    return result
+
+
+def verify(directory, image, policy_path=ROOT / 'automation/security/image-policy.json',
+           approved_baseline=None, *, historical=None):
+    result = evaluate_evidence(directory, image, policy_path, approved_baseline)
+    if result.get('mode') == DECISION_MODE:
+        result['admission'] = maintainer_admission(result, historical=historical)
         if result['admission'].get('status') != 'covered':
             raise MaintainerAdmissionDenied(result['admission'])
     elif result['status'] != 'pass':

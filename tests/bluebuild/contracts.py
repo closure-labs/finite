@@ -36,7 +36,7 @@ class BlueBuildContracts(unittest.TestCase):
         self.assertEqual(stop['if'], "github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && "
                          "(github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')")
         for steps, name, expensive in (
-                (payload, 'Stop obsolete publication before the payload build', 'Build the common locked payload once'),
+                (payload, 'Stop obsolete publication before the payload build', 'Materialize the shared image payload'),
                 (image,'Stop obsolete publication before image setup', 'Make room for the image build'),
                 (security, 'Stop obsolete publication before security setup', 'Reuse authenticated publisher evidence from this build')):
             index = next(i for i, step in enumerate(steps) if step.get('name') == name)
@@ -45,16 +45,6 @@ class BlueBuildContracts(unittest.TestCase):
             self.assertNotIn('continue-on-error', steps[index])
             self.assertEqual(steps[index]['env']['GH_TOKEN'], '${{ github.token }}')
             self.assertLess(index, next(i for i, step in enumerate(steps) if step.get('name') == expensive))
-        # The optional queue-payload lookup sits between the obsolete-run stop
-        # and the compilation it may replace; it never precedes the stop.
-        names = [step.get('name') for step in payload]
-        order = ['Stop obsolete publication before the payload build', 'Evaluate the locked payload derivation',
-                 'Look up the queue payload for this exact commit', 'Make room for the native payload build',
-                 'Build the common locked payload once', 'Archive the exact same-run payload',
-                 'Upload one immutable payload artifact']
-        self.assertEqual([name for name in names if name in order], order)
-        lookup = payload[names.index('Look up the queue payload for this exact commit')]
-        self.assertEqual(lookup['if'], stop['if'])
         self.assertEqual(next(step for step in image if step.get('name', '').startswith('Stop obsolete'))['if'], 'inputs.publish')
         for steps, name, expensive in (
                 (image, 'Recheck publication after image preparation', 'Build with BlueBuild'),
@@ -114,15 +104,12 @@ class BlueBuildContracts(unittest.TestCase):
         publication = read('.github/workflows/publication.yml')
         self.assertEqual(publication['jobs']['build']['uses'], '$/.github/workflows/image.yml')
         self.assertIs(publication['jobs']['build']['with']['publish'], True)
-        native = read('.github/workflows/native-production-validation.yml')
-        root = native['jobs']['root']
+        native = read('.github/workflows/build.yml')
+        root = native['jobs']['native-root']
         self.assertEqual(root['uses'], '$/.github/workflows/image.yml')
         self.assertIs(root['with']['publish'], True)
-        payload = {'payload_artifact_id': 'payload_id', 'payload_sha256': 'payload_sha',
-                   'payload_revision': 'payload_revision', 'payload_run': 'payload_run',
-                   'payload_attempt': 'payload_attempt'}
-        for name, output in payload.items():
-            self.assertEqual(root['with'][name], '${{ needs.inputs.outputs.' + output + ' }}')
+        for name in ('artifact_id', 'sha256', 'revision', 'run', 'attempt'):
+            self.assertEqual(root['with']['payload_' + name], '${{ needs.payload.outputs.' + name + ' }}')
         self.assertEqual(native['env']['FINITE_CI_VARS'], '${{ toJSON(vars) }}')
         # Automatic publication stays on the qualified pair until the native VM
         # workflow can authenticate encrypted native acceptance independently.
@@ -143,7 +130,8 @@ class BlueBuildContracts(unittest.TestCase):
         trust = publish['if']
         for required in ['closure-labs/finite', "github.ref == 'refs/heads/main'", "github.event_name == 'push'"]:
             self.assertIn(required, trust)
-            self.assertIn(required, images['if'])
+        self.assertIn("github.event_name == 'workflow_dispatch'", images['if'])
+        self.assertIn("github.ref != 'refs/heads/main'", images['if'])
         self.assertEqual(publish['strategy'], images['strategy'])
         self.assertEqual(publish['uses'], '$/.github/workflows/publication.yml')
         self.assertEqual(publish['permissions']['packages'], 'write')
@@ -208,8 +196,8 @@ class BlueBuildContracts(unittest.TestCase):
         self.assertEqual(promotion['env']['FINITE_QUALIFICATION_MODE'], 'enforce')
         self.assertEqual(build['env']['FINITE_QUALIFICATION_MODE'], 'enforce')
         gate = workflow['jobs']['gate']
-        self.assertEqual(gate['name'], 'CI gate')
-        self.assertEqual(gate['if'], 'always()')
+        self.assertEqual(gate['name'], "${{ github.event_name == 'pull_request_review' && 'Review event (no source gate)' || 'CI gate' }}")
+        self.assertEqual(gate['if'], "always() && github.event_name != 'pull_request_review'")
         self.assertEqual(set(gate['needs']), {'impact', 'docs', 'checks', 'payload', 'images', 'publish', 'repository-secrets'})
 
     def test_upstream_recovery_and_health_are_independent_of_update_prs(self):

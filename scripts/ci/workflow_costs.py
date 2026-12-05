@@ -86,8 +86,21 @@ def job_role(name, workflow=None):
             return 'authority-discovery'
         if name == 'authority' or re.fullmatch(r'authority \([1-9][0-9]*, [a-f0-9]{40}, [a-f0-9]{40}\)', name):
             return 'maintainer-authority'
-    if workflow == '.github/workflows/decision-events.yml' and name == 'collect':
+    if (workflow, name) in (('.github/workflows/decision-events.yml', 'collect'),
+                            ('.github/workflows/build.yml', 'Review event')):
         return 'decision-event-collection'
+    # Keep the native phase comparable on both sides of workflow consolidation.
+    native_prefix = 'Native production / '
+    if workflow == '.github/workflows/native-production-validation.yml' or (
+            workflow == '.github/workflows/build.yml' and name.startswith(native_prefix)):
+        native_roles = {'Seal the exact native root in the protected environment': 'boot-signing',
+                        'Verify exact production image and boot its ISO': 'qualification',
+                        'Scan the exact sealed native developer image': 'security',
+                        'Sign the qualified native developer digest for bootc': 'sign',
+                        'Publish the verified native developer update channel': 'promote'}
+        stage = name.removeprefix(native_prefix)
+        if stage in native_roles:
+            return native_roles[stage]
     # Resolve exact native display names before reusable job suffixes.
     source_roles = {'Nix and runtime contracts': 'checks', 'Documentation checks': 'docs',
                     'Select checks': 'selection', 'CI gate': 'gate',

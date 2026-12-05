@@ -10,6 +10,11 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / '.github/workflows'
 
 
+def release_jobs():
+    jobs = document('build')['jobs']
+    return {phase: jobs['release-' + phase] for phase in ('prepare', 'sign', 'publish')}
+
+
 def document(name):
     return yaml.safe_load((WORKFLOWS / (name + '.yml')).read_text())
 
@@ -54,10 +59,8 @@ class Integrations(unittest.TestCase):
         for event in events:
             selected = 'analyze' if event == 'pull_request' else 'analyze-branch'
             self.assertEqual(jobs[selected]['strategy']['matrix']['language'], ['actions', 'python'])
-        # Required queue validation and authority retain their independent events.
-        for name in ('build', 'decision-events'):
-            workflow = document(name)
-            self.assertIn('merge_group', workflow.get('on', workflow.get(True)))
+        build = document('build')
+        self.assertIn('merge_group', build.get('on', build.get(True)))
         job = entries[0][2]
         self.assertEqual(job['strategy']['matrix']['language'], ['actions', 'python'])
         self.assertEqual(job['permissions'], {'contents': 'read'})
@@ -76,7 +79,7 @@ class Integrations(unittest.TestCase):
         # All PR-reachable jobs and the read-only shared payload producer.
         # The optional native VM tools benchmark is archived.
         self.assertNotIn('vm-tools-benchmark', jobs)
-        for name in ('impact', 'docs', 'checks', 'payload', 'gate', 'repository-secrets', 'incoming-scan'):
+        for name in ('impact', 'docs', 'checks', 'payload', 'gate', 'repository-secrets'):
             job = jobs[name]
             self.assertTrue(all(value == 'read' for value in job.get('permissions', {}).values()), name)
             self.assertNotIn('secrets.', str(job), name)
@@ -86,12 +89,12 @@ class Integrations(unittest.TestCase):
                     self.assertIs(step['with']['persist-credentials'], False)
                 if 'setup-nix' in step.get('uses', ''):
                     self.assertNotIn('merge-queue-token', step.get('with', {}))
-        self.assertIn("github.event_name != 'pull_request'", jobs['images']['if'])
+        self.assertIn("github.event_name == 'workflow_dispatch'", jobs['images']['if'])
         for guard in ("github.repository == 'closure-labs/finite'", "github.ref == 'refs/heads/main'",
                       "github.event_name == 'push'", "github.event_name == 'schedule'",
                       "github.event_name == 'workflow_dispatch'"):
             self.assertIn(guard, jobs['publish']['if'])
-        self.assertEqual(jobs['gate']['if'], 'always()')
+        self.assertEqual(jobs['gate']['if'], "always() && github.event_name != 'pull_request_review'")
         self.assertEqual(set(jobs['gate']['needs']), {'impact', 'docs', 'checks', 'payload', 'images', 'publish', 'repository-secrets'})
         scanner = document('incoming-secret-scan')
         self.assertEqual(scanner['permissions'], {'contents': 'read'})
@@ -101,17 +104,15 @@ class Integrations(unittest.TestCase):
             for step in job['steps']:
                 if uses(step, 'actions/checkout'):
                     self.assertIs(step['with']['persist-credentials'], False)
-        collector = document('decision-events')
-        self.assertEqual(collector['permissions'], {'contents': 'read'})
-        self.assertNotIn('secrets.', str(collector))
-        self.assertEqual(collector['jobs']['collect']['steps'], [
-            {'name': 'Record event completion for trusted authority controller',
-             'run': "echo 'GitHub run metadata is the only input to the authority controller.'"}])
-        for name in ('codeql', 'decision-events'):
-            workflow = document(name)
-            triggers = workflow.get('on', workflow.get(True))
-            self.assertIn('pull_request' if name == 'codeql' else 'pull_request_review', triggers)
-            self.assertNotIn('draft', str(workflow))
+        signal = build['jobs']['review-event']
+        self.assertEqual(signal['permissions'], {})
+        self.assertEqual(signal['if'], "github.event_name == 'pull_request_review'")
+        self.assertEqual(len(signal['steps']), 1)
+        self.assertEqual(set(signal['steps'][0]), {'run'})
+        self.assertNotIn('${{', signal['steps'][0]['run'])
+        for name in ('docs', 'impact'):
+            self.assertIn("github.event_name != 'pull_request_review'", jobs[name]['if'])
+        self.assertFalse((WORKFLOWS / 'decision-events.yml').exists())
         pr = document('codeql')['jobs']['analyze']
         self.assertNotIn('secrets.', str(pr))
         self.assertEqual(pr['permissions'], {'contents': 'read'})
@@ -161,7 +162,7 @@ class Integrations(unittest.TestCase):
         self.assertIn('security', publication['jobs']['sign']['needs'])
 
     def test_review_app_profile_resolution_and_small_token_scope(self):
-        job = document('release-set')['jobs']['prepare']
+        job = document('build')['jobs']['prepare-release']
         steps = job['steps']
         token_index = next(i for i, s in enumerate(steps) if uses(s, REVIEW_APP))
         self.assertEqual(steps[token_index]['id'], 'decision-app')
@@ -170,21 +171,29 @@ class Integrations(unittest.TestCase):
                           'pull-requests': 'write', 'members': 'read'})
         self.assertFalse(any(uses(s, 'actions/create-github-app-token') for s in steps))
         proposal = next(s for s in steps if s.get('name') == 'Propose the single official release approval')
-        origin = next(s for s in steps if s.get('name') == 'Retain native release product origin')
-        self.assertGreater(steps.index(origin), steps.index(proposal))
-        self.assertEqual(origin['with']['path'], '.bluebuild/release-set-origin.json')
+        origin = next(s for s in steps if s.get('name') == 'Retain qualified product manifest')
+        self.assertLess(steps.index(origin), steps.index(proposal))
+        self.assertEqual(origin['with']['path'], '.bluebuild/release-product-manifest.json')
+        self.assertFalse(any(s.get('with', {}).get('path') == '.bluebuild/release-set-packet/' for s in steps))
         self.assertEqual(origin['with']['retention-days'], 90)
         self.assertEqual(proposal['env']['REGISTRY_TOKEN'], '${{ github.token }}')
         self.assertEqual(proposal['env']['GH_TOKEN'], '${{ steps.decision-app.outputs.token }}')
         self.assertIn('propose --kind release-set', proposal['run'])
 
     def test_official_bundle_has_one_isolated_signer_and_distinct_publisher_credentials(self):
-        workflow = document('publish-release-set')
-        self.assertEqual(workflow['concurrency']['group'], 'finite-official-release')
-        jobs = workflow['jobs']
+        jobs = release_jobs()
+        self.assertFalse((WORKFLOWS / 'publish-release-set.yml').exists())
+        for name, job in jobs.items():
+            self.assertEqual(job['name'], 'Publish release / ' + name)
+            self.assertIn('proposal', job['concurrency']['group'])
+            self.assertFalse(job['concurrency']['cancel-in-progress'])
+        self.assertIn('needs.impact.outputs.proposal', jobs['prepare']['if'])
+        self.assertFalse((WORKFLOWS / 'release-set.yml').exists())
+        self.assertEqual(document('build')['jobs']['prepare-release']['concurrency']['group'],
+                         'finite-release-set-preparation-${{ inputs.prepare_run || github.run_id }}')
         self.assertEqual(jobs['sign']['environment'], 'release')
-        self.assertEqual(jobs['sign']['needs'], 'prepare')
-        self.assertEqual(jobs['publish']['needs'], ['prepare', 'sign'])
+        self.assertEqual(jobs['sign']['needs'], 'release-prepare')
+        self.assertEqual(jobs['publish']['needs'], ['release-prepare', 'release-sign'])
         self.assertEqual(jobs['prepare']['permissions']['contents'], 'read')
         self.assertEqual(jobs['sign']['permissions']['contents'], 'read')
         self.assertEqual(jobs['publish']['permissions']['contents'], 'read')
@@ -217,7 +226,7 @@ class Integrations(unittest.TestCase):
         self.assertIn('Keep cl-sec-audit read-only', docs)
 
     def test_long_release_transfers_precede_fresh_authority_credentials(self):
-        jobs = document('publish-release-set')['jobs']
+        jobs = release_jobs()
         for name in ('prepare', 'sign', 'publish'):
             steps = jobs[name]['steps']
             transfer = next(i for i, step in enumerate(steps) if
@@ -236,7 +245,7 @@ class Integrations(unittest.TestCase):
         self.assertNotIn('ARTIFACT_READ_TOKEN', rescan['env'])
 
     def test_publication_stages_then_renews_before_commit_and_downloads_use_job_token(self):
-        jobs = document('publish-release-set')['jobs']
+        jobs = release_jobs()
         self.assertEqual([jobs[name]['timeout-minutes'] for name in ('prepare', 'sign', 'publish')], [240, 180, 240])
         for name in ('sign', 'publish'):
             transfer = next(step for step in jobs[name]['steps'] if 'execute-release-set.py download' in step.get('run', ''))
@@ -252,7 +261,7 @@ class Integrations(unittest.TestCase):
         self.assertTrue(all(value == 'read' for value in permissions(steps[fresh]).values()))
 
     def test_all_decision_and_release_tokens_can_verify_the_pinned_team(self):
-        for name in ('decision-authority', 'decision-proposals', 'release-set', 'publish-release-set'):
+        for name in ('decision-authority', 'decision-proposals', 'build'):
             minted = 0
             for job in document(name)['jobs'].values():
                 for step in job.get('steps', []):

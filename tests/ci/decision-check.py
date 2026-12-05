@@ -25,9 +25,12 @@ class GitHub(fixtures.GitHub):
     def __init__(self):
         super().__init__()
         self.pr.update(merged=False, state='open', merge_commit_sha=None)
+        self.pr['head']['ref'] = 'feature'
+        self.queue_refs = []
         self.collector = {'path': mod.COLLECTOR, 'repository': {'full_name': REPO},
-                          'status': 'completed', 'conclusion': 'success', 'event': 'pull_request',
-                          'head_sha': HEAD, 'head_branch': 'feature', 'pull_requests': [{'number': 7}]}
+                          'status': 'completed', 'conclusion': 'success', 'event': 'pull_request_review',
+                          'head_sha': HEAD, 'head_branch': 'feature', 'head_repository': {'full_name': REPO},
+                          'pull_requests': [{'number': 7}]}
         self.head_tree = {'truncated': False, 'tree': [{'path': self.files[0]['filename'],
                           'type': 'blob', 'mode': '100644', 'sha': 'd' * 40}]}
         self.queue_tree = self.head_tree
@@ -36,8 +39,11 @@ class GitHub(fixtures.GitHub):
     def __call__(self, endpoint):
         if '/actions/runs/' in endpoint:
             return self.collector
-        if endpoint.endswith('?state=open&base=main&per_page=100&page=1'):
+        if endpoint.endswith(('?state=open&base=main&head=closure-labs%3Afeature&per_page=100&page=1',
+                              '?state=open&base=main&per_page=100&page=1')):
             return [{'number': 7}]
+        if endpoint.endswith('/git/matching-refs/heads/gh-readonly-queue/main/pr-7-'):
+            return self.queue_refs
         if '/git/ref/heads/gh-readonly-queue/' in endpoint:
             return {'object': {'sha': self.queue_sha}}
         if endpoint == f'repos/{REPO}/git/trees/{HEAD}?recursive=1':
@@ -194,12 +200,13 @@ class Checks(unittest.TestCase):
             mod.run_checks(REPO, 1, BOT, 999, api, post)
 
     def test_target_discovery_is_read_only_and_keeps_review_fallback(self):
-        for event in ('pull_request', 'pull_request_review'):
-            api = GitHub()
-            api.collector.update(event=event, pull_requests=[])
-            self.assertEqual(mod.resolve_targets(REPO, 1, api),
-                             {'include': [{'number': 7, 'head': HEAD, 'target': HEAD}]})
-            self.assertFalse(any('/contents/' in endpoint or '/orgs/' in endpoint for endpoint in api.calls))
+        api = GitHub()
+        api.collector['pull_requests'] = []
+        self.assertEqual(mod.resolve_targets(REPO, 1, api),
+                         {'include': [{'number': 7, 'head': HEAD, 'target': HEAD}]})
+        self.assertFalse(any('/contents/' in endpoint or '/orgs/' in endpoint for endpoint in api.calls))
+        api.pr['head']['repo']['full_name'] = 'other/finite'
+        self.assertEqual(mod.resolve_targets(REPO, 1, api), {'include': []})
         api = GitHub()
         api.pr['state'] = 'closed'
         self.assertEqual(mod.resolve_targets(REPO, 1, api), {'include': []})
@@ -215,6 +222,20 @@ class Checks(unittest.TestCase):
         api.collector['path'] = 'attacker.yml'
         with self.assertRaises(mod.authority.AuthorityError):
             mod.resolve_targets(REPO, 1, api)
+
+    def test_review_dismissal_rechecks_the_current_queue_without_reposting_the_pr(self):
+        api = GitHub()
+        api.reviews = []
+        api.queue_refs = [{'ref': 'refs/heads/gh-readonly-queue/main/pr-7-abcdef0',
+                           'object': {'type': 'commit', 'sha': MERGE}}]
+        targets = mod.resolve_targets(REPO, 1, api)['include']
+        self.assertEqual({row['target'] for row in targets}, {HEAD, MERGE})
+        posted = []
+        def post(endpoint, body):
+            posted.append(body)
+            return {'app': {'id': 123}}
+        mod.run_checks(REPO, 1, BOT, 123, api, post, expected=(7, HEAD, MERGE))
+        self.assertEqual([(row['head_sha'], row['conclusion']) for row in posted], [(MERGE, 'failure')])
 
     def test_worker_revalidates_live_review_instead_of_reusing_old_event_result(self):
         api = GitHub()
@@ -599,7 +620,8 @@ class ApprovalRecovery(unittest.TestCase):
                          ['opened', 'synchronize', 'reopened', 'ready_for_review', 'edited'])
         collector = yaml.safe_load((ROOT / mod.COLLECTOR).read_text())
         events = collector.get('on', collector.get(True))
-        self.assertEqual(set(events), {'pull_request_review', 'merge_group'})
+        self.assertEqual(events['pull_request_review']['types'], ['submitted', 'edited', 'dismissed'])
+        self.assertEqual(events['merge_group']['types'], ['checks_requested'])
         for job in authority['jobs'].values():
             for step in job['steps']:
                 if step.get('uses', '').startswith('actions/checkout@'):

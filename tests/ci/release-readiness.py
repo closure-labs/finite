@@ -19,9 +19,6 @@ import release_readiness as ready
 spec = importlib.util.spec_from_file_location('delivery', ROOT / 'scripts/ci/delivery-health.py')
 delivery = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(delivery)
-spec = importlib.util.spec_from_file_location('reconciliation', ROOT / 'scripts/ci/reconcile-delivery.py')
-reconciliation = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(reconciliation)
 SHA = 'a' * 40
 BOT = 'cl-decider[bot]'
 
@@ -200,8 +197,69 @@ class Readiness(unittest.TestCase):
             self.assertFalse(ready.eligible_build({**run, **changed}, jobs, artifacts, SHA))
         self.assertFalse(ready.eligible_build(run, jobs[:-1], artifacts, SHA))
         self.assertFalse(ready.eligible_build(run, jobs, artifacts[:-1], SHA))
+        active = dict(run, status='in_progress', conclusion=None)
+        origin = {'run_id': 5, 'run_attempt': 2, 'head_sha': SHA}
+        worker = {**origin, 'name': 'Prepare release / prepare', 'status': 'in_progress'}
+        completed = [{**job, **origin, 'status': 'completed'}
+                     for job in [*jobs, {'name': 'CI gate', 'conclusion': 'success'}]]
+        self.assertTrue(ready.eligible_build(active, [*completed, worker], artifacts, SHA, active_run=('5', '2')))
+        self.assertFalse(ready.eligible_build(active, [*completed, worker], artifacts, SHA))
+        for changed in ({'run_id': 6}, {'run_attempt': 1}, {'head_sha': 'b' * 40},
+                        {'status': 'queued'}, {'name': 'prepare'}):
+            self.assertFalse(ready.eligible_build(active, [*completed, {**worker, **changed}],
+                                                  artifacts, SHA, active_run=('5', '2')))
+        self.assertFalse(ready.eligible_build(active, [*completed, worker], artifacts, SHA, active_run=('5', '1')))
+        self.assertFalse(ready.eligible_build(active, [*completed[:-1], worker], artifacts, SHA, active_run=('5', '2')))
+        self.assertFalse(ready.eligible_build(active, [*completed[:-1], {**completed[-1], 'run_attempt': 1}, worker],
+                                              artifacts, SHA, active_run=('5', '2')))
+        failed = dict(run, conclusion='failure')
+        downstream = {**origin, 'name': 'Prepare release / prepare', 'conclusion': 'failure', 'status': 'completed'}
+        for lane in ('Prepare release / prepare', 'Native production / exact-media', 'Build native tools / runtime'):
+            self.assertTrue(ready.eligible_build(failed, [*completed, {**downstream, 'name': lane}], artifacts, SHA))
+        self.assertFalse(ready.eligible_build(failed, completed, artifacts, SHA))
+        self.assertFalse(ready.eligible_build(failed, [*completed, {**downstream, 'name': 'checks'}], artifacts, SHA))
+        self.assertFalse(ready.eligible_build(failed, [*completed[:-1], downstream], artifacts, SHA))
+        self.assertFalse(ready.eligible_build(failed, [*completed[:-1], {**completed[-1], 'run_attempt': 1},
+                                                      downstream], artifacts, SHA))
         artifacts[0]['expired'] = True
         self.assertFalse(ready.eligible_build(run, jobs, artifacts, SHA))
+
+    def test_explicit_producer_attempt_is_fetched_by_native_id(self):
+        seen = []
+        def api(path):
+            seen.append(path)
+            return {'id': 17, 'run_attempt': 2}
+        self.assertEqual(ready.read_build_run('17/2', api)['id'], 17)
+        self.assertEqual(seen, [ready.PREFIX + '/actions/runs/17/attempts/2'])
+        with self.assertRaises(ValueError):
+            ready.read_build_run('17/1', api)
+        for value in ('0', '17/0', '17/2/3', '../17', '17/01'):
+            with self.assertRaises(ValueError):
+                ready.read_build_run(value, api)
+
+    def test_preparation_finds_required_jobs_and_isos_on_a_later_page(self):
+        cli_spec = importlib.util.spec_from_file_location('readiness_cli', ROOT / 'scripts/ci/release-readiness.py')
+        cli = importlib.util.module_from_spec(cli_spec)
+        cli_spec.loader.exec_module(cli)
+        run = {'id': 5, 'run_attempt': 2, 'status': 'completed', 'conclusion': 'success', 'event': 'push',
+               'path': '.github/workflows/build.yml', 'head_sha': SHA, 'head_branch': 'main',
+               'head_repository': {'full_name': ready.REPOSITORY}}
+        jobs = [{'name': f'Publish ({channel}) / {suffix}', 'conclusion': 'success'}
+                for channel in ready.CHANNELS for suffix in ('qualification / aggregate', 'promote')]
+        artifacts = [{'name': f'finite-qualified-iso-{channel}-5-2', 'expired': False} for channel in ready.CHANNELS]
+        def pages(path, *, collection):
+            suffix = 'attempts/2/jobs' if collection == 'jobs' else 'artifacts'
+            self.assertEqual(path, f'{ready.PREFIX}/actions/runs/5/{suffix}?per_page=100')
+            return [{collection: [{'name': str(i)} for i in range(100)]},
+                    {collection: jobs if collection == 'jobs' else artifacts}]
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'outputs'
+            env = {'GITHUB_OUTPUT': str(output), 'GITHUB_STEP_SUMMARY': str(Path(directory) / 'summary'), 'GITHUB_SHA': SHA}
+            with patch.dict(os.environ, env, clear=True), patch.object(sys, 'argv', ['readiness', '--build-run', '5/2']), \
+                    patch.object(cli, 'release_status', return_value={'state': 'unprepared', 'reason': 'eligible'}), \
+                    patch.object(cli, 'read_build_run', return_value=run), patch.object(cli, 'get_metadata', side_effect=pages):
+                cli.main()
+            self.assertEqual(output.read_text(), 'ready=true\nproducer=5/2\n')
 
     def test_health_reports_each_channel_and_exact_failed_stage(self):
         now = datetime(2026, 10, 21, tzinfo=timezone.utc)
@@ -274,45 +332,6 @@ class Readiness(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Active build job inventory is incomplete'):
                 self.active_health('in_progress', [], total_count=count)
 
-    def test_failed_preparation_requires_explicit_retry_without_dispatching_again(self):
-        report = {'release': {'state': 'unprepared'}, 'buildRun': 7}
-        for conclusion in ('failure', 'timed_out', 'cancelled', 'action_required'):
-            def api(endpoint):
-                return ({'object': {'sha': SHA}} if endpoint.endswith('/git/ref/heads/main') else
-                        {'workflow_runs': [{'head_sha': SHA, 'status': 'completed', 'conclusion': conclusion}]})
-            with self.subTest(conclusion=conclusion), patch.object(delivery.subprocess, 'run') as run:
-                with self.assertRaisesRegex(ValueError, 'explicitly rerun'):
-                    delivery.dispatch(report, SHA, api)
-                run.assert_not_called()
-
-    def test_dispatch_reconciles_running_work_before_one_mutation(self):
-        report = {'release': {'state': 'unprepared'}, 'buildRun': 5}
-        def api(endpoint):
-            if endpoint.endswith('/git/ref/heads/main'): return {'object': {'sha': SHA}}
-            return {'workflow_runs': [{'head_sha': SHA, 'status': 'in_progress'}]}
-        with patch.object(delivery.subprocess, 'run') as run:
-            self.assertIn('already', delivery.dispatch(report, SHA, api))
-            run.assert_not_called()
-        def empty(endpoint):
-            return {'object': {'sha': SHA}} if endpoint.endswith('/git/ref/heads/main') else {'workflow_runs': []}
-        with patch.object(delivery.subprocess, 'run') as run:
-            run.return_value.returncode = 1
-            with self.assertRaisesRegex(ValueError, 'next reconciliation'):
-                delivery.dispatch(report, SHA, empty)
-            self.assertEqual(run.call_count, 1)
-
-    def test_another_revision_failure_does_not_block_one_new_dispatch(self):
-        report = {'release': {'state': 'unprepared'}, 'buildRun': 7}
-        def api(endpoint):
-            return ({'object': {'sha': SHA}} if endpoint.endswith('/git/ref/heads/main') else
-                    {'workflow_runs': [{'head_sha': 'b' * 40, 'status': 'completed', 'conclusion': 'failure'}]})
-        with patch.object(delivery.subprocess, 'run') as run:
-            run.return_value.returncode = 0
-            self.assertIn('Dispatched', delivery.dispatch(report, SHA, api))
-            self.assertEqual(run.call_count, 1)
-            self.assertEqual(json.loads(run.call_args.kwargs['input']),
-                             {'ref': 'main', 'inputs': {'build_run': '7'}})
-
     def test_monitor_is_read_only_and_retains_health_evidence(self):
         report = {'healthy': True, 'problems': [], 'channels': {},
                   'release': {'state': 'unprepared', 'reason': 'Ready to prepare'}}
@@ -326,10 +345,8 @@ class Readiness(unittest.TestCase):
                                             'GITHUB_RUN_ID': '1', 'GITHUB_RUN_ATTEMPT': '1', 'GITHUB_JOB': 'reconcile',
                                             'GITHUB_STEP_SUMMARY': str(summary)}), \
                         patch.object(delivery, 'root_version', return_value=self.version), \
-                        patch.object(delivery, 'inspect', return_value=report), \
-                        patch.object(delivery, 'dispatch', side_effect=AssertionError('Monitor must remain read-only')) as dispatch:
+                        patch.object(delivery, 'inspect', return_value=report):
                     self.assertEqual(delivery.main(), 0)
-                    dispatch.assert_not_called()
                 retained = json.loads(Path('.bluebuild/delivery-health.json').read_text())
                 self.assertTrue(retained['healthy'])
                 self.assertEqual(retained['problems'], [])
@@ -783,75 +800,12 @@ class DeliverySnapshots(unittest.TestCase):
             self.assertEqual(delivery.main(), 0 if healthy else 1)
         return inspect
 
-    def test_dispatch_reuses_one_read_only_inspection_even_when_health_is_unhealthy(self):
-        for healthy in (True, False):
-            inspect = self.produce(healthy)
-            with patch.object(delivery, 'inspect', side_effect=AssertionError('No second inspection')), \
-                    patch.object(delivery, 'dispatch', return_value='No preparation dispatch needed.') as dispatch:
-                reconciliation.reconcile(self.path, delivery)
-            inspect.assert_called_once()
-            self.assertEqual(dispatch.call_args.args[0]['buildRun'], 5)
-            self.assertEqual(dispatch.call_args.args[0]['healthy'], healthy)
-            self.assertIn('snapshot=true', (self.root / 'output').read_text())
-
-    def test_standalone_reconciliation_still_inspects_and_dispatches(self):
-        with patch.object(delivery, 'root_version', return_value='1.2.3'), \
-                patch.object(delivery, 'inspect', return_value=self.report) as inspect, \
-                patch.object(delivery, 'dispatch', return_value='No preparation dispatch needed.') as dispatch:
-            reconciliation.reconcile(delivery=delivery)
-        inspect.assert_called_once()
-        dispatch.assert_called_once_with(self.report, SHA)
-
-    def test_cross_job_attempt_revision_and_invalid_dispatch_fields_never_dispatch(self):
-        self.produce()
-        original = json.loads(self.path.read_text())
-        mutations = [('repository', 'other/repo'), ('revision', 'b' * 40), ('runId', '13'),
-                     ('runAttempt', '3'), ('jobName', 'other'), ('schema', True)]
-        for key, value in mutations:
-            changed = copy.deepcopy(original)
-            changed['snapshot'][key] = value
-            self.path.write_text(json.dumps(changed))
-            with self.subTest(key=key), patch.object(delivery, 'dispatch') as dispatch:
-                with self.assertRaises(ValueError):
-                    reconciliation.reconcile(self.path, delivery)
-                dispatch.assert_not_called()
-        for fields in ({'buildRun': True}, {'healthy': 'yes'}, {'release': None}):
-            self.path.write_text(json.dumps({**original, **fields}))
-            with self.subTest(fields=fields), self.assertRaises(ValueError):
-                delivery.read_snapshot(self.path)
-
-    def test_missing_nonregular_oversized_and_duplicate_json_snapshots_reject(self):
-        with self.assertRaises(ValueError):
-            delivery.read_snapshot(self.path)
-        self.path.parent.mkdir()
-        self.path.write_text('x' * (1024 * 1024 + 1))
-        with self.assertRaises(ValueError):
-            delivery.read_snapshot(self.path)
-        self.path.write_text('{"snapshot":1,"snapshot":2}')
-        with self.assertRaises(ValueError):
-            delivery.read_snapshot(self.path)
-        link = self.root / 'linked.json'
-        link.symlink_to(self.path.resolve())
-        with self.assertRaises(ValueError):
-            delivery.read_snapshot(link)
-
-    def test_failed_inspection_removes_stale_snapshot_and_cannot_dispatch(self):
+    def test_failed_inspection_removes_stale_snapshot(self):
         self.produce()
         with patch.object(delivery, 'inspect', side_effect=ValueError('Unavailable inventory')), \
                 self.assertRaisesRegex(ValueError, 'Unavailable inventory'):
             delivery.main()
         self.assertFalse(self.path.exists())
-        with patch.object(delivery, 'dispatch') as dispatch, self.assertRaises(ValueError):
-            reconciliation.reconcile(self.path, delivery)
-        dispatch.assert_not_called()
-
-    def test_dispatch_failure_preserves_read_only_report(self):
-        self.produce()
-        before = self.path.read_bytes()
-        with patch.object(delivery, 'dispatch', side_effect=ValueError('Lost response')), \
-                self.assertRaisesRegex(ValueError, 'Lost response'):
-            reconciliation.reconcile(self.path, delivery)
-        self.assertEqual(self.path.read_bytes(), before)
 
 
 if __name__ == '__main__':

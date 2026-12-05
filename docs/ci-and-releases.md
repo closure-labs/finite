@@ -32,25 +32,26 @@ If a late review leaves an old rejection visible, use the [approval recheck](app
 
 [Build Finite](https://github.com/closure-labs/finite/actions/workflows/build.yml)
 runs on pull requests, merge groups, main pushes, daily schedules and manual
-dispatches. It selects work from the complete Git diff for each event. The image
-work below runs in the protected merge queue and on applicable main/manual runs;
-PR updates run documentation and the selected full Nix/runtime aggregate:
+dispatches. Each PR and assembled merge group runs the incoming secret scan,
+governed-tree checks, text and link checks, and the selected Nix/runtime
+contracts. A documentation-only change can skip the Nix aggregate. Image
+assembly, signing and production VM qualification begin on protected main.
 
-| Changed inputs | Required work |
+| Change or event | Image work on protected main |
 | --- | --- |
-| README, changelog, license or `docs/` only | Text style and local Markdown links |
-| Tests, automation, devenv lock or dependency workflows | Documentation and Nix/runtime checks |
-| Nix modules, Home Manager, flake lock, Nix setup or version | Documentation, Nix/runtime checks and images whose payload derivation changed |
-| One recipe | Checks and that recipe's image |
-| Shared system files, signing, build CI or other paths | Checks and both active images |
-| Daily schedule or ordinary manual dispatch | All checks and both active images |
-| Manual dispatch with `reconcile=true` | All checks and only channels that differ from approved image-input identities or base digests |
+| Documentation or control-plane change | Reconcile outstanding image changes without forcing an image build |
+| Product recipe change | Select the affected product |
+| Nix or Foundation inputs | Compare the old and new payload derivations. A changed payload selects its consumers |
+| Shared system inputs | Select the affected OSTree and native products |
+| Daily schedule | Refresh both OSTree channels and the native developer channel |
+| New eligible release version | Qualify the two OSTree products and retain both ISOs for paired publication |
+| Merged release proposal | Publish the approved pair using its immutable products |
+| Manual native target | Qualify the requested native channel using its own sealing and media checks |
 
-Fast checks finish before image builds start. Documentation-only pull requests
-run documentation checks. The protected merge queue builds and installs the
-selected OS candidates before merge, avoiding a second disposable OS build and
-installation on every PR update. The required gate rejects skipped or failed
-queue image jobs and still validates the complete profile selection on PRs.
+The regular protected native publication channel is `finite-native-dev`.
+The standard native candidate remains available through explicit qualification.
+An open paired release proposal suppresses the version's forced qualification
+while ordinary image changes continue to select the affected channels.
 Every main push also reconciles public image identities
 with the approved checkout, so a newer docs push cannot hide a superseded pending
 image build. The daily schedule refreshes floating DNF and
@@ -139,21 +140,8 @@ records the actual executable paths and hashes, package versions and firmware
 hashes; legacy apt contexts remain readable and different contexts cannot reuse
 qualification. Changing this tooling requires fresh VM evidence.
 
-**Benchmark VM tool provisioning** is reusable and can run manually. Build Finite
-also invokes it for the dedicated `perf/nix-vm-tools` draft branch; ordinary PRs
-do not run this experiment. It compares the original apt command, apt without
-recommended packages and Nix, with three cold/warm repetitions per lane. All
-lanes start after the same Determinate and image-tool setup without an Actions
-store restore. Reports bind the exact checkout, proposal, locks, native run and
-attempt, runner image and executable/firmware identities. Complete native job
-times include setup, both passes and artifact handling. The experiment excludes
-the preceding Docker build; merge-queue image/VM jobs exercise that path.
-
-The draft's adoption gate requires all nine measurements and successful image/VM
-checks. Nix must beat both apt lanes on complete-job medians and improve common
-setup plus cold provisioning by at least 10 percent and five seconds, on one
-matching runner-image version. Missing, failed or inconsistent evidence cannot
-authorize rollout. A slower or inconclusive result leaves the PR in draft.
+The [archived provisioning benchmark](../archive/workflows/benchmark-vm-tools.yml)
+compared apt and Nix VM tool setup with three cold and warm repetitions per lane.
 
 Contract checks declare separate source inputs for home integration, Nix lifecycle,
 firmware/ISO editors, dependency updates, workflow lint and repository policy.
@@ -184,41 +172,18 @@ activity during checks; test and evaluation failures remain fatal.
 For Nix changes, CI evaluates `image-payload.drvPath` at the base revision and the actual checked-out
 PR, merge-queue or main revision. These identities include their declared Nix
 dependencies. Matching identities skip the corresponding image rebuilds;
-changed identities select both active profiles. Evaluation uses the committed lock file and records both identities
+changed identities select the payload consumers. Evaluation uses the committed lock file and records both identities
 in the job summary. It evaluates the dependency graph without building payloads.
 
 The Nix comparison adds to images selected by recipe and system-file changes.
-An evaluation failure selects both active images. The daily full build also
+An evaluation failure selects all products. The daily full build also
 checks floating package and BlueBuild inputs outside Nix's dependency graph.
 
-Premerge VM selection compares changed lockfiles at the base and actual assembled
-checkout. A change confined to original input-reference metadata does not force
-VM validation when every resolved revision, hash and graph edge is identical.
-Payload dependency comparison and the full check aggregate still run. Resolved
-dependency changes, boot/installer changes and unavailable or malformed lock
-comparisons retain VM validation for both profiles. Unknown lock versions also
-retain validation.
-
-Workflow changes are selected by what they can affect before merge:
-
-- `build.yml` and `image.yml` are the only workflows that assemble an image
-  before merge. A change confined to them builds the `finite` image once and
-  boots no guest.
-- Every other workflow file runs the source checks only. It cannot run before
-  merge unless `build.yml` calls it, and that call is a `build.yml` change.
-  `qualification.yml` runs only on `main`, so a premerge guest never exercised
-  it.
-- A workflow or composite action whose whole diff is immutable action pins and
-  their version comments is treated as a pin update: it selects no image and no
-  guest by itself. This is how an Actions version bump avoids the full path.
-  Any other edit to a composite action keeps the conservative route.
-- Mixed changes take the union. A pin update never excuses a recipe, system
-  file or guest-harness change in the same pull request.
-
-This relies on the publication path: `main` builds, scans, signs and qualifies
-both profiles on a Secure Boot guest before any channel tag moves. A workflow
-defect that only a guest would reveal therefore stalls publication on `main`
-and never reaches an installed system.
+The premerge gate validates the source change and its selected product plan.
+On protected main, both image formats share the payload producer. Each image
+retains its own digest and boot evidence before its channel can advance.
+Action pin changes run source checks. Recipe, shared filesystem and boot changes
+in the same diff still select their affected products.
 
 Hosted checks evaluate the aggregate derivation in one process, then build that
 exact derivation in a separate process. This releases the Home Manager evaluation
@@ -234,7 +199,7 @@ use the queue's base and proposed merge revisions.
 
 | Run | Registry permissions | Signing |
 | --- | --- | --- |
-| Pull request or merge group | Read | Public key available for policy assembly |
+| Pull request or merge group | Read-only validation | No signing |
 | Trusted main build | Write | Unsigned candidate only |
 | Isolated main signer | Write | Environment-scoped `COSIGN_PRIVATE_KEY`, after security gate |
 
@@ -386,7 +351,7 @@ part of key rotation.
 
 Stable `VERSION` values use numeric `MAJOR.MINOR.PATCH`. Development prereleases
 use `MAJOR.MINOR.PATCH-dev`, such as `0.8.2-dev`. Both use the paired preparation
-and publication workflows. The retired per-channel workflows remain stable-only.
+and publication jobs. Archived per-channel workflows document older releases.
 Before preparing a stable version, update `VERSION` and add its dated changelog
 entry through the protected queue.
 
@@ -394,11 +359,11 @@ entry through the protected queue.
    also identifies the staged Home Manager template.
 2. Pass `CI gate` and merge through the queue. Wait for successful signed main
    builds, exact-digest qualification and promotion for the selected channels.
-3. Delivery reconciliation runs **Prepare two-image release approval** after both
+3. **Build Finite** starts its **Prepare release** job after both
    images qualify at the same revision with preserved ISOs. It creates one
    immutable proposal for tags such as `finite-0.8.2` and `finite-dev-0.8.2`, or
    `finite-0.8.2-dev` and `finite-dev-0.8.2-dev` for the prerelease. Manual
-   preparation accepts the successful same-revision build run.
+   preparation uses **Build Finite** with `prepare_run` set to the successful same-revision build.
 4. Review both products, qualification evidence, scan decisions and claimed
    physical-hardware results in the proposal. Its exact-head human approval and
    the protected signing environment remain required; there is no duplicate
@@ -412,8 +377,9 @@ health** opens a PR for the next patch's development version, for example
 signed-checksum assets, and resolve to the same source commit. A partial stable
 release cannot start the cycle. The PR changes only `VERSION` and `CHANGELOG.md`,
 adding the development notice and an initial versioned entry. It must pass the
-normal queue. Once merged, both images build
-and qualify before a separate paired prerelease proposal is prepared for review.
+normal queue. The scheduled health run can recover a missed development PR.
+Once merged, both images build and qualify before a separate paired prerelease
+proposal is prepared for review.
 
 Prereleases set GitHub's `prerelease` flag and explicitly disable `make_latest`
 through the [GitHub release API](https://docs.github.com/en/rest/releases/releases#create-a-release).
@@ -510,7 +476,7 @@ ISO construction still creates unique installation tags in the existing registry
 use comma-separated supported channel names or `all` for a broader rollout.
 Preservation, predecessor ISO reuse, strict release fallback and pruning apply
 only to selected channels while the preservation switch is enabled.
-Predecessor ISO lookup excludes only the PR/queue local image entry point and
+Predecessor ISO lookup excludes only the diagnostic local image entry point and
 the predecessor artifact reader from its input comparison. All other input
 contents and modes must match. Restored bytes still require authenticated
 producer/archive identities, checksums, the original installer binding, an
@@ -609,11 +575,9 @@ into `GH_TOKEN` only for the controlled tag/draft child. It needs repository
 contents write and workflows write for a frozen source whose workflow files
 differ from current main. Signing keys and the original token variable are
 absent from that child. Local use resolves the same profile through pass; it
-never resolves during ordinary shell startup. A separate hosted recovery
-workflow can authenticate a completed unsigned packet and preserve its original
-source/provenance after a signer or publisher failure. It retains the protected
-release environment and refuses existing tags or releases. See the
-[v0.8 recovery sequence](v0.8-release-plan.md#frozen-source-draft-recovery).
+never resolves during ordinary shell startup. Historical per-channel draft recovery is archived. Use the [paired publication
+recovery procedure](release-set-controller.md#upload-and-publication-recovery)
+for current releases.
 
 Populate a task-specific pass entry interactively, then run its task:
 
@@ -691,10 +655,10 @@ See the [GitHub CLI merge behavior](https://cli.github.com/manual/gh_pr_merge).
 A fresh dispatch after integration uses the corrected workflow; rerunning an
 older run uses its older revision.
 
-The merge queue allows 240 minutes for required checks. This exceeds the
-220-minute configured validation path and leaves allowance for queueing. A
-delivery-policy contract checks this budget; raising a child job's limit
-requires reviewing the native queue deadline.
+The live merge queue allows 240 minutes for required checks. The Actions
+validation path has a 100-minute configured ceiling across source selection,
+Nix checks and the CI gate. Incoming secret scanning can run concurrently.
+The independent App authority check also has to complete before the queue can merge.
 
 The queue builds up to three entries at once and merges one at a time
 (`max_entries_to_build: 3`, `max_entries_to_merge: 1`, `ALLGREEN`). The second
@@ -714,8 +678,8 @@ Two properties make this safe and are enforced, not assumed:
   The event base still defines the introduced commit range. If an entry ahead
   is removed, GitHub rebuilds the entries behind it on a new ref.
 
-Heavy changes queued together each build their own payload, images and VMs, so
-runner use rises with the number of speculative entries.
+Each speculative entry validates its own assembled source tree. Production
+image work starts when the corresponding changes reach protected main.
 
 The [CI optimization review](ci-optimization-review.md) records the 30-day
 baseline, confirmed causes, current bottlenecks and ranked follow-up work.
@@ -771,36 +735,22 @@ the twenty-minute payload build. Such a failure needs no action: the newest main
 run publishes. A run that becomes obsolete after this step still stops at the
 next job boundary.
 
-After that step the same job can reuse the payload its own merge-queue run built
-for the same commit, instead of compiling it a second time. The repository
-variable `FINITE_PAYLOAD_REUSE` controls this: unset or `off` builds as before,
-`shadow` builds and records whether the queue payload matches, and `on` skips
-the build after a verified hit. A failed or uncertain lookup always builds. See
-[Reusing the queue run's payload on main](shared-image-payload.md#reusing-the-queue-runs-payload-on-main)
-for the acceptance rule and rollback.
+The payload job stages the same locked Nix payload for native and OSTree. With
+`FINITE_PAYLOAD_REUSE=on`, it can reuse a verified protected-main artifact
+across Git revisions when the complete derivation matches. A cold or
+unverifiable entry builds locally. The [shared payload guide](shared-image-payload.md)
+describes the producer, archive checks and per-run provenance.
 
 ## Delivery resilience and release readiness
 
-Changes to boot configuration, systemd units, SELinux, the installer and the VM
-harness select merge-queue VM validation for both images. The required CI gate
-checks that both profiles ran on the assembled queue revision. PR updates run the
-full selected Nix/runtime aggregate and governed-tree preflight. Each queue image job exports its assembled candidate as
-an OCI archive and supplies that archive to the pinned installer. It boots the
-candidate with Secure Boot, encrypted storage and enforcing SELinux, then checks
-Nix startup and Home Manager initialization. This fresh-install validation fits
-inside the existing 120-minute image-job budget; production upgrade and rollback
-qualification still run before promotion.
-The image export, installer preparation, ISO build and acceptance invocation
-record separate stage timings. These reports are discovery evidence and grant
-no approval authority. See the [workflow architecture audit](ci-architecture-2026-10-23.md)
-for the measured duplication and the remaining experiments.
-
-Premerge runners have no signing keys or registry write token. Their installer
-uses a disposable unsigned local reference, and their receipts identify
-`local-image` with `validationOnly: true`. Production qualification requires its
-existing signed GHCR digest and trusted main context. Local receipts cannot
-supply publication or release evidence. Raw VM disks and credentials stay in
-private temporary directories; retained logs pass through the existing redactor.
+Protected-main OSTree qualification installs the exact signed candidate under
+Secure Boot with encrypted storage and enforcing SELinux. It verifies Nix and
+Home Manager on fresh install and tests upgrade and rollback when a predecessor
+exists. The native lane seals the root and boots its exact installer; the
+native developer channel additionally checks graphical unlock, scans and signs
+the published digest. PR and merge-group jobs run without registry-write or
+signing credentials. Explicit diagnostic branch builds stay unprivileged and
+do not supply production release evidence.
 
 The GDM SELinux fixture accepts an absent state directory or a DynamicUser
 symlink. It creates its mount target inside a private overlay of `/var/lib`,
@@ -809,10 +759,9 @@ Native policy data remains visible. It checks recursive relabeling, preserved
 ownership and modes, migration, and repeatability without changing real GDM
 state. Unexpected file types fail with a named diagnostic.
 
-**Delivery and decision pipeline health** runs every six hours and after trusted main build and release
-workflows. Its publisher monitor is read-only. Separate reconciliation jobs
-retain automatic preparation and audit/decision issue reporting, even when
-publisher health fails. Its summary links the latest recorded qualification and promotion for
+**Delivery and decision pipeline health** runs every six hours and on demand.
+Its read-only publisher monitor and its separate issue reporter run independently.
+The summary links the latest recorded qualification and promotion for
 each channel, reports failing jobs, and flags promotions at least 36 hours old.
 Publisher identity artifacts bind each execution to its merged proposal, payload,
 version and native run attempt before preparation transfers. Health verifies the
@@ -825,8 +774,8 @@ never authorize approval or publication. See [publication recovery](release-set-
 
 For a new stable `VERSION` such as `0.8.2`, trusted main builds select both
 images and force fresh qualification. After both profiles succeed and preserve
-their qualified ISOs at that revision, delivery reconciliation dispatches
-**Prepare two-image release approval**. Preparation checks readiness before
+their qualified ISOs at that revision, **Build Finite** proceeds directly to
+**Prepare release**. Preparation checks readiness before
 installing tools or downloading products. A development version such as
 `0.8.2-dev` follows the same path only after its latest earlier stable pair succeeds.
 Unsupported version formats skip with an explanation. Existing paired releases, open bot release
@@ -834,11 +783,13 @@ proposals and recorded release decisions prevent repeated preparation. Drafts,
 partial releases and existing tags require recovery of the approved products.
 The same version cannot silently replace tags or assets.
 
-A failed or cancelled paired preparation stops automatic dispatches for that
-source revision. Delivery health records the failure instead of repeatedly
-downloading both ISOs. Inspect the failed preparation, correct its cause, and
-explicitly dispatch **Prepare two-image release approval** with the successful
-same-revision build run. A new main revision can prepare automatically again.
+A failed or cancelled preparation is visible on the producing build. After
+correcting the cause, use **Build Finite** with `prepare_run` set to a
+qualified producer at the same revision. Use `RUN_ID/ATTEMPT` to select the
+original attempt after a failed-job rerun. Its CI gate, both promotions, both
+qualifications and ISO artifacts must match. A failure confined to the separate
+native lane or the subsequent release preparation can be recovered this way.
+If the original OSTree producer failed, start a fresh automatic main build.
 Paired preparation can reuse authenticated inventory bytes from trusted main
 builds; vulnerability databases, findings and policy results are scanned anew.
 
@@ -846,11 +797,10 @@ Human review of the exact paired proposal supplies the release approval. The
 main-only `release` environment scopes signing keys without a second manual
 reviewer. Merging the proposal starts **Publish approved two-image
 release**. Its existing journal, immutable packet, fresh admission checks and
-partial-publication recovery remain in force. The per-channel release and
-recovery workflows are labelled **Retired**; use the paired workflows instead.
-Manual paired preparation accepts a successful same-revision build run. Manual
-publication/recovery accepts the approved proposal hash and, when needed, its
-immutable signed recovery packet.
+partial-publication recovery remain in force. Archived per-channel release and
+recovery workflows remain available as historical source.
+Manual publication uses **Build Finite** on main with the approved
+`proposal_hash`. Supply `packet_ref` to recover the immutable signed packet.
 
 GitHub authority, controller, release-journal and health metadata reads allow
 three attempts with 30-second attempt limits and a 100-second total budget.
@@ -861,10 +811,6 @@ and rate-limit reset delays must fit the remaining budget. Diagnostics include
 the endpoint path, HTTP status, request ID and attempt, without response bodies
 or credentials. Mutations are never blindly retried; subsequent reconciliation
 checks remote state before another operation.
-
-Health completion triggers exclude PR and merge-queue validation runs. Same-repository
-main push, scheduled and manual delivery completions remain observed even when
-they fail. Six-hourly and explicit health dispatches retain missed-event recovery.
 
 The read-only **Observe workflow costs** workflow retains native run/attempt,
 source, job/profile and phase timings, including failed/cancelled work. It runs

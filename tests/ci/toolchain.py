@@ -40,8 +40,9 @@ class Toolchain(unittest.TestCase):
                     uses = value.get('uses', '').lower()
                     self.assertNotIn('flakehub-push', uses, str(path))
                     self.assertNotIn('flakehub-cache', uses, str(path))
-                    command = value.get('run', '').lower()
-                    self.assertNotRegex(command, r'\b(?:fh|flakehub)\s+(?:push|publish)\b')
+                    command = value.get('run')
+                    if isinstance(command, str):
+                        self.assertNotRegex(command.lower(), r'\b(?:fh|flakehub)\s+(?:push|publish)\b')
                     if uses.startswith('determinatesystems/determinate-nix-action@'):
                         installers += 1
                         for key in ('ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN'):

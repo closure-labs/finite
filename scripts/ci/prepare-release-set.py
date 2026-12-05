@@ -13,10 +13,11 @@ import re
 import shutil
 import subprocess
 
+import release_scans
 from release_set import CHANNELS, payload_digest, prepare, sha256
 from security_decisions import load_json, normalize_findings
 from release_versions import prerelease, release_version
-from release_readiness import prerelease_base
+from release_readiness import prerelease_base, read_build_run
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -29,13 +30,8 @@ def helper_module():
 
 
 def authenticate_build(run, revision):
-    helper_module().validate_run(run, 'build.yml', revision)
-    if run.get('event') not in ('push', 'schedule', 'workflow_dispatch'):
-        raise ValueError('Build producer must be a trusted main event')
-    if run.get('status') != 'completed':
-        raise ValueError('Build producer has not completed')
+    helper_module().validate_release_build(run, revision)
     return revision
-
 
 
 def product_assets(iso_path, split_threshold=1992294400, part_size=1900 * 1024 * 1024):
@@ -160,8 +156,6 @@ def main():
     parser.add_argument('--build-run', required=True)
     parser.add_argument('--output-directory', required=True, type=Path)
     args = parser.parse_args()
-    if not re.fullmatch(r'[1-9][0-9]{0,19}', args.build_run):
-        raise ValueError('Invalid producer build run')
     if (os.environ.get('GITHUB_REPOSITORY') != 'closure-labs/finite'
             or os.environ.get('GITHUB_REF') != 'refs/heads/main'):
         raise ValueError('Release preparation requires trusted repository main')
@@ -176,8 +170,8 @@ def main():
         raise ValueError('Release preparation requires numeric MAJOR.MINOR.PATCH or MAJOR.MINOR.PATCH-dev VERSION')
     if prerelease(version) and not prerelease_base(version):
         raise ValueError('Development prerelease requires the latest earlier stable pair')
-    helper = helper_module()
-    run = helper.github('actions/runs/' + args.build_run)
+    run = read_build_run(args.build_run)
+    reference = f'{run["id"]}/{run["run_attempt"]}'
     authenticate_build(run, revision)
     output = args.output_directory.resolve()
     if output.exists() or output.is_symlink():
@@ -190,12 +184,14 @@ def main():
         # Existing helper checks successful main producer, qualification, exact
         # archive digests, signatures, installer context and secure boot evidence.
         subprocess.run(['python3', str(ROOT / 'scripts/bluebuild/release-evidence.py'),
-                        channel, '', args.build_run], check=True, timeout=3600)
+                        channel, '', reference], check=True, timeout=3600)
         destination = output / ('release-' + channel)
         shutil.move(str(workspace), destination)
         provenance = load_json(destination / 'provenance.json')
         if provenance.get('isoMatchesQualification') is not True:
             raise ValueError('Both channels require preserved qualified ISO artifacts')
+        if release_scans.from_build(run, channel, provenance['image'], output / ('security-' + channel)):
+            continue
         result = subprocess.run(['bash', str(ROOT / 'scripts/bluebuild/security-run.sh'),
                                  provenance['image'], str(output / ('security-' + channel))],
                                 check=False, timeout=3600)

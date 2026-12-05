@@ -134,12 +134,12 @@ class Premerge(unittest.TestCase):
                         {'image': 'ghcr.io/closure-labs/finite@sha256:' + 'b' * 64}):
             with self.assertRaises(ValueError): validate_context({**receipt, **changes}, env)
 
-    def test_vm_is_in_required_build_path_with_read_only_permissions(self):
+    def test_diagnostic_image_is_manual_and_has_read_only_permissions(self):
         build = workflow('build')
         images = build['jobs']['images']
-        self.assertIn("github.event_name != 'pull_request'", images['if'])
-        self.assertNotIn("github.event_name != 'merge_group'", images['if'])
-        self.assertEqual(images['with']['vm_validation'], "${{ needs.impact.outputs.vm == 'true' }}")
+        self.assertIn("github.event_name == 'workflow_dispatch'", images['if'])
+        self.assertIn("github.ref != 'refs/heads/main'", images['if'])
+        self.assertNotIn('vm_validation', images['with'])
         self.assertFalse(images['with']['publish'])
         self.assertNotIn('secrets', images)
         self.assertEqual(images['permissions'], {'contents': 'read', 'pull-requests': 'read', 'packages': 'read', 'actions': 'read'})
@@ -149,23 +149,11 @@ class Premerge(unittest.TestCase):
         self.assertNotIn('env', vm)
         self.assertLess(steps.index(vm), next(i for i, step in enumerate(steps) if step.get('name') == 'Save build evidence'))
 
-    def test_gate_rejects_a_dropped_vm_profile(self):
-        needs = {'impact': {'result': 'success', 'outputs': {'checks': 'true', 'nix': 'false', 'profiles': '[]', 'vm': 'true'}},
-                 'docs': {'result': 'success'}, 'checks': {'result': 'success', 'outputs': {'images': 'true',
-                    'matrix': json.dumps({'include': [{'profile': 'finite', 'channel': 'finite'}]})}},
-                 'repository-secrets': {'result': 'success'},
-                 'payload': {'result': 'success'},
-                 'images': {'result': 'success'}, 'publish': {'result': 'skipped'}}
-        self.assertTrue(gate.failures(needs, False, 'merge_group'))
-        matrix = {'include': [{'profile': profile, 'channel': profile} for profile in ('finite', 'finite-dev')]}
-        needs['checks']['outputs']['matrix'] = json.dumps(matrix)
-        self.assertEqual(gate.failures(needs, False, 'merge_group'), [])
-
     def test_release_and_health_keep_human_boundaries(self):
-        prep = workflow('release-set')['jobs']['prepare']['steps']
+        prep = workflow('build')['jobs']['prepare-release']['steps']
         readiness = next(i for i, step in enumerate(prep) if step.get('id') == 'readiness')
         self.assertTrue(all('steps.readiness.outputs.ready' in step.get('if', '') for step in prep[readiness + 1:]))
-        self.assertIn('environment: release', (ROOT / '.github/workflows/publish-release-set.yml').read_text())
+        self.assertEqual(workflow('build')['jobs']['release-sign']['environment'], 'release')
         jobs = workflow('delivery-health')['jobs']
         health = jobs['reconcile']['steps']
         self.assertNotIn('health', jobs)
@@ -176,13 +164,20 @@ class Premerge(unittest.TestCase):
         observer = permissions('health-token')
         self.assertEqual(observer['actions'], 'read')
         self.assertNotIn('issues', observer)
-        self.assertTrue(any('reconcile-delivery.py' in step.get('run', '') for step in health))
+        self.assertFalse(any('reconcile-delivery.py' in step.get('run', '') for step in health))
         monitor = next(step for step in health if step.get('name', '').startswith('Report audit'))
         self.assertIn('always()', monitor['if'])
-        dispatch_token = permissions('review-token')
-        self.assertEqual(dispatch_token['actions'], 'write')
-        self.assertEqual(dispatch_token['contents'], 'read')
-        self.assertNotIn('packages', dispatch_token)
+        issue_token = permissions('review-token')
+        self.assertEqual(issue_token['actions'], 'read')
+        self.assertEqual(issue_token['issues'], 'write')
+        self.assertNotIn('workflow_run', workflow('delivery-health')[True])
+        followup = workflow('build')['jobs']['release-next-development']
+        self.assertEqual(followup['needs'], 'release-publish')
+        self.assertTrue(followup['with']['after_publication'])
+        self.assertIn('!inputs.after_publication', jobs['reconcile']['if'])
+        self.assertIn('inputs.after_publication', jobs['next-development']['continue-on-error'])
+        self.assertEqual(issue_token['contents'], 'read')
+        self.assertNotIn('packages', issue_token)
 
 
 if __name__ == '__main__':

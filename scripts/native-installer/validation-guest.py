@@ -28,6 +28,20 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def graphical_unlock_agent(command_line):
+    # Fallback is allowed on real machines. The graphical acceptance guest
+    # must exercise the signed renderer preference and Plymouth password agent.
+    renderer = [arg for arg in command_line if arg.startswith('plymouth.use-simpledrm')]
+    require(renderer == ['plymouth.use-simpledrm=0'], 'Booted UKI lacks the native Plymouth renderer preference')
+    agent = 'systemd-ask-password-plymouth.service'
+    started = '39f53479d3a045ac8e11786248231fbf'  # SD_MESSAGE_UNIT_STARTED
+    record = capture('journalctl', '--boot', '--quiet', '--no-pager', '--lines=1',
+                     '--output=cat', '--output-fields=MESSAGE_ID', '_PID=1', '_RUNTIME_SCOPE=initrd',
+                     'UNIT=' + agent, 'MESSAGE_ID=' + started)
+    require(record == started, 'The Plymouth password agent did not start on this boot')
+    return agent
+
+
 def partition(path, guid, size):
     device = capture('findmnt', '-n', '-o', 'SOURCE', '--mountpoint', path)
     require(capture('findmnt', '-n', '-o', 'FSTYPE', '--mountpoint', path) == 'vfat', path + ' must be VFAT')
@@ -163,6 +177,9 @@ def main():
         'encryptedRoot': True, 'efiUpdaterSucceeded': True, 'zfsProvided': zfs_provided, 'signedModules': modules,
         'espBytes': 600 * 1024**2, 'xbootldrBytes': 4 * 1024**3,
     }
+    graphical_upgrade = identifier == 'finite-production-lifecycle-rollback-graphical'
+    if graphical_upgrade:
+        identifier = identifier.removesuffix('-graphical')
     production_lifecycle = identifier.startswith('finite-production-lifecycle-')
     phase = (identifier.removeprefix('finite-production-lifecycle-') if production_lifecycle
              else identifier.removeprefix('finite-lifecycle-'))
@@ -188,7 +205,8 @@ def main():
         facts.update({'loaderInfo': loader, 'loaderPath': loader_path, 'stubInfo': stub, 'ukiPath': uki_path,
                       'installedUkiSha256': sha256(uki), 'kernelRelease': capture('uname', '-r'),
                       'bootId': Path('/proc/sys/kernel/random/boot_id').read_text().strip()})
-    if graphical:
+    if graphical or graphical_upgrade:
+        facts['unlockAgent'] = graphical_unlock_agent(line)
         deadline = time.monotonic() + 90
         while capture('systemctl', 'show', '--property=ActiveState', '--value', 'display-manager.service') != 'active':
             require(time.monotonic() < deadline, 'Display manager did not become active')

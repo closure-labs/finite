@@ -29,9 +29,13 @@ Do not reset the colocated Git working tree or overwrite unrelated jj changes.
 | Build, ISO and VM integration | `scripts/bluebuild/` and `.github/workflows/` |
 | CI change selection and required gate | `scripts/ci/` and `tests/ci/` |
 
-The two active handwritten recipes are the image configuration. Shared `from-file`
-modules keep common packages, assets and services together. Nix produces the
-Home Manager template/catalog and pinned installation payload.
+The OSTree and native recipes share packages, assets and services through
+`from-file` modules. Both consume the same Nix payload for the Home Manager
+template, catalog and offline installation files. Rebasing a Jujutsu change can
+change its Git revision while leaving the payload derivation identical. Build
+Finite can reuse that payload and records the new consuming run alongside its
+original producer. Qualification and signing still bind the selected image
+digest to its own source and evidence.
 
 ## Run checks
 

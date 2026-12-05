@@ -9,8 +9,8 @@ head and come from a currently eligible Super Admin. Pushing a new head still
 requires a new review. Dismissals, withdrawal comments, changes requested and
 lost eligibility retain their existing effect.
 
-A PR review normally triggers the event collector and a fresh maintainer
-authority check. A successfully published missing-approval verdict is a successful controller
+A PR review triggers the read-only review job in **Build Finite**. Its completion
+wakes the trusted authority controller for the PR head and its active queue commit. A successfully published missing-approval verdict is a successful controller
 observation, while the required App-owned authority check remains failed.
 Invalid authority inputs, metadata failures and failed check publication still
 fail the controller. Older failed Actions runs remain historical; they are not

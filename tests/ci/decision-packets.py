@@ -143,6 +143,22 @@ class Packets(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 mod.fetch(registry.reference, Path(directory))
 
+    def test_only_approved_descriptors_can_defer_bytes_until_publication(self):
+        registry = Registry()
+        name = 'finite/security-result.json'
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(mod, 'command', side_effect=registry.command) as requests:
+            output = Path(directory) / 'evidence'
+            approved = lambda packet: {name: sha(registry.data)}
+            self.assertEqual(mod.fetch(registry.reference, output, defer=approved), registry.packet)
+            reads = [call.args[0][3] for call in requests.call_args_list if call.args[0][1:3] == ['blob', 'fetch']]
+            self.assertEqual(reads, [mod.REGISTRY + '@sha256:' + sha(registry.packet_bytes)])
+            self.assertFalse((output / name).exists())
+            self.assertEqual(mod.fetch(registry.reference, output, existing=True, defer=approved), registry.packet)
+            with self.assertRaisesRegex(ValueError, 'approved digest'):
+                mod.fetch(registry.reference, output, existing=True, defer=lambda packet: {name: '0' * 64})
+            self.assertEqual(mod.fetch(registry.reference, Path(directory) / 'publish'), registry.packet)
+            self.assertEqual((Path(directory) / 'publish' / name).read_bytes(), registry.data)
+
     def test_staged_packet_revalidates_manifest_and_all_local_bytes_without_blob_transfer(self):
         registry = Registry()
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(mod, 'command', side_effect=registry.command) as command:

@@ -181,7 +181,7 @@ def live_ledger(records, repository, github=None):
             document = authority.document_at(api, repository, entry['path'], head)
             if canonical_hash(document) != identity:
                 raise TechnicalError('Current main security record differs from canonical local identity')
-    return inventory
+    return head
 
 
 def historical_batch(records, identities, repository, bot_login, github=None, workers=1):
@@ -206,7 +206,7 @@ def historical_batch(records, identities, repository, bot_login, github=None, wo
 
 
 def _verify(scan_result, profile, repository, bot_login,
-           records_path=ROOT / 'automation/decisions/security', github=None, *, historical_workers=1):
+           records_path=ROOT / 'automation/decisions/security', github=None, *, historical_workers=1, historical=None):
     """Return covered/review-required/rejected/revoked and fresh authority receipts.
 
     Packet authenticity is established by the required App check before a human
@@ -239,7 +239,7 @@ def _verify(scan_result, profile, repository, bot_login,
         raw = candidate.read_bytes()
         blob_sha = hashlib.sha1(b'blob ' + str(len(raw)).encode() + b'\0' + raw).hexdigest()
         records[identity] = {'proposal': proposal, 'payload': payload, 'blobSha': blob_sha, 'sourcePath': candidate}
-    live_ledger(records, repository, github)
+    head = live_ledger(records, repository, github)
     relevant = {key for key, value in records.items() if profile in value['payload']['profiles']}
     if not relevant:
         live_ledger(records, repository, github)
@@ -281,7 +281,16 @@ def _verify(scan_result, profile, repository, bot_login,
         validate_chain(identity)
 
     ancestors = [identity for identity in order if identity != active]
-    receipts.update(historical_batch(records, ancestors, repository, bot_login, github, historical_workers))
+    # Share superseded provenance only within one paired read. The immutable
+    # main revision keys the cache; current reviews, roles and the complete
+    # live ledger are independently checked for each profile.
+    cache = {} if historical is None else historical
+    key = (repository, bot_login, head)
+    old = cache.get(key, {})
+    missing = [identity for identity in ancestors if identity not in old]
+    fresh = historical_batch(records, missing, repository, bot_login, github, historical_workers)
+    receipts.update({identity: old[identity] for identity in ancestors if identity in old})
+    receipts.update(fresh)
     number = authority.find_origin_pr(records[active]['proposal'], repository, bot_login, github=github)
     receipts[active] = authority.verify_proposal(records[active]['proposal'], number, repository,
                                                 bot_login, require_merged=True, github=github)
@@ -293,7 +302,9 @@ def _verify(scan_result, profile, repository, bot_login,
                       revoked=disposition == 'revoked')
     if disposition == 'rejected':
         result['status'] = 'rejected'
-    live_ledger(records, repository, github)
+    final_head = live_ledger(records, repository, github)
+    if historical is not None and final_head == head:
+        cache.setdefault(key, {}).update(fresh)
     return {**result, 'authority': receipts[identity],
             'authorityChain': [receipts[key] for key in sorted(receipts)],
             'decision': {'proposalHash': identity, 'disposition': disposition,
@@ -301,9 +312,9 @@ def _verify(scan_result, profile, repository, bot_login,
 
 
 def verify(scan_result, profile, repository, bot_login,
-           records_path=ROOT / 'automation/decisions/security', github=None, *, historical_workers=1):
+           records_path=ROOT / 'automation/decisions/security', github=None, *, historical_workers=1, historical=None):
     # A single admission operation shares only cryptographically bound bytes.
     # Main, complete ledger inventory, PRs, reviews and live roles are still read.
     with authority.immutable_documents():
         return _verify(scan_result, profile, repository, bot_login, records_path, github,
-                       historical_workers=historical_workers)
+                       historical_workers=historical_workers, historical=historical)

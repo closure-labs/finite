@@ -35,39 +35,30 @@ class Savings(unittest.TestCase):
                 self.assertEqual(log.read_text().splitlines() if log.exists() else [],
                                  ['apt-get update', 'apt-get install --no-install-recommends -y ' + ' '.join(missing)] if missing else [])
 
-    def test_observers_ignore_validation_completions_but_keep_failed_main_and_hourly_health(self):
+    def test_health_monitor_runs_on_schedule_or_request_and_release_only_starts_next_cycle(self):
         data = workflow('delivery-health')
         triggers = data.get('on', data.get(True))
-        self.assertEqual(triggers['workflow_run']['branches'], ['main'])
-        self.assertEqual(triggers['workflow_run']['types'], ['completed'])
-        self.assertIn('schedule', triggers)
-        self.assertNotIn('health', data['jobs'])
-        for name in ('reconcile',):
-            guard = data['jobs'][name]['if']
-            self.assertIn("github.event_name != 'workflow_run'", guard)
-            self.assertIn("head_repository.full_name == 'closure-labs/finite'", guard)
-            self.assertIn("head_branch == 'main'", guard)
-            for event in ('push', 'schedule', 'workflow_dispatch'):
-                self.assertIn("event == '" + event + "'", guard)
-            self.assertNotIn('conclusion', guard, 'Failed main delivery must still be monitored')
+        self.assertEqual(set(triggers), {'schedule', 'workflow_dispatch', 'workflow_call'})
+        guard = data['jobs']['reconcile']['if']
+        self.assertIn("github.repository == 'closure-labs/finite'", guard)
+        self.assertIn("github.ref == 'refs/heads/main'", guard)
+        self.assertIn('!inputs.after_publication', guard)
         steps = data['jobs']['reconcile']['steps']
         self.assertEqual(sum(s.get('uses') == '$/.github/actions/setup-nix' for s in steps), 1)
         token = next(s for s in steps if s.get('id') == 'health-token')['with']
-        self.assertTrue(all(v == 'read' for k, v in token.items() if k.startswith('permission-')))
+        self.assertTrue(all(line.endswith(': read') for line in token['permissions'].splitlines()))
         health = next(s for s in steps if s.get('id') == 'health')
         self.assertEqual(health['env']['GH_TOKEN'], '${{ steps.health-token.outputs.token }}')
         self.assertTrue(health['continue-on-error'])
-        preparation = next(s for s in steps if s.get('id') == 'preparation')
-        self.assertIn('--report .bluebuild/delivery-health.json', preparation['run'])
-        self.assertIn("steps.health.outputs.snapshot == 'true'", preparation['if'])
-        self.assertTrue(preparation['continue-on-error'])
+        self.assertNotIn('preparation', {step.get('id') for step in steps})
         audit = next(s for s in steps if s.get('id') == 'decision-health')
         self.assertIn('always()', audit['if'])
         self.assertTrue(audit['continue-on-error'])
         self.assertEqual(steps[-1]['if'], 'always()')
 
     def test_signer_never_receives_full_products_and_keeps_environment_gate(self):
-        data = workflow('publish-release-set')['jobs']
+        jobs = workflow('build')['jobs']
+        data = {role: jobs['release-' + role] for role in ('prepare', 'sign', 'publish')}
         self.assertEqual(data['sign']['environment'], 'release')
         request = [s for s in data['prepare']['steps'] if s.get('uses', '').startswith('actions/upload-artifact@')]
         self.assertEqual(len(request), 3, 'Preparation retains identity, signing evidence and failure diagnostics')

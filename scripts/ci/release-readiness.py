@@ -3,11 +3,9 @@
 import argparse
 import json
 import os
-import re
-from pathlib import Path
 
-from github_api import get_json
-from release_readiness import PREFIX, eligible_build, release_status, root_version
+from github_api import get_metadata
+from release_readiness import PREFIX, REPOSITORY, eligible_build, read_build_run, release_status, root_version
 
 
 def main():
@@ -15,19 +13,29 @@ def main():
     parser.add_argument('--build-selection', action='store_true')
     parser.add_argument('--build-run')
     args = parser.parse_args()
-    status = release_status(root_version(), bot=None if args.build_selection else os.environ.get('FINITE_REVIEW_BOT_LOGIN'))
+    status = release_status(root_version(), bot=os.environ.get('FINITE_REVIEW_BOT_LOGIN'))
     ready = status['state'] == 'unprepared'
     if ready and args.build_run:
-        if not re.fullmatch('[1-9][0-9]*', args.build_run):
-            raise ValueError('Invalid build producer')
-        run = get_json(PREFIX + '/actions/runs/' + args.build_run)
-        jobs = get_json(PREFIX + f'/actions/runs/{args.build_run}/attempts/{run["run_attempt"]}/jobs?per_page=100')
-        artifacts = get_json(PREFIX + f'/actions/runs/{args.build_run}/artifacts?per_page=100')
-        if (jobs['total_count'] > 100 or artifacts['total_count'] > 100
-                or not eligible_build(run, jobs['jobs'], artifacts['artifacts'], os.environ['GITHUB_SHA'])):
+        run = read_build_run(args.build_run)
+        producer_id, attempt = run['id'], run['run_attempt']
+        job_pages = get_metadata(PREFIX + f'/actions/runs/{producer_id}/attempts/{attempt}/jobs?per_page=100',
+                                 collection='jobs')
+        artifact_pages = get_metadata(PREFIX + f'/actions/runs/{producer_id}/artifacts?per_page=100',
+                                      collection='artifacts')
+        jobs = [job for page in job_pages for job in page['jobs']]
+        artifacts = [item for page in artifact_pages for item in page['artifacts']]
+        active_run = None
+        if (os.environ.get('GITHUB_WORKFLOW_REF') == REPOSITORY + '/.github/workflows/build.yml@refs/heads/main'
+                and os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('GITHUB_REPOSITORY') == REPOSITORY
+                and os.environ.get('GITHUB_JOB') == 'prepare-release' and os.environ.get('GITHUB_REF') == 'refs/heads/main'
+                and str(producer_id) == os.environ.get('GITHUB_RUN_ID') and run['status'] == 'in_progress'):
+            active_run = (str(producer_id), os.environ['GITHUB_RUN_ATTEMPT'])
+        if not eligible_build(run, jobs, artifacts, os.environ['GITHUB_SHA'], active_run=active_run):
             raise ValueError('Release needs both successful same-revision qualifications and preserved ISOs')
     with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
         print('ready=' + str(ready).lower(), file=output)
+        if ready and args.build_run:
+            print(f'producer={producer_id}/{attempt}', file=output)
         if args.build_selection and ready:
             print('checks=true\nnix=false\nprofiles=["finite","finite-dev"]', file=output)
     with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:

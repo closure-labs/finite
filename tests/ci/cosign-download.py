@@ -123,31 +123,25 @@ class DownloadTests(unittest.TestCase):
                         calls.append((path.name, job_name, step))
                         self.assertNotIn('continue-on-error', step)
             self.assertNotIn('CURL_HOME', workflow.get('env', {}))
-        # Include the experiment's isolated signature fixture. Check call sites,
-        # not just a count that could hide a missing caller plus a duplicate.
+        # Enumerate call sites so a duplicate cannot hide a missing caller.
         self.assertCountEqual([(path, job) for path, job, _step in calls], [
             ('bootability-pilot.yml', 'pilot'),
-            ('containerfile-experiment.yml', 'signature-fixture'),
             ('desktop-security-evidence.yml', 'evidence'),
+            ('build.yml', 'native-exact-media'),
+            ('build.yml', 'native-registry-sign'),
             ('iso.yml', 'iso'),
             ('native-iso.yml', 'iso'),
             ('native-iso-validation.yml', 'media'),
             ('native-lifecycle-validation.yml', 'lifecycle'),
             ('native-migration-rehearsal.yml', 'rehearsal'),
-            ('native-production-validation.yml', 'exact-media'),
-            ('native-production-validation.yml', 'registry-sign'),
             ('native-recovery-sign.yml', 'sign'),
             ('publication.yml', 'sign'),
             ('qualification.yml', 'phase'),
-            ('release-recovery.yml', 'sign-release'),
-            ('release.yml', 'sign-release'),
             ('remediation-transaction.yml', 'transaction'),
             ('vm-acceptance.yml', 'vm'),
         ])
-        fixture = next(step for path, _job, step in calls if path == 'containerfile-experiment.yml')
-        self.assertEqual(fixture['with']['cosign-release'], 'v3.1.3')
         for workflow, job, step in calls:
-            if workflow in ('publication.yml', 'native-recovery-sign.yml', 'native-production-validation.yml'):
+            if workflow in ('publication.yml', 'native-recovery-sign.yml') or job in ('native-exact-media', 'native-registry-sign'):
                 with self.subTest(workflow=workflow, job=job):
                     self.assertEqual(step['with']['cosign-release'], 'v3.1.3')
 

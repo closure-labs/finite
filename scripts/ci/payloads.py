@@ -8,6 +8,7 @@ import subprocess
 from urllib.parse import urlencode
 
 from impact import PROFILES, revisions
+from image_identity import NATIVE_PRODUCTS, PRODUCTS
 
 
 def evaluate(revision):
@@ -27,18 +28,18 @@ def evaluate(revision):
     return identities
 
 
-def select(explicit, before, after):
+def select(explicit, before, after, products=PRODUCTS):
     selected = set(explicit)
-    if not selected <= set(PROFILES):
+    if not selected <= set(products):
         raise ValueError('Unsupported image profile')
     if before['generic'] != after['generic']:
-        selected.update(PROFILES)
+        selected.update(products)
     return sorted(selected)
 
 
-def refine(plan, event_name, event, head, evaluator=evaluate):
+def refine(plan, event_name, event, head, evaluator=evaluate, products=PRODUCTS):
     explicit = plan['profiles']
-    if not plan['nix'] or set(explicit) == set(PROFILES):
+    if not plan['nix'] or set(explicit) == set(products):
         return explicit, None
     comparison = revisions(event_name, event)
     if comparison is None:
@@ -49,7 +50,7 @@ def refine(plan, event_name, event, head, evaluator=evaluate):
     if not re.fullmatch(r'[0-9a-f]{40,64}', head):
         raise ValueError('Invalid checkout revision')
     before, after = evaluator(base), evaluator(head)
-    return select(explicit, before, after), {'base': base, 'head': head, 'before': before, 'after': after}
+    return select(explicit, before, after, products), {'base': base, 'head': head, 'before': before, 'after': after}
 
 
 def main():
@@ -57,20 +58,23 @@ def main():
     try:
         values = json.loads(os.environ['IMPACT'])
         plan = {name: json.loads(values[name]) for name in ('nix', 'profiles')}
-        if os.environ.get('VM_VALIDATION') == 'true':
-            plan['profiles'] = sorted(PROFILES)
-        if not isinstance(plan['nix'], bool) or not isinstance(plan['profiles'], list) or not set(plan['profiles']) <= set(PROFILES):
+        native = json.loads(values.get('native_profiles', '[]'))
+        if (type(plan['nix']) is not bool or not isinstance(plan['profiles'], list)
+                or not set(plan['profiles']) <= set(PROFILES)
+                or not isinstance(native, list) or not set(native) <= NATIVE_PRODUCTS):
             raise ValueError('Invalid initial selection')
+        plan['profiles'] = sorted(set(plan['profiles']) | set(native))
         selected, evidence = refine(
             plan, os.environ['GITHUB_EVENT_NAME'],
             json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text()), os.environ['GITHUB_SHA'],
         )
     except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError) as error:
         print(f'::warning::Payload comparison unavailable; selecting all images ({type(error).__name__}).')
-        selected = sorted(PROFILES)
-    matrix = {'include': [{'profile': profile, 'channel': PROFILES[profile]} for profile in selected]}
+        selected = sorted(PRODUCTS)
+    matrix = {'include': [{'profile': profile, 'channel': PROFILES[profile]} for profile in selected if profile in PROFILES]}
     with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-        print(f'images={str(bool(selected)).lower()}', file=output)
+        print(f'images={str(bool(matrix["include"])).lower()}', file=output)
+        print(f'native_dev={str("finite-native-dev" in selected).lower()}', file=output)
         print('matrix=' + json.dumps(matrix, separators=(',', ':')), file=output)
     with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
         summary.write('### Image selection\n\n' + (', '.join(selected) or 'No image inputs changed.') + '\n')

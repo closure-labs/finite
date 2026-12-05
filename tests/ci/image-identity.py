@@ -23,18 +23,18 @@ def load(name, path):
 
 image = load('image_identity', 'scripts/ci/image_identity.py')
 qualification = load('image_qualification_context', 'scripts/bluebuild/qualification-context.py')
-PROFILES = ('finite', 'finite-dev')
+PROFILES = tuple(image.PRODUCTS)
 PAYLOAD = '/nix/store/fixture-image-payload.drv'
 BUILD_FILES = (
     'sources/boot-signing.json', 'sources/native-bootc.json',
     'sources/native-composefs-verifier.json', 'lib/native-bootc.nix', 'lib/ci-tools.nix',
     'sources/legacy-registry-signatures.json',
     'sources/bootc-runtime.json',
-    '.github/workflows/native-production-validation.yml',
     'cosign.pub', 'sources/cosign-runtime.json', 'scripts/ci/cosign-runtime.py',
     'scripts/ci/image_identity.py', 'sources/bluebuild-cli.json', 'sources/bluebuild-cli.pub',
     'sources/bluefin-trust.json', 'sources/bluefin.pub',
     'recipes/shared/base.yml', 'recipes/shared/final.yml',
+    '.github/actions/materialize-image-payload/action.yml',
     'files/scripts/nix-install.sh', 'files/scripts/upstream-kernel.py', 'files/dnf/terra.repo',
     'files/system/usr/libexec/finite/guest-check.py',
     'scripts/bluebuild/build.sh', 'scripts/bluebuild/stage.sh',
@@ -48,10 +48,13 @@ class ImageInputContract(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        for path in (*BUILD_FILES, *image.QUALIFICATION_ONLY,
+        for path in (*BUILD_FILES, *image.QUALIFICATION_ONLY, *image.NATIVE_ONLY,
                      'scripts/ci/vm_tools.py', 'lib/vm-tools.nix', '.github/actions/setup-vm-tools/action.yml',
                      *('recipes/' + profile + '.yml' for profile in PROFILES)):
             self.write(path, path + '\n')
+        self.workflow = ('env: {OPTION: one}\njobs:\n  native-root: {uses: image.yml}\n'
+                         '  native-seal: {steps: [{run: seal}]}\n  qualify: {steps: [{run: check}]}\n')
+        self.write(image.NATIVE_BUILD, self.workflow)
 
     def write(self, relative, content):
         path = self.root / relative
@@ -86,7 +89,7 @@ class ImageInputContract(unittest.TestCase):
                                     qualification.identity(qualification.source_inputs(self.root)))
 
     def test_build_payload_and_trust_changes_invalidate_every_image(self):
-        for relative in BUILD_FILES:
+        for relative in set(BUILD_FILES) - image.NATIVE_ONLY:
             with self.subTest(path=relative):
                 before = self.values()
                 path = self.root / relative
@@ -95,6 +98,39 @@ class ImageInputContract(unittest.TestCase):
         before = self.values()
         for profile in PROFILES:
             self.assertNotEqual(before[profile], image.identity(profile, self.root, '/nix/store/new-payload.drv'))
+
+    def test_native_inputs_invalidate_only_native_images(self):
+        for relative in sorted(image.NATIVE_ONLY):
+            with self.subTest(path=relative):
+                before = self.values()
+                self.write(relative, 'changed native input\n')
+                changed = {profile for profile, identity in self.values().items() if before[profile] != identity}
+                self.assertEqual(changed, image.NATIVE_PRODUCTS)
+
+    def test_only_native_producer_jobs_and_inherited_settings_are_bound(self):
+        before = self.values()
+        for edit in (('image.yml', 'other.yml'), ('run: seal', 'run: seal2'), ('OPTION: one', 'OPTION: two'),
+                     ('env:', 'defaults:')):
+            with self.subTest(edit=edit):
+                self.write(image.NATIVE_BUILD, self.workflow.replace(*edit))
+                self.assertEqual({name for name, value in self.values().items() if before[name] != value},
+                                 image.NATIVE_PRODUCTS)
+        self.write(image.NATIVE_BUILD, self.workflow.replace('run: check', 'run: other') + '# comment\n')
+        self.write('.github/workflows/native-production-validation.yml', 'branch diagnostics only\n')
+        self.assertEqual(before, self.values())
+        self.write(image.NATIVE_BUILD, self.workflow.replace('native-seal:', 'other-seal:'))
+        with self.assertRaisesRegex(ValueError, 'producer definitions'):
+            image.identity('finite-native-dev', self.root, PAYLOAD)
+
+    def test_release_and_qualification_evidence_do_not_change_image_bytes(self):
+        before = self.values()
+        for path in (
+            'scripts/ci/release_scans.py', 'scripts/native-installer/artifact-attempt.py',
+            'scripts/native-installer/predecessor-integrity.py', 'scripts/native-installer/validation-guest.py',
+        ):
+            with self.subTest(path=path):
+                self.write(path, 'changed evidence processing\n')
+                self.assertEqual(self.values(), before)
 
     def test_cost_reporting_changes_preserve_image_and_qualification_contracts(self):
         before_image = self.values()
@@ -168,9 +204,9 @@ class ImageInputContract(unittest.TestCase):
 
         with patch.object(image.json, 'dumps', side_effect=capture):
             current = image.identity(PROFILES[0], self.root, PAYLOAD)
-        self.assertEqual(encoded[0]['schema'], 4)
+        self.assertEqual(encoded[0]['schema'], 5)
         self.assertRegex(current, r'^v1:[0-9a-f]{64}$')
-        for old_schema in (1, 2, 3):
+        for old_schema in (1, 2, 3, 4):
             old_contract = {**encoded[0], 'schema': old_schema}
             old = 'v1:' + hashlib.sha256(dumps(old_contract, sort_keys=True,
                                             separators=(',', ':')).encode()).hexdigest()

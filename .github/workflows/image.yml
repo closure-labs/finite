@@ -26,6 +26,9 @@ on:
       diagnostic_security:
         type: boolean
         default: false
+      runtime_artifact_id:
+        type: string
+        default: ""
       payload_artifact_id:
         type: string
         default: ""
@@ -185,9 +188,25 @@ jobs:
       - name: Install the verified locked BlueBuild CLI
         if: inputs.resume_run == '' && inputs.resume_digest == ''
         run: bash scripts/bluebuild/install-cli.sh
+      - name: Download the protected run's locked native RPM
+        if: inputs.resume_run == '' && inputs.resume_digest == '' && inputs.runtime_artifact_id != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ inputs.runtime_artifact_id }}
+          path: files/bootc-runtime/
+          merge-multiple: true
       - name: Stage pinned native bootc runtime
         if: inputs.resume_run == '' && inputs.resume_digest == '' && (inputs.profile == 'finite-native' || inputs.profile == 'finite-native-dev')
-        run: python3 scripts/bluebuild/stage-bootc-runtime.py
+        env:
+          RUNTIME_ID: ${{ inputs.runtime_artifact_id }}
+        run: |
+          if [[ -n $RUNTIME_ID ]]; then
+            [[ $RUNTIME_ID =~ ^[1-9][0-9]*$ ]]
+            for file in bootc-runtime.rpm source-lock.json receipt.json; do
+              [[ -f files/bootc-runtime/$file && ! -L files/bootc-runtime/$file ]]
+            done
+          fi
+          python3 scripts/bluebuild/stage-bootc-runtime.py
       - name: Validate recipes and record generated Containerfile
         if: inputs.resume_run == '' && inputs.resume_digest == ''
         run: |

@@ -246,6 +246,7 @@ class Qualification(unittest.TestCase):
         try:
             os.chdir(self.directory)
             with patch.dict(os.environ, env), patch.object(sys, 'argv', ['release-evidence.py', 'finite', '789', '123']), \
+                    patch.object(release, 'read_build_run', return_value={**run, 'run_attempt': 1}), \
                     patch.object(release, 'github', side_effect=lambda path: iso_run if path.endswith('/789') else run), \
                     patch.object(release, 'artifact_names', side_effect=lambda run_id: artifacts if run_id=='123' else [{'name':'finite-iso-finite-789-1','expired':False}]), \
                     patch.object(release, 'artifact', side_effect=artifact), patch.object(release.subprocess, 'run'):

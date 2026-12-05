@@ -806,9 +806,9 @@ class DeterministicIdentity(unittest.TestCase):
             return dumps(value, **kwargs)
         with patch.object(identity_module.json, 'dumps', side_effect=observe):
             current = self.identity()
-        self.assertEqual(captured[0]['schema'], 4)
+        self.assertEqual(captured[0]['schema'], 5)
         self.assertRegex(current, r'^v1:[a-f0-9]{64}$')
-        for schema in (1, 2, 3):
+        for schema in range(1, 5):
             previous_contract = {**captured[0], 'schema': schema}
             prior = 'v1:' + hashlib.sha256(dumps(previous_contract, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
             self.assertNotEqual(current, prior)

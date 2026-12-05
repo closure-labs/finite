@@ -67,17 +67,9 @@ class LegacyBoundary(unittest.TestCase):
                 mod.require_current_legacy_policy()
             api.assert_not_called()
 
-    def test_preparation_and_signers_guard_before_credentials_and_tools(self):
-        for name, preparation in (('release.yml', 'release'), ('release-recovery.yml', 'verify-prepared')):
-            workflow = (ROOT / '.github/workflows' / name).read_text()
-            self.assertEqual(workflow.count('name: Enforce legacy release boundary'), 2)
-            prepare, signer = workflow.split('\n  sign-release:', 1)
-            self.assertLess(prepare.index('legacy-release-boundary.py'), prepare.index('uses: hastd/free-disk-space'))
-            self.assertLess(signer.index('legacy-release-boundary.py'), signer.index('uses: $/.github/actions/setup-cosign'))
-            self.assertLess(signer.index('name: Recheck current main policy before signing credentials'), signer.index('COSIGN_PRIVATE_KEY:'))
-            self.assertLess(signer.index('name: Recheck current main policy before publication credentials'), signer.index('MERGE_QUEUE_TOKEN:'))
-            self.assertIn('automation/security/', signer)
-            self.assertIn('scripts/ci/', signer)
+    def test_retired_entry_points_cannot_be_dispatched(self):
+        for name in ('release.yml', 'release-recovery.yml'):
+            self.assertFalse((ROOT / '.github/workflows' / name).exists())
 
     def test_only_bounded_reuse_service_receives_public_bot_login(self):
         workflow = (ROOT / '.github/workflows/publication.yml').read_text()

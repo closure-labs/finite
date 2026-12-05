@@ -6,7 +6,6 @@ from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
-import yaml
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
@@ -66,33 +65,6 @@ class RequestTests(unittest.TestCase):
             args[index] = value
             with self.subTest(index=index, value=value), self.assertRaises(ValueError):
                 request.validate(*args)
-
-    def test_workflow_validates_before_cost_or_signing(self):
-        workflow = yaml.safe_load((ROOT / '.github/workflows/release.yml').read_text())
-        self.assertEqual(workflow['concurrency']['group'], 'finite-official-release')
-        for name in ('release-recovery', 'publish-release-set'):
-            sibling = yaml.safe_load((ROOT / '.github/workflows' / (name + '.yml')).read_text())
-            self.assertEqual(sibling['concurrency']['group'], workflow['concurrency']['group'])
-        for name in ('release', 'sign-release'):
-            steps = workflow['jobs'][name]['steps']
-            validate = next(i for i, step in enumerate(steps) if step.get('name') == 'Validate release request')
-            setup = next(i for i, step in enumerate(steps) if step.get('uses') == '$/.github/actions/setup-nix')
-            self.assertLess(validate, setup)
-            self.assertNotIn('secrets.', str(steps[validate]))
-        signer = workflow['jobs']['sign-release']
-        self.assertEqual(signer['environment'], 'release')
-        checkout = next(step for step in signer['steps'] if step.get('uses', '').startswith('actions/checkout@'))['with']['sparse-checkout']
-        self.assertIn('VERSION', checkout)
-        self.assertIn('CHANGELOG.md', checkout)
-        self.assertIn('scripts/ci/release-request.py', checkout)
-        create = next(step for step in signer['steps'] if step.get('name') == 'Create draft release with durable evidence')
-        self.assertEqual(create['run'], 'finite-ci-secrets-run release-publishing -- bash scripts/ci/create-release-draft.sh')
-        self.assertEqual(create['env']['RELEASE_SOURCE_SHA'], '${{ github.sha }}')
-        self.assertIn('scripts/ci/create-release-draft.sh', checkout)
-        publisher = (ROOT / 'scripts/ci/create-release-draft.sh').read_text()
-        self.assertIn('git/refs', publisher)
-        self.assertIn('refs/tags/$RELEASE_TAG', publisher)
-        self.assertIn('--verify-tag', publisher)
 
 
 if __name__ == '__main__':

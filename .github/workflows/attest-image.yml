@@ -11,6 +11,9 @@ on:
       resume_run:
         type: string
         default: ""
+      evidence_attempt:
+        type: string
+        default: ""
       evidence:
         type: string
         required: true
@@ -39,10 +42,12 @@ jobs:
           PROFILE: ${{ inputs.profile }}
           DIGEST: ${{ inputs.digest }}
           EVIDENCE: ${{ inputs.evidence }}
+          EVIDENCE_ATTEMPT: ${{ inputs.evidence_attempt || github.run_attempt }}
         run: |
           [[ $PROFILE == finite || $PROFILE == finite-dev || $PROFILE == finite-native-dev ]]
           [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
-          [[ $EVIDENCE == "security-$PROFILE-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]]
+          [[ $EVIDENCE_ATTEMPT =~ ^[1-9][0-9]*$ ]] && (( EVIDENCE_ATTEMPT <= GITHUB_RUN_ATTEMPT ))
+          [[ $EVIDENCE == "security-$PROFILE-$GITHUB_RUN_ID-$EVIDENCE_ATTEMPT" ]]
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

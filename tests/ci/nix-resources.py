@@ -69,6 +69,10 @@ class Resources(unittest.TestCase):
             steps = job['steps']
             setup = next(step for step in steps if step.get('uses') == '$/.github/actions/setup-nix')
             self.assertEqual(setup['with']['resource-mode'], 'native-qualification')
+            if job is producers['payload']:
+                shared = next(step for step in steps if step.get('uses') == '$/.github/actions/materialize-image-payload')
+                self.assertEqual(shared['with']['native'], 'true')
+                steps = yaml.safe_load((ROOT / '.github/actions/materialize-image-payload/action.yml').read_text())['runs']['steps']
             self.assertTrue(any('watch-memory.py' in step.get('run', '') for step in steps))
         self.assertNotIn('needs', producers['payload'])
         self.assertNotIn('needs', producers['runtime'])

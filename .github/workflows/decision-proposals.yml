@@ -123,6 +123,7 @@ jobs:
           [[ $DECISION_OPERATION == reconcile ]]
           trap 'oras logout ghcr.io >/dev/null 2>&1 || true' EXIT
           printf '%s' "$REGISTRY_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          collection_status=0
           if [[ $PROPOSAL_DISPOSITION == revoked ]]; then
             [[ -z $PRODUCER_RUN && -n $DECISION_HASH && -n $DECISION_RATIONALE ]]
             python3 scripts/ci/decision-controller.py revoke --decision-hash "$DECISION_HASH" --rationale "$DECISION_RATIONALE"
@@ -133,11 +134,14 @@ jobs:
             fi
             if [[ -n $PRODUCER_RUN ]]; then
               [[ $PRODUCER_RUN =~ ^[1-9][0-9]*$ ]]
+              python3 scripts/ci/decision-controller.py collect --native-build-scan --run "$PRODUCER_RUN" --packet-directory .bluebuild/decision-native \
+                --disposition "$PROPOSAL_DISPOSITION" --rationale "$DECISION_RATIONALE" || collection_status=1
               python3 scripts/ci/decision-controller.py collect --run "$PRODUCER_RUN" --packet-directory .bluebuild/decision-packet \
-                --disposition "$PROPOSAL_DISPOSITION" --rationale "$DECISION_RATIONALE"
+                --disposition "$PROPOSAL_DISPOSITION" --rationale "$DECISION_RATIONALE" || collection_status=1
             fi
           fi
           python3 scripts/ci/reconcile-decisions.py --historical-read-workers "$DECISION_HISTORY_WORKERS"
+          exit "$collection_status"
           CONTROLLER
       - name: Retain bounded reconciliation costs including failures
         if: always()

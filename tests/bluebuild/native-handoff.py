@@ -154,13 +154,14 @@ class NativeDevPromotion(unittest.TestCase):
         self.seal = {'certificateDerSha256': 'c' * 64, 'bootableRootDigest': 'd' * 128,
                      'integrity': {'ukis': [{'sha256': 'e' * 64}]}}
         self.proof = dict(schema=1, profile='finite-native-dev', image=self.image, producerRun='10',
-                          producerAttempt='2', sourceRevision=self.revision,
+                          producerAttempt='2', artifact='image-finite-native-dev-10-1', sourceRevision=self.revision,
                           bootCertificateDerSha256=self.seal['certificateDerSha256'],
                           bootableRootDigest=self.seal['bootableRootDigest'], ukis=self.seal['integrity']['ukis'])
         self.acceptance = dict(self.boot(self.proof, '1'), schema=1, validationOnly=False,
                               image=self.image, sourceRevision=self.revision, freshAccepted=True,
                               bootCertificateDerSha256=self.seal['certificateDerSha256'], recoveryKeyUnlock=True,
-                              graphicalUnlockBoots={mode: dict(self.boot(self.proof, key), displayManagerActive=True)
+                              graphicalUnlockBoots={mode: dict(self.boot(self.proof, key), displayManagerActive=True,
+                                                               unlockAgent='systemd-ask-password-plymouth.service')
                                                     for mode, key in (('graphical', '5'), ('details', '6'))})
         self.installation = {'payload': self.image, 'validationOnly': False, 'finiteRevision': self.revision,
                              'payloadTag': 'ghcr.io/closure-labs/finite:finite-native-dev'}
@@ -178,7 +179,8 @@ class NativeDevPromotion(unittest.TestCase):
                     persistence={'/etc/finite-validation-persistence': True, '/var/lib/finite-validation-persistence': True})
 
     def validate(self):
-        return self.module['validate_vm'](self.directory, self.record, self.image, '10', '2', self.seal)
+        return self.module['validate_vm'](self.directory, self.record, self.image, '10', '2', self.seal,
+                                          'image-finite-native-dev-10-1')
 
     def test_first_release_requires_the_same_run_digest_and_production_facts(self):
         self.validate()
@@ -192,9 +194,10 @@ class NativeDevPromotion(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'requires both authenticated graphical unlock modes'):
             self.validate()
         self.save('production-acceptance', self.acceptance)
-        self.save('production-input', {**self.proof, 'producerAttempt': '1'})
-        with self.assertRaisesRegex(ValueError, 'exact production encrypted Secure Boot receipt'):
-            self.validate()
+        for changed in ({'producerAttempt': '1'}, {'artifact': 'image-finite-native-dev-10-2'}):
+            self.save('production-input', {**self.proof, **changed})
+            with self.assertRaisesRegex(ValueError, 'exact production encrypted Secure Boot receipt'):
+                self.validate()
 
     def test_channel_update_requires_exact_previous_image_update_and_rollback(self):
         self.record['publishedDigest'] = self.previous
@@ -208,6 +211,11 @@ class NativeDevPromotion(unittest.TestCase):
                                 'candidate': self.boot(self.proof, '3'),
                                 'rollback': self.boot(predecessor, '4')})
         self.save('production-lifecycle', lifecycle)
+        with self.assertRaisesRegex(ValueError, 'exact update and rollback evidence'):
+            self.validate()
+        lifecycle['boots']['candidate'].update(unlockAgent='systemd-ask-password-plymouth.service',
+                                               displayManagerActive=True)
+        self.save('production-lifecycle', lifecycle)
         self.validate()
         for key, value in (('rollbackAccepted', False), ('predecessor', self.proof), ('boots', {})):
             with self.subTest(key=key):
@@ -219,6 +227,61 @@ class NativeDevPromotion(unittest.TestCase):
         self.save('production-lifecycle', lifecycle)
         with self.assertRaisesRegex(ValueError, 'exact update and rollback evidence'):
             self.validate()
+
+
+class PredecessorImportReuse(unittest.TestCase):
+    def setUp(self):
+        self.module = runpy.run_path(str(ROOT / 'scripts/native-installer/predecessor-integrity.py'))
+        self.digest = 'sha256:' + 'a' * 64
+        self.sha = 'b' * 40
+        self.lock = {'bootcSha256': 'c' * 64}
+        self.cert = 'd' * 64
+        common = {'schema': 1, 'ukis': [{'sha256': 'e' * 64}], 'archiveSha256': 'f' * 64, 'bootableRootDigest': 'a' * 128}
+        self.proof = {**common, 'profile': 'finite-native-dev', 'image': 'ghcr.io/closure-labs/finite@' + self.digest,
+                      'sourceRevision': self.sha, 'producerRun': '10', 'producerAttempt': '2',
+                      'bootCertificateDerSha256': self.cert}
+        self.verified = {**common, 'strictVerity': True, 'validationOnly': False, 'importer': self.lock,
+                         'importerBinarySha256': self.lock['bootcSha256'], 'certificateDerSha256': self.cert}
+
+    def read_receipt(self, proof, verified):
+        import io
+        import zipfile
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, 'w') as zipped:
+            zipped.writestr('production-input.json', json.dumps(proof))
+            zipped.writestr('registry-integrity.json', json.dumps(verified))
+        with zipfile.ZipFile(buffer) as zipped:
+            return self.module['receipt'](zipped, self.digest, self.sha, '10', '2', self.lock, self.cert)
+
+    def test_cached_import_requires_original_digest_attempt_and_verifier(self):
+        self.assertEqual(self.read_receipt(self.proof, self.verified), self.verified)
+        for change in ({'image': 'different'}, {'producerRun': '9'}, {'producerAttempt': '3'}, {'sourceRevision': 'x'}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.read_receipt({**self.proof, **change}, self.verified)
+        for change in ({'importer': {}}, {'strictVerity': False}, {'validationOnly': True}, {'certificateDerSha256': 'x'}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.read_receipt(self.proof, {**self.verified, **change})
+
+    def test_check_actual_predecessor_oci_bytes_before_using_cached_root(self):
+        import hashlib
+        import tarfile
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / 'predecessor.tar'
+            fixture(archive)
+            img = handoff.oci.Image(archive)
+            manifest = img.index['manifests'][0]['digest']
+            layer = img.manifest['layers'][0]
+            img.close()
+            self.assertEqual(self.module['bind_archive'](archive, manifest), hashlib.sha256(archive.read_bytes()).hexdigest())
+            with self.assertRaisesRegex(ValueError, 'manifest differs'):
+                self.module['bind_archive'](archive, 'sha256:' + '9' * 64)
+            with tarfile.open(archive) as source:
+                offset = source.getmember(handoff.oci.blob_name(layer)).offset_data
+            with archive.open('r+b') as stream:
+                stream.seek(offset)
+                stream.write(b'X')
+            with self.assertRaisesRegex(ValueError, 'layer differs'):
+                self.module['bind_archive'](archive, manifest)
 
 
 class HistoricalSignatures(unittest.TestCase):

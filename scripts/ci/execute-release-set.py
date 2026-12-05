@@ -22,6 +22,8 @@ import decision_packets
 import release_artifact
 import release_origin
 import release_handoff
+import release_scans
+from release_readiness import isolated_failure
 import archive_read
 from github_api import GitHubReadError
 from release_set import CHANNELS, GitHubClient, execute, payload_digest, sha256, validate_evidence
@@ -63,7 +65,7 @@ def approved(proposal_hash, github=None):
 
 
 def check_product(packet, proposal, manifest, github=None, *, cached_archive=None,
-                  origin_pilot=False, reference=None, cached_receipt=None):
+                  origin_pilot=False, reference=None, cached_receipt=None, deferred=False):
     document = load_json(packet / 'release-set.json')
     if document.get('payload') != proposal['payload']:
         raise ValueError('Packet product bytes differ from approved release payload')
@@ -76,28 +78,53 @@ def check_product(packet, proposal, manifest, github=None, *, cached_archive=Non
         raise ValueError('Invalid initial release packet producer')
     api = github or controller.api
     run = api(f'repos/{controller.REPOSITORY}/actions/runs/{run_id}/attempts/{attempt}')
-    if (producer.get('repository') != controller.REPOSITORY
-            or producer.get('workflow') != 'release-set.yml'
+    workflow = 'release-set.yml'
+    job_name = release_handoff.job_display_name(run, workflow, 'prepare')
+    compact = producer.get('transport') == release_artifact.MANIFEST_FORMAT
+    if (producer.get('repository') != controller.REPOSITORY or producer.get('workflow') != workflow
             or producer.get('headSha') != document['payload']['sourceRevision']
             or run.get('head_sha') != producer['headSha'] or run.get('id') != run_id
-            or run.get('run_attempt') != producer.get('runAttempt')
-            or run.get('path') != '.github/workflows/release-set.yml'
+            or run.get('run_attempt') != attempt or not job_name
             or run.get('head_repository', {}).get('full_name') != controller.REPOSITORY
-            or run.get('head_branch') != 'main' or run.get('event') != 'workflow_dispatch'
-            or run.get('status') != 'completed' or run.get('conclusion') != 'success'):
+            or run.get('head_branch') != 'main'
+            or run.get('status') != 'completed'
+            or (run.get('conclusion') != 'success' and not (
+                compact and job_name == 'Prepare release / prepare' and run.get('conclusion') == 'failure'))
+            or (not compact and ('transport' in producer or job_name != 'prepare'))):
         raise ValueError('Product packet lacks a successful trusted release-set producer')
+    prefix = release_artifact.MANIFEST_PREFIX if compact else 'release-set-packet'
     artifact = release_artifact.bound_artifact(controller.REPOSITORY, run_id, attempt,
-                                               producer['headSha'], controller.collection)
+                                               producer['headSha'], controller.collection, prefix=prefix)
     binding = [{key: artifact[key] for key in ('id', 'name', 'digest')}]
     if producer.get('artifacts') != binding:
         raise ValueError('Initial product packet does not bind the actual uploaded artifact')
-    authenticated = origin_pilot and release_origin.verify(packet, manifest, reference, artifact,
-                        controller.collection, api, cached_archive=cached_receipt)
-    if not authenticated:
-        release_artifact.verify_archive(packet, artifact, controller.REPOSITORY, manifest['files'], cached_archive=cached_archive)
+    if compact:
+        jobs = controller.collection(f'repos/{controller.REPOSITORY}/actions/runs/{run_id}/attempts/{attempt}/jobs', 'jobs')
+        if run.get('conclusion') != 'success' and not isolated_failure(run, jobs, allow_prepare=False):
+            raise ValueError('Qualified preparation originated in an unsuccessful product lane')
+        prepared = [job for job in jobs if job.get('name') == job_name]
+        if (len(prepared) != 1 or prepared[0].get('status') != 'completed'
+                or prepared[0].get('conclusion') != 'success' or prepared[0].get('run_id') != run_id
+                or prepared[0].get('run_attempt') != attempt or prepared[0].get('head_sha') != producer['headSha']
+                or not all(any(step.get('name') == name and step.get('conclusion') == 'success'
+                               for step in prepared[0].get('steps', []))
+                           for name in ('Retain qualified product manifest', 'Propose the single official release approval'))):
+            raise ValueError('Missing successful native release product preparation')
+        files = release_artifact.read_manifest(artifact, producer, cached_archive=cached_archive)
+        if files != manifest['files']:
+            raise ValueError('Immutable products differ from authenticated native product manifest')
+    else:
+        authenticated = origin_pilot and release_origin.verify(packet, manifest, reference, artifact,
+                            controller.collection, api, cached_archive=cached_receipt)
+        if not authenticated:
+            release_artifact.verify_archive(packet, artifact, controller.REPOSITORY, manifest['files'], cached_archive=cached_archive)
     for channel in CHANNELS:
         directory = packet / ('release-' + channel)
         for name, digest in document['payload']['channels'][channel]['assets'].items():
+            if compact and deferred:
+                if manifest['files'].get(f'release-{channel}/{name}', {}).get('sha256') != digest:
+                    raise ValueError('Qualified product descriptor differs from approved asset: ' + name)
+                continue
             path = directory / name
             if path.is_symlink() or not path.is_file() or sha256(path) != digest:
                 raise ValueError('Approved product asset mismatch: ' + name)
@@ -120,13 +147,15 @@ def check_signed_packet(packet, proposal, manifest, github=None, *, original_ref
     if (producer.get('repository') != controller.REPOSITORY
             or producer.get('workflow') != 'publish-release-set.yml'
             or run.get('head_sha') != producer.get('headSha') or run.get('id') != run_id
-            or run.get('run_attempt') != attempt or run.get('path') != '.github/workflows/publish-release-set.yml'
+            or run.get('run_attempt') != attempt
+            or not release_handoff.job_display_name(run, 'publish-release-set.yml', 'sign')
             or run.get('head_repository', {}).get('full_name') != controller.REPOSITORY
             or run.get('head_branch') != 'main' or run.get('event') not in ('push', 'workflow_dispatch')
             or run.get('status') != 'completed'):
         raise ValueError('Recovery packet lacks a completed trusted publisher producer')
     jobs = controller.collection(f'repos/{controller.REPOSITORY}/actions/runs/{run_id}/attempts/{attempt}/jobs', 'jobs')
-    signers = [job for job in jobs if job.get('name') == 'sign' and job.get('conclusion') == 'success']
+    job_name = release_handoff.job_display_name(run, 'publish-release-set.yml', 'sign')
+    signers = [job for job in jobs if job.get('name') == job_name and job.get('conclusion') == 'success']
     if len(signers) != 1:
         raise ValueError('Recovery packet producer did not complete isolated signing')
     if (packet / 'handoff.json').exists():
@@ -190,10 +219,11 @@ def verify_scans(output, document):
         raise ValueError('Release-set publication requires completed maintainer-decision cutover')
     receipts = {}
     blocked = []
+    historical = {}
     for channel in CHANNELS:
         image = 'ghcr.io/closure-labs/finite@' + document['payload']['channels'][channel]['imageDigest']
         try:
-            result = policy.verify(output / ('security-' + channel), image)
+            result = policy.verify(output / ('security-' + channel), image, historical=historical)
         except policy.MaintainerAdmissionDenied as error:
             admission = error.admission
             decision = admission['decision']
@@ -263,12 +293,13 @@ def signed_inventory(output, document, *, metadata_only=False):
     return roots, derived
 
 
-def stage_signing(output, document, receipts):
+def stage_signing(output, document, receipts, *, deferred=False):
     for channel in CHANNELS:
         destination = output / 'signed' / channel
         destination.mkdir(parents=True, exist_ok=False)
-        for name in document['payload']['channels'][channel]['assets']:
-            os.link(output / 'packet' / ('release-' + channel) / name, destination / name)
+        if not deferred:
+            for name in document['payload']['channels'][channel]['assets']:
+                os.link(output / 'packet' / ('release-' + channel) / name, destination / name)
         for name in ('security-result.json', 'sbom.spdx.json'):
             shutil.copyfile(output / ('security-' + channel) / name, destination / name)
         (destination / 'release-set.json').write_text(json.dumps(document, sort_keys=True, indent=2) + '\n')
@@ -316,7 +347,7 @@ def download_execution(output, signed=True, github=None, *, metadata_only=False)
     api = github or controller.api
     run_id, attempt = int(os.environ['GITHUB_RUN_ID']), int(os.environ['GITHUB_RUN_ATTEMPT'])
     run = api(f'repos/{controller.REPOSITORY}/actions/runs/{run_id}')
-    if (run.get('path') != '.github/workflows/publish-release-set.yml'
+    if (not release_handoff.job_display_name(run, 'publish-release-set.yml', 'prepare')
             or run.get('head_sha') != os.environ['GITHUB_SHA'] or run.get('head_branch') != 'main'
             or run.get('head_repository', {}).get('full_name') != controller.REPOSITORY):
         raise ValueError('Execution artifact is not from this trusted workflow run')
@@ -410,7 +441,16 @@ def materialize_products(output, proposal, reference, *, staged=False, retain_ar
     else:
         output.mkdir(parents=True, exist_ok=False)
     print('Release phase: authenticate ' + ('staged' if staged else 'downloaded') + ' OCI product packet', flush=True)
-    manifest = decision_packets.fetch(reference, output / 'packet', existing=staged)
+    def deferred_products(packet):
+        producer = packet['producer']
+        if (producer.get('workflow') != 'release-set.yml'
+                or producer.get('transport') != release_artifact.MANIFEST_FORMAT):
+            return {}
+        return {f'release-{channel}/{name}': digest for channel in CHANNELS
+                for name, digest in proposal['payload']['channels'][channel]['assets'].items()}
+
+    manifest = decision_packets.fetch(reference, output / 'packet', existing=staged, defer=deferred_products)
+    deferred = bool(deferred_products(manifest))
     recovered = manifest.get('producer', {}).get('workflow') == 'publish-release-set.yml'
     cached = output / 'transport' / 'original.zip' if staged or retain_archive else None
     if recovered:
@@ -426,15 +466,15 @@ def materialize_products(output, proposal, reference, *, staged=False, retain_ar
     else:
         if staged and not origin_pilot and (cached.is_symlink() or not cached.is_file()):
             raise ValueError('Staged original archive is missing or unsafe')
-        print('Release phase: authenticate original Actions archive and every product member', flush=True)
+        print('Release phase: authenticate the original native evidence and immutable product inventory', flush=True)
         try:
             document = check_product(output / 'packet', proposal, manifest, cached_archive=cached,
-                                     origin_pilot=origin_pilot, reference=reference,
+                                     origin_pilot=origin_pilot, reference=reference, deferred=deferred,
                                      cached_receipt=output / 'transport/origin.zip' if staged or retain_archive else None)
         finally:
             if staged:
                 cached.unlink(missing_ok=True)
-    return document, recovered
+    return document, recovered, deferred
 
 
 def main():
@@ -495,18 +535,20 @@ def main():
         # Human approval is checked above using the short-lived App token.
         # Large immutable reads use the job token, whose lifetime covers the job.
         with artifact_reader_credentials():
-            document, _ = materialize_products(output, proposal, args.packet_ref or initial, retain_archive=True, original_reference=initial)
+            document, _, _ = materialize_products(output, proposal, args.packet_ref or initial, retain_archive=True, original_reference=initial)
         (output / 'release-set.json').write_text(json.dumps(document, sort_keys=True, indent=2) + '\n')
         print('Release phase: product staging complete; obtain fresh authority credentials before scanning', flush=True)
     elif args.phase == 'prepare':
         if args.staged:
-            document, recovered = materialize_products(output, proposal, args.packet_ref or initial, staged=True, original_reference=initial)
+            document, recovered, deferred = materialize_products(output, proposal, args.packet_ref or initial, staged=True, original_reference=initial)
         else:
             with artifact_reader_credentials():
-                document, recovered = materialize_products(output, proposal, args.packet_ref or initial, original_reference=initial)
+                document, recovered, deferred = materialize_products(output, proposal, args.packet_ref or initial, original_reference=initial)
         for channel in CHANNELS:
-            print('Release phase: fresh security scan for ' + channel, flush=True)
             image = 'ghcr.io/closure-labs/finite@' + document['payload']['channels'][channel]['imageDigest']
+            if release_scans.from_packet(output / 'packet', channel, image, output / ('security-' + channel)):
+                continue
+            print('Release phase: fresh security scan for ' + channel, flush=True)
             try:
                 subprocess.run(['bash', str(ROOT / 'scripts/bluebuild/security-run.sh'), image,
                                 str(output / ('security-' + channel))], check=True, timeout=3600)
@@ -520,7 +562,7 @@ def main():
         if recovered:
             shutil.copytree(output / 'packet/signed', output / 'signed', copy_function=os.link)
         else:
-            stage_signing(output, document, receipts)
+            stage_signing(output, document, receipts, deferred=deferred)
         compact_handoff(output, document)
         if os.environ.get('GITHUB_OUTPUT'):
             with open(os.environ['GITHUB_OUTPUT'], 'a') as stream:
@@ -532,7 +574,9 @@ def main():
             raise ValueError('Execution payload differs from current human authority')
         validate_evidence(document)
         publication = args.phase in ('stage-publication', 'commit-publication', 'publish')
-        if not publication:
+        # Request construction and signed-packet storage cannot authorize a public
+        # write. Preparation and the isolated signer's 'check' own the fresh admission.
+        if args.phase == 'check':
             authority_checks.run(verify_scans, output, document)
         if args.phase == 'signing-request':
             release_handoff.create(output, args.request_directory, proposal, initial)

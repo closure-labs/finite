@@ -14,7 +14,7 @@ import publication
 ROOT = publication.upstream.ROOT
 PROFILE = 'finite-native-dev'
 REPOSITORY = publication.upstream.REPOSITORY
-WORKFLOW = 'closure-labs/finite/.github/workflows/native-production-validation.yml@refs/heads/main'
+WORKFLOW = 'closure-labs/finite/.github/workflows/build.yml@refs/heads/main'
 BOOT_FLAGS = ('secureBoot', 'encryptedRoot', 'selinuxEnforcing', 'efiUpdaterSucceeded')
 BOOT_ID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 
@@ -34,13 +34,13 @@ def matching_boot(facts, proof):
             and all(facts.get(flag) is True for flag in BOOT_FLAGS))
 
 
-def validate_vm(directory, record, image, run, attempt, seal):
+def validate_vm(directory, record, image, run, attempt, seal, sealed_artifact):
     proof = read(directory / 'production-input.json')
     acceptance = read(directory / 'production-acceptance.json')
     installation = read(directory / 'installation.json')
     if (proof.get('schema') != 1 or proof.get('image') != image or proof.get('profile') != PROFILE
             or proof.get('producerRun') != run or proof.get('producerAttempt') != attempt
-            or proof.get('sourceRevision') != record['revision']
+            or proof.get('artifact') != sealed_artifact or proof.get('sourceRevision') != record['revision']
             or proof.get('bootCertificateDerSha256') != seal['certificateDerSha256']
             or proof.get('bootableRootDigest') != seal['bootableRootDigest']
             or proof.get('ukis') != seal['integrity']['ukis']
@@ -57,6 +57,7 @@ def validate_vm(directory, record, image, run, attempt, seal):
     prompts = acceptance.get('graphicalUnlockBoots', {})
     if (set(prompts) != {'graphical', 'details'} or
             any(not matching_boot(boot, proof) or boot.get('displayManagerActive') is not True
+                or boot.get('unlockAgent') != 'systemd-ask-password-plymouth.service'
                 for boot in prompts.values()) or
             len({acceptance.get('bootId'), *(boot.get('bootId') for boot in prompts.values())}) != 3):
         raise ValueError('Native developer publication requires both authenticated graphical unlock modes')
@@ -74,13 +75,15 @@ def validate_vm(directory, record, image, run, attempt, seal):
                 or predecessor.get('bootableRootDigest') == proof['bootableRootDigest']
                 or set(boots) != set(expected)
                 or any(not matching_boot(boots[name], expected[name]) for name in expected)
+                or boots['candidate'].get('unlockAgent') != 'systemd-ask-password-plymouth.service'
+                or boots['candidate'].get('displayManagerActive') is not True
                 or len({acceptance.get('bootId'), *(boot.get('bootId') for boot in boots.values())}) != 4
                 or any(boot.get('persistence') != {'/etc/finite-validation-persistence': True,
                         '/var/lib/finite-validation-persistence': True} for boot in boots.values())):
             raise ValueError('Native developer image lacks exact update and rollback evidence for the public predecessor')
 
 
-def prepare(evidence, vm, revision, run, attempt, root):
+def prepare(evidence, vm, revision, run, attempt, sealed_artifact, root):
     record = read(evidence / f'{PROFILE}-publication.json')
     reference = evidence / f'{PROFILE}-image-ref.txt'
     if reference.is_symlink() or not reference.is_file() or reference.stat().st_size > 256:
@@ -99,7 +102,7 @@ def prepare(evidence, vm, revision, run, attempt, root):
         raise ValueError('Native publication does not match its captured public predecessor')
     receipt = read(evidence / f'{PROFILE}-native-seal.json', binary=True)
     publication.validate_boot_seal(record, receipt, digest, revision, root)
-    validate_vm(vm, record, image, run, attempt, json.loads(receipt))
+    validate_vm(vm, record, image, run, attempt, json.loads(receipt), sealed_artifact)
     publication.security.verify(evidence / f'security-{PROFILE}', image)
     return record, image, digest
 
@@ -115,14 +118,20 @@ def main():
             or env.get('GITHUB_REPOSITORY') != publication.REPOSITORY or env.get('GITHUB_REF') != 'refs/heads/main'):
         parser.error('Native developer publication requires the protected workflow on Finite main')
     record, image, digest = prepare(args.evidence, args.vm, env['GITHUB_SHA'],
-                                    env['GITHUB_RUN_ID'], env['GITHUB_RUN_ATTEMPT'], ROOT)
+                                    env['GITHUB_RUN_ID'], env['VM_ATTEMPT'], env['SEALED_EVIDENCE'], ROOT)
     if args.operation == 'promote':
         subprocess.run(['cosign', 'verify', '--new-bundle-format=false', '--key', str(ROOT / 'cosign.pub'), image],
                        check=True, stdout=subprocess.DEVNULL, timeout=150)
-        publication.promotion_state(record)
         target = REPOSITORY + ':' + PROFILE
-        subprocess.run(['skopeo', '--command-timeout', '90s', 'copy', '--retry-times', '3', '--all',
-                        '--preserve-digests', 'docker://' + image, 'docker://' + target], check=True, timeout=150)
+        observed = publication.upstream.inspect(target, allow_missing=True)
+        if observed and observed['Digest'] == digest:
+            # A previous attempt can finish the registry write before retaining
+            # its receipt. Recheck the source and current tag before recording it.
+            publication.promotion_state({**record, 'publishedDigest': digest})
+        else:
+            publication.promotion_state(record)
+            subprocess.run(['skopeo', '--command-timeout', '90s', 'copy', '--retry-times', '3', '--all',
+                            '--preserve-digests', 'docker://' + image, 'docker://' + target], check=True, timeout=150)
         if publication.upstream.inspect(target)['Digest'] != digest:
             raise ValueError('Promoted native developer tag does not match the tested digest')
         (args.evidence / f'{PROFILE}-promoted.json').write_text(json.dumps(

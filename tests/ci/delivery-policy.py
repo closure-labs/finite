@@ -104,14 +104,10 @@ class DeliveryPolicy(unittest.TestCase):
 
     def test_validation_fits_native_queue_deadline(self):
         jobs = workflow('build')['jobs']
-        # Docs run alongside impact; images start after both and Nix checks.
-        critical = max(jobs['impact']['timeout-minutes'], jobs['docs']['timeout-minutes'])
-        critical += jobs['checks']['timeout-minutes']
-        limit = workflow('image')['jobs']['build']['timeout-minutes']
-        critical += max(image_timeout(limit, 'merge_group', profile, vm, publish)
-                        for profile in ('finite', 'finite-dev')
-                        for vm in (False, True) for publish in (False, True))
-        critical += jobs['gate']['timeout-minutes']
+        selection = max(jobs['impact']['timeout-minutes'], jobs['docs']['timeout-minutes'])
+        sources = selection + jobs['checks']['timeout-minutes']
+        scan = workflow('incoming-secret-scan')['jobs']['scan']['timeout-minutes']
+        critical = max(sources, scan) + jobs['gate']['timeout-minutes']
         policy = json.loads((ROOT / 'automation/github/policies/main-merge-queue.json').read_text())
         queue = next(rule['parameters']['check_response_timeout_minutes']
                      for rule in policy['rules'] if rule['type'] == 'merge_queue')
@@ -145,7 +141,7 @@ class DeliveryPolicy(unittest.TestCase):
     def test_reconciliation_is_added_only_at_trusted_push_boundary(self):
         steps = workflow('build')['jobs']['impact']['steps']
         reconcile = next(step for step in steps if step.get('id') == 'reconcile')
-        self.assertEqual(reconcile['if'], "inputs.reconcile || (github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.event_name == 'push')")
+        self.assertEqual(reconcile['if'], "steps.target.outputs.publication_only != 'true' && (inputs.reconcile || (github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.event_name == 'push'))")
         self.assertEqual(reconcile['env']['IMPACT'], '${{ toJSON(steps.impact.outputs) }}')
         impact = next(step for step in steps if step.get('id') == 'impact')
         self.assertEqual(impact['if'], "${{ !inputs.reconcile && steps.target.outputs.selected != 'true' }}")

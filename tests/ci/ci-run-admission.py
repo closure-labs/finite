@@ -226,11 +226,11 @@ class Admission(unittest.TestCase):
                 self.assertEqual(self.posts, [])
 
     def test_review_event_collector_is_allowed_but_other_review_workflows_are_not(self):
-        self.run.update(event='pull_request_review', path='.github/workflows/decision-events.yml')
+        self.run.update(event='pull_request_review', path='.github/workflows/build.yml')
         self.workflow['path'] = self.run['path']
         self.assertEqual(self.approve()['status'], 'checked')
         self.assertEqual(len(self.posts), 1)
-        for path in ('.github/workflows/build.yml', '.github/workflows/codeql.yml'):
+        for path in ('.github/workflows/decision-events.yml', '.github/workflows/codeql.yml'):
             with self.subTest(path=path):
                 self.setUp();self.run.update(event='pull_request_review', path=path)
                 with self.assertRaises(ValueError): self.approve()
@@ -238,7 +238,7 @@ class Admission(unittest.TestCase):
 
     def test_coalesced_inventory_includes_review_collector_but_excludes_manual_runs(self):
         review = {**deepcopy(self.run), 'id': 41, 'workflow_id': 51,
-                  'event': 'pull_request_review', 'path': '.github/workflows/decision-events.yml'}
+                  'event': 'pull_request_review', 'path': '.github/workflows/build.yml'}
         manual = {**deepcopy(self.run), 'id': 42, 'event': 'workflow_dispatch'}
         reads = []
         def api(endpoint):
@@ -392,7 +392,7 @@ class Admission(unittest.TestCase):
         from types import SimpleNamespace
         workflow = yaml.safe_load((ROOT / '.github/workflows/ci-run-admission.yml').read_text())
         expression = workflow['jobs']['discover']['if'].replace('&&', ' and ').replace('||', ' or ')
-        for event, wanted in [('workflow_run', True), ('schedule', True),
+        for event, wanted in [('workflow_run', False), ('schedule', True),
                               ('workflow_dispatch', True), ('pull_request_target', False),
                               ('pull_request_review', False)]:
             native = SimpleNamespace(event=event, name='Verify maintainer decision authority',

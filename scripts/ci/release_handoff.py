@@ -21,6 +21,19 @@ WORKFLOW = '.github/workflows/publish-release-set.yml'
 CHANNELS = ('finite', 'finite-dev')
 
 
+def job_display_name(run, workflow, job):
+    """Resolve native job names for direct historical runs and the protected build caller."""
+    allowed_events = {'push', 'workflow_dispatch'} if workflow == 'publish-release-set.yml' else {'workflow_dispatch'}
+    if run.get('path') == '.github/workflows/' + workflow and run.get('event') in allowed_events:
+        return job
+    label = {'publish-release-set.yml': 'Publish release', 'release-set.yml': 'Prepare release'}[workflow]
+    if workflow == 'release-set.yml':
+        allowed_events = {'push', 'schedule', 'workflow_dispatch'}
+    if run.get('path') == '.github/workflows/build.yml' and run.get('event') in allowed_events:
+        return f'{label} / {job}'
+    return None
+
+
 def producer():
     return {'repository': REPOSITORY, 'workflow': 'publish-release-set.yml',
             'runId': int(os.environ['GITHUB_RUN_ID']),
@@ -36,8 +49,9 @@ def native_preparation(identity, api, collection, *, job_name='prepare'):
         raise ValueError('Invalid signing preparation identity')
     endpoint = f'repos/{REPOSITORY}/actions/runs/{identity["runId"]}/attempts/{identity["runAttempt"]}'
     run = api(endpoint)
-    if (run.get('id') != identity['runId'] or run.get('run_attempt') != identity['runAttempt']
-            or run.get('head_sha') != identity['headSha'] or run.get('path') != WORKFLOW
+    job_name = job_display_name(run, identity['workflow'], job_name)
+    if (not job_name or run.get('id') != identity['runId'] or run.get('run_attempt') != identity['runAttempt']
+            or run.get('head_sha') != identity['headSha']
             or run.get('head_repository', {}).get('full_name') != REPOSITORY
             or run.get('head_branch') != 'main' or run.get('event') not in ('push', 'workflow_dispatch')):
         raise ValueError('Signing request lacks trusted native preparation')

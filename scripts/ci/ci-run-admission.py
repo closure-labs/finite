@@ -27,8 +27,7 @@ def policy():
             or value.get('superAdmins') != {'organization': authority.APPROVER_ORG,
                  'slug': authority.APPROVER_TEAM, 'id': authority.APPROVER_TEAM_ID}
             or value.get('pullRequestStates') != ['draft', 'ready']
-            or value.get('workflows') != ['.github/workflows/build.yml', '.github/workflows/codeql.yml',
-                                          '.github/workflows/decision-events.yml']
+            or value.get('workflows') != ['.github/workflows/build.yml', '.github/workflows/codeql.yml']
             or value.get('executionApprovalOnly') is not True or value.get('grantsMergeApproval') is not False
             or value.get('dependabot') != {'login': dependency.BOT['login'], 'id': dependency.BOT['id'],
                  'family': 'github-actions-pins', 'sameRepositoryOnly': True, 'requiresCurrentHeadHumanApproval': False}
@@ -57,7 +56,7 @@ def pull(api, rules, number, head=None):
 def ci_context(run, rules):
     return (run.get('path') in rules['workflows'] and
             (run.get('event') == 'pull_request' or
-             run.get('event') == 'pull_request_review' and run.get('path') == '.github/workflows/decision-events.yml'))
+             run.get('event') == 'pull_request_review' and run.get('path') == '.github/workflows/build.yml'))
 
 
 def bound_run(run, current, rules):
@@ -133,7 +132,7 @@ def authority_recovery(api, rules, run):
             or run.get('head_repository', {}).get('full_name') != rules['repository']
             or run.get('head_branch') != 'main' or not isinstance(run.get('head_sha'), str)
             or not authority.SHA.fullmatch(run['head_sha'])
-            or run.get('event') not in ('workflow_run', 'schedule', 'workflow_dispatch')
+            or run.get('event') not in ('schedule', 'workflow_dispatch')
             or run.get('status') != 'completed' or run.get('conclusion') not in ('success', 'failure')
             or type(run.get('run_attempt')) is not int or run['run_attempt'] < 1
             or type(run.get('workflow_id')) is not int):
@@ -183,7 +182,7 @@ def discover(event, env, rules, api=get_json):
             return {'include': []}
         if requires_approval(run):
             candidates = [(associated_pull(api, rules, run), run)]
-        elif (run.get('path') == '.github/workflows/decision-events.yml'
+        elif (run.get('path') == '.github/workflows/build.yml'
                 and run.get('event') == 'pull_request_review'
                 and run.get('status') == 'completed' and run.get('conclusion') == 'success'):
             current = associated_pull(api, rules, run)

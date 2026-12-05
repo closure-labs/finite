@@ -3,6 +3,8 @@ run-name: Build Finite${{ inputs.decision_request && format(' [decision:{0}]', i
 
 on:
   pull_request:
+  pull_request_review:
+    types: [submitted, edited, dismissed]
   merge_group:
     types: [checks_requested]
   push:
@@ -15,7 +17,7 @@ on:
         description: Select one channel for complete validation/publication, or retain automatic selection
         type: choice
         default: automatic
-        options: [automatic, finite, finite-dev]
+        options: [automatic, finite, finite-dev, finite-native, finite-native-dev]
       resume_run:
         description: Original trusted main build run for an existing candidate (requires target and resume_digest)
         type: string
@@ -41,6 +43,20 @@ on:
         type: string
         default: ""
 
+      prepare_run:
+        description: Prepare a paired release from qualified RUN_ID or RUN_ID/ATTEMPT at this main revision
+        type: string
+      proposal_hash:
+        description: Publish or resume an approved paired release manifest on main
+        type: string
+      packet_ref:
+        description: Optional exact recovery packet for the selected release proposal
+        type: string
+      graphical_unlock:
+        description: Include graphical unlock checks on an explicit native qualification
+        type: boolean
+        default: false
+
 # Bootstrap public options; setup-nix resolves them through SecretSpec.
 env:
   FINITE_CI_VARS: ${{ toJSON(vars) }}
@@ -49,33 +65,28 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'finite-publication' || format('finite-validation-{0}-{1}', github.ref, github.event_name == 'workflow_dispatch' && inputs.diagnostic_security && inputs.target || 'all') }}
+  group: ${{ github.event_name == 'pull_request_review' && format('finite-review-{0}', github.run_id) || github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && format('finite-main-{0}-{1}-{2}', github.sha, github.event_name, inputs.proposal_hash || inputs.prepare_run || inputs.target || 'automatic') || format('finite-validation-{0}-{1}', github.ref, github.event_name == 'workflow_dispatch' && inputs.diagnostic_security && inputs.target || 'all') }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
 jobs:
-  incoming-scan:
+  review-event:
+    name: Review event
+    if: github.event_name == 'pull_request_review'
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - run: echo 'Trusted authority will read the current review through the GitHub API.'
+
+  repository-secrets:
     name: Incoming secret scan
     if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     permissions:
       contents: read
     uses: $/.github/workflows/incoming-secret-scan.yml
 
-  # Preserve the existing status name and gate dependency across workflow reuse.
-  repository-secrets:
-    name: Repository security audit
-    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
-    needs: [incoming-scan]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    permissions:
-      contents: read
-    steps:
-      - name: Require this run's exact-head scan to pass
-        env:
-          SCAN_RESULT: ${{ needs.incoming-scan.result }}
-        run: test "$SCAN_RESULT" = success
-
   impact:
+    if: github.event_name != 'pull_request_review'
     name: Select checks
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -83,7 +94,8 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      vm: ${{ steps.vm.outputs.vm }}
+      native_profiles: ${{ steps.target.outputs.native_profiles || steps.impact.outputs.native_profiles || '[]' }}
+      proposal: ${{ steps.target.outputs.proposal }}
       release: ${{ steps.release.outputs.ready }}
       checks: ${{ steps.release.outputs.checks || steps.target.outputs.checks || steps.reconcile.outputs.checks || steps.impact.outputs.checks }}
       nix: ${{ steps.release.outputs.nix || steps.target.outputs.nix || steps.reconcile.outputs.nix || steps.impact.outputs.nix }}
@@ -114,37 +126,42 @@ jobs:
         id: target
         env:
           RELEASE_TARGET: ${{ inputs.target || 'automatic' }}
+          PROPOSAL_HASH: ${{ inputs.proposal_hash }}
+          PREPARE_RUN: ${{ inputs.prepare_run }}
+          PACKET_REF: ${{ inputs.packet_ref }}
+          GRAPHICAL_UNLOCK: ${{ inputs.graphical_unlock || false }}
+          FORCE_QUALIFY: ${{ inputs.qualify || false }}
+          DECISION_REQUEST: ${{ inputs.decision_request }}
           RECONCILE: ${{ inputs.reconcile || false }}
           RESUME_RUN: ${{ inputs.resume_run || '' }}
           RESUME_DIGEST: ${{ inputs.resume_digest || '' }}
           DIAGNOSTIC_SECURITY: ${{ inputs.diagnostic_security || false }}
         run: python3 scripts/ci/release-selection.py
-      - name: Select targeted premerge VM validation
-        id: vm
-        run: python3 scripts/ci/vm-selection.py
       - id: impact
         if: ${{ !inputs.reconcile && steps.target.outputs.selected != 'true' }}
         run: python3 scripts/ci/impact.py
       - uses: $/.github/actions/setup-nix
         with:
           job-profile: controller
-        if: inputs.reconcile || (github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.event_name == 'push')
+        if: steps.target.outputs.publication_only != 'true' && (inputs.reconcile || (github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.event_name == 'push'))
       # A newer pending push can replace an older image-changing push. Compare
       # public channels as well as this push diff before deciding to skip builds.
       - id: reconcile
-        if: inputs.reconcile || (github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.event_name == 'push')
+        if: steps.target.outputs.publication_only != 'true' && (inputs.reconcile || (github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.event_name == 'push'))
         env:
           IMPACT: ${{ toJSON(steps.impact.outputs) }}
         run: nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py reconcile
 
       - name: Select both images for an unpublished release version
         id: release
-        if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && inputs.target != 'finite' && inputs.target != 'finite-dev'
+        if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && steps.target.outputs.publication_only != 'true' && steps.target.outputs.proposal == '' && (inputs.target || 'automatic') == 'automatic'
         env:
           GH_TOKEN: ${{ github.token }}
+          FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
         run: python3 scripts/ci/release-readiness.py --build-selection
 
   docs:
+    if: github.event_name != 'pull_request_review'
     name: Documentation checks
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -183,6 +200,8 @@ jobs:
       FINITE_OBSERVATION_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
     outputs:
       images: ${{ steps.selection.outputs.images }}
+      native_channel: ${{ steps.native.outputs.channel }}
+      native_dev: ${{ steps.selection.outputs.native_dev }}
       matrix: ${{ steps.selection.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -199,11 +218,24 @@ jobs:
           GH_TOKEN: ${{ github.repository == 'closure-labs/finite' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.token || '' }}
         run: python3 scripts/ci/nix-checks.py
       - name: Select images from payload dependencies
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         id: selection
         env:
           IMPACT: ${{ toJSON(needs.impact.outputs) }}
-          VM_VALIDATION: ${{ needs.impact.outputs.vm }}
         run: nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/payloads.py
+
+      - name: Select native production channel
+        id: native
+        if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main'
+        env:
+          TARGET: ${{ inputs.target || 'automatic' }}
+          SELECTED: ${{ steps.selection.outputs.native_dev }}
+        run: |
+          case "$GITHUB_EVENT_NAME/$TARGET" in
+            workflow_dispatch/finite-native|workflow_dispatch/finite-native-dev) echo "channel=$TARGET" >> "$GITHUB_OUTPUT" ;;
+            schedule/*) echo 'channel=finite-native-dev' >> "$GITHUB_OUTPUT" ;;
+            push/*) if [[ $SELECTED == true ]]; then echo 'channel=finite-native-dev' >> "$GITHUB_OUTPUT"; fi ;;
+          esac
 
       - name: Retain Nix setup and check observations including failures
         if: always()
@@ -221,21 +253,18 @@ jobs:
   payload:
     name: Stage shared image payload
     needs: [impact, docs, checks]
-    if: needs.checks.outputs.images == 'true' && github.event_name != 'pull_request' && (inputs.resume_run || '') == '' && (inputs.resume_digest || '') == ''
+    if: (needs.checks.outputs.images == 'true' || needs.checks.outputs.native_channel != '') && github.event_name != 'pull_request' && github.event_name != 'merge_group' && (inputs.resume_run || '') == '' && (inputs.resume_digest || '') == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: read
-      # Read-only lookup of the queue run's payload; used by one step below.
       actions: read
-    # A verified reuse hit exports the queue producer's own identity; it is
-    # never relabelled as this run. Otherwise these are this run's outputs.
     outputs:
-      artifact_id: ${{ steps.reuse.outputs.artifact_id || steps.upload.outputs.artifact-id }}
-      sha256: ${{ steps.reuse.outputs.sha256 || steps.pack.outputs.sha256 }}
-      revision: ${{ steps.reuse.outputs.revision || steps.pack.outputs.revision }}
-      run: ${{ steps.reuse.outputs.run || steps.pack.outputs.runId }}
-      attempt: ${{ steps.reuse.outputs.attempt || steps.pack.outputs.runAttempt }}
+      artifact_id: ${{ steps.materialize.outputs.artifact-id }}
+      sha256: ${{ steps.materialize.outputs.sha256 }}
+      revision: ${{ steps.materialize.outputs.revision }}
+      run: ${{ steps.materialize.outputs.run }}
+      attempt: ${{ steps.materialize.outputs.attempt }}
     steps:
       - name: Monitor hosted runner (Community)
         uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
@@ -254,61 +283,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/bluebuild/qualification-preflight.py --revision "$GITHUB_SHA"
-      # Evaluation only. The producer records this path in the archive context
-      # and a reusing main run must evaluate the same one before it may skip.
-      - name: Evaluate the locked payload derivation
-        run: |
-          mkdir -p .bluebuild
-          nix eval --impure --accept-flake-config --no-update-lock-file --no-write-lock-file \
-            --file lib/ci-payload.nix --raw payload.drvPath >.bluebuild/payload-drv
-      # FINITE_PAYLOAD_REUSE: off (default) builds as before; shadow verifies the
-      # queue payload of this exact commit, builds anyway and records whether
-      # they match; on skips the build after a verified hit. Any doubt builds.
-      - name: Look up the queue payload for this exact commit
-        id: reuse
-        if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-        continue-on-error: true
-        timeout-minutes: 15
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FINITE_PAYLOAD_REUSE: ${{ vars.FINITE_PAYLOAD_REUSE }}
-        run: python3 scripts/bluebuild/shared-payload.py reuse
-      - name: Make room for the native payload build
-        if: steps.reuse.outputs.hit != 'true'
-        uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
-        with:
-          skip-if-available: "80G"
-      - name: Build the common locked payload once
-        if: steps.reuse.outputs.hit != 'true'
-        run: |
-          mkdir -p .bluebuild
-          python3 scripts/bluebuild/measure.py payload-build bash -euo pipefail -c '
-            nix build --impure --accept-flake-config --no-update-lock-file --no-write-lock-file \
-              --file lib/ci-payload.nix payload --no-link --print-out-paths >.bluebuild/payload-path
-          '
-      - name: Archive the exact same-run payload
-        id: pack
-        if: steps.reuse.outputs.hit != 'true'
-        run: |
-          set -o pipefail
-          python3 scripts/bluebuild/measure.py payload-archive \
-            python3 scripts/bluebuild/shared-payload.py create --drv-file .bluebuild/payload-drv \
-              "$(cat .bluebuild/payload-path)" .bluebuild/payload.tar | tee .bluebuild/payload-archive.json
-      - name: Record the shadow comparison with the queue payload
-        if: steps.reuse.outputs.shadow == 'true'
-        continue-on-error: true
-        timeout-minutes: 5
-        run: python3 scripts/bluebuild/shared-payload.py compare
-      - name: Upload one immutable payload artifact
-        id: upload
-        if: steps.reuse.outputs.hit != 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: image-payload-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .bluebuild/payload.tar
-          include-hidden-files: true
-          if-no-files-found: error
-          retention-days: 14
+      - name: Materialize the shared image payload
+        id: materialize
+        uses: $/.github/actions/materialize-image-payload
       - name: Retain payload build and archive measurements
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -320,7 +297,7 @@ jobs:
             .bluebuild/payload-archive.json
             .bluebuild/payload-drv
             .bluebuild/payload-path
-            .bluebuild/payload-reuse.json
+            .bluebuild/payload-cache.json
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 14
@@ -328,9 +305,8 @@ jobs:
   images:
     name: Validate (${{ matrix.profile }})
     needs: [impact, docs, checks, payload]
-    # The protected merge queue runs the complete premerge OS checks once.
-    # Ordinary PR updates retain the full Nix/runtime aggregate above.
-    if: ${{ github.event_name != 'pull_request' && needs.checks.outputs.images == 'true' && !(github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) }}
+    # An explicitly dispatched branch build can diagnose an unpublished image.
+    if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && needs.checks.outputs.images == 'true'
     permissions:
       contents: read
       pull-requests: read
@@ -344,7 +320,6 @@ jobs:
       profile: ${{ matrix.profile }}
       channel: ${{ matrix.channel }}
       publish: false
-      vm_validation: ${{ needs.impact.outputs.vm == 'true' }}
       diagnostic_security: ${{ inputs.diagnostic_security || false }}
       payload_artifact_id: ${{ needs.payload.outputs.artifact_id }}
       payload_sha256: ${{ needs.payload.outputs.sha256 }}
@@ -374,6 +349,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.checks.outputs.matrix || '{"include":[]}') }}
+    concurrency:
+      group: finite-image-publication-${{ matrix.channel }}
+      cancel-in-progress: false
     uses: $/.github/workflows/publication.yml
     secrets:
       DECIDER_KEY: ${{ secrets.DECIDER_KEY }}
@@ -393,8 +371,9 @@ jobs:
       payload_attempt: ${{ needs.payload.outputs.attempt }}
 
   gate:
-    name: CI gate
-    if: always()
+    # A skipped review job must never satisfy the required CI gate context.
+    name: ${{ github.event_name == 'pull_request_review' && 'Review event (no source gate)' || 'CI gate' }}
+    if: always() && github.event_name != 'pull_request_review'
     needs: [impact, docs, checks, payload, images, publish, repository-secrets]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -407,3 +386,970 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 scripts/ci/gate.py
+
+  native-tools:
+    name: Build native tools
+    needs: checks
+    if: needs.checks.outputs.native_channel != ''
+    permissions:
+      contents: read
+      actions: read
+    uses: $/.github/workflows/native-qualification-inputs.yml
+    with:
+      build_payload: false
+      build_runtime: true
+
+  native-root:
+    name: Native production / root
+    needs: [checks, payload, native-tools]
+    if: >-
+      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'push') &&
+      needs.checks.outputs.native_channel != ''
+    concurrency:
+      group: finite-native-candidate-${{ needs.checks.outputs.native_channel }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+    uses: $/.github/workflows/image.yml
+    with:
+      profile: ${{ needs.checks.outputs.native_channel }}
+      channel: ${{ needs.checks.outputs.native_channel }}
+      publish: true
+      force_qualification: true
+      runtime_artifact_id: ${{ needs.native-tools.outputs.runtime_id }}
+      payload_artifact_id: ${{ needs.payload.outputs.artifact_id }}
+      payload_sha256: ${{ needs.payload.outputs.sha256 }}
+      payload_revision: ${{ needs.payload.outputs.revision }}
+      payload_run: ${{ needs.payload.outputs.run }}
+      payload_attempt: ${{ needs.payload.outputs.attempt }}
+
+  native-seal:
+    name: Native production / Seal the exact native root in the protected environment
+    needs: [checks, native-tools, native-root]
+    if: >-
+      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'push') &&
+      needs.checks.outputs.native_channel != '' && needs.native-root.result == 'success'
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+    environment: boot-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    outputs:
+      digest: ${{ steps.finalize.outputs.digest }}
+      evidence: ${{ steps.finalize.outputs.evidence }}
+    env:
+      PROFILE: ${{ needs.checks.outputs.native_channel }}
+      SOURCE_DIGEST: ${{ needs.native-root.outputs.digest }}
+      SOURCE_REVISION: ${{ needs.native-root.outputs.source_revision }}
+      BUILD_IDENTITY: ${{ needs.native-root.outputs.identity }}
+      ROOT_EVIDENCE: ${{ needs.native-root.outputs.evidence }}
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2
+        with:
+          egress-policy: audit
+      - name: Validate the protected workflow and root evidence
+        run: |
+          [[ $GITHUB_REPOSITORY == closure-labs/finite && $GITHUB_REF == refs/heads/main ]]
+          [[ $GITHUB_WORKFLOW_REF == closure-labs/finite/.github/workflows/build.yml@refs/heads/main ]]
+          [[ $SOURCE_REVISION == "$GITHUB_SHA" && $SOURCE_REVISION =~ ^[0-9a-f]{40}$ ]]
+          [[ $PROFILE == finite-native || $PROFILE == finite-native-dev ]]
+          [[ $SOURCE_DIGEST =~ ^sha256:[0-9a-f]{64}$ && $BUILD_IDENTITY =~ ^v1:[0-9a-f]{64}$ ]]
+          [[ $ROOT_EVIDENCE =~ ^root-image-$PROFILE-$GITHUB_RUN_ID-([1-9][0-9]*)$ ]]
+          (( BASH_REMATCH[1] <= GITHUB_RUN_ATTEMPT ))
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: image
+          resource-mode: native-qualification
+      - name: Reject obsolete source before boot signing setup
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/bluebuild/qualification-preflight.py --revision "$GITHUB_SHA"
+      - name: Free disk space without third-party code
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h
+      - name: Download the shared reviewed host importer
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.native-tools.outputs.importer_id }}
+          path: ${{ runner.temp }}/importer
+          merge-multiple: true
+      - name: Prepare pinned native signing tools without credentials
+        run: | # zizmor: ignore[github-env]
+          tools=$(nix build --file lib/ci-tools.nix native-boot-tools --out-link "$RUNNER_TEMP/native-tools" --print-out-paths)
+          importer_bin=$(bash scripts/native-installer/shared-importer.sh stage "$RUNNER_TEMP/importer")
+          resolver=$(nix build --file lib/ci-tools.nix ci-secrets-run --out-link "$RUNNER_TEMP/native-resolver" --print-out-paths)
+          [[ $tools =~ ^/nix/store/[a-z0-9]{32}-finite-native-boot-tools$ ]]
+          [[ $resolver =~ ^/nix/store/[a-z0-9]{32}-finite-ci-secrets-run$ ]]
+          epoch=$(git show -s --format=%ct "$SOURCE_REVISION")
+          [[ $epoch =~ ^[0-9]+$ ]]
+          {
+            echo "BOOT_TOOLS=$tools"
+            echo "BOOT_EPOCH=$epoch"
+          } >>"$GITHUB_ENV"
+          {
+            echo "$tools/bin"
+            echo "$importer_bin"
+            echo "$resolver/bin"
+          } >>"$GITHUB_PATH"
+      - name: Bind unsigned native root
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REGISTRY_TOKEN: ${{ github.token }}
+          REGISTRY_USER: ${{ github.actor }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$ROOT_EVIDENCE" --dir .bluebuild
+          printf '%s' "$REGISTRY_TOKEN" | skopeo login --authfile "$RUNNER_TEMP/native-auth.json" --username "$REGISTRY_USER" --password-stdin ghcr.io
+          source="ghcr.io/closure-labs/finite@$SOURCE_DIGEST"
+          skopeo inspect --authfile "$RUNNER_TEMP/native-auth.json" "docker://$source" >"$RUNNER_TEMP/native-source-info.json"
+          skopeo --tmpdir "$RUNNER_TEMP" copy --authfile "$RUNNER_TEMP/native-auth.json" "docker://$source" "oci-archive:$RUNNER_TEMP/native-root.oci.tar"
+          python3 scripts/bluebuild/native-handoff.py prepare --directory .bluebuild --profile "$PROFILE" \
+            --digest "$SOURCE_DIGEST" --revision "$SOURCE_REVISION" --identity "$BUILD_IDENTITY" \
+            --info "$RUNNER_TEMP/native-source-info.json" --archive "$RUNNER_TEMP/native-root.oci.tar"
+      - name: Recheck source before resolving boot signing credentials
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/bluebuild/qualification-preflight.py --revision "$GITHUB_SHA"
+      - name: Seal native archive with scoped production key
+        env:
+          FINITE_BOOT_SIGNING_KEY: ${{ secrets.FINITE_BOOT_SIGNING_KEY }}
+        run: |
+          finite-ci-secrets-run boot-signing -- python3 scripts/bluebuild/seal-native.py \
+            --source "$RUNNER_TEMP/native-root.oci.tar" --output "$RUNNER_TEMP/native-sealed.oci.tar" \
+            --work "$RUNNER_TEMP/native-seal" --tools "$BOOT_TOOLS" --profile "$PROFILE" \
+            --revision "$SOURCE_REVISION" --epoch "$BOOT_EPOCH"
+      - name: Upload verified sealed candidate without signing credentials
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Read verified OCI blobs as the runner user. The archive's outer
+          # tar ownership is unrelated to ownership inside image layers.
+          layout=$(python3 scripts/bluebuild/native_oci.py \
+            "$RUNNER_TEMP/native-sealed.oci.tar" "$RUNNER_TEMP/native-sealed-layout")
+          python3 scripts/bluebuild/qualification-preflight.py --revision "$GITHUB_SHA"
+          # Root captured SOURCE_DIGEST while it held the BlueBuild cache tag.
+          # A later root can now update that tag without affecting this upload.
+          sealed="sha256:$(skopeo inspect --raw "$layout" | sha256sum | cut -d' ' -f1)"
+          stage="ghcr.io/closure-labs/finite:candidate-sealed-$PROFILE-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          skopeo --tmpdir "$RUNNER_TEMP" copy --preserve-digests --authfile "$RUNNER_TEMP/native-auth.json" \
+            --digestfile "$RUNNER_TEMP/native-uploaded-digest" "$layout" "docker://$stage"
+          [[ $(cat "$RUNNER_TEMP/native-uploaded-digest") == "$sealed" ]]
+          rm -rf -- "$RUNNER_TEMP/native-sealed-layout"
+      - name: Verify assembled native image
+        run: bash scripts/bluebuild/inspect-built.sh "$PROFILE" "$PROFILE" true "$(cat "$RUNNER_TEMP/native-uploaded-digest")"
+      - name: Bind sealed image evidence
+        id: finalize
+        run: |
+          digest=$(cat ".bluebuild/$PROFILE-image-ref.txt")
+          digest=${digest##*@}
+          skopeo inspect --authfile "$RUNNER_TEMP/native-auth.json" "docker://ghcr.io/closure-labs/finite@$digest" >"$RUNNER_TEMP/native-final-info.json"
+          python3 scripts/bluebuild/native-handoff.py finalize --directory .bluebuild --profile "$PROFILE" \
+            --digest "$digest" --revision "$SOURCE_REVISION" --identity "$BUILD_IDENTITY" \
+            --info "$RUNNER_TEMP/native-final-info.json" --archive "$RUNNER_TEMP/native-sealed.oci.tar" \
+            --receipt "$RUNNER_TEMP/native-seal/sealed.json"
+      - name: Save sealed build evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ needs.checks.outputs.native_channel }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .bluebuild/
+          include-hidden-files: true
+          retention-days: 14
+      - name: Remove registry credentials
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/native-auth.json"
+
+  native-exact-media:
+    name: Native production / Verify exact production image and boot its ISO
+    needs: [checks, native-tools, native-root, native-seal]
+    if: >-
+      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'push') &&
+      needs.checks.outputs.native_channel != ''
+    permissions:
+      contents: read
+      packages: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    outputs:
+      attempt: ${{ steps.vm.outputs.attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
+        with:
+          skip-if-available: "110G"
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: image
+          resource-mode: native-qualification
+      - uses: $/.github/actions/setup-cosign
+        with:
+          cosign-release: v3.1.3
+      - name: Prepare the pinned Secure Boot VM tools
+        run: python3 scripts/native-installer/watch-memory.py python3 scripts/ci/vm_tools.py # zizmor: ignore[github-env]
+      - name: Check KVM access on the ephemeral runner
+        run: |
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+      - name: Download the shared reviewed host importer
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.native-tools.outputs.importer_id }}
+          path: ${{ runner.temp }}/importer
+          merge-multiple: true
+      - name: Independently verify the same-run seal and qualify its exact ISO
+        id: vm
+        env:
+          PROFILE: ${{ needs.checks.outputs.native_channel }}
+          DIGEST: ${{ needs.native-seal.outputs.digest }}
+          SOURCE_REVISION: ${{ needs.native-root.outputs.source_revision }}
+          SEAL_ARTIFACT: ${{ needs.native-seal.outputs.evidence }}
+          PREVIOUS_DIGEST: ${{ needs.native-root.outputs.previous }}
+          GRAPHICAL_UNLOCK: ${{ needs.checks.outputs.native_channel == 'finite-native-dev' || inputs.graphical_unlock }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/native-installer/watch-memory.py bash scripts/native-installer/hosted-production.sh
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - name: Retain production candidate and VM evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-production-evidence-${{ needs.checks.outputs.native_channel }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .bluebuild/native-production-evidence/
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Retain the VM-qualified ISO for manual dispatches
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-production-iso-${{ needs.checks.outputs.native_channel }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            .bluebuild/native-iso/*.iso
+            .bluebuild/native-iso/SHA256SUMS
+            .bluebuild/native-iso/installation.json
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  native-security:
+    name: Native production / Scan the exact sealed native developer image
+    needs: [checks, native-root, native-seal]
+    if: >-
+      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'push') &&
+      needs.checks.outputs.native_channel == 'finite-native-dev'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      attempt: ${{ steps.scan.outputs.attempt }}
+    permissions:
+      contents: read
+      packages: read
+      actions: read
+    env:
+      PROFILE: finite-native-dev
+      DIGEST: ${{ needs.native-seal.outputs.digest }}
+      IDENTITY: ${{ needs.native-root.outputs.identity }}
+      REVISION: ${{ needs.native-root.outputs.source_revision }}
+      SEALED_EVIDENCE: ${{ needs.native-seal.outputs.evidence }}
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: image
+      - name: Recheck main and download the same-run upstream verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/native-installer/artifact-attempt.py "$SEALED_EVIDENCE" "image-$PROFILE" >/dev/null
+          python3 scripts/bluebuild/qualification-preflight.py --revision "$GITHUB_SHA"
+          gh run download "$GITHUB_RUN_ID" --name "$SEALED_EVIDENCE" --dir .bluebuild/sealed
+      - uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
+        with:
+          skip-if-available: "80G"
+      - name: Collect authenticated native developer security evidence
+        id: scan
+        env:
+          # Inventory reuse admits the regular image workflow only. Generate
+          # inventory directly from this sealed production candidate.
+          FINITE_REUSE_INVENTORY: 'false'
+        run: |
+          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
+          # The bounded scanner inventories an extracted directory. Bind the
+          # SPDX name and version to the same OCI subject as the native scan.
+          (umask 077; set -o noclobber
+            printf 'source:\n  name: "ghcr.io/closure-labs/finite"\n  version: "%s"\n' "$DIGEST" > .syft.yaml)
+          trap 'rm -f -- .syft.yaml' EXIT
+          nix develop --file lib/ci-tools.nix release --command bash scripts/bluebuild/security-run.sh \
+            "ghcr.io/closure-labs/finite@$DIGEST" ".bluebuild/security-$PROFILE" --profile "$PROFILE" \
+            --identity "$IDENTITY" --source-revision "$REVISION" \
+            --upstream-receipt .bluebuild/sealed/upstream-verified.json
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - name: Retain digest-bound security evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: security-finite-native-dev-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .bluebuild/security-finite-native-dev/
+          if-no-files-found: warn
+          retention-days: 90
+
+  native-attest:
+    name: Native production / attest
+    needs: [checks, native-seal, native-security]
+    if: >-
+      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'push') &&
+      needs.checks.outputs.native_channel == 'finite-native-dev'
+    uses: $/.github/workflows/attest-image.yml
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+      id-token: write
+      attestations: write
+    with:
+      profile: finite-native-dev
+      digest: ${{ needs.native-seal.outputs.digest }}
+      evidence: security-finite-native-dev-${{ github.run_id }}-${{ needs.native-security.outputs.attempt }}
+      evidence_attempt: ${{ needs.native-security.outputs.attempt }}
+
+  native-registry-sign:
+    name: Native production / Sign the qualified native developer digest for bootc
+    needs: [checks, native-seal, native-exact-media, native-security, native-attest]
+    if: >-
+      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'push') &&
+      needs.checks.outputs.native_channel == 'finite-native-dev'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: image-signing
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+    env:
+      DIGEST: ${{ needs.native-seal.outputs.digest }}
+      SEALED_EVIDENCE: ${{ needs.native-seal.outputs.evidence }}
+      VM_ATTEMPT: ${{ needs.native-exact-media.outputs.attempt }}
+      SECURITY_ATTEMPT: ${{ needs.native-security.outputs.attempt }}
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: controller
+          cache-mode: none
+      - uses: $/.github/actions/setup-cosign
+        with:
+          cosign-release: v3.1.3
+      - name: Generate a short-lived read-only authority token
+        id: review-token
+        uses: $/.github/actions/review-app-token
+        with:
+          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
+          private-key: ${{ secrets.DECIDER_KEY }}
+          reason: Native developer publication authority
+          permissions: |
+            contents: read
+            actions: read
+            pull-requests: read
+            administration: read
+            members: read
+      - name: Verify exact VM, build and security evidence before loading signing credentials
+        env:
+          GH_TOKEN: ${{ steps.review-token.outputs.token }}
+          FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
+        run: |
+          bash scripts/bluebuild/native-publication-evidence.sh
+          nix develop --file lib/ci-tools.nix shell --command python3 scripts/bluebuild/native-publication.py \
+            verify --vm .bluebuild/native-production-evidence
+          nix develop --file lib/ci-tools.nix shell --command python3 scripts/bluebuild/publication-current.py \
+            --revision "$GITHUB_SHA" --output-head "$RUNNER_TEMP/eligible-native-head"
+      - name: Prepare the scoped signing credential resolver
+        run: | # zizmor: ignore[github-env]
+          resolver=$(nix build --file lib/ci-tools.nix ci-secrets-run --no-link --print-out-paths)
+          [[ $resolver =~ ^/nix/store/[a-z0-9]{32}-finite-ci-secrets-run$ ]]
+          echo "$resolver/bin" >>"$GITHUB_PATH"
+      - name: Sign only the independently accepted immutable digest
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+          REGISTRY_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          finite-ci-secrets-run image-signing -- bash <<'SIGN_NATIVE_IMAGE'
+          set -euo pipefail
+          set +x
+          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
+          eligible_head=$(cat "$RUNNER_TEMP/eligible-native-head")
+          [[ $eligible_head =~ ^[0-9a-f]{40}$ ]]
+          [[ $(gh api repos/closure-labs/finite/git/ref/heads/main --jq .object.sha) == "$eligible_head" ]]
+          image="ghcr.io/closure-labs/finite@$DIGEST"
+          [[ $(cat .bluebuild/finite-native-dev-image-ref.txt) == "$image" ]]
+          if ! cosign verify --new-bundle-format=false --key cosign.pub "$image" >/dev/null 2>&1; then
+            [[ $(timeout 30s cosign public-key --key env://COSIGN_PRIVATE_KEY 2>/dev/null) == "$(cat cosign.pub)" ]]
+            trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+            printf '%s' "$REGISTRY_TOKEN" | docker login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+            cosign sign --yes --new-bundle-format=false --use-signing-config=false --key env://COSIGN_PRIVATE_KEY "$image"
+          fi
+          cosign verify --new-bundle-format=false --key cosign.pub "$image" >/dev/null
+          SIGN_NATIVE_IMAGE
+
+  native-promote:
+    name: Native production / Publish the verified native developer update channel
+    needs: [checks, native-seal, native-exact-media, native-security, native-registry-sign]
+    if: >-
+      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'push') &&
+      needs.checks.outputs.native_channel == 'finite-native-dev'
+    concurrency:
+      group: finite-native-public-${{ needs.checks.outputs.native_channel }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+    env:
+      DIGEST: ${{ needs.native-seal.outputs.digest }}
+      SEALED_EVIDENCE: ${{ needs.native-seal.outputs.evidence }}
+      VM_ATTEMPT: ${{ needs.native-exact-media.outputs.attempt }}
+      SECURITY_ATTEMPT: ${{ needs.native-security.outputs.attempt }}
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: controller
+      - name: Generate a short-lived read-only authority token
+        id: review-token
+        uses: $/.github/actions/review-app-token
+        with:
+          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
+          private-key: ${{ secrets.DECIDER_KEY }}
+          reason: Native developer publication authority
+          permissions: |
+            contents: read
+            actions: read
+            pull-requests: read
+            administration: read
+            members: read
+      - name: Recheck evidence and update the public tag
+        env:
+          GH_TOKEN: ${{ steps.review-token.outputs.token }}
+          FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/bluebuild/native-publication-evidence.sh
+          auth=$(mktemp -d "$RUNNER_TEMP/native-publication.XXXXXXXX")
+          trap 'rm -rf -- "$auth"' EXIT
+          export REGISTRY_AUTH_FILE="$auth/auth.json"
+          printf '%s' "$REGISTRY_TOKEN" | nix develop --file lib/ci-tools.nix shell --command \
+            skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          nix develop --file lib/ci-tools.nix shell --command python3 scripts/bluebuild/native-publication.py \
+            promote --vm .bluebuild/native-production-evidence
+      - name: Retain public native developer channel evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-developer-promoted-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .bluebuild/finite-native-dev-promoted.json
+          if-no-files-found: error
+          retention-days: 90
+
+  prepare-release:
+    name: Prepare release / prepare
+    needs: [impact, gate, publish]
+    if: >-
+      ${{ !cancelled() && github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
+      needs.impact.result == 'success' && needs.gate.result == 'success' &&
+      ((needs.impact.outputs.release == 'true' && needs.publish.result == 'success') ||
+       (github.event_name == 'workflow_dispatch' && inputs.prepare_run != '' && needs.publish.result == 'skipped')) }}
+    concurrency:
+      group: finite-release-set-preparation-${{ inputs.prepare_run || github.run_id }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
+    steps:
+      - name: Monitor hosted runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check version and paired release readiness
+        id: readiness
+        env:
+          BUILD_RUN: ${{ inputs.prepare_run || github.run_id }}
+        run: python3 scripts/ci/release-readiness.py --build-run "$BUILD_RUN"
+      - uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
+        if: steps.readiness.outputs.ready == 'true'
+        with:
+          skip-if-available: "80G"
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: controller
+        if: steps.readiness.outputs.ready == 'true'
+      - name: Collect both qualified images and fresh scan evidence
+        if: steps.readiness.outputs.ready == 'true'
+        id: packet
+        env:
+          BUILD_RUN: ${{ steps.readiness.outputs.producer }}
+        run: |
+          nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/prepare-release-set.py \
+            --build-run "$BUILD_RUN" --output-directory .bluebuild/release-set-packet
+      - name: Hash the qualified release products
+        if: steps.readiness.outputs.ready == 'true'
+        run: python3 scripts/ci/release_artifact.py .bluebuild/release-set-packet .bluebuild/release-product-manifest.json
+      - name: Retain qualified product manifest
+        if: steps.readiness.outputs.ready == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-set-manifest-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .bluebuild/release-product-manifest.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 90
+      - name: Show release review summary
+        if: steps.readiness.outputs.ready == 'true'
+        run: cat .bluebuild/release-set-packet/summary.md >> "$GITHUB_STEP_SUMMARY"
+      # Installation and cutover are separate operator steps. Until configured,
+      # this workflow prepares reviewable evidence and grants no release authority.
+      - name: Resolve scoped decision App identity
+        id: decision-app
+        if: steps.readiness.outputs.ready == 'true' && (vars.FINITE_REVIEW_APP_ID != '')
+        uses: $/.github/actions/review-app-token
+        with:
+          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
+          private-key: ${{ secrets.DECIDER_KEY }}
+          reason: Finite release proposal App
+          permissions: |
+            administration: read
+            members: read
+            actions: read
+            contents: write
+            pull-requests: write
+      - name: Propose the single official release approval
+        if: steps.readiness.outputs.ready == 'true' && (vars.FINITE_REVIEW_APP_ID != '')
+        env:
+          GH_TOKEN: ${{ steps.decision-app.outputs.token }}
+          REGISTRY_TOKEN: ${{ github.token }}
+          FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
+          FINITE_REVIEW_APP_ID: ${{ vars.FINITE_REVIEW_APP_ID }}
+        run: |
+          nix develop --file lib/ci-tools.nix release --command bash <<'PROPOSE'
+          set -euo pipefail
+          printf '%s' "$REGISTRY_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          trap 'oras logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          python3 scripts/ci/decision-controller.py propose --kind release-set \
+            --packet-directory .bluebuild/release-set-packet \
+            --proposal .bluebuild/release-set-packet/release-set-proposal.json
+          PROPOSE
+
+  release-prepare:
+    name: Publish release / prepare
+    needs: impact
+    outputs:
+      recovered_signed: ${{ steps.prepare.outputs.recovered_signed }}
+      proposal_hash: ${{ steps.prepare.outputs.proposal_hash }}
+    if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && needs.impact.outputs.proposal != ''
+    concurrency:
+      group: finite-release-prepare-${{ needs.impact.outputs.proposal }}
+      cancel-in-progress: false
+    env:
+      FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    steps:
+      - name: Monitor hosted runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
+        with:
+          skip-if-available: "80G"
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: controller
+      - name: Realize pinned release tools before authority credentials
+        run: nix develop --file lib/ci-tools.nix release --command true
+      - name: Create repository-scoped authority token
+        id: initial-authority-token
+        uses: $/.github/actions/review-app-token
+        with:
+          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
+          private-key: ${{ secrets.DECIDER_KEY }}
+          reason: Finite release authority verification
+          permissions: |
+            administration: read
+            members: read
+            actions: read
+            contents: read
+            pull-requests: read
+      - name: Record publisher correlation before expensive preparation
+        env:
+          GH_TOKEN: ${{ steps.initial-authority-token.outputs.token }}
+          PROPOSAL_HASH: ${{ needs.impact.outputs.proposal }}
+        run: nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/execute-release-set.py identity --proposal-hash "$PROPOSAL_HASH"
+      - name: Retain native publisher identity
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-execution-identity-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .bluebuild/release-execution-identity.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Stage the approved release evidence
+        id: stage
+        env:
+          GH_TOKEN: ${{ steps.initial-authority-token.outputs.token }}
+          ARTIFACT_READ_TOKEN: ${{ github.token }}
+          REGISTRY_TOKEN: ${{ github.token }}
+          PROPOSAL_HASH: ${{ needs.impact.outputs.proposal }}
+          PACKET_REF: ${{ inputs.packet_ref }}
+        run: |
+          nix develop --file lib/ci-tools.nix release --command bash <<'PREPARE'
+          set -euo pipefail
+          printf '%s' "$REGISTRY_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          trap 'oras logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          python3 scripts/ci/execute-release-set.py stage --proposal-hash "$PROPOSAL_HASH" --packet-ref "$PACKET_REF"
+          PREPARE
+      - name: Create fresh repository-scoped authority token
+        id: authority-token
+        uses: $/.github/actions/review-app-token
+        with:
+          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
+          private-key: ${{ secrets.DECIDER_KEY }}
+          reason: Finite release authority after product transfers
+          permissions: |
+            administration: read
+            members: read
+            actions: read
+            contents: read
+            pull-requests: read
+      - name: Verify product evidence and refresh outdated image scans
+        id: prepare
+        env:
+          GH_TOKEN: ${{ steps.authority-token.outputs.token }}
+          REGISTRY_TOKEN: ${{ github.token }}
+          PROPOSAL_HASH: ${{ needs.impact.outputs.proposal }}
+          PACKET_REF: ${{ inputs.packet_ref }}
+        run: |
+          nix develop --file lib/ci-tools.nix release --command bash <<'PREPARE'
+          set -euo pipefail
+          printf '%s' "$REGISTRY_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          trap 'oras logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          python3 scripts/ci/execute-release-set.py prepare --staged --proposal-hash "$PROPOSAL_HASH" --packet-ref "$PACKET_REF"
+          PREPARE
+      - name: Renew the authority token after security scans
+        id: request-authority-token
+        uses: $/.github/actions/review-app-token
+        with:
+          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
+          private-key: ${{ secrets.DECIDER_KEY }}
+          reason: Finite release signing request authority after security scans
+          permissions: |
+            administration: read
+            members: read
+            actions: read
+            contents: read
+            pull-requests: read
+      - name: Create a bounded signing request without product bytes
+        env:
+          GH_TOKEN: ${{ steps.request-authority-token.outputs.token }}
+          PROPOSAL_HASH: ${{ steps.prepare.outputs.proposal_hash }}
+        run: >-
+          nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/execute-release-set.py
+          signing-request --proposal-hash "$PROPOSAL_HASH"
+      - name: Retain authenticated signing evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-signing-request-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .bluebuild/release-signing-request/
+          compression-level: 6
+          if-no-files-found: error
+          retention-days: 90
+      - name: Retain preparation failure diagnostics without product payloads
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-preparation-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            .bluebuild/release-execution/release-set.json
+            .bluebuild/release-execution/release-authority.json
+            .bluebuild/release-execution/security-*/
+            .bluebuild/release-execution/packet/decision-packet.json
+          if-no-files-found: warn
+          retention-days: 90
+
+  release-sign:
+    name: Publish release / sign
+    needs: release-prepare
+    if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main'
+    concurrency:
+      group: finite-release-sign-${{ needs.release-prepare.outputs.proposal_hash }}
+      cancel-in-progress: false
+    env:
+      FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
+    runs-on: ubuntu-24.04
+    # The merged proposal is the manual approval; this environment scopes keys.
+    environment: release
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    steps:
+      - name: Monitor hosted runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free disk space without third-party code
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: controller
+      - name: Realize pinned release tools before authority credentials
+        run: nix develop --file lib/ci-tools.nix release --command true
+      - name: Create repository-scoped authority token
+        id: initial-authority-token
+        uses: $/.github/actions/review-app-token
+        with:
+          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
+          private-key: ${{ secrets.DECIDER_KEY }}
+          reason: Finite release authority verification
+          permissions: |
+            administration: read
+            members: read
+            actions: read
+            contents: read
+            pull-requests: read
+      - name: Download authenticated exact producing attempt
+        env:
+          GH_TOKEN: ${{ steps.initial-authority-token.outputs.token }}
+          ARTIFACT_READ_TOKEN: ${{ github.token }}
+          PROPOSAL_HASH: ${{ needs.release-prepare.outputs.proposal_hash }}
+        run: nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/execute-release-set.py download --unsigned --metadata-only --proposal-hash "$PROPOSAL_HASH"
+      - name: Realize pinned signing tools before exposing credentials
+        run: | # zizmor: ignore[github-env]
+          resolver=$(nix build --file lib/ci-tools.nix ci-secrets-run --no-link --print-out-paths)
+          [[ $resolver =~ ^/nix/store/[a-z0-9]{32}-finite-ci-secrets-run$ ]]
+          echo "$resolver/bin" >>"$GITHUB_PATH"
+          # Expand the executable and output path inside the realized tool shell.
+          # shellcheck disable=SC2016
+          nix develop --file lib/ci-tools.nix release --command bash -c 'dirname "$(command -v cosign)" >>"$GITHUB_PATH"'
+      - name: Create fresh repository-scoped authority token
+        id: authority-token
+        uses: $/.github/actions/review-app-token
+        with:
+          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
+          private-key: ${{ secrets.DECIDER_KEY }}
+          reason: Finite release authority verification
+          permissions: |
+            administration: read
+            members: read
+            actions: read
+            contents: read
+            pull-requests: read
+      - name: Revalidate current human release and security authority before keys
+        env:
+          GH_TOKEN: ${{ steps.authority-token.outputs.token }}
+          PROPOSAL_HASH: ${{ needs.release-prepare.outputs.proposal_hash }}
+        run: nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/execute-release-set.py check --metadata-only --proposal-hash "$PROPOSAL_HASH"
+      - name: Sign both approved asset manifests with scoped credentials
+        if: needs.release-prepare.outputs.recovered_signed != 'true'
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+          PROPOSAL_HASH: ${{ needs.release-prepare.outputs.proposal_hash }}
+        run: >-
+          finite-ci-secrets-run release-signing -- python3 scripts/ci/execute-release-set.py sign --metadata-only --proposal-hash "$PROPOSAL_HASH"
+      - name: Retain signed execution packet for safe exact-byte retries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-release-execution-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .bluebuild/release-execution/
+          compression-level: 6
+          retention-days: 90
+      - name: Persist signed bytes as an immutable recovery packet
+        env:
+          GH_TOKEN: ${{ steps.authority-token.outputs.token }}
+          REGISTRY_TOKEN: ${{ github.token }}
+          PROPOSAL_HASH: ${{ needs.release-prepare.outputs.proposal_hash }}
+        run: |
+          nix develop --file lib/ci-tools.nix release --command bash <<'PERSIST'
+          set -euo pipefail
+          printf '%s' "$REGISTRY_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          trap 'oras logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          python3 scripts/ci/execute-release-set.py persist-signed --metadata-only --proposal-hash "$PROPOSAL_HASH"
+          PERSIST
+  release-publish:
+    name: Publish release / publish
+    needs: [release-prepare, release-sign]
+    if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main'
+    concurrency:
+      group: finite-release-publish-${{ needs.release-prepare.outputs.proposal_hash }}
+      cancel-in-progress: false
+    env:
+      FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    steps:
+      - name: Monitor hosted runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
+        with:
+          skip-if-available: "80G"
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: controller
+      - name: Realize pinned release tools before authority credentials
+        run: nix develop --file lib/ci-tools.nix release --command true
+      - name: Create repository-scoped authority token
+        id: initial-authority-token
+        uses: $/.github/actions/review-app-token
+        with:
+          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
+          private-key: ${{ secrets.DECIDER_KEY }}
+          reason: Finite release authority verification
+          permissions: |
+            administration: read
+            members: read
+            actions: read
+            contents: read
+            pull-requests: read
+      - name: Download authenticated signed producing attempt
+        env:
+          GH_TOKEN: ${{ steps.initial-authority-token.outputs.token }}
+          ARTIFACT_READ_TOKEN: ${{ github.token }}
+          REGISTRY_TOKEN: ${{ github.token }}
+          PROPOSAL_HASH: ${{ needs.release-prepare.outputs.proposal_hash }}
+        run: |
+          nix develop --file lib/ci-tools.nix release --command bash <<'DOWNLOAD'
+          set -euo pipefail
+          printf '%s' "$REGISTRY_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          trap 'oras logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          python3 scripts/ci/execute-release-set.py download --metadata-only --proposal-hash "$PROPOSAL_HASH"
+          DOWNLOAD
+      - name: Realize publishing tools before exposing the release PAT
+        run: | # zizmor: ignore[github-env]
+          resolver=$(nix build --file lib/ci-tools.nix ci-secrets-run --no-link --print-out-paths)
+          [[ $resolver =~ ^/nix/store/[a-z0-9]{32}-finite-ci-secrets-run$ ]]
+          echo "$resolver/bin" >>"$GITHUB_PATH"
+          # Preserve the realized release tools without evaluating Nix with credentials.
+          # shellcheck disable=SC2016
+          nix develop --file lib/ci-tools.nix release --command bash -c 'tr ":" "\n" <<<"$PATH" >>"$GITHUB_PATH"'
+      - name: Create fresh repository-scoped authority token
+        id: authority-token
+        uses: $/.github/actions/review-app-token
+        with:
+          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
+          private-key: ${{ secrets.DECIDER_KEY }}
+          reason: Finite release authority verification
+          permissions: |
+            administration: read
+            members: read
+            actions: read
+            contents: read
+            pull-requests: read
+      - name: Revalidate authority and stage both signed releases
+        env:
+          GH_TOKEN: ${{ steps.authority-token.outputs.token }}
+          RELEASE_PUBLISH_TOKEN: ${{ secrets.MERGE_QUEUE_PAT }}
+          PROPOSAL_HASH: ${{ needs.release-prepare.outputs.proposal_hash }}
+        run: >-
+          finite-ci-secrets-run release-set-publishing --
+          python3 scripts/ci/execute-release-set.py stage-publication --proposal-hash "$PROPOSAL_HASH"
+      - name: Create fresh repository-scoped authority token
+        id: commit-authority-token
+        uses: $/.github/actions/review-app-token
+        with:
+          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
+          private-key: ${{ secrets.DECIDER_KEY }}
+          reason: Finite release authority verification
+          permissions: |
+            administration: read
+            members: read
+            actions: read
+            contents: read
+            pull-requests: read
+      - name: Revalidate current authority and commit both publications
+        env:
+          GH_TOKEN: ${{ steps.commit-authority-token.outputs.token }}
+          RELEASE_PUBLISH_TOKEN: ${{ secrets.MERGE_QUEUE_PAT }}
+          PROPOSAL_HASH: ${{ needs.release-prepare.outputs.proposal_hash }}
+        run: >-
+          finite-ci-secrets-run release-set-publishing --
+          python3 scripts/ci/execute-release-set.py commit-publication --proposal-hash "$PROPOSAL_HASH"
+
+  release-next-development:
+    name: Publish release / next-development
+    needs: release-publish
+    permissions:
+      contents: read
+      actions: read
+    uses: $/.github/workflows/delivery-health.yml
+    with:
+      after_publication: true
+    secrets:
+      DECIDER_KEY: ${{ secrets.DECIDER_KEY }}
+      DECIDER_CLIENT: ${{ secrets.DECIDER_CLIENT }}

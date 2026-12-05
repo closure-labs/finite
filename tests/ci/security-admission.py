@@ -144,6 +144,25 @@ class AdmissionTests(unittest.TestCase):
             self.assertEqual(self.verify(historical_workers=4)['status'], 'covered')
         self.assertEqual(state['maximum'], 4)
 
+    def test_pair_shares_only_history_under_the_same_main_revision(self):
+        identities = self.chain()
+        historical = {}
+        self.verify(historical=historical)
+        self.calls.clear()
+        self.verify(historical=historical)
+        self.assertFalse(any(call[0] == 'history' for call in self.calls))
+        self.assertIn(('verify', identities[-1]), self.calls)
+        def changed_main(endpoint):
+            if endpoint.endswith('/git/ref/heads/main'):
+                return {'object': {'sha': 'e' * 40}}
+            return self.github(endpoint)
+        with patch.object(module.authority, 'github_api', side_effect=changed_main):
+            self.verify(historical=historical)
+        self.assertEqual({identity for kind, identity in self.calls if kind == 'history'}, set(identities[:-1]))
+        self.allowed.clear()
+        with self.assertRaisesRegex(module.authority.AuthorityError, 'No current'):
+            self.verify(historical=historical)
+
     def test_failed_parallel_history_cannot_reach_live_acceptance(self):
         identities = self.chain()
         def history(proposal, *args, **kwargs):

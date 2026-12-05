@@ -360,13 +360,7 @@ class Recovery(unittest.TestCase):
             M.prepare(args)
         download.assert_not_called()
 
-    def test_workflow_scopes_evidence_signing_and_publishing_separately(self):
-        workflow = (ROOT / '.github/workflows/release-recovery.yml').read_text()
-        before_sign = workflow.split('  sign-release:', 1)[0]
-        self.assertNotIn('secrets.', before_sign)
-        self.assertIn('environment: release', workflow)
-        self.assertNotIn('contents: write', workflow)
-        self.assertIn('finite-ci-secrets-run release-publishing -- bash scripts/ci/create-release-draft.sh', workflow)
+    def test_legacy_publisher_uses_exact_prepared_source(self):
         publisher = (ROOT / 'scripts/ci/create-release-draft.sh').read_text()
         self.assertIn('sha=$RELEASE_SOURCE_SHA', publisher)
         self.assertNotIn('sha=$GITHUB_SHA', publisher)

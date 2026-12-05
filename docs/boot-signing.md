@@ -69,11 +69,14 @@ and coexistence qualification remain required.
 
 ## Protected sealing boundary
 
-`native-production-validation.yml` calls `image.yml` to build an unsigned
-native root. Its `seal` job directly binds the `boot-signing` environment on a
-manual run of reviewed `main`. The job validates the workflow ref and consumes
-the root digest, build identity and root artifact from the same run and attempt.
-Only the sealing step resolves `FINITE_BOOT_SIGNING_KEY`. The environment's
+On reviewed `main`, `build.yml` calls `image.yml` to build an unsigned native
+root. Its `native-seal` job binds the `boot-signing` environment directly and
+validates the workflow ref. It consumes the root digest, build identity, and
+artifact from the successful root job, including its original attempt on a retry.
+The root captures its digest while it owns the shared build-cache tag. The
+signer addresses that digest directly and uploads the seal under a
+staging tag scoped to the run and attempt. Qualification pulls the uploaded
+digest. Only the sealing step resolves `FINITE_BOOT_SIGNING_KEY`. The environment's
 branch restriction is independent of the workflow's own checks.
 
 Run [46076475582](https://github.com/closure-labs/finite/actions/runs/46076475582)
@@ -101,7 +104,8 @@ retained artifacts. Pinned faketime fixes
 the Authenticode timestamp; it does not replace cryptographic randomness.
 
 After independent final OCI import and signature verification, the keyless
-upload step replaces only the isolated candidate tag. Source/build/archive
+upload step writes the run's sealed staging tag. The tag retains the candidate
+for later inspection or recovery until its package version is removed. Source/build/archive
 evidence binds the final immutable manifest. Ordinary Cosign image signing,
 security admission, encrypted-VM acceptance and paired release approval still
 apply. Resuming a candidate requires its original production sealing receipt
@@ -110,8 +114,7 @@ new key. See [implementation and remaining gates](v0.9.0-implementation.md).
 
 ## Exact production candidate qualification
 
-The manual `native-production-validation.yml` workflow selects one native
-profile on reviewed `main`. It builds a fresh isolated candidate and verifies
+Dispatch `build.yml` on `main` with target `finite-native` or `finite-native-dev`. It builds a fresh isolated candidate and verifies
 the canonical importer before the protected job resolves its boot signing
 credential. The consumer has read-only registry and Actions access. It pulls
 the sealed manifest by digest and independently imports it, then compares the
@@ -131,13 +134,18 @@ verify Secure Boot and SELinux, and record the encrypted mounts and EFI update.
 Only a successful qualification uploads the exact ISO. Publication, production
 MOK enrollment through MokManager and physical acceptance remain separate gates.
 
-Select `graphical_unlock` when qualifying the native spinner. After the existing
+The `finite-native-dev` target always checks graphical unlock. Select
+`graphical_unlock` to run the same check for `finite-native`. After the
 recovery-key boot, the capped VM boots the same installed production UKI twice
 with VGA and the legacy UART disabled. It waits 55 seconds at each prompt,
 first using Plymouth's graphical dialog and then pressing Escape to use its
 details view. Both boots must report the sealed UKI and root, Secure Boot,
 encrypted storage, enforcing SELinux and the active display manager. The
 report includes separate boot IDs and retains each prompt before key entry.
+When a public predecessor exists for the developer channel, the first boot
+after upgrading to the candidate also requires the graphical prompt, Plymouth's
+initrd password agent and the active display manager. The VM then rolls back
+and checks the restored predecessor.
 
 The disposable console rehearsal at `96befe78` passed with the production
 UKI command line and a temporary signing certificate. The first attempt
@@ -151,8 +159,9 @@ with 2 vCPUs, 3072 MiB memory and a 3072 MiB host reserve. The receipt carries
 [First console attempt](https://github.com/closure-labs/finite/actions/runs/46051724775)
 [Console acceptance receipt](https://github.com/closure-labs/finite/actions/runs/46062576108/artifacts/15233010426)
 
-The `qualification/native-production-readiness` branch runs a credential-free
-importer check on two ephemeral runners. It can diagnose a pinned executable
+To compare importer bytes on two ephemeral runners, manually dispatch
+`native-production-validation.yml` at `qualification/native-production-readiness`.
+This check uses no signing credentials. It can diagnose a pinned executable
 mismatch before a production run. The signing job requires the reviewed
 executable hash and version even when the Nix output path agrees.
 

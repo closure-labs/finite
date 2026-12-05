@@ -21,7 +21,11 @@ from types import SimpleNamespace
 HERE = Path(__file__).resolve().parent
 ISO = runpy.run_path(str(HERE / 'qualify-iso.py'))
 RECOVERY_KEY = rb'(?:[cbdefghijklnrtuv]{8}-){7}[cbdefghijklnrtuv]{8}'
-UNLOCK_SCREEN = re.compile(r'pass\s*(?:phrase|word)|unlock\s+(?:disk|volume)', re.IGNORECASE)
+# Boot status lines also name the systemd password agents. Match the request
+# displayed to the operator, so a journal line can't cause key entry or failure.
+UNLOCK_SCREEN = re.compile(r'\b(?:enter\s+(?:the\s+)?pass\s*(?:phrase|word)|'
+                           r'(?:pass\s*(?:phrase|word)|recovery\s+key)\s+for\s+(?:disk|volume)|'
+                           r'unlock\s+(?:the\s+)?(?:disk|volume))\b', re.IGNORECASE)
 UNLOCK_FAILURE = re.compile(rb'Entering emergency mode|Timed out waiting for device /dev/gpt-auto-root',
                             re.IGNORECASE)
 UNLOCK_DELAY_SECONDS = 55
@@ -205,6 +209,9 @@ def wait_for_unlock_screen(guest, channel, screenshot, deadline, wait_seconds, *
                                          text=True, stderr=subprocess.DEVNULL, timeout=15,
                                          env={**os.environ, 'OMP_THREAD_LIMIT': '1'})
         visible = prompt_in_layout(screenshot, screen, layout) if layout else UNLOCK_SCREEN.search(screen)
+        if layout == 'graphical' and not visible:
+            require(not prompt_in_layout(screenshot, screen, 'details'),
+                    'The unlock prompt appeared in details mode before Escape')
         if visible:
             now = time.monotonic()
             if first_seen is None:
@@ -216,19 +223,25 @@ def wait_for_unlock_screen(guest, channel, screenshot, deadline, wait_seconds, *
     raise RuntimeError(f'Timed out waiting for the {layout or "visible"} LUKS prompt on the guest display')
 
 
-def graphical_guest(command, state, evidence, mode, passphrase):
+def graphical_display(command):
     # The legacy UART makes Plymouth choose its details view. The separate
     # virtio channel still carries the guest's boot evidence.
     display_boot = command.copy()
     display_boot[display_boot.index('-serial') + 1] = 'none'
+    return [*display_boot, '-vga', 'std']
+
+
+def graphical_guest(command, state, evidence, mode, passphrase):
     monitor = state / f'{mode}.sock'
-    boot = [*display_boot, '-vga', 'std', '-qmp', f'unix:{monitor},server=on,wait=off',
+    boot = [*graphical_display(command), '-qmp', f'unix:{monitor},server=on,wait=off',
             '-smbios', f'type=1,serial=finite-graphical-{mode}']
     with (evidence / f'{mode}-qemu.log').open('xb') as log, ISO['Guest'](boot, log, 900) as guest:
         unlock(guest, monitor, evidence / f'{mode}-prompt.ppm', passphrase,
                wait_seconds=UNLOCK_DELAY_SECONDS, mode=mode)
         facts = guest.record('FINITE_NATIVE_FRESH_BOOT')
         guest.shutdown()
+    require(facts.get('unlockAgent') == 'systemd-ask-password-plymouth.service',
+            f'{mode}: Plymouth did not handle the encrypted-root prompt')
     require(facts.get('displayManagerActive') is True, f'{mode}: display-manager startup was not verified')
     return facts
 
@@ -268,7 +281,12 @@ def qualify_publication_lifecycle(args, state, command, recovery, proof, fresh):
     for phase, expected, transition in phases:
         print(f'{proof["profile"]}: observing exact production lifecycle phase {phase}', flush=True)
         monitor = state / f'{phase}.sock'
-        boot = [*command, '-smbios', f'type=1,serial=finite-production-lifecycle-{phase}',
+        # This is the first boot of the upgraded candidate. Reuse it to observe
+        # the normal graphical prompt before asking bootc to roll back.
+        graphical_upgrade = args.graphical_unlock and phase == 'rollback'
+        hardware = graphical_display(command) if graphical_upgrade else command
+        serial = 'finite-production-lifecycle-' + phase + ('-graphical' if graphical_upgrade else '')
+        boot = [*hardware, '-smbios', f'type=1,serial={serial}',
                 '-qmp', f'unix:{monitor},server=on,wait=off']
         if transition:
             name, archive, update = transition
@@ -285,8 +303,15 @@ def qualify_publication_lifecycle(args, state, command, recovery, proof, fresh):
                      '-device', 'virtio-blk-pci,drive=update,serial=FINITEUPDATE']
         with (args.evidence / f'production-{phase}.log').open('xb') as log, ISO['Guest'](
                 boot, log, 2400 if transition else 900) as guest:
-            unlock(guest, monitor, state / f'{phase}.ppm', recovery)
+            if graphical_upgrade:
+                unlock(guest, monitor, args.evidence / 'upgraded-graphical-prompt.ppm', recovery, mode='graphical')
+            else:
+                unlock(guest, monitor, state / f'{phase}.ppm', recovery)
             facts = guest.record('FINITE_NATIVE_FRESH_BOOT')
+            if graphical_upgrade:
+                require(facts.get('unlockAgent') == 'systemd-ask-password-plymouth.service'
+                        and facts.get('displayManagerActive') is True,
+                        'Upgraded candidate did not complete graphical unlock and reach its display manager')
             ISO['validate_boot_facts'](facts, expected)
             require(facts['installedUkiSha256'] in {uki['sha256'] for uki in expected['ukis']}
                     and facts['bootId'] not in boot_ids, f'{phase}: different UKI or repeated boot')
@@ -321,8 +346,7 @@ def qualify_publication_lifecycle(args, state, command, recovery, proof, fresh):
 
 def qualify(args):
     require(os.environ.get('GITHUB_ACTIONS') == 'true'
-            and os.environ.get('GITHUB_WORKFLOW_REF') == (
-                'closure-labs/finite/.github/workflows/native-production-validation.yml@refs/heads/main'),
+            and os.environ.get('GITHUB_WORKFLOW_REF') == 'closure-labs/finite/.github/workflows/build.yml@refs/heads/main',
             'Production VM qualification requires the reviewed hosted workflow')
     proof = json.loads(args.production_input.read_bytes())
     iso = args.iso.resolve(strict=True)

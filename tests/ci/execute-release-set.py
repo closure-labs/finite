@@ -276,6 +276,112 @@ class ExecutionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             module.check_product(self.root, self.proposal, self.manifest, github=lambda _: self.run)
 
+    def test_compact_manifest_requires_exact_bytes_and_the_successful_release_job(self):
+        producer = self.manifest['producer']
+        producer['transport'] = module.release_artifact.MANIFEST_FORMAT
+        self.manifest['files'] = module.decision_packets.inventory(self.root)
+        receipt = module.release_artifact.product_manifest(producer, self.manifest['files'])
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, 'w') as zipped:
+            zipped.writestr(module.release_artifact.MANIFEST_MEMBER, json.dumps(receipt))
+        raw = archive.getvalue()
+        self.artifact.update(name='release-set-manifest-5-1', size_in_bytes=len(raw),
+                             digest='sha256:' + hashlib.sha256(raw).hexdigest())
+        producer['artifacts'] = [{key: self.artifact[key] for key in ('name', 'id', 'digest')}]
+        run = {**self.run, 'path': '.github/workflows/build.yml', 'event': 'push'}
+        job = {'name': 'Prepare release / prepare', 'status': 'completed', 'conclusion': 'success',
+               'run_id': 5, 'run_attempt': 1, 'head_sha': run['head_sha'],
+               'steps': [{'name': name, 'conclusion': 'success'} for name in
+                         ('Retain qualified product manifest', 'Propose the single official release approval')]}
+        jobs = [job]
+        with patch.object(module.controller, 'collection', return_value=jobs), \
+                patch.object(module.archive_read.subprocess, 'run',
+                             side_effect=lambda cmd, **kw: kw['stdout'].write(raw)) as download, \
+                patch.object(module.release_artifact, 'verify_archive') as bulk:
+            with tempfile.TemporaryDirectory() as tmp:
+                cache = Path(tmp) / 'manifest.zip'
+                def read():
+                    return module.check_product(self.root, self.proposal, self.manifest,
+                                                github=lambda _: run, cached_archive=cache)
+                self.assertEqual(read(), self.document)
+                self.assertEqual(read(), self.document)
+                download.assert_called_once()
+                run['conclusion'] = 'failure'
+                jobs.append({'name': 'Native production / seal', 'status': 'completed', 'conclusion': 'failure'})
+                self.assertEqual(read(), self.document)
+                jobs[-1]['name'] = 'CI gate'
+                with self.assertRaisesRegex(ValueError, 'unsuccessful product lane'):
+                    read()
+                jobs.pop()
+                run['conclusion'] = 'success'
+                self.manifest['files']['forged'] = {'size': 1, 'sha256': 'a' * 64}
+                with self.assertRaisesRegex(ValueError, 'authenticated native product manifest'):
+                    read()
+                self.manifest['files'].pop('forged')
+                job['name'] = 'Publish (finite) / prepare'
+                with self.assertRaisesRegex(ValueError, 'native release product preparation'):
+                    read()
+                job['name'] = 'Prepare release / prepare'
+                job['steps'][0]['conclusion'] = 'skipped'
+                with self.assertRaisesRegex(ValueError, 'native release product preparation'):
+                    read()
+                run['event'] = 'pull_request'
+                with self.assertRaisesRegex(ValueError, 'trusted release-set producer'):
+                    read()
+            bulk.assert_not_called()
+
+    def test_release_manifest_keeps_bulk_products_out_of_both_signing_preparation_passes(self):
+        evidence = self.root / 'security-finite/report'
+        evidence.parent.mkdir()
+        evidence.write_bytes(b'authenticated scan')
+        directory = self.root / 'packet-source'
+        directory.mkdir()
+        for path in list(self.root.iterdir()):
+            if path != directory:
+                path.rename(directory / path.name)
+        receipt_files = module.decision_packets.inventory(directory)
+        producer = self.manifest['producer']
+        producer['transport'] = module.release_artifact.MANIFEST_FORMAT
+        receipt = module.release_artifact.product_manifest(producer, receipt_files)
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, 'w') as zipped:
+            zipped.writestr(module.release_artifact.MANIFEST_MEMBER, json.dumps(receipt))
+        raw = stream.getvalue()
+        self.artifact.update(name='release-set-manifest-5-1', size_in_bytes=len(raw),
+                             digest='sha256:' + hashlib.sha256(raw).hexdigest())
+        producer['artifacts'] = [{key: self.artifact[key] for key in ('name', 'id', 'digest')}]
+        packet = {'schema': 1, 'producer': producer, 'files': receipt_files}
+        blobs = {name: (directory / name).read_bytes() for name in receipt_files}
+        blobs['decision-packet.json'] = json.dumps(packet).encode()
+        layers = [{'annotations': {'org.opencontainers.image.title': name}, 'size': len(data),
+                   'digest': 'sha256:' + hashlib.sha256(data).hexdigest()} for name, data in blobs.items()]
+        manifest = json.dumps({'schemaVersion': 2, 'artifactType': module.decision_packets.TYPE, 'layers': layers}).encode()
+        reference = module.decision_packets.REGISTRY + '@sha256:' + hashlib.sha256(manifest).hexdigest()
+        by_digest = {hashlib.sha256(data).hexdigest(): data for data in blobs.values()}
+        def registry(args, **kwargs):
+            if args[1:3] == ['manifest', 'fetch']:
+                return manifest
+            Path(args[-1]).write_bytes(by_digest[args[3].split(':')[-1]])
+        job = {'name': 'Prepare release / prepare', 'run_id': 5, 'run_attempt': 1, 'head_sha': self.run['head_sha'],
+               'status': 'completed', 'conclusion': 'success',
+               'steps': [{'name': name, 'conclusion': 'success'} for name in
+                         ('Retain qualified product manifest', 'Propose the single official release approval')]}
+        run = {**self.run, 'path': '.github/workflows/build.yml', 'event': 'push'}
+        out = self.root / 'staged'
+        with patch.object(module.controller, 'api', return_value=run), patch.object(module.controller, 'collection', return_value=[job]), \
+                patch.object(module.decision_packets, 'command', side_effect=registry) as oras, \
+                patch.object(module.subprocess, 'run', side_effect=lambda cmd, **kw: kw['stdout'].write(raw)) as native:
+            self.assertEqual(module.materialize_products(out, self.proposal, reference, retain_archive=True),
+                             (self.document, False, True))
+            self.assertEqual((out / 'packet/security-finite/report').read_bytes(), b'authenticated scan')
+            for channel in module.CHANNELS:
+                self.assertFalse((out / 'packet' / f'release-{channel}/image.iso').exists())
+            oras.reset_mock()
+            self.assertEqual(module.materialize_products(out, self.proposal, reference, staged=True),
+                             (self.document, False, True))
+            self.assertEqual([call.args[0][1:3] for call in oras.call_args_list], [['manifest', 'fetch']])
+            native.assert_called_once()
+
     def test_origin_pilot_missing_falls_back_but_invalid_never_does(self):
         with patch.object(module.release_origin, 'verify', return_value=False), patch.object(module.release_artifact, 'verify_archive') as legacy:
             module.check_product(self.root, self.proposal, self.manifest, github=lambda _: self.run, origin_pilot=True)

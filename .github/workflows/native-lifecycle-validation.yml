@@ -14,6 +14,9 @@ jobs:
   inputs:
     name: Build native qualification inputs
     if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/qualification/native-lifecycle'
+    permissions:
+      contents: read
+      actions: read
     uses: $/.github/workflows/native-qualification-inputs.yml
 
   lifecycle:

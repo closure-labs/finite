@@ -2,10 +2,11 @@
 # Seal consumption, ISO assembly and VM qualification use no signing secrets.
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REPOSITORY:-} == closure-labs/finite ]]
-[[ ${GITHUB_WORKFLOW_REF:-} == closure-labs/finite/.github/workflows/native-production-validation.yml@refs/heads/main ]]
+[[ ${GITHUB_WORKFLOW_REF:-} == closure-labs/finite/.github/workflows/build.yml@refs/heads/main ]]
 [[ ${GITHUB_REF:-} == refs/heads/main && $SOURCE_REVISION == "$GITHUB_SHA" && $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
 [[ $PROFILE == finite-native || $PROFILE == finite-native-dev ]]
-[[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ && $SEAL_ARTIFACT == "image-$PROFILE-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]]
+[[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
+python3 scripts/native-installer/artifact-attempt.py "$SEAL_ARTIFACT" "image-$PROFILE" >/dev/null
 graphical_args=()
 case ${GRAPHICAL_UNLOCK:-false} in
   true) graphical_args+=(--graphical-unlock) ;;
@@ -26,14 +27,15 @@ cleanup() {
 trap cleanup EXIT
 mkdir -p "$evidence"
 tools=$(nix build --max-jobs 1 --cores 2 --file lib/ci-tools.nix native-boot-tools --no-link --print-out-paths)
-importer=$(nix build --max-jobs 1 --cores 2 --file lib/ci-tools.nix native-bootc --no-link --print-out-paths)
+importer_bin=$(bash scripts/native-installer/shared-importer.sh stage "$RUNNER_TEMP/importer")
 ocr=$(nix build --max-jobs 1 --cores 2 --file lib/ci-tools.nix native-console-ocr --no-link --print-out-paths)
 # Keep the VM tool Python (with PyYAML) in front of the plain signing interpreter.
 vm_tools=$(dirname "$(command -v python3)")
-export PATH="$vm_tools:$importer/bin:$tools/bin:$ocr/bin:$PATH"
+export PATH="$vm_tools:$importer_bin:$tools/bin:$ocr/bin:$PATH"
 python3 scripts/bluebuild/qualification-preflight.py --revision "$GITHUB_SHA"
 gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$SEAL_ARTIFACT" --dir "$work"
 printf '%s' "$GH_TOKEN" | skopeo login --authfile "$work/auth.json" --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+artifact_token=$GH_TOKEN
 unset GH_TOKEN
 image="$repository@$DIGEST"
 skopeo inspect --authfile "$work/auth.json" --no-tags "docker://$image" > "$work/registry-image.json"
@@ -54,17 +56,24 @@ if [[ $PROFILE == finite-native-dev ]]; then
     [[ $previous =~ ^sha256:[0-9a-f]{64}$ ]]
     baseline="$repository@$previous"
     cosign verify --new-bundle-format=false --key cosign.pub "$baseline" >/dev/null
-    skopeo inspect --authfile "$work/auth.json" --no-tags "docker://$baseline" | jq -e \
+    skopeo inspect --authfile "$work/auth.json" --no-tags "docker://$baseline" > "$work/predecessor-registry.json"
+    jq -e \
       --arg profile "$PROFILE" --arg digest "$previous" '
         .Digest == $digest and .Architecture == "amd64" and .Os == "linux" and
         .Labels["io.finite.profile"] == $profile and .Labels["io.finite.boot-architecture"] == "native-composefs"
-      ' >/dev/null
+      ' "$work/predecessor-registry.json" >/dev/null
     skopeo copy --preserve-digests --authfile "$work/auth.json" \
       "docker://$baseline" "oci-archive:$work/predecessor.oci.tar"
     [[ $(skopeo inspect --raw "oci-archive:$work/predecessor.oci.tar" | sha256sum | cut -d' ' -f1) == "${previous#sha256:}" ]]
-    python3 scripts/bluebuild/verify-native-oci.py --archive "$work/predecessor.oci.tar" \
-      --certificate "$certificate" --certificate-sha256 "$(jq -er .certificateDerSha256 sources/boot-signing.json)" \
-      --output "$work/predecessor-integrity.json" --temporary-root "$work"
+    revision=$(jq -r '.Labels["org.opencontainers.image.revision"] // empty' "$work/predecessor-registry.json")
+    if GH_TOKEN="$artifact_token" timeout 150s python3 scripts/native-installer/predecessor-integrity.py \
+        "$revision" "$previous" "$work/predecessor.oci.tar" "$work/retained-integrity.json"; then
+      mv -- "$work/retained-integrity.json" "$work/predecessor-integrity.json"
+    else
+      python3 scripts/bluebuild/verify-native-oci.py --archive "$work/predecessor.oci.tar" \
+        --certificate "$certificate" --certificate-sha256 "$(jq -er .certificateDerSha256 sources/boot-signing.json)" \
+        --output "$work/predecessor-integrity.json" --temporary-root "$work"
+    fi
     jq -e --arg image "$baseline" --arg profile "$PROFILE" '
       select(.strictVerity == true and .validationOnly == false) |
       {profile: $profile, image: $image, archiveSha256, bootableRootDigest, ukis,
@@ -77,6 +86,7 @@ if [[ $PROFILE == finite-native-dev ]]; then
                     --predecessor-proof "$work/predecessor-proof.json")
   fi
 fi
+unset artifact_token
 rm -- "$work/auth.json"
 
 bash scripts/native-installer/build-iso.sh "$repository" "$PROFILE" "$DIGEST" --production-candidate "$work"

@@ -4,7 +4,7 @@ on:
   pull_request_target: # zizmor: ignore[dangerous-triggers] Trusted main code; native metadata only, never PR checkout.
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   workflow_run: # zizmor: ignore[dangerous-triggers] Only native blocked PR run metadata is consumed.
-    workflows: [Build Finite, CodeQL Advanced, Collect maintainer decision events, Verify maintainer decision authority]
+    workflows: [Build Finite, CodeQL Advanced, Verify maintainer decision authority]
     types: [completed]
 
 env:
@@ -22,12 +22,11 @@ jobs:
       (github.event_name == 'pull_request_target' ||
        ((github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'pull_request_review') &&
         (github.event.workflow_run.conclusion == 'action_required' ||
-         (github.event.workflow_run.name == 'Collect maintainer decision events' &&
+         (github.event.workflow_run.name == 'Build Finite' &&
           github.event.workflow_run.event == 'pull_request_review' &&
           github.event.workflow_run.conclusion == 'success'))) ||
        (github.event.workflow_run.name == 'Verify maintainer decision authority' &&
-        (github.event.workflow_run.event == 'workflow_run' ||
-         github.event.workflow_run.event == 'schedule' ||
+        (github.event.workflow_run.event == 'schedule' ||
          github.event.workflow_run.event == 'workflow_dispatch') &&
         github.event.workflow_run.head_branch == 'main' &&
         (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure')))
