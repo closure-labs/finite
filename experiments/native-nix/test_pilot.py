@@ -60,10 +60,11 @@ class Pilot(unittest.TestCase):
         trusted = {'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': 'closure-labs/finite',
                    'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_REF': 'refs/heads/main',
                    'GITHUB_WORKFLOW_REF': 'closure-labs/finite/.github/workflows/fedora-nix-pilot.yml@refs/heads/main',
-                   'GITHUB_SHA': 'a' * 40}
+                   'GITHUB_SHA': 'a' * 40, 'GITHUB_WORKFLOW_SHA': 'a' * 40}
         for key, value in {'GITHUB_ACTIONS': 'false', 'GITHUB_REPOSITORY': 'fork/finite',
                            'GITHUB_EVENT_NAME': 'pull_request', 'GITHUB_REF': 'refs/heads/candidate',
                            'GITHUB_WORKFLOW_REF': 'closure-labs/finite/.github/workflows/build.yml@refs/heads/main',
+                           'GITHUB_WORKFLOW_SHA': 'b' * 40,
                            'GITHUB_SHA': 'main'}.items():
             with self.subTest(key=key), tempfile.TemporaryDirectory() as directory:
                 result = subprocess.run(['bash', DIRECTORY / 'hosted-preflight.sh'], cwd=directory,
@@ -73,6 +74,32 @@ class Pilot(unittest.TestCase):
                 self.assertIn('dedicated hosted workflow', result.stderr)
                 self.assertEqual(list(Path(directory).iterdir()), [])
 
+    def test_hosted_preflight_accepts_only_a_matching_workflow_and_checkout(self):
+        revision = 'a' * 40
+        for ref in ('refs/heads/main', 'refs/heads/qualification/fedora-nix-pilot'):
+            with self.subTest(ref=ref), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / 'bin').mkdir()
+                (root / 'scripts/bluebuild').mkdir(parents=True)
+                (root / 'scripts/bluebuild/install-cli.sh').write_text('exit 91\n')
+                git = root / 'bin/git'
+                git.write_text('#!/bin/sh\nprintf "%s\\n" "$CHECKOUT_SHA"\n')
+                git.chmod(0o755)
+                env = {**os.environ, 'PATH': f'{git.parent}:{os.environ["PATH"]}', 'RUNNER_TEMP': directory,
+                       'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': 'closure-labs/finite',
+                       'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_REF': ref,
+                       'GITHUB_WORKFLOW_REF': f'closure-labs/finite/.github/workflows/fedora-nix-pilot.yml@{ref}',
+                       'GITHUB_SHA': revision, 'GITHUB_WORKFLOW_SHA': revision, 'CHECKOUT_SHA': 'b' * 40}
+                command = ['bash', DIRECTORY / 'hosted-preflight.sh']
+                result = subprocess.run(command, cwd=directory, env=env, capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 2)
+                evidence = root / 'fedora-nix-pilot-evidence/source-revision.txt'
+                self.assertFalse(evidence.exists())
+                result = subprocess.run(command, cwd=directory, env={**env, 'CHECKOUT_SHA': revision},
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 91)
+                self.assertEqual(evidence.read_text(), revision + '\n')
+
     def test_hosted_preflight_is_manual_and_keeps_only_runner_evidence(self):
         workflow = yaml.load((ROOT / '.github/workflows/fedora-nix-pilot.yml').read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(set(workflow['on']), {'workflow_dispatch'})
@@ -80,9 +107,19 @@ class Pilot(unittest.TestCase):
         job = workflow['jobs']['preflight']
         self.assertNotIn('permissions', job)
         self.assertNotIn('environment', job)
+        self.assertIn("github.ref == 'refs/heads/qualification/fedora-nix-pilot'", job['if'])
+        self.assertEqual(job['steps'][0]['with'], {'ref': '${{ github.sha }}', 'persist-credentials': 'false'})
         upload = job['steps'][-1]
         self.assertEqual(upload['if'], 'always()')
         self.assertEqual(upload['with']['path'], '${{ runner.temp }}/fedora-nix-pilot-evidence/')
+
+    def test_hosted_preflight_reclaims_docker_storage_after_export(self):
+        script = (DIRECTORY / 'hosted-preflight.sh').read_text()
+        milestones = ('root-archive.sha256', 'image rm --force "$image_id"',
+                      'buildx prune --builder bluebuild --all --force', 'builder prune --all --force',
+                      'preflight.py "$archive" "$revision"')
+        positions = [script.index(milestone) for milestone in milestones]
+        self.assertEqual(positions, sorted(positions))
 
     def test_daemon_uses_immutable_policy_and_preserves_the_store_mount(self):
         script = (DIRECTORY / SCRIPT).read_text()

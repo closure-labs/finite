@@ -15,12 +15,15 @@ env:
 
 jobs:
   preflight:
-    if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'closure-labs/finite' &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/qualification/fedora-nix-pilot')
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
         with:

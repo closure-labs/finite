@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+ref=${GITHUB_REF:-}
 if [[ ${GITHUB_ACTIONS:-} != true || ${GITHUB_REPOSITORY:-} != closure-labs/finite ||
-  ${GITHUB_EVENT_NAME:-} != workflow_dispatch || ${GITHUB_REF:-} != refs/heads/main ||
-  ${GITHUB_WORKFLOW_REF:-} != closure-labs/finite/.github/workflows/fedora-nix-pilot.yml@refs/heads/main ||
-  ! ${GITHUB_SHA:-} =~ ^[0-9a-f]{40}$ || $GITHUB_SHA != "$(git rev-parse HEAD)" ]]; then
-  printf 'Fedora Nix preflight requires the dedicated hosted workflow and exact main revision.\n' >&2
+  ${GITHUB_EVENT_NAME:-} != workflow_dispatch ||
+  ( $ref != refs/heads/main && $ref != refs/heads/qualification/fedora-nix-pilot ) ||
+  ${GITHUB_WORKFLOW_REF:-} != "closure-labs/finite/.github/workflows/fedora-nix-pilot.yml@$ref" ||
+  ! ${GITHUB_SHA:-} =~ ^[0-9a-f]{40}$ || ${GITHUB_WORKFLOW_SHA:-} != "$GITHUB_SHA" ||
+  $GITHUB_SHA != "$(git rev-parse HEAD)" ]]; then
+  printf 'Fedora Nix preflight requires the dedicated hosted workflow and exact reviewed revision.\n' >&2
   exit 2
 fi
 
@@ -39,6 +42,9 @@ docker --context default tag "$image_id" "$image"
 archive=$work/root.oci.tar
 skopeo copy "docker-daemon:$image" "oci-archive:$archive"
 sha256sum -- "$archive" | cut -d' ' -f1 >"$evidence/root-archive.sha256"
+docker --context default image rm --force "$image_id"
+docker --context default buildx prune --builder bluebuild --all --force
+docker --context default builder prune --all --force
 
 python3 experiments/native-nix/preflight.py "$archive" "$revision" \
   --rootful --rpm-evidence "$evidence/pilot-rpms.txt" | tee "$evidence/nix-preflight.json"
