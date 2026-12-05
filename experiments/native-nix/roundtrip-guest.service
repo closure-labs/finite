@@ -1,0 +1,16 @@
+[Unit]
+Description=Observe the disposable encrypted Nix provider round trip
+After=local-fs.target finite-efi-update.service nix.mount
+Requires=nix.mount
+ConditionVirtualization=vm
+ConditionKernelCommandLine=composefs.digest
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/libexec/finite/nix-roundtrip/roundtrip-guest.py
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=25min
+
+[Install]
+WantedBy=multi-user.target
