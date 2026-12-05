@@ -92,11 +92,20 @@ class Contract(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / 'sources').mkdir()
-            shutil.copy2(ROOT / 'flake.lock', root / 'flake.lock')
+            (root / '.tack').mkdir()
+            lock_path = root / '.tack/pins.lock.json'
+            shutil.copy2(ROOT / '.tack/pins.lock.json', lock_path)
             source = json.loads((ROOT / 'sources/foundation.json').read_text())
+            (root / 'sources/foundation.json').write_text(json.dumps(source))
+            self.assertEqual(prepare.foundation_source(root), expected)
             source['rev'] = 'a' * 40
             (root / 'sources/foundation.json').write_text(json.dumps(source))
             with self.assertRaisesRegex(ValueError, 'differs from the lock'):
+                prepare.foundation_source(root)
+            lock = json.loads(lock_path.read_text())
+            lock['$declared']['foundation'] = 'github:closure-labs/foundation/other'
+            lock_path.write_text(json.dumps(lock))
+            with self.assertRaisesRegex(ValueError, 'Unexpected Foundation lock source'):
                 prepare.foundation_source(root)
 
     def test_installed_provenance_rejects_stale_foundation_and_nonstock_fzf(self):

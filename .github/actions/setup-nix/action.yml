@@ -110,11 +110,11 @@ runs:
       with:
         # Tool generations change with dependencies, rather than every source commit.
         # Nix still checks each derivation's complete input identity on every run.
-        primary-key: ${{ inputs.cache-mode == 'baseline' && format('nix-store-v2-{0}-{1}-{2}-{3}', runner.os, runner.arch, hashFiles('flake.lock', 'devenv.lock'), github.sha) || format('nix-checks-v3-{0}-{1}-{2}', runner.os, runner.arch, hashFiles('flake.lock', 'devenv.lock', 'lib/ci-shells.nix', 'sources/secretspec.json')) }}
+        primary-key: ${{ inputs.cache-mode == 'baseline' && format('nix-store-v2-{0}-{1}-{2}-{3}', runner.os, runner.arch, hashFiles('flake.lock', 'devenv.lock', '.tack/pins.lock.json'), github.sha) || format('nix-checks-v3-{0}-{1}-{2}', runner.os, runner.arch, hashFiles('flake.lock', 'devenv.lock', '.tack/pins.lock.json', 'lib/ci-shells.nix', 'sources/secretspec.json')) }}
         gc-max-store-size-linux: ${{ inputs.cache-mode != 'baseline' && '1G' || '' }}
         restore-prefixes-first-match: |
           ${{ inputs.cache-mode != 'baseline' && format('nix-checks-v3-{0}-{1}-', runner.os, runner.arch) || '' }}
-          nix-store-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'devenv.lock') }}-
+          nix-store-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'devenv.lock', '.tack/pins.lock.json') }}-
           nix-store-v2-${{ runner.os }}-${{ runner.arch }}-
           nix-store-v1-${{ runner.os }}-${{ runner.arch }}-
         save: ${{ inputs.job-profile == 'checks' && github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
@@ -133,7 +133,7 @@ runs:
         !(inputs.cache-profile == 'auto' && inputs.job-profile == 'checks')
       uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
       with:
-        primary-key: nix-sources-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'devenv.lock') }}
+        primary-key: nix-sources-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'devenv.lock', '.tack/pins.lock.json') }}
         restore-prefixes-first-match: nix-sources-v1-${{ runner.os }}-${{ runner.arch }}-
         nix: false
         save: ${{ github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}

@@ -1,7 +1,7 @@
 {pkgs}:
 pkgs.writeShellApplication {
   name = "finite-ci-validate-locks";
-  runtimeInputs = [pkgs.jq];
+  runtimeInputs = [pkgs.jq pkgs.python3];
   text = ''
     set -euo pipefail
     repo_root="''${FINITE_SOURCE_ROOT:-$PWD}"
@@ -26,16 +26,29 @@ pkgs.writeShellApplication {
       jq -er --arg node "''${node}" '.nodes[$node].original.url' "''${lock}"
     }
 
-    foundation_node="$(jq -er '.nodes.root.inputs.foundation' flake.lock)"
-    jq -e --arg node "$foundation_node" --slurpfile source sources/foundation.json '
-      (.nodes[$node].original == {
-        type: "github", owner: "closure-labs", repo: "foundation", ref: "main"
-      }) and
-      (.nodes[$node].locked |
-      .owner == "closure-labs" and .repo == "foundation" and
-      .type == "github" and
-      .rev == $source[0].rev and .narHash == $source[0].narHash)
-    ' flake.lock >/dev/null
+    jq -e '.nodes[.root].inputs | has("foundation") | not' flake.lock >/dev/null
+    python3 - <<'PY'
+    import json
+    import re
+    import tomllib
+    from pathlib import Path
+
+    url = "github:closure-labs/foundation/main"
+    declarations = tomllib.loads(Path(".tack/pins.toml").read_text())
+    if declarations != {"inputs": {"foundation": {"url": url}}}:
+        raise SystemExit("Unexpected Foundation Tack declaration")
+    lock = json.loads(Path(".tack/pins.lock.json").read_text())
+    source = json.loads(Path("sources/foundation.json").read_text())
+    pin = lock["foundation"]
+    if (set(lock) != {"$declared", "foundation"} or lock["$declared"] != {"foundation": url}
+            or set(pin) != {"type", "owner", "repo", "rev", "narHash", "lastModified"}
+            or (pin["type"], pin["owner"], pin["repo"]) != ("github", "closure-labs", "foundation")
+            or type(pin["lastModified"]) is not int or pin["lastModified"] <= 0
+            or not re.fullmatch(r"[0-9a-f]{40}", pin["rev"])
+            or not re.fullmatch(r"sha256-[A-Za-z0-9+/]{43}=", pin["narHash"])
+            or any(pin[key] != source[key] for key in ("rev", "narHash"))):
+        raise SystemExit("Foundation Tack lock differs from its qualified source")
+    PY
 
     [[ "$(original_url flake.lock nixpkgs)" == \
       'https://flakehub.com/f/DeterminateSystems/nixpkgs-26.05-chilled/0.1' ]]

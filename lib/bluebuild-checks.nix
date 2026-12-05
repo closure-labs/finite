@@ -11,6 +11,7 @@
     root = ../.;
     fileset = lib.fileset.unions [
       ../.github
+      ../.tack
       ../automation
       ../experiments/containerfile
       ../recipes

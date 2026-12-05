@@ -105,11 +105,10 @@ jobs:
           commit-message: "inputs: update Foundation to ${{ steps.release.outputs.revision }}"
           title: "inputs: update Foundation to ${{ steps.release.outputs.revision }}"
           add-paths: |
-            flake.nix
-            flake.lock
+            .tack/pins.lock.json
             sources/foundation.json
           body: |
-            Adopt the CI-qualified Foundation main commit at its immutable revision.
+            Pin the CI-qualified Foundation main commit in the Tack lock.
             The source metadata records the exact upstream CI run and attempt.
             Foundation owns the tested Home Manager dependency closure.
             Review this PR and require the normal image and bootstrap validation before merging.

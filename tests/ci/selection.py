@@ -233,6 +233,7 @@ class Selection(unittest.TestCase):
 
     def test_nix_inputs_use_dependency_comparison(self):
         for path in ['VERSION', 'flake.lock', '.github/actions/setup-nix/action.yml',
+                     '.tack/pins.toml', '.tack/pins.lock.json', '.tack/default.nix',
                      'modules/outputs.nix', 'lib/image-payload.nix',
                      'templates/home-manager/customize.nix', 'lib/domain-catalog.nix']:
             self.assertEqual(impact.classify([path]), {'checks': True, 'nix': True, 'profiles': []})
@@ -620,7 +621,7 @@ class Gate(unittest.TestCase):
         self.assertEqual(create['with']['token'], '${{ steps.foundation-pr-token.outputs.token }}')
         self.assertEqual(create['with']['author'], '${{ steps.pr-identity.outputs.name }} <${{ steps.pr-identity.outputs.email }}>')
         self.assertEqual(create['with']['committer'], create['with']['author'])
-        self.assertEqual(create['with']['add-paths'].splitlines(), ['flake.nix', 'flake.lock', 'sources/foundation.json'])
+        self.assertEqual(create['with']['add-paths'].splitlines(), ['.tack/pins.lock.json', 'sources/foundation.json'])
         self.assertNotIn('MERGE_QUEUE', json.dumps(workflow))
         names = [step.get('name') for step in steps]
         self.assertLess(names.index('Validate generated text'), names.index('Create short-lived Decider PR token'))

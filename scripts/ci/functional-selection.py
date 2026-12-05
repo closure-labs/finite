@@ -11,7 +11,7 @@ ALL = {'home-manager', 'homebrew', 'nix-lifecycle'}
 def git(repo, *args):
     return subprocess.check_output(['git', '-C', str(repo), *args], timeout=30)
 
-def snapshot(lock):
+def snapshot(lock, tack=None):
     """Resolve exported input paths, including follows; names alone are not IDs."""
     nodes = lock['nodes']
     root = lock['root']
@@ -41,9 +41,19 @@ def snapshot(lock):
             result['/'.join(key)] = data['locked']
             walk(target, key, (*ancestors, node))
     walk(root, (), ())
+    if tack is not None:
+        foundation = tack['foundation']
+        if ('foundation' in result
+                or tack['$declared']['foundation'] != 'github:closure-labs/foundation/main'
+                or (foundation.get('type'), foundation.get('owner'), foundation.get('repo'))
+                != ('github', 'closure-labs', 'foundation')
+                or not re.fullmatch(r'[0-9a-f]{40}', foundation.get('rev', ''))
+                or not re.fullmatch(r'sha256-[A-Za-z0-9+/]{43}=', foundation.get('narHash', ''))):
+            raise ValueError('Unexpected Foundation Tack source')
+        result['foundation'] = foundation
     return result
 
-def select(paths, before, after, foundation_paths=None, full=False):
+def select(paths, before, after, foundation_paths=None, full=False, *, tack_before=None, tack_after=None):
     suites, reasons = set(), []
     def add(chosen, reason):
         suites.update(chosen)
@@ -51,7 +61,7 @@ def select(paths, before, after, foundation_paths=None, full=False):
     if full: add(ALL, 'explicit manual full-suite option')
     versions = {'before': {}, 'after': {}}
     try:
-        versions = {'before': snapshot(before), 'after': snapshot(after)}
+        versions = {'before': snapshot(before, tack_before), 'after': snapshot(after, tack_after)}
         changed = [p for p in sorted(versions['before'].keys() | versions['after'].keys())
                    if versions['before'].get(p) != versions['after'].get(p)]
         for path in changed:
@@ -105,6 +115,15 @@ def select(paths, before, after, foundation_paths=None, full=False):
         'suites': sorted(suites), 'reasons': reasons, 'resolvedInputs': versions,
         'foundationSourcePaths': foundation_paths}
 
+def recorded_inputs(revision):
+    lock = json.loads(git('.', 'show', revision + ':flake.lock'))
+    # Old commits keep Foundation in their native lock. Tack consumers must
+    # supply the independent lock to make the Foundation identity observable.
+    tack = (None if 'foundation' in lock['nodes'][lock['root']].get('inputs', {})
+            else json.loads(git('.', 'show', revision + ':.tack/pins.lock.json')))
+    return lock, tack
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--base', required=True)
@@ -116,16 +135,18 @@ def main():
     try:
         if not all(re.fullmatch('[0-9a-f]{40}', rev) for rev in (args.base, args.head)):
             raise ValueError('Exact commits required')
-        before, after = [json.loads(git('.', 'show', rev + ':flake.lock')) for rev in (args.base, args.head)]
+        before, tack_before = recorded_inputs(args.base)
+        after, tack_after = recorded_inputs(args.head)
         paths = git('.', 'diff', '--no-renames', '--name-only', '-z', args.base, args.head).decode().strip('\0').split('\0')
         foundation_paths = None
-        old, new = snapshot(before)['foundation'], snapshot(after)['foundation']
+        old, new = snapshot(before, tack_before)['foundation'], snapshot(after, tack_after)['foundation']
         if old != new and args.foundation_repository:
             if any(v.get('owner') != 'closure-labs' or v.get('repo') != 'foundation' or not re.fullmatch('[0-9a-f]{40}', v.get('rev', '')) for v in (old, new)):
                 raise ValueError('Unexpected Foundation source')
             foundation_paths = git(args.foundation_repository, 'diff', '--no-renames', '--name-only', '-z', old['rev'], new['rev']).decode().strip('\0').split('\0')
-        value = select([p for p in paths if p], before, after, foundation_paths, args.full_suite)
-    except (ValueError, KeyError, OSError, subprocess.SubprocessError):
+        value = select([p for p in paths if p], before, after, foundation_paths, args.full_suite,
+                       tack_before=tack_before, tack_after=tack_after)
+    except (ValueError, KeyError, TypeError, RecursionError, OSError, subprocess.SubprocessError):
         value = select([], {}, {}, full=args.full_suite)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(value, indent=2) + '\n')

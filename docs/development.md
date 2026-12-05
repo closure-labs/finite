@@ -71,12 +71,11 @@ automatically.
 ## Work on Home Manager
 
 The Home Manager implementation lives in `closure-labs/foundation`. Finite
-consumes its constructor, catalog, template and helpers at an immutable locked
-commit discovered from main. Change Home Manager behavior in Foundation and pass
-its canonical main CI first; then update Finite's Foundation lock and source
-provenance through a reviewed PR. See [Foundation delivery](foundation-delivery.md)
-for the exact qualification and rollback policy.
-Do not make Foundation follow Finite's Nix dependency pins.
+consumes its constructor, catalog, template and helpers through the immutable
+Foundation pin in `.tack/pins.lock.json`. Change Home Manager behavior in
+Foundation and pass its canonical main CI first. Then use the Foundation updater
+to propose a new Tack pin and matching source provenance. Foundation owns its
+dependency pins. [Foundation delivery](foundation-delivery.md)
 
 Finite retains image profiles, host compatibility, Nix provisioning and cloud-init
 adapters. Image payloads include an offline-ready consumer flake and the exact

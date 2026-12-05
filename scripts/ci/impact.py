@@ -184,7 +184,7 @@ def product_plan(paths, pins=frozenset(), *, native_jobs_changed=True):
             'scripts/ci/local-candidate-evidence.py',
         }:
             continue
-        if path.startswith(('lib/', 'modules/', 'templates/')) or path in {
+        if path.startswith(('.tack/', 'lib/', 'modules/', 'templates/')) or path in {
             '.github/actions/setup-nix/action.yml',
             'flake.nix', 'flake.lock', 'VERSION', 'sources/determinate-nix.json',
         }:

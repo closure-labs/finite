@@ -1,10 +1,10 @@
 # Foundation delivery from main
 
-Foundation's `main` branch is the discovery channel, not a deployment identity.
-Both personal flakes and Finite can declare
-`github:closure-labs/foundation/main`. The committed `flake.lock` still records
-an immutable revision and content hash. Version tags remain optional milestones;
-a newer commit can have the same version as the installed source.
+Finite discovers Foundation on `main` and builds from the exact revision and
+content hash in [its Tack lock](../.tack/pins.lock.json). The resolver evaluates
+Foundation with its own pinned Home Manager dependencies. Finite's `flake.lock`
+covers Finite's remaining Nix tools. A newer Foundation commit can have the same
+milestone version as the installed source.
 
 ## Finite's acceptance policy
 
@@ -19,17 +19,13 @@ leaves the existing source in place; there is no fallback to a different commit.
 Foundation's canonical CI policy can use its documented path-aware checks;
 this is not a claim that every commit ran a full release build.
 
-After checking source compatibility, forward ancestry and a nondecreasing
-milestone version, the updater revalidates main and CI,
-runs `nix flake update foundation`, and verifies that the resulting immutable
-lock matches the qualified revision and hash, while its original input remains
-`main`. It verifies that Foundation's dependency closure matches its own source lock,
-that unrelated input closures did not change, and that main/CI remain qualified
-after the lock operation. A branch
-race, mismatched source, incompatible metadata or failed update restores all
-three tracked files. `sources/foundation.json` records revision, hash, the
-source's milestone version and upstream CI run/attempt provenance. The version
-is not evidence that a release exists at that commit.
+The updater checks the immutable source, forward ancestry and a nondecreasing
+milestone version. It prepares the Tack lock entry from the exact qualified
+revision and revalidates main and its CI attempt before writing. A successful
+proposal changes `.tack/pins.lock.json` and `sources/foundation.json`. The latter
+records the revision, content hash, milestone version and upstream CI run and
+attempt. The hashed Foundation tree includes the lock that owns its Home
+Manager dependency graph.
 
 The daily workflow opens or refreshes a review proposal using the existing
 short-lived, scoped Decider identity only after public validation. The existing
@@ -39,31 +35,40 @@ and queue checks. Upstream CI qualification is necessary, not sufficient, for
 production acceptance. The checked-in source remains unchanged until an
 explicitly reviewed update lands.
 
-## Locks and runtime behavior
+## Check and propose an update
 
-Build with the committed lock (`--no-update-lock-file` where supported). A bare
-manual `nix flake update foundation` can select an unqualified main head; it is
-candidate discovery, not production approval. Use `finite-update-foundation`
-for an evidence-backed proposal, then run the normal Finite checks.
+Use the same lightweight launcher as CI to check the candidate without changing
+the lock. Omit `--check` to write the local proposal, then run the normal Finite
+checks and review the two changed files.
+
+```bash
+nix shell --file lib/ci-tools.nix ci-foundation-update -c finite-update-foundation --check
+```
+
+Tack's general `update` command discovers upstream pins. Use the qualified
+updater for this pin so the proposal carries the matching CI evidence. Nix's
+general flake lock updater covers the remaining Finite inputs.
+
 For a public-source proposal without GitHub CLI credentials, explicitly set
 `FINITE_FOUNDATION_PUBLIC_API=1`. This selects unauthenticated, read-only requests
 to the official GitHub API without redirects; it does not change qualification,
-ancestry, source/closure validation or race rollback. The default remains the
+ancestry or source validation. The default remains the
 GitHub CLI transport used by the scheduled workflow. Neither mode falls back to
 the other after an authorization failure. Public rate limits fail closed within
-the same bounded retry budget. The general lock updater deliberately excludes Foundation so it cannot bypass this policy.
+the same bounded retry budget.
+
+## Installed Home Manager configurations
 
 The image includes the exact locked Foundation source. Boot and first login do
 not resolve a moving branch, and an OS update does not rewrite an existing
 personal configuration. Personal updates are explicit, staged operations owned
-by Foundation; direct Nix/NH update commands do not inherit the GitHub CI check.
-Existing fixed revisions or tags remain usable. No `latest-release` branch or
-human version bump is required to make a main commit consumable.
+by Foundation. Its generated consumer and status, update and rollback commands
+use the personal `flake.lock`. A future personal Tack migration needs support
+across those commands and compatibility with existing user configurations.
 
-This change does not retroactively claim CI provenance for the previously
-reviewed source: migrating an input declaration to `main` can preserve its
-existing locked revision and hash. The next accepted source proposal records
-its own qualification evidence.
+The Tack migration preserved Finite's reviewed Foundation revision
+`53f279bc4d6d62515035718a657e91b67ca92f09`, hash and existing upstream CI evidence.
+[Foundation qualification](https://github.com/closure-labs/foundation/actions/runs/47199914416)
 
 ## Rollout boundary
 
@@ -72,8 +77,8 @@ The initial implementation preserved the reviewed Foundation 0.5.1 lock at
 The first qualified proposal advances to
 `5c0cd8d0fcb96613780ce7ac77e3fa4630558cea`, still milestone 0.5.1, using canonical
 main-push [run 40622556987, attempt 1](https://github.com/closure-labs/foundation/actions/runs/40622556987).
-It was generated by the updater with live public API reads, exact source and
-closure validation, and main/CI revalidation before and after the lock update.
+The original flake-based updater used live public API reads, exact source and
+closure validation, and main/CI revalidation around the lock update.
 
 Every newer source proposal must supply full live qualification evidence through
 the updater. Offline fixtures exercise the qualification and rollback contract;

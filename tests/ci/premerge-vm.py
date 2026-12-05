@@ -30,6 +30,11 @@ class Premerge(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue(selection.required([path]))
 
+    def test_foundation_tack_files_require_guest_validation(self):
+        for path in ('.tack/pins.toml', '.tack/pins.lock.json', '.tack/default.nix'):
+            with self.subTest(path=path):
+                self.assertTrue(selection.required([path], lock_metadata_only=True))
+
     def lock(self):
         return {'version': 7, 'root': 'root', 'nodes': {
             'root': {'inputs': {'nixpkgs': 'nixpkgs'}},
