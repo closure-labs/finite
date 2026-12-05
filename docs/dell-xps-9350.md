@@ -1,8 +1,8 @@
 # Dell XPS 13 9350
 
-`finite` uses Bluefin and `finite-dev` uses Bluefin DX. Both keep their pinned
-upstream kernel and modules. Check the running kernel with `uname -r` and keep
-the previous deployment when switching signed channels. [Install and update](installation.md)
+Finite uses the pinned kernel and modules from its Bluefin base. Check the
+running kernel with `uname -r` before investigating a driver. Keep the previous
+deployment when switching signed channels. [Install and update](installation.md)
 
 ## Optional Home Manager display policy
 

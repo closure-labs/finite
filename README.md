@@ -18,15 +18,14 @@ At first login, choose app bundles for the work you do and add any optional
 packages. Run `finite-configure` to change those choices later.
 
 Add your own packages and settings in `~/.config/home-manager/customize.nix`
-and apply them with `nh home switch`. Finite uses
-[Foundation](https://github.com/closure-labs/foundation) to manage this user
-environment.
+and apply them with `nh home switch`. The shared Home Manager modules live in
+[Foundation](https://github.com/closure-labs/foundation).
 
 ## Updates and help
 
 System updates use signed images and keep the previous deployment available for
-rollback. `ujust update` also applies Foundation updates to your
-user environment. [Update and rollback instructions](docs/installation.md#update-your-system)
+rollback. `ujust update` also applies Foundation updates to your user environment.
+[Update and rollback instructions](docs/installation.md#update-your-system)
 
 - [Configure your environment](docs/configuration.md)
 - [Troubleshooting](docs/troubleshooting.md)
