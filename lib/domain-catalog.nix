@@ -1,11 +1,18 @@
 # Foundation owns Home Manager choices; Finite owns their image mapping.
 {homeCatalog}: let
   imageProfiles = {
-    bluefin = {name = "finite"; order = 40;};
-    bluefin-dx = {name = "finite-dev"; order = 30;};
+    bluefin = {
+      name = "finite";
+      order = 40;
+    };
+    bluefin-dx = {
+      name = "finite-dev";
+      order = 30;
+    };
   };
   foundations = map (entry:
-    entry // {
+    entry
+    // {
       profiles =
         if builtins.hasAttr entry.name imageProfiles
         then {generic-x86_64 = imageProfiles.${entry.name};}

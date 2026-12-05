@@ -70,7 +70,9 @@
   };
   allRoles = catalog.roleNames;
   defaultHomeFoundation =
-    if catalog.foundationsByName ? finite then "finite" else "bluefin";
+    if catalog.foundationsByName ? finite
+    then "finite"
+    else "bluefin";
   mkHomeProof = foundation: hardware: packages: roles: let
     username = "finite-check-${foundation}-${hardware}-${lib.concatStringsSep "-" packages}-${lib.concatStringsSep "-" roles}";
     evaluated = lib.evalModules {

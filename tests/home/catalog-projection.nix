@@ -18,11 +18,16 @@
     evaluated.config.finite.home;
   current = project catalog;
   expanded = import ../../lib/domain-catalog.nix {
-    homeCatalog = catalog // {
-      foundations =
-        (builtins.filter (entry: builtins.elem entry.name ["bluefin" "bluefin-dx"]) catalog.foundations)
-        ++ (map (name: {inherit name; template = "home-${name}";}) ["finite" "silverblue" "bazzite"]);
-    };
+    homeCatalog =
+      catalog
+      // {
+        foundations =
+          (builtins.filter (entry: builtins.elem entry.name ["bluefin" "bluefin-dx"]) catalog.foundations)
+          ++ (map (name: {
+            inherit name;
+            template = "home-${name}";
+          }) ["finite" "silverblue" "bazzite"]);
+      };
   };
   legacy = project ((builtins.removeAttrs catalog ["classifications" "classificationsByName" "classificationNames"])
     // {
