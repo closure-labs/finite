@@ -18,7 +18,7 @@ The resulting image is unsigned and local to an ephemeral CI runner.
 ## One source for the desired operating system
 
 `experiments/containerfile/parity.json` records the reviewed semantic shape of
-both profile recipes and their shared base/final recipes. `prepare.py` fails
+both supported profile recipes and their shared modules. `prepare.py` fails
 closed when that shape changes. Base and Cosign digest refreshes are read from
 the existing recipe/lock owners, not a second update configuration. FINite uses
 exactly the recipe's Bluefin digest; FINite Dev uses its Bluefin DX digest.
@@ -30,6 +30,7 @@ retained BlueBuild runtime binary. Foundation/Nix payload staging is unchanged.
 | Users, groups and Nix RPM ordering | Existing `nix-identities.sh` before DNF |
 | RPMs and repositories | Read from shared recipe; weak dependencies enabled |
 | Security fixes and Tailscale | Existing remediation scripts |
+| Kiri Lite on Finite Dev | Same DX-only installer, with the service disabled by default |
 | Foundation catalog and first login | Same staged files, service enablement and profile script |
 | Determinate Nix seed, persistent mounts, SELinux and socket ordering | Existing `nix-install.sh`, assets and finalizer |
 | PAM, FIDO2 and authentication | Existing `authselect.sh`, assets and finalizer |

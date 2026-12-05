@@ -136,15 +136,32 @@ class Contract(unittest.TestCase):
 
     def test_every_recipe_change_requires_review(self):
         root = self.tree()
-        for name in ('finite.yml', 'finite-dev.yml', 'shared/base.yml', 'shared/final.yml'):
+        for name in ('finite.yml', 'finite-dev.yml', 'shared/base.yml', 'shared/final.yml', 'shared/kiri-lite.yml'):
             path = root / 'recipes' / name
             original = path.read_text()
             document = yaml.safe_load(original)
             document['modules'].append({'type': 'script@v1', 'scripts': ['unreviewed.sh']})
             path.write_text(yaml.safe_dump(document))
-            with self.assertRaisesRegex(ValueError, 'Recipe drift'):
+            with self.assertRaisesRegex(ValueError, 'Recipe drift') as error:
                 prepare.contract(root)
+            self.assertTrue(str(error.exception).endswith(': recipes/' + name))
             path.write_text(original)
+
+    def test_kiri_lite_matches_both_dx_recipes_without_extending_the_experiment(self):
+        recipes, _, _ = prepare.contract()
+        kiri_module = {'from-file': 'shared/kiri-lite.yml'}
+        self.assertNotIn(kiri_module, recipes['recipes/finite.yml']['modules'])
+        self.assertIn(kiri_module, recipes['recipes/finite-dev.yml']['modules'])
+        native = yaml.safe_load((ROOT / 'recipes/finite-native-dev.yml').read_text())
+        self.assertIn(kiri_module, native['modules'])
+        self.assertNotIn('finite-native-dev', prepare.PROFILES)
+        self.assertEqual(recipes['recipes/shared/kiri-lite.yml']['modules'],
+                         [{'type': 'script@v1', 'scripts': ['install-kiri-lite.sh']}])
+        script = (ROOT / 'experiments/containerfile/build.sh').read_text()
+        self.assertIn('case "$profile:$foundation" in finite:bluefin|finite-dev:bluefin-dx) ;; *) exit 2 ;; esac', script)
+        self.assertIn('if [[ $profile == finite-dev ]]; then\n'
+                      '  bash "$CONFIG_DIRECTORY/scripts/install-kiri-lite.sh"\nfi\n', script)
+        self.assertEqual(script.count('install-kiri-lite.sh'), 1)
 
     def test_floating_base_and_mismatched_tools_rejected(self):
         root = self.tree()
@@ -225,7 +242,8 @@ class Contract(unittest.TestCase):
                     'scripts/security-remediate.py', 'scripts/tailscale-security.py',
                     'scripts/remove-legacy-compass.py',
                     'image-config.py payload', 'scripts/nix-install.sh', 'scripts/authselect.sh',
-                    'systemctl -f enable', 'systemctl --global -f enable', 'scripts/profile.sh',
+                    'systemctl -f enable', 'systemctl --global -f enable',
+                    'scripts/install-kiri-lite.sh', 'scripts/profile.sh',
                     '--no-hostonly --reproducible', 'check-upstream-kernel verify',
                     'image-config.py identity', 'scripts/finalize.sh', 'bash /ctx/verify-image.sh']
         positions = [script.index(token) for token in sequence]

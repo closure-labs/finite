@@ -68,6 +68,36 @@ Before an image build, run `bash scripts/bluebuild/stage.sh PROFILE`. This stage
 approved upstream kernel and modules. The hosted build workflow performs staging
 automatically.
 
+## Run Kiri on the developer images
+
+Finite Dev and Finite Native Dev ship Kiri Lite as an optional container
+engine. Rootless Podman is the default development choice across Finite.
+Kiri's system service is disabled by default. It uses its own socket under
+`/run/kiri` and stores state under `/var/lib/kiri*`. NetworkManager leaves the
+Kiri bridge and virtual Ethernet interface patterns unmanaged so Kiri can
+configure them.
+
+On a developer image, an administrator can start the engine and grant a trusted
+developer access. Membership in the `kiri` group is equivalent to root access.
+Replace `developer` with the intended account, then sign out and back in.
+
+```bash
+sudo usermod -aG kiri developer
+sudo systemctl start kiri.service
+```
+
+From the developer account, inspect the current Docker context and use the
+`kiri` context explicitly for commands that should go to the Kiri engine.
+
+```bash
+docker context show
+docker context create kiri --docker host=unix:///run/kiri/docker.sock
+docker --context kiri info
+```
+
+Stop the optional engine with `sudo systemctl stop kiri.service`. The signed
+RPM is updated through the Finite image. [Kiri on Linux](https://docs.runkiri.com/linux/)
+
 ## Work on Home Manager
 
 The Home Manager implementation lives in `closure-labs/foundation`. Finite
