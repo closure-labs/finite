@@ -133,11 +133,11 @@ an installed Nix. A local server sends the whole payload as a chunked 200 with
 `Accept-Ranges: bytes`, closes without the terminating zero-length chunk, and
 answers the resumed range request with 416 and `Content-Range: bytes */<length>`.
 The download goes to a throwaway store below a temporary directory. Exit 0
-means the download succeeded with the right bytes, 1 means the designed
-exchange happened and the download failed, and 2 means the exchange did not
-happen as designed and nothing was proven. Stock Determinate Nix 3.24.3 exits 1
-with `HTTP error 416`. The script is also the regression check for later
-releases: run it against any installed Nix.
+means the client stored the expected bytes. Exit 1 requires the designed
+exchange and a terminal `HTTP error 416` for the exact fixture URL. Exit 2
+covers inconclusive results, including timeouts and unrelated errors. Stock
+Determinate Nix 3.24.3 exits 1 with `HTTP error 416`. The fixture can test any
+installed Nix.
 
 ### What the workflow does with the result
 
