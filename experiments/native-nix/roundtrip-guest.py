@@ -133,10 +133,13 @@ def signed_nar():
     # The downloaded-resume control can fail on an unpatched RPM. Collect
     # the exit status and still exercise the rollback before reporting failure.
     with tempfile.TemporaryDirectory(prefix='finite-nix-roundtrip-nar-') as isolated:
-        env = dict(os.environ, NIX_CONF_DIR=POLICY, NIX_USER_CONF_FILES='')
-        env.pop('NIX_CONFIG', None)
-        result = subprocess.run(['timeout', '180', sys.executable, HERE / 'check-native-nix-nars.py',
-                                 '--runtime', '/usr', '--isolated-selftest', isolated], env=env,
+        os.chown(isolated, UID, -1)
+        environment = ['env', '-i', f'HOME={isolated}', f'TMPDIR={isolated}', 'PATH=/usr/bin:/usr/sbin',
+                       f'NIX_CONF_DIR={POLICY}', 'NIX_USER_CONF_FILES=']
+        result = subprocess.run(['runuser', '-u', USER, '--', *environment,
+                                 'timeout', '180', sys.executable, '-',
+                                 '--runtime', '/usr', '--isolated-selftest', isolated],
+                                input=(HERE / 'check-native-nix-nars.py').read_text(),
                                 capture_output=True, text=True, timeout=190)
     if result.returncode:
         print(result.stderr[-4000:], file=sys.stderr, flush=True)
