@@ -8,26 +8,28 @@ XPS 13 9350, also follow the [hardware guide](dell-xps-9350.md).
 
 Find the OSTree installer under `finite-VERSION` or `finite-dev-VERSION` on
 the [releases page](https://github.com/closure-labs/finite/releases). Download
-the assets into one directory and verify the signed checksum manifest with
-the [repository public key](../cosign.pub).
+the assets into one directory and copy the [repository public key](../cosign.pub)
+there to verify the signed checksum manifest.
 
 ```bash
-cosign verify-blob --key cosign.pub --bundle SHA256SUMS.bundle.json SHA256SUMS
-sha256sum --check SHA256SUMS
+cosign verify-blob --key cosign.pub --bundle SHA256SUMS.bundle.json SHA256SUMS &&
+  sha256sum --check SHA256SUMS
 ```
 
-If the ISO comes in numbered `.part-*` files, join them in filename order and
-check the result against the SHA-256 in `provenance.json`. This example uses
-the standard Finite filenames.
+After the checksum checks pass, join numbered ISO parts in filename order and
+compare the reconstructed ISO with the qualified checksum in `release-set.json`.
+Set `profile=finite-dev` for the developer ISO.
 
 ```bash
-cat finite.iso.part-* > finite.iso
-jq -r '.qualification.qualifiedIso | .sha256 + "  " + .name' provenance.json |
+profile=finite
+iso="$profile.iso"
+cat "$iso".part-* > "$iso"
+jq -er --arg profile "$profile" --arg iso "$iso" \
+  '.evidence[$profile].isoSha256 | select(test("^[0-9a-f]{64}$")) | . + "  " + $iso' release-set.json |
   sha256sum --check
 ```
 
-Check the image, profile and update channel in `installation.json`. Back up the
-target system, then write the verified ISO to installation media.
+Back up the target system, then write the verified ISO to installation media.
 
 ## Install and sign in
 
@@ -38,8 +40,7 @@ or keep the base environment. Run `finite-configure` to reopen the selector.
 Follow the [GPU setup steps](configuration.md#enable-gpu-access-for-nix-apps)
 if Home Manager prompts you.
 
-After installation, check the running profile and the update channel shown in
-`installation.json`.
+After installation, check the running profile and update channel.
 
 ```bash
 sudo bootc status
