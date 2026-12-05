@@ -1,12 +1,15 @@
 """Local recipe and image configuration contracts for the Fedora Nix pilot."""
+import json
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import yaml
 
 from prepare import PROFILE, SCRIPT, pilot_recipe, prepare
+import preflight
 
 DIRECTORY = Path(__file__).resolve().parent
 ROOT = DIRECTORY.parents[1]
@@ -61,6 +64,57 @@ class Pilot(unittest.TestCase):
         self.assertIn('ExecStart=/usr/bin/test -d /nix/store\n', script)
         self.assertIn('"$units/multi-user.target.wants/determinate-nixd.socket"', script)
         self.assertNotIn('provision-determinate-nix', script)
+
+
+class Preflight(unittest.TestCase):
+    image = 'sha256:' + 'a' * 64
+    manifest = 'sha256:' + 'b' * 64
+    revision = 'c' * 40
+
+    def test_only_the_local_pilot_image_bound_to_the_archive_is_accepted(self):
+        manifest = json.dumps({'config': {'digest': self.image}}).encode()
+        info = {'Id': self.image, 'Config': {'Labels': {
+            'io.finite.profile': PROFILE, 'io.finite.boot-architecture': 'native-composefs',
+            'io.finite.validation-only': 'true', 'org.opencontainers.image.revision': self.revision,
+        }}}
+        with patch.object(preflight.subprocess, 'check_output', side_effect=[manifest, json.dumps([info])]) as run:
+            image, digest = preflight.candidate(Path('root.oci.tar'), self.revision)
+        self.assertEqual(image, self.image)
+        self.assertRegex(digest, r'^sha256:[0-9a-f]{64}$')
+        self.assertEqual(run.call_args.args[0][-1], self.image)
+        info['Config']['Labels']['io.finite.validation-only'] = 'false'
+        with patch.object(preflight.subprocess, 'check_output', side_effect=[manifest, json.dumps([info])]):
+            with self.assertRaisesRegex(ValueError, 'does not match'):
+                preflight.candidate(Path('root.oci.tar'), self.revision)
+
+    def test_failed_resume_blocks_before_the_signed_nar_fixture(self):
+        transfer = {'status': 'fail', 'version': 'Nix 2.35.6'}
+        with patch.object(preflight, 'candidate', return_value=(self.image, self.manifest)), \
+                patch.object(preflight, 'fixture', return_value=(1, transfer)) as run:
+            report = preflight.preflight(Path('root.oci.tar'), self.revision)
+        self.assertEqual(report, {'schema': 1, 'sourceRevision': self.revision, 'manifestDigest': self.manifest,
+                                  'configDigest': self.image, 'status': 'blocked', 'downloadResume': transfer,
+                                  'signedNar': None})
+        run.assert_called_once_with(self.image, 'tests/nix/completed-resume-416.py', '/usr/bin')
+
+    def test_fixture_uses_an_isolated_container_without_pulling_an_image(self):
+        result = subprocess.CompletedProcess([], 0, stdout='{"status":"pass"}', stderr='')
+        with patch.object(preflight.subprocess, 'run', return_value=result) as run:
+            self.assertEqual(preflight.fixture(self.image, 'tests/nix/completed-resume-416.py', '/usr/bin'),
+                             (0, {'status': 'pass'}))
+        command = run.call_args.args[0]
+        self.assertEqual(command[:4], ['docker', '--context', 'default', 'run'])
+        for setting in ('--pull=never', '--read-only', 'no-new-privileges', 'ALL'):
+            self.assertIn(setting, command)
+        self.assertEqual(command[command.index('--network') + 1], 'none')
+        self.assertEqual(command[-3:], [self.image, '/run/finite-fixture.py', '/usr/bin'])
+
+    def test_pass_requires_both_transfer_and_signed_nar_success(self):
+        for code, status, expected in ((0, 'pass', 'pass'), (1, 'fail', 'blocked'), (1, 'pass', 'blocked')):
+            with self.subTest(code=code, status=status), \
+                    patch.object(preflight, 'candidate', return_value=(self.image, self.manifest)), \
+                    patch.object(preflight, 'fixture', side_effect=[(0, {'status': 'pass'}), (code, {'status': status})]):
+                self.assertEqual(preflight.preflight(Path('root.oci.tar'), self.revision)['status'], expected)
 
 
 if __name__ == '__main__':

@@ -52,6 +52,28 @@ Check the exported OCI identity with Skopeo. Require
 `io.finite.validation-only=true`, and the reviewed revision. Keep the source
 revision, OCI manifest digest and archive checksum with the test evidence.
 
+## Check the exact RPM before sealing
+
+Run the preflight while the candidate still exists in the local Docker
+daemon. It resolves the image by the archive's OCI config digest, verifies
+the pilot labels and reviewed source revision, and invokes the packaged Nix
+from `/usr/bin`. Both fixtures get only loopback, a read-only root and a
+temporary store. The signed NAR cases run after download resume passes.
+
+```bash
+set -o pipefail
+python3 experiments/native-nix/preflight.py "$pilot/root.oci.tar" "$revision" \
+  | tee "$pilot/nix-preflight.json"
+```
+
+Require `status=pass` before proceeding to the VM. A local Fedora 45 Nix
+2.35.6 RPM test on December 5, 2026 reproduced the completed-download failure.
+It requested `bytes=262144-` and produced no store output when the fixture
+server returned HTTP 416. Recheck the exact candidate because its installed
+RPM may differ. [Upstream Nix fix](https://github.com/NixOS/nix/pull/16722)
+
+## Seal for the disposable VM
+
 Use the [disposable composefs VM](../../scripts/vm-composefs/README.md) for a
 boot test. The [generic UKI diagnostic](../../scripts/vm-composefs/seal-oci.py)
 accepts explicit `localhost` tags for candidates that already have the split
