@@ -1,8 +1,7 @@
 # Application sources
 
-Finite uses Home Manager for user settings and profile composition. Shared
-command-line tools use Bluefin's Homebrew installation; the remaining curated
-applications use Nix or Flatpak.
+Home Manager manages profiles and user settings. Shared command-line tools
+come from Bluefin's Homebrew installation. Other curated apps use Nix or Flatpak.
 
 ## Choose where to add an app
 
@@ -13,10 +12,8 @@ applications use Nix or Flatpak.
 | A Flathub application | `services.flatpak.packages` in `customize.nix` |
 | A Bluefin or local Homebrew tool | The corresponding Brew configuration |
 
-For Nix applications, Finite prefers the pinned chilled Nixpkgs set. Selected
-applications use the weekly set where that provides the required package or version. See
-[Configure your environment](configuration.md#your-personal-configuration)
-for examples.
+Finite prefers pinned chilled Nixpkgs and uses the weekly set for selected
+packages. [Personal configuration](configuration.md#your-personal-configuration)
 
 ## Shared CLI tools use Homebrew
 
@@ -26,24 +23,19 @@ The common profile uses Homebrew for these tools on every foundation and role:
 `gh`, `mise`, `podman-tui`, `ripgrep`, `starship`, `tealdeer`, `trash-cli`,
 `ugrep`, `uutils-coreutils`, `yq` and `zoxide`.
 
-The provider list is maintained in
-[`brew-packages.json`](https://github.com/closure-labs/foundation/blob/main/modules/aspects/base/brew-packages.json).
-Home Manager generates `~/.config/finite/Brewfile` from it. These tools are no
-longer installed as top-level Nix profile packages. Nix-only applications,
-including `fzf`, `jj`, `uv`, Neovim and Marp, retain their existing providers.
-`nh` remains enabled in the shared Home Manager base profile for everyone.
-Finite's helper scripts and build tools retain their pinned Nix dependencies.
+Home Manager generates `~/.config/finite/Brewfile` from Foundation's list.
+`fzf`, `jj`, `uv`, Neovim, Marp and the shared `nh` use Nix providers. Finite's
+scripts and build tools use their pinned Nix dependencies.
+[Foundation package list](https://github.com/closure-labs/foundation/blob/main/modules/aspects/base/brew-packages.json)
 
 `finite-home-init` and `finite-home-apply` build the requested generation first,
 then install any missing shared Brew tools before changing the Home Manager
-configuration. Their `--check` mode builds without installing anything.
-Provisioning uses `brew bundle install --no-upgrade` and does not remove other
-Brew packages. Bluefin's `brew-setup.service` must have initialized Homebrew.
+configuration. Their `--check` mode builds without installing. Bluefin's
+`brew-setup.service` must have initialized Homebrew. The installer uses
+`brew bundle install --no-upgrade` and keeps existing Brew packages.
 
-Direct Home Manager activation checks the Brew alternatives before changing
-the generation. If they are missing, it stops and prints an install command
-using the generated Brewfile. Follow that command, then retry activation. For
-an already configured profile, the equivalent command is:
+If direct Home Manager activation stops because shared Brew tools are missing,
+run its suggested command and retry. For an existing profile, use this command.
 
 ```bash
 brew bundle install --no-upgrade --file="${XDG_CONFIG_HOME:-$HOME/.config}/finite/Brewfile"
@@ -51,7 +43,7 @@ brew bundle install --no-upgrade --file="${XDG_CONFIG_HOME:-$HOME/.config}/finit
 
 ## Identify the active command
 
-A command may be available from several providers. Inspect the current shell:
+Check which providers the current shell uses.
 
 ```bash
 command -v git
@@ -60,46 +52,29 @@ finite-brew-migration-status
 finite-brew-migration-status --check
 ```
 
-The read-only report checks every shared tool, including missing formulas and
-commands shadowed by another provider. `--check` exits unsuccessfully unless
-every shared tool resolves to Homebrew. `--check-installed` checks the Brew
-alternatives directly, even while an older Nix generation still shadows them.
-Run the active-provider check in a fresh login shell after applying the profile;
-it inspects inherited `PATH`, not interactive aliases or functions.
+The report flags missing formulas and shadowed commands. `--check` requires
+every shared tool to resolve to Homebrew on `PATH`. `--check-installed` checks
+the Brew installations directly. After applying a profile, run the active
+provider check in a fresh login shell.
 
-Home Manager still owns Zsh, its plugins and Fzf integration. Every profile puts
-Homebrew's uutils directory and executable directories first in interactive
-Zsh, so host copies of tools such as Starship and `yq` cannot shadow the chosen
-Brew providers. Bluefin continues to source Homebrew's `bash-preexec` file directly.
+Home Manager configures Zsh, its plugins and Fzf. Interactive Zsh puts
+Homebrew's uutils and executable directories first on `PATH`. Bluefin sources
+Homebrew's `bash-preexec` directly.
 
-Apply the updated Home Manager configuration to remove old Nix profile
-duplicates. Do not remove the entire `home-manager-path` package or uninstall
-Brew alternatives. Old Nix generations remain available for rollback until
-you deliberately expire them; their store paths are not active duplicates.
+Apply the Home Manager configuration to remove duplicates from the active
+profile. Keep `home-manager-path` and the Brew alternatives. Older generations
+retain their store paths for rollback until you expire them.
 
 ## Keep applications current
 
-First-login uses the image's Foundation catalog for role labels and ordering.
-When available, its Professional classification is shown beside each work role.
-Saved selections take precedence over provisioning seeds; invalid or unsupported
-profiles produce an error instead of a replacement selection. Existing complete
-personal consumers are left to their own update workflow. Fresh-login and seed
-writers emit schema 3 only. The initializer must support that format before the
-fresh-selection dialog opens.
-
-The reader dispatcher accepts supplied schema-3 selections only when the
-executing Foundation helper advertises initialization support. An older helper
-rejects that selection without falling back to a seed or opening the fresh
-selector. Legacy saved/provisioned selections are rejected without modifying
-them or opening a replacement selector; convert them explicitly to schema 3
-first. The bundled Foundation revision is recorded in `sources/foundation.json`
-and `flake.lock`; integration checks use this pin directly. Removing legacy
-formats from the bundled Foundation itself requires pinning a published release
-containing that change. Existing personal consumers retain their independently
-locked sources until explicitly updated.
+First login uses the image's Foundation catalog for role labels and ordering.
+Saved selections take precedence over provisioning seeds. Invalid or unsupported
+profiles stop setup before the selector opens. Convert legacy profiles to schema
+3 before retrying. The installed helper must advertise schema 3 initialization
+support before the selector can open.
 
 Profile export supports Professional/Personal roles, optional capabilities and
-independent host declarations. From a Finite checkout, export a schema-3 profile:
+independent host declarations. Export a schema-3 profile from a Finite checkout.
 
 ```bash
 nix run .#profile-export -- --foundation bluefin --user family-member \
@@ -107,34 +82,26 @@ nix run .#profile-export -- --foundation bluefin --user family-member \
   --output ./family-profile
 ```
 
-The output directory contains only `profile.yaml`: no ISO, cloud-config, root
-provisioning or account creation. Transfer this file to the target machine and,
-as the matching target account, import it with the installed initializer:
+The export contains only `profile.yaml`. Transfer it to the target machine and
+import it from the account named in the profile.
 
 ```bash
 finite-home-init --profile ./family-profile/profile.yaml
 ```
 
-`--hardware` remains a convenience adapter. Schema 3 also accepts `--system`,
+`--hardware` is shorthand. Schema 3 also accepts `--system`,
 `--form-factor`, `--cpu`, `--gpus`, `--model`, `--camera`/`--no-camera`,
-`--fingerprint`/`--no-fingerprint` and `--capabilities`. Export identity belongs to
-`--user`, not the machine generating it. Foundation's bundled pure validator
-canonicalizes the profile before any output directory is created. Existing
-outputs are preserved; failed publication removes only the directory created by
-that invocation. Import retains the initializer's existing-configuration and
-partial-configuration safeguards.
+`--fingerprint`/`--no-fingerprint` and `--capabilities`. Pass the target username
+with `--user`. Export validates the profile before creating its output directory
+and preserves existing outputs. The initializer protects existing configurations.
 
-The `cloud-init` flake app (`finite-cloud-init`) remains a compatibility entry
-point with its existing arguments and output files. Use `nix run .#cloud-init --`
-with the same selections only when NoCloud media is specifically needed. It
-also exports `profile.yaml`, but additionally requires ISO-generation tooling.
-Cloud-init remains installed and disabled by default; its generated ISO is inert
-until an administrator explicitly enables privileged provisioning. Normal
-first-login setup continues to use systemd and Home Manager, not cloud-init.
+Use `nix run .#cloud-init --` with the same selections if you need NoCloud
+media. The app (`finite-cloud-init`) also exports `profile.yaml` and needs ISO
+tooling. Cloud-init is disabled by default. An administrator must explicitly
+enable privileged provisioning before using the ISO.
 
-Foundation releases own the managed Home Manager modules and dependency pins.
-OS updates do not overwrite the installed personal flake. Inspect published
-Foundation release availability with:
+Foundation supplies the shared Home Manager modules and dependency pins.
+Your personal flake persists across OS updates. Check Foundation availability.
 
 ```bash
 finite-app-status
@@ -142,18 +109,16 @@ finite-app-status --json
 finite-home-update --check
 ```
 
-Run `ujust update` or `finite-home-update` to stage, build and apply a supported
-published release. Background notifications open a read-only review window when
-clicked; they do not activate updates. Drafts, prereleases and older releases
-are excluded. New personal consumers also support `nh home switch -u` through
-Foundation's `latest-release` branch; the lock still pins the exact published
-source. See [configuration and migration](configuration.md).
+Run `ujust update` or `finite-home-update` to stage, build and apply an update
+after Foundation's main CI passes. Click a background notification to review
+the update. Older helpers follow their installed release policy. Direct
+`nh home switch -u` updates all personal inputs. The lock records the exact
+Foundation source. [Update Foundation](configuration.md#update-foundation)
 
-Declare personal Git sources in local modules with explicit commits and content
-hashes. These snapshots are independent of Foundation's flake inputs and advance
-only when their declarations change and Home Manager is applied.
+Pin personal Git sources in local modules with explicit commits and content
+hashes. Apply Home Manager after changing those pins.
 
-Homebrew and Flatpak have separate update paths:
+Update Homebrew and Flatpak separately.
 
 ```bash
 brew update
@@ -163,35 +128,23 @@ flatpak update --user
 flatpak update --system
 ```
 
-Run Homebrew as its owning desktop user, not root. The inherited Bluefin units
-include `brew-update.timer` and `brew-upgrade.timer`; the latter's service has a
-storage-layout condition, so an installed timer alone does not prove updates
-run. Check `systemctl status brew-update.timer brew-upgrade.timer` and
-`journalctl -u brew-upgrade.service`. Bluefin's `ujust update` also includes
-Flatpak/Homebrew update paths. Inspect `systemctl status uupd.timer` and the
-actual service logs on your image before relying on inherited automation.
-Finite's update adapter rejects root before starting maintenance and retains
-Bluefin's installed Just recipe. A scoped Bash startup hook enables `errexit`
-for its actual update commands, so a failed OS, Flatpak or Brew update stops
-before Foundation. Intentional remote/ownership skips retain upstream behavior.
-The hook clears itself before nested tools run. It does not alter upstream
-conditional probe semantics; a discovery failure can still appear as a skip.
-The current single-Bash-script recipe is qualified by real-Just fixtures and
-must be rechecked when the image changes its updater.
+Run Homebrew as its owning desktop user. The `brew-upgrade.service` has a
+storage-layout condition. Check `systemctl status brew-update.timer brew-upgrade.timer`
+and `journalctl -u brew-upgrade.service`. To check other inherited updates,
+inspect `systemctl status uupd.timer` and the service logs.
 
-After upstream succeeds and the Bash hook is verified, `finite-home-update`
-runs for a Foundation consumer. This uses Foundation's existing staging,
-resource limits, backup and recovery. It uses plain `nix build`, without
-nix-output-monitor. Direct NH usage remains available with `--no-nom`; replacing
-the staged updater with `nh home switch -u` would also change personal inputs
-and omit the transaction's recovery behavior.
-Finite's Home Manager Flatpak auto-update remains disabled; verify system and
-user Flatpak installations separately. The workstation owner is responsible
-for reviewing and applying app updates.
+Run `ujust update` as your desktop user. It runs Bluefin's OS, Flatpak and Brew
+updates before Foundation. A failed update command stops the sequence. Bluefin's
+conditional probes can still mark a discovery failure as a skip. Use
+`finite-home-update` for the staged build, backup and recovery path. Direct NH
+can run with `--no-nom`.
+
+Home Manager's Flatpak auto-update is disabled. Check system and user installs
+separately.
 
 ## Review local choices
 
-List explicitly requested formulas and casks with:
+List explicitly requested formulas and casks.
 
 ```bash
 brew leaves --installed-on-request

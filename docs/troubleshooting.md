@@ -1,20 +1,16 @@
 # Troubleshooting
 
-Start with the section matching the problem. Include the running image and
-relevant logs when reporting an issue.
+Include the running image digest and relevant logs when reporting an issue.
 
 ## Kernel panic before LUKS unlock
 
 If boot stops with `VFS: Unable to mount root fs on unknown-block(0,0)` before
-the passphrase or security-key prompt, select the previous working Finite
-deployment in the boot menu. Retain that deployment until the replacement has
-booted successfully.
+the passphrase or security-key prompt, select the previous working deployment
+in the boot menu. Keep it until the replacement boots successfully.
 
-Inspect `/boot/loader/entries/*.conf`: each deployment should reference both
-its kernel (`linux`) and initramfs (`initrd`). Retain the image digest and boot
-logs when reporting the failure. Current builds check matching boot payloads;
-the [recovery history](bluebuild/qualification-recovery-history.md) records the
-earlier missing-initramfs incident and associated fixes.
+On OSTree, check that each `/boot/loader/entries/*.conf` entry references its
+kernel (`linux`) and initramfs (`initrd`). For a native UKI boot, see the
+[native recovery steps](workstation-native-migration-runbook.md#recover-at-the-last-verified-checkpoint).
 
 ## Check the running system
 
@@ -25,14 +21,13 @@ cat /usr/share/finite/profile.json
 journalctl -b -p warning
 ```
 
-`bootc status` shows the booted, staged and rollback deployments. See
-[Install and update](installation.md#update-your-system) for upgrade and
-rollback commands.
+`bootc status` shows the booted, staged and rollback deployments. Use
+`rpm-ostree status` on OSTree. [Install and update](installation.md#update-your-system)
 
 ## First-login setup or app activation fails
 
-Open the selector again with `finite-configure`. Check its user service and
-build your current configuration to see the underlying error:
+Reopen the selector with `finite-configure`. Check the user service and build
+your current configuration to see the error.
 
 ```bash
 systemctl --user status finite-home-first-login.service
@@ -40,16 +35,14 @@ journalctl --user -b -u finite-home-first-login.service
 nh home build
 ```
 
-Your choices are in `~/.config/finite/profile.json`; personal settings are in
-`~/.config/home-manager/customize.nix`. The initializer keeps timestamped
-`home-manager.previous.*` directories when replacing a configuration.
+Find profile choices in `~/.config/finite/profile.json`, personal settings in
+`~/.config/home-manager/customize.nix`, and backups in timestamped
+`home-manager.previous.*` directories.
 
-First-login preserves a saved profile or seed that fails validation and reports
-the error in the journal; it does not open a replacement-profile dialog. Repair
-that input before retrying. An incomplete `~/.config/home-manager` directory also
-requires repair so its personal files are not replaced automatically. Helpers
-with capability support expose a read-only `finite-home-init --capabilities`
-query. Historical helpers accept only profile schemas 1 and 2.
+If first login stops on an invalid saved profile, provisioning seed or
+incomplete `~/.config/home-manager` directory, repair it before retrying. The
+journal records the error. Check profile support with
+`finite-home-init --capabilities` where available.
 
 ## Nix does not start
 
@@ -66,34 +59,26 @@ findmnt /nix
 it from `/usr/lib/finite/determinate-nix-seed` and installs the SELinux policy
 before starting the daemon sockets. Allow this initialization to complete.
 
-If the seed service reports malformed persistent state, preserve `/var/home/nix`
-for diagnosis and restore or repair that state before retrying. The service
-protects existing data by stopping on an invalid nonempty directory.
+If the seed service stops on malformed persistent state, preserve `/var/home/nix`
+for diagnosis. Restore or repair it before retrying.
 
 ## Login screen is slow after unlocking LUKS
 
-Use `systemd-analyze critical-chain gdm.service` to identify the dependency
-holding up the display manager. On the affected workstation, Nix provisioning
-took 44 seconds because it recursively checked every persistent store file's
-SELinux context on every boot. GDM waits for that store through Nix GPU setup.
+Run `systemd-analyze critical-chain gdm.service` to identify the delay. GDM
+waits for the Nix store because it needs the Nix GPU setup.
 
-Provisioning now uses `restorecon -D` to cache successful labeling of each
-immutable store path using SELinux's file-context digest. New store paths and
-changed file-context rules still require a scan; subsequent boots reuse the
-cache for existing paths. Mutable Nix state is checked on every boot, and
-labeling errors still prevent Nix startup.
+`restorecon -D` caches successful SELinux labeling of immutable store paths.
+New paths and changed rules require a scan. Finite checks mutable Nix state
+on every boot and stops Nix startup if labeling fails.
 
-To force a store relabel after manual changes or suspected label damage, run
-`sudo restorecon -RFI /var/home/nix/store`. This deliberately ignores the cache
-and can take time on a large store. See the
-[restorecon reference](https://github.com/SELinuxProject/selinux/blob/main/policycoreutils/setfiles/restorecon.8).
+To force a relabel after manual changes or suspected label damage, run
+`sudo restorecon -RFI /var/home/nix/store`. Expect a full scan.
+[restorecon reference](https://github.com/SELinuxProject/selinux/blob/main/policycoreutils/setfiles/restorecon.8)
 
 ## Nix apps need GPU setup
 
-If Ghostty reports `Failed to create EGL display`, check whether
-`/run/opengl-driver` is missing even though the tmpfiles configuration exists.
-The store-backed configuration cannot be read during the early tmpfiles pass.
-Finite restores it after mounting `/nix`:
+If Ghostty reports `Failed to create EGL display` and `/run/opengl-driver` is
+missing, check the service that restores the link after mounting `/nix`.
 
 ```bash
 systemctl status finite-nix-gpu.service
@@ -103,7 +88,7 @@ sudo systemctl restart finite-nix-gpu.service
 
 Close and reopen the affected application after restoring the driver link.
 
-Check the driver link and its persistent configuration:
+Check the driver link and its persistent configuration.
 
 ```bash
 readlink /run/opengl-driver
@@ -111,7 +96,7 @@ readlink /etc/tmpfiles.d/non-nixos-gpu.conf
 readlink /nix/var/nix/gcroots/non-nixos-gpu.conf
 ```
 
-Run the helper from the current Home Manager profile when activation requests it:
+Run the helper from the current Home Manager profile when activation requests it.
 
 ```bash
 sudo "$(command -v non-nixos-gpu-setup)"
@@ -124,9 +109,7 @@ supported graphics path.
 
 Check `journalctl --user -b -u finite-home-first-login.service`. If the error
 names an input used by `customize.nix`, verify its declaration in
-`~/.config/home-manager/flake.nix` and its pin in `flake.lock`. Older Finite
-initializers preserved the customization module but replaced the flake and
-lock during image upgrades. The corrected initializer preserves all three.
+`~/.config/home-manager/flake.nix` and its pin in `flake.lock`.
 
 Restore a missing flake or lock from the timestamped
 `~/.config/home-manager.previous.*` backups before retrying. A failed staged
@@ -136,22 +119,18 @@ run `nix flake lock ~/.config/home-manager`, then `nh home build` and
 
 ## An update reports a 1980 timestamp
 
-An error saying the target is dated `Tue 01 Jan 1980` and is chronologically
-older than the installed deployment indicates an image build timestamp problem.
-Nix development shells export `SOURCE_DATE_EPOCH=315532800`; Docker Buildx
-inherits it and dates the image to 1980. Finite's build wrapper clears that
-variable before invoking BlueBuild. Rebuild and publish the affected channel
-with the corrected wrapper, then retry the update.
+If an image dated `Tue 01 Jan 1980` is rejected as older than the installed
+deployment, check whether Docker Buildx inherited `SOURCE_DATE_EPOCH=315532800`
+from a Nix shell. Rebuild the affected channel with Finite's wrapper, which
+clears the variable before invoking BlueBuild.
 
-For an already published image you intend to install, the one-time workaround
-for this rpm-ostree timestamp check is:
+For a verified OSTree image, bypass the timestamp check once.
 
 ```bash
 sudo rpm-ostree upgrade --allow-downgrade
 ```
 
-After the upgrade succeeds, reboot to activate it. The flag permits an older
-deployment timestamp; it belongs to `rpm-ostree`, not `bootc`.
+Reboot after the upgrade succeeds. This flag applies only to `rpm-ostree`.
 
 ## An update fails signature verification
 
@@ -160,17 +139,16 @@ Check the Finite entry in `/etc/containers/policy.json`, its public-key file,
 and the registry's `use-sigstore-attachments` setting. The
 [signing reference](ci-and-releases.md#image-signing) lists the expected files.
 
-In the hosted acceptance test, a cryptographic rejection immediately after
-**Testing rejection with the wrong signing key** is the expected result. The
-next phase restores the correct policy and selects the signed update channel.
+In hosted acceptance, rejection after **Testing rejection with the wrong
+signing key** is expected. The next phase restores the correct policy.
 
 ## A repository check fails
 
-Open the failed job in [Finite Actions](https://github.com/closure-labs/finite/actions)
-and retain its source revision and first failing check. Run full Nix/runtime,
-image and VM checks on hosted runners. Use an available Python or shell tool
-for a small local fixture; see [Develop Finite](development.md#run-checks) for
-examples and the workstation resource constraints.
+Record the source revision and first failing check from the job log.
+[Finite Actions](https://github.com/closure-labs/finite/actions)
+
+Use hosted runners for full Nix, image and VM checks. For local fixtures, see
+[Run checks](development.md#run-checks).
 
 ## An image or ISO build fails
 
@@ -180,12 +158,10 @@ final-image verification log. For ISOs, inspect `installation.json`,
 `signature.json`, `SHA256SUMS` and the installer log.
 
 A profile/channel mismatch means the requested digest belongs to a different
-recipe. Select a matching digest from a successful image build. ISO generation
-uses that verified digest throughout the run.
+recipe. Select a matching digest from a successful image build.
 
-The VM test streams the guest console and timestamps each phase. Its evidence
-includes kernel versions, Nix readiness, mount layouts and bootc status across
-first boot, updating and rollback.
+For VM failures, use the guest console and evidence for the affected phase.
+The reports include kernel versions, Nix readiness, mounts and bootc status.
 
 ## Dell camera or display issues
 
@@ -199,16 +175,14 @@ Inspect the libcamera module and sensor tuning selected during camera enumeratio
 LIBCAMERA_LOG_LEVELS='IPAManager:DEBUG,IPAProxy:DEBUG' cam -l
 ```
 
-This lists cameras without capturing frames. A migrated workstation may retain
-an OV02C10 helper in `/var/lib/finite/libcamera/ipa` and sensor calibration in
-`/etc/libcamera/ipa/simple/ov02c10.yaml`. Keep both until the distribution's IPA
-provides compatible sensor support. Camera enumeration alone does not establish
-equivalent exposure or color handling: `Failed to create camera sensor helper`
-indicates that the replacement lacks sensor-specific support.
+This lists cameras without capturing frames. On a migrated workstation, keep
+the OV02C10 helper in `/var/lib/finite/libcamera/ipa` and calibration in
+`/etc/libcamera/ipa/simple/ov02c10.yaml` until the distribution's IPA supports
+the sensor. `Failed to create camera sensor helper` means the replacement
+lacks that support. Check exposure and color with an actual capture.
 
-When retiring an older module-path override in
-`/etc/libcamera/configuration.yaml`, back up the module and tuning first. Remove
-missing paths and migrate a still-needed helper to the Finite-owned location;
-verify enumeration and the selected module before removing its old copy.
-Existing camera sessions keep their loaded module until they close. Avoid
-restarting PipeWire or WirePlumber during calls.
+Before changing the module-path override in `/etc/libcamera/configuration.yaml`,
+back up the module and tuning. Remove missing paths and move any needed helper
+to the Finite-owned location. Verify enumeration and the selected module before
+deleting its old copy. Existing sessions keep the loaded module until they
+close. Avoid restarting PipeWire or WirePlumber during calls.

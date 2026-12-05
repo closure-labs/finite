@@ -1,22 +1,21 @@
 # Dell XPS 13 9350
 
-Choose `finite` for Bluefin or `finite-dev` for Bluefin DX on the XPS 13 9350.
-Both preserve the kernel and modules supplied by the approved upstream Bluefin image. Follow the
-[installation and update guide](installation.md) to select the signed channel
-and retain the previous deployment. Check the running kernel with `uname -r`.
+`finite` uses Bluefin and `finite-dev` uses Bluefin DX. Both keep their pinned
+upstream kernel and modules. Check the running kernel with `uname -r` and keep
+the previous deployment when switching signed channels. [Install and update](installation.md)
 
 ## Optional Home Manager display policy
 
-At first login, Finite recognizes the Dell/XPS DMI identity and selects the
-`dell-xps-9350-intel` Home Manager aspect. The user environment applies this internal-panel policy:
+At first login, Finite uses the Dell/XPS DMI identity to select the
+`dell-xps-9350-intel` Home Manager aspect. The aspect applies these settings to
+the internal panel.
 
-- `1920x1200@120.000+vrr` on AC;
-- `1920x1200@60.000` on battery;
-- automatic GNOME ambient brightness setup.
+- `1920x1200@120.000+vrr` on AC
+- `1920x1200@60.000` on battery
+- Automatic GNOME ambient brightness
 
-The policy verifies the DMI identity before changing the display and leaves
-external or complex monitor layouts alone. Its configuration is local to the
-user:
+The service verifies the DMI identity before changing the panel and skips
+external or complex layouts. Edit and check it from your user account.
 
 ```console
 $EDITOR ~/.config/finite/dell-xps-9350-panel.conf
@@ -25,14 +24,13 @@ systemctl --user status finite-dell-xps-9350-panel.service
 gdctl show --modes --properties
 ```
 
-Home Manager configures Finite's Nix Firefox package to use PipeWire for camera
-capture on this hardware. WebRTC uses the libcamera source exposed by WirePlumber.
+On this model, Home Manager sets Nix Firefox to use the PipeWire camera source
+that WirePlumber exposes from libcamera.
 
 ## IPU7 camera
 
-Camera driver availability follows the selected upstream kernel and modules.
-Verify the CVS bridge, IPU bridge, IPU7, IPU7 ISYS, and OV02C10 providers and
-camera graph on the installed system with:
+Driver availability depends on the selected upstream kernel. Check the CVS
+bridge, IPU bridge, IPU7, IPU7 ISYS and OV02C10 modules and camera graph.
 
 ```console
 uname -r
@@ -46,9 +44,9 @@ cam -l
 wpctl status
 ```
 
-In Firefox, `media.webrtc.camera.allow-pipewire` must be `true` in
-`about:config`. Home Manager supplies this setting through the Firefox package policy.
+In Firefox `about:config`, check that `media.webrtc.camera.allow-pipewire` is
+`true`. Home Manager sets this through the Firefox package policy.
 
-Check that module paths belong to the running release and signatures match
-the upstream provider. In-tree camera drivers report `intree` as `Y`. See
-[Secure Boot status](dell-xps-9350-secure-boot.md) for the trust contract.
+Module paths should match the running release and signatures should match the
+upstream provider. In-tree camera modules report `intree` as `Y`.
+[Secure Boot checks](dell-xps-9350-secure-boot.md)
