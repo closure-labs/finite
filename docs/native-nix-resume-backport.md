@@ -6,11 +6,39 @@ response then fails substitution. The temporary native backport accepts only
 a successful GET transfer with prior bytes and a valid Content-Range total
 exactly equal to the delivered length. Other 416 responses remain errors.
 
-Upstream: NixOS/nix#16722; DeterminateSystems/nix-src#750. Both were still open
-on 2026-11-29 and the latest release was 3.24.3, so the backport stays. The
-installer-version assertion deliberately blocks a newer installer from silently
-being combined with this older runtime. The backport is retired through the
-switch below once the released fix and its guest behavior are verified.
+Track [NixOS/nix#16722](https://github.com/NixOS/nix/pull/16722) and
+[DeterminateSystems/nix-src#750](https://github.com/DeterminateSystems/nix-src/issues/750).
+On 2026-12-05 the community fix was still open, and the source pinned by
+[Determinate 3.24.5](https://github.com/DeterminateSystems/determinate/releases/tag/v3.24.5)
+still lacked the completed-download recovery. The installer-version assertion
+couples the installer to the patched runtime until a released fix passes both
+the transfer fixture and the signed-NAR guest check.
+
+## Workflow privileges and verified results
+
+Run isolated transfer and signed-NAR fixtures as an ordinary user with a
+private temporary store. In the Fedora preflight container, UID 0 with all
+capabilities dropped stopped at a store ownership error before contacting the
+fixture server. The unprivileged account lets the fixture reach the transfer.
+The Fedora round-trip guest uses its existing fixture account for the isolated
+signed-NAR check and uses root for deployment switches and rollback.
+
+On 2026-12-05, both binaries reached `Range: bytes=262144-` under UID 1000
+using the same loopback fixture. Fedora Nix `2.35.6-1.fc45` with libcurl
+`8.21.0-9.fc45` exited 1 with HTTP 416. The patched Determinate Nix `3.24.2`
+exited 0 and the fixture verified the stored payload hash. In the separate
+signed-NAR fixture, the patched binary also accepted the two signed cases and
+rejected the unsigned, wrong-key, and bad-hash controls. Fedora Nix stopped at
+the signed completed-download case. The runtime backport still applies to
+both the standard and DX images built from the shared base recipe, across
+OSTree and native delivery.
+
+The hosted CI setup uses the official Determinate action. The updater fetches
+a released binary with local builds disabled. The image jobs share the locked
+payload containing the patched runtime and can reuse an authenticated artifact
+for the same derivation from protected `main`. The production VM uses a trusted
+client for its signed-NAR test against the installed daemon, since the client
+must pass the fixture's temporary substituter and signing key to that daemon.
 
 ## The switch
 
