@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "profile": "finite-native",
+  "digest": "sha256:325aa3b355aef4c2a58402e0b09352ff2137f04589626372851dd2b06964d7b1",
+  "evidence": "https://github.com/closure-labs/finite/actions/runs/46503896711/artifacts/15420474305"
+}

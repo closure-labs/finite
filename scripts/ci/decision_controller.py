@@ -17,6 +17,7 @@ from security_decisions import canonical_hash, load_json, normalize_findings, co
 ROOT = Path(__file__).resolve().parents[2]
 REPOSITORY = 'closure-labs/finite'
 PROFILES = ('finite', 'finite-dev')
+NATIVE_PROFILES = ('finite-native', 'finite-native-dev')
 NATIVE_PRODUCTION = 'native-production-validation.yml'
 SCAN_PRODUCERS = {'build.yml': {'push', 'schedule', 'workflow_dispatch'},
                   'image-security.yml': {'schedule', 'workflow_dispatch'},
@@ -28,9 +29,10 @@ def scan_profiles(origin):
     if origin['workflow'] == NATIVE_PRODUCTION:
         return ('finite-native-dev',)
     artifacts = origin.get('artifacts', [])
-    if (origin['workflow'] == 'build.yml' and len(artifacts) == 1
-            and artifacts[0].get('name') == f'security-finite-native-dev-{origin["runId"]}-{origin["runAttempt"]}'):
-        return ('finite-native-dev',)
+    if origin['workflow'] == 'build.yml' and len(artifacts) == 1:
+        for profile in NATIVE_PROFILES:
+            if artifacts[0].get('name') == f'security-{profile}-{origin["runId"]}-{origin["runAttempt"]}':
+                return (profile,)
     return PROFILES
 
 
@@ -322,16 +324,20 @@ def collect(run_id, directory, *, native=False):
     artifacts = collection(f'repos/{REPOSITORY}/actions/runs/{run_id}/artifacts', 'artifacts')
     if native and origin['workflow'] != 'build.yml':
         raise NoImageWork(origin)
-    native_prefix = 'security-finite-native-dev-'
-    if native and not any(isinstance(a, dict) and a.get('name') == f'{native_prefix}{run_id}-{origin["runAttempt"]}'
-                          for a in artifacts):
-        raise NoImageWork(origin)
+    native_names = {f'security-{profile}-{run_id}-{origin["runAttempt"]}': profile for profile in NATIVE_PROFILES}
+    native_artifacts = [a for a in artifacts if isinstance(a, dict) and a.get('name') in native_names]
+    if native:
+        if not native_artifacts:
+            raise NoImageWork(origin)
+        if len(native_artifacts) != 1:
+            raise ValueError('Build Finite must produce one native scan profile per run')
+    native_prefixes = tuple(f'security-{profile}-' for profile in NATIVE_PROFILES)
     if not native and (origin['workflow'] == 'build.yml'
             and not any(isinstance(a, dict) and isinstance(a.get('name'), str)
-                        and a['name'].startswith('security-') and not a['name'].startswith(native_prefix) for a in artifacts)
+                        and a['name'].startswith('security-') and not a['name'].startswith(native_prefixes) for a in artifacts)
             and skipped_image_work(origin)):
         raise NoImageWork(origin)
-    profiles = ('finite-native-dev',) if native else scan_profiles(origin)
+    profiles = (native_names[native_artifacts[0]['name']],) if native else scan_profiles(origin)
     expected = {profile: f'security-{profile}-{run_id}-{origin["runAttempt"]}' for profile in profiles}
     present = [profile for profile, name in expected.items()
                if sum(isinstance(a, dict) and a.get('name') == name for a in artifacts) == 1]

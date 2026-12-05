@@ -16,8 +16,8 @@ ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('security_admission_authority', Path(__file__).with_name('decision-authority.py'))
 authority = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(authority)
-NATIVE_DEV = 'finite-native-dev'
-PROFILES = {'finite', 'finite-dev', NATIVE_DEV}
+NATIVE_PROFILES = {'finite-native', 'finite-native-dev'}
+PROFILES = {'finite', 'finite-dev'} | NATIVE_PROFILES
 HEX = re.compile(r'[0-9a-f]{64}')
 SHA = re.compile(r'[0-9a-f]{40}')
 
@@ -66,7 +66,7 @@ def validate_proposal(proposal, repository):
         raise TechnicalError('Unsupported security decision payload fields')
     profiles = payload['profiles']
     if (not isinstance(profiles, list) or not profiles or any(p not in PROFILES for p in profiles)
-            or len(profiles) != len(set(profiles)) or (NATIVE_DEV in profiles and profiles != [NATIVE_DEV])):
+            or len(profiles) != len(set(profiles)) or (NATIVE_PROFILES.intersection(profiles) and len(profiles) != 1)):
         raise TechnicalError('Decision profiles must be explicit and unique')
     findings = validate_normalized(payload['findings'])
     if any(finding['profile'] not in profiles for finding in findings):

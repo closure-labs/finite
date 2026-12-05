@@ -2,6 +2,7 @@
 """Protect raw-to-sealed provenance and reject disposable signing evidence."""
 import argparse
 import copy
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -9,7 +10,7 @@ import runpy
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/bluebuild'))
@@ -141,7 +142,7 @@ class Handoff(unittest.TestCase):
             run.assert_not_called()
 
 
-class NativeDevPromotion(unittest.TestCase):
+class NativePromotion(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -173,7 +174,7 @@ class NativeDevPromotion(unittest.TestCase):
         (self.directory / (name + '.json')).write_text(json.dumps(value))
 
     def boot(self, proof, prefix):
-        return dict(profile='finite-native-dev', bootableRootDigest=proof['bootableRootDigest'],
+        return dict(profile=proof['profile'], bootableRootDigest=proof['bootableRootDigest'],
                     installedUkiSha256=proof['ukis'][0]['sha256'], bootId=prefix + '0000000-0000-0000-0000-000000000000',
                     loaderPath=r'\EFI\finite\grubx64.efi', secureBoot=True, encryptedRoot=True, selinuxEnforcing=True, efiUpdaterSucceeded=True,
                     persistence={'/etc/finite-validation-persistence': True, '/var/lib/finite-validation-persistence': True})
@@ -227,6 +228,111 @@ class NativeDevPromotion(unittest.TestCase):
         self.save('production-lifecycle', lifecycle)
         with self.assertRaisesRegex(ValueError, 'exact update and rollback evidence'):
             self.validate()
+
+    def test_stable_bootstrap_requires_distinct_reviewed_predecessor_and_nix_persistence(self):
+        self.proof.update(profile='finite-native', artifact='image-finite-native-10-1')
+        self.acceptance.update(profile='finite-native')
+        for facts in self.acceptance['graphicalUnlockBoots'].values():
+            facts['profile'] = 'finite-native'
+        self.installation['payloadTag'] = 'ghcr.io/closure-labs/finite:finite-native'
+        self.save('production-input', self.proof)
+        self.save('production-acceptance', self.acceptance)
+        self.save('installation', self.installation)
+        baseline = json.loads((ROOT / 'sources/native-stable-predecessor.json').read_text())['digest']
+        predecessor = dict(self.proof, image='ghcr.io/closure-labs/finite@' + baseline,
+                           bootableRootDigest='2' * 128, ukis=[{'sha256': '3' * 64}])
+        boots = {'predecessor': self.boot(predecessor, '2'), 'candidate': self.boot(self.proof, '3'),
+                 'rollback': self.boot(predecessor, '4')}
+        boots['candidate'].update(unlockAgent='systemd-ask-password-plymouth.service', displayManagerActive=True)
+        lifecycle = dict(schema=1, image=self.image, predecessor=predecessor,
+                         switchAccepted=True, rollbackAccepted=True, boots=boots)
+        validate = self.module['validate_vm']
+        arguments = (self.directory, self.record, self.image, '10', '2', self.seal, self.proof['artifact'])
+        with patch.dict(validate.__globals__, validate_stable_migration=Mock()) as scope:
+            self.save('production-lifecycle', lifecycle)
+            with self.assertRaisesRegex(ValueError, 'exact update and rollback evidence'):
+                validate(*arguments, profile='finite-native')
+            for boot in boots.values():
+                boot['persistence']['/nix/.finite-validation-persistence'] = True
+            self.save('production-lifecycle', lifecycle)
+            validate(*arguments, profile='finite-native')
+            scope['validate_stable_migration'].assert_called_once_with(
+                self.directory, self.proof, self.seal, self.acceptance)
+            self.record['publishedDigest'] = self.previous
+            with self.assertRaisesRegex(ValueError, 'exact update and rollback evidence'):
+                validate(*arguments, profile='finite-native')
+            self.record['publishedDigest'] = self.image.split('@')[1]
+            with self.assertRaisesRegex(ValueError, 'distinct exact predecessor'):
+                validate(*arguments, profile='finite-native')
+
+    def test_stable_btrfs_receipt_matches_the_vm_attempt_and_exact_media(self):
+        self.proof['profile'] = 'finite-native'
+        self.seal['kernelRelease'] = '7.3.6-300.fc45.x86_64'
+        self.acceptance.update(isoSha256='1' * 64, kernelRelease=self.seal['kernelRelease'])
+        report = {key: self.proof[key] for key in ('profile', 'image', 'sourceRevision', 'producerRun',
+                                                   'producerAttempt', 'artifact', 'bootCertificateDerSha256')}
+        report.update(schema=1, validationOnly=False, rescueIsoSha256=self.acceptance['isoSha256'],
+                      nativeRootDigest=self.proof['bootableRootDigest'], nativeKernelRelease=self.seal['kernelRelease'],
+                      installationManifestSha256=hashlib.sha256((self.directory / 'installation.json').read_bytes()).hexdigest(),
+                      boots={'nativeBootNext': {'installedUkiSha256': self.proof['ukis'][0]['sha256']}})
+        self.save('migration-acceptance', report)
+        validate = self.module['validate_stable_migration']
+        with patch('runpy.run_path', return_value={'verify_production_result': Mock()}) as verify:
+            validate(self.directory, self.proof, self.seal, self.acceptance)
+            verify.return_value['verify_production_result'].assert_called_once_with(report, self.proof)
+        for key, value in [('producerAttempt', '3'), ('nativeKernelRelease', 'different'),
+                           ('rescueIsoSha256', '2' * 64), ('installationManifestSha256', '3' * 64), ('boots', {})]:
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'exact Btrfs migration receipt'):
+                self.save('migration-acceptance', {**report, key: value})
+                validate(self.directory, self.proof, self.seal, self.acceptance)
+
+    def test_hardware_acceptance_binds_the_attended_checks_before_the_first_stable_tag(self):
+        self.proof['profile'] = 'finite-native'
+        self.acceptance['isoSha256'] = '1' * 64
+        digest = self.image.split('@')[1]
+        payload = {key: self.proof[key] for key in ('profile', 'sourceRevision', 'producerRun', 'producerAttempt',
+                                                    'bootableRootDigest', 'bootCertificateDerSha256')}
+        payload.update(digest=digest, isoSha256=self.acceptance['isoSha256'], machine='Dell XPS',
+                       installedUkiSha256=self.proof['ukis'][0]['sha256'],
+                       checks=dict.fromkeys(self.module['XPS_CHECKS'], True))
+        document = {'schema': 1, 'kind': 'native-xps-acceptance', 'payload': payload}
+        validate = self.module['validate_hardware']
+        validate(document, self.proof, self.acceptance, digest)
+        for key, value in [('digest', self.previous), ('producerRun', '11'), ('installedUkiSha256', '2' * 64),
+                           ('checks', {**payload['checks'], 'legacyBoot': False})]:
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'XPS acceptance does not bind'):
+                validate({**document, 'payload': {**payload, key: value}}, self.proof, self.acceptance, digest)
+
+        main = self.module['main']
+        denied = Mock(side_effect=ValueError('No live hardware acceptance'))
+        with patch.dict(main.__globals__, prepare=Mock(return_value=(self.record, self.image, digest)),
+                        authorize_hardware=denied), patch.dict('os.environ', {
+                            'GITHUB_ACTIONS': 'true', 'GITHUB_WORKFLOW_REF': self.module['WORKFLOW'],
+                            'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_REF': 'refs/heads/main',
+                            'GITHUB_SHA': self.revision, 'GITHUB_RUN_ID': '10', 'VM_ATTEMPT': '2',
+                            'SEALED_EVIDENCE': self.proof['artifact'],
+                        }), patch('sys.argv', ['native-publication.py', 'promote', '--profile', 'finite-native',
+                                                '--vm', str(self.directory)]), patch('subprocess.run') as command:
+            with self.assertRaisesRegex(ValueError, 'No live hardware acceptance'):
+                main()
+            denied.assert_called_once_with(self.directory, digest)
+            self.assertEqual(command.call_count, 1)
+            self.assertEqual(command.call_args.args[0][:2], ['cosign', 'verify'])
+
+    def test_hardware_authorized_main_must_remain_current_through_tag_preflight(self):
+        promotion = self.module['publication'].promotion_state
+        record = {**self.record, 'tags': ['finite-native']}
+        authorized = {'ref': 'refs/heads/main', 'object': {'type': 'commit', 'sha': self.revision}}
+        changed = {**authorized, 'object': {**authorized['object'], 'sha': 'f' * 40}}
+        with patch.dict(promotion.__globals__, github=Mock(return_value=changed)), \
+                patch.object(self.module['publication'].upstream, 'inspect') as inspect:
+            with self.assertRaisesRegex(ValueError, 'changed after hardware acceptance'):
+                promotion(record, expected_main=self.revision)
+            inspect.assert_not_called()
+        with patch.dict(promotion.__globals__, github=Mock(side_effect=[authorized, changed])), \
+                patch.object(self.module['publication'].upstream, 'inspect', return_value=None):
+            with self.assertRaisesRegex(ValueError, 'changed during stable promotion preflight'):
+                promotion(record, expected_main=self.revision)
 
 
 class PredecessorImportReuse(unittest.TestCase):

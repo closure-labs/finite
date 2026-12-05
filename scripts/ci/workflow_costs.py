@@ -95,8 +95,11 @@ def job_role(name, workflow=None):
             workflow == '.github/workflows/build.yml' and name.startswith(native_prefix)):
         native_roles = {'Seal the exact native root in the protected environment': 'boot-signing',
                         'Verify exact production image and boot its ISO': 'qualification',
+                        'Scan the exact sealed native stable image': 'security',
                         'Scan the exact sealed native developer image': 'security',
+                        'Sign the qualified native stable digest for bootc': 'sign',
                         'Sign the qualified native developer digest for bootc': 'sign',
+                        'Publish the verified native stable update channel': 'promote',
                         'Publish the verified native developer update channel': 'promote'}
         stage = name.removeprefix(native_prefix)
         if stage in native_roles:

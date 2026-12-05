@@ -1,6 +1,6 @@
 [Unit]
 Description=Record disposable native media boot facts
-After=local-fs.target finite-efi-update.service
+After=local-fs.target finite-efi-update.service nix.mount
 ConditionVirtualization=vm
 ConditionKernelCommandLine=composefs.digest
 
