@@ -8,6 +8,21 @@ configuration live under `/usr` in the candidate. The former default profile
 and seed remain available to the rollback fixture. Automatic first-login
 profile initialization is paused during the pilot.
 
+## Check the exact image on GitHub Actions
+
+Run [Preflight the Fedora Nix pilot](../../.github/workflows/fedora-nix-pilot.yml)
+on `main`. It verifies Bluefin, builds the pilot locally on the hosted runner,
+and checks the RPM in that exact image. Retrieve the `fedora-nix-pilot-*`
+artifact even if the job fails. It records the reviewed revision, OCI archive
+checksum, Nix and libcurl RPM versions, executable hashes, and the preflight
+receipt with the manifest and configuration digests and transfer results. A
+blocked transfer keeps the job red and stops qualification before sealing or
+booting.
+
+```bash
+gh workflow run fedora-nix-pilot.yml --ref main
+```
+
 ## Produce the local root archive
 
 Use a separate disposable export of the reviewed revision. Run the existing

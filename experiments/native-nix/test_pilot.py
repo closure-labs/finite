@@ -1,5 +1,6 @@
 """Local recipe and image configuration contracts for the Fedora Nix pilot."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -49,9 +50,37 @@ class Pilot(unittest.TestCase):
             self.assertEqual(baseline.read_text(), source)
 
     def test_build_module_and_guest_probe_are_valid_bash(self):
-        for path in (DIRECTORY / SCRIPT, DIRECTORY / 'probe.sh'):
+        for path in (DIRECTORY / SCRIPT, DIRECTORY / 'probe.sh', DIRECTORY / 'hosted-preflight.sh'):
             with self.subTest(path=path):
                 subprocess.run(['bash', '-n', path], check=True)
+
+    def test_hosted_preflight_rejects_other_sources_before_building(self):
+        trusted = {'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': 'closure-labs/finite',
+                   'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_REF': 'refs/heads/main',
+                   'GITHUB_WORKFLOW_REF': 'closure-labs/finite/.github/workflows/fedora-nix-pilot.yml@refs/heads/main',
+                   'GITHUB_SHA': 'a' * 40}
+        for key, value in {'GITHUB_ACTIONS': 'false', 'GITHUB_REPOSITORY': 'fork/finite',
+                           'GITHUB_EVENT_NAME': 'pull_request', 'GITHUB_REF': 'refs/heads/candidate',
+                           'GITHUB_WORKFLOW_REF': 'closure-labs/finite/.github/workflows/build.yml@refs/heads/main',
+                           'GITHUB_SHA': 'main'}.items():
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as directory:
+                result = subprocess.run(['bash', DIRECTORY / 'hosted-preflight.sh'], cwd=directory,
+                                        env={**os.environ, **trusted, key: value, 'RUNNER_TEMP': directory},
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn('dedicated hosted workflow', result.stderr)
+                self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_hosted_preflight_is_manual_and_keeps_only_runner_evidence(self):
+        workflow = yaml.load((ROOT / '.github/workflows/fedora-nix-pilot.yml').read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(set(workflow['on']), {'workflow_dispatch'})
+        self.assertEqual(workflow['permissions'], {'contents': 'read'})
+        job = workflow['jobs']['preflight']
+        self.assertNotIn('permissions', job)
+        self.assertNotIn('environment', job)
+        upload = job['steps'][-1]
+        self.assertEqual(upload['if'], 'always()')
+        self.assertEqual(upload['with']['path'], '${{ runner.temp }}/fedora-nix-pilot-evidence/')
 
     def test_daemon_uses_immutable_policy_and_preserves_the_store_mount(self):
         script = (DIRECTORY / SCRIPT).read_text()
