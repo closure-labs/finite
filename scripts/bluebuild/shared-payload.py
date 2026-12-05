@@ -12,6 +12,7 @@ import posixpath
 import re
 import resource
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -380,7 +381,16 @@ def restore_cache(drv, destination, env, api=None, reader=transport):
             payload = root / 'payload'
             if not complete(payload):
                 raise ValueError('Incomplete cached image payload')
+            # Linux needs write access on a directory when changing its parent.
+            # Restore the archived root mode before the cached tree can be repacked.
+            mode = stat.S_IMODE(payload.stat().st_mode)
+            payload.chmod(mode | stat.S_IWUSR)
             payload.rename(destination)
+            try:
+                destination.chmod(mode)
+            except OSError:
+                destination.rename(payload)
+                raise
             return {**producer, 'artifactId': artifact['id'], 'artifactDigest': artifact['digest'],
                     'drvPath': drv, **summary}
     return None

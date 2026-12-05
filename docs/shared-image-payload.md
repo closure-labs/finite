@@ -23,6 +23,13 @@ ID and payload tree hash. The current run binds its staged archive to its own
 revision and attempt. The archive hash includes this context, while the tree
 hash covers the payload files, modes and symlinks.
 
+On an ordinary runner, moving a read-only Nix output to a different parent
+requires owner write access on its root directory. The cache restore grants
+that access during the move and reapplies the archived root mode before
+reporting a hit, preserving the tree hash when the payload is repacked.
+The protected stable payload restored as UID 1000 with mode `0555` and kept
+its original tree hash after repacking. [Verified payload artifact](https://github.com/closure-labs/finite/actions/runs/47555723338/artifacts/15949096403)
+
 The reader checks archive paths, member types, link targets and sizes before
 extracting. A schema-1 archive remains usable by its original same-run
 consumers. A derived cache hit requires schema 2 with the complete derivation

@@ -706,6 +706,7 @@ class DerivationCache(Fixture):
         self.consumer = {**self.env, **MAIN, 'GITHUB_SHA': 'c' * 40}
         self.producer = {**self.env, 'GITHUB_RUN_ATTEMPT': '1', 'GITHUB_RUN_ID': '987'}
         self.payload = self.root / 'protected.tar'
+        self.source.chmod(0o555)
         self.built = m.create(self.source, self.payload, self.producer, DRV)
         self.cache = self.root / 'restored'
         packed = io.BytesIO()
@@ -750,9 +751,23 @@ class DerivationCache(Fixture):
                 origin = self.restore()
                 self.assertEqual(origin['revision'], self.producer['GITHUB_SHA'])
                 self.assertNotEqual(origin['revision'], self.consumer['GITHUB_SHA'])
+                self.assertEqual(stat.S_IMODE(self.cache.stat().st_mode), 0o555)
                 rebound = m.create(self.cache, self.root / (self.cache.name + '.tar'), self.consumer, DRV)
                 self.assertEqual(rebound['treeSha256'], self.built['treeSha256'])
                 self.assertNotEqual(rebound['sha256'], self.built['sha256'])
+
+    def test_mode_restore_failure_leaves_no_cache_destination(self):
+        chmod = Path.chmod
+
+        def fail_final_chmod(path, mode):
+            if path == self.cache:
+                raise PermissionError('cannot restore archived mode')
+            chmod(path, mode)
+
+        with patch.object(Path, 'chmod', fail_final_chmod):
+            with self.assertRaisesRegex(PermissionError, 'cannot restore archived mode'):
+                self.restore()
+        self.assertFalse(self.cache.exists())
 
     def test_untrusted_or_incomplete_cache_producers_are_misses(self):
         for row, field, bad in ((self.run, 'event', 'pull_request_target'), (self.run, 'head_branch', 'topic'),
