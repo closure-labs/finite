@@ -34,7 +34,7 @@ For your own packages and settings, edit
 nh home switch
 ```
 
-Your environment uses published stable releases of
+Your environment uses CI-qualified revisions of
 [Foundation](https://github.com/closure-labs/foundation), pinned in your personal
 configuration. See [Configure your environment](docs/configuration.md) for
 package examples, GPU setup and update controls.
@@ -42,7 +42,7 @@ package examples, GPU setup and update controls.
 ## Keep it up to date
 
 System updates arrive as signed images. `ujust update` also builds and applies
-published Foundation releases for your user environment. The
+reviewed Foundation revisions for your user environment. The
 [update guide](docs/installation.md#update-your-system) covers both, including
 returning to a previous system deployment.
 
