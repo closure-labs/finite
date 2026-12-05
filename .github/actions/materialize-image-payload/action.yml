@@ -4,6 +4,9 @@ inputs:
   native:
     description: Apply the native qualification runner's memory and CPU limits
     default: "false"
+  reuse:
+    description: Cross-run payload reuse mode
+    default: "on"
 outputs:
   artifact-id:
     description: Immutable payload artifact ID
@@ -35,7 +38,7 @@ runs:
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
-        FINITE_PAYLOAD_REUSE: ${{ vars.FINITE_PAYLOAD_REUSE || 'on' }}
+        FINITE_PAYLOAD_REUSE: ${{ inputs.reuse }}
       run: python3 scripts/bluebuild/shared-payload.py cache
     - name: Make room for a cold payload build
       if: steps.cache.outputs.hit != 'true' && inputs.native != 'true'
@@ -68,7 +71,7 @@ runs:
     - name: Share the cold build by derivation on protected main
       id: cache-upload
       if: >-
-        (vars.FINITE_PAYLOAD_REUSE || 'on') == 'on' && steps.cache.outputs.hit != 'true' && steps.cache.outputs.name != '' &&
+        inputs.reuse == 'on' && steps.cache.outputs.hit != 'true' && steps.cache.outputs.name != '' &&
         github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
         (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
         github.workflow_ref == 'closure-labs/finite/.github/workflows/build.yml@refs/heads/main'

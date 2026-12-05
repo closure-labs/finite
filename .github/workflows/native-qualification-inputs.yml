@@ -60,6 +60,7 @@ jobs:
         uses: $/.github/actions/materialize-image-payload
         with:
           native: "true"
+          reuse: ${{ vars.FINITE_PAYLOAD_REUSE || 'on' }}
 
   runtime:
     name: Build the locked bootc RPM once
