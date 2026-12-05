@@ -20,13 +20,20 @@ protected source for fresh stable evidence before testing on real hardware.
 
 ## First stable hardware acceptance
 
-After OCI signing succeeds, obtain the exact candidate digest and the ISO
-from the trusted run. Verify the registry signature and reconcile the ISO
-checksum, installed UKI hash, composefs digest, and certificate fingerprint
-with its evidence before using the media. Use the existing installation for
-an attended update and rollback if the XPS already runs native. Consult the
-[workstation runbook](workstation-native-migration-runbook.md) for layout and
-recovery checkpoints.
+The protected run signs the candidate in GHCR by digest. The operator can use
+that signed digest and the verified production ISO before the public tag moves.
+Get the image reference from `production-input.json` and the ISO checksum from
+`production-acceptance.json` in the same run. Verify the registry signature
+with Finite's reviewed public key and check the ISO against `SHA256SUMS`.
+
+On an XPS already running native, set `image` to the verified digest reference
+and stage it with `sudo bootc switch --enforce-container-sigpolicy "$image"`.
+Compare the staged image digest and composefs root in `sudo bootc status --json`
+with the production evidence before rebooting. At the XPS, verify the enrolled
+boot certificate, measure the booted UKI, and test the recovery and graphical
+unlock. Use `sudo bootc rollback` and reboot to confirm the previous native
+deployment boots. Check the legacy boot separately. For an XPS running OSTree,
+use the parallel installation in the [workstation runbook](workstation-native-migration-runbook.md).
 
 When the attended checks pass, review and merge a one-file PR targeting main
 with `docs/native-acceptance/<candidate digest hex>.json`. Its JSON envelope

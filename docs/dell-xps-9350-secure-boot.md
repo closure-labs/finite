@@ -1,8 +1,9 @@
 # Dell XPS 13 9350 Secure Boot status
 
-The two active images preserve their approved upstream Bluefin kernel and
-modules. Secure Boot uses the upstream Bluefin/Fedora trust model. Check the
-installed kernel and module signatures on the target hardware.
+Finite retains the pinned Bluefin kernel and modules and their upstream
+signatures. Secure Boot uses the upstream Bluefin and Fedora trust model.
+Native boots also verify a separately signed UKI.
+[Native boot signing](boot-signing.md)
 
 ## Verify installed modules
 
@@ -16,9 +17,9 @@ for module in intel_cvs ipu_bridge intel_ipu7 intel_ipu7_isys ov02c10; do
 done
 ```
 
-Every module must belong to the running kernel release and retain its upstream
-signature. In-tree camera drivers use `/lib/modules/$release/kernel/` and report
-`intree` as `Y`; inspect additional upstream module providers separately.
+Check the running release and upstream signer for each module. In-tree camera
+drivers use `/lib/modules/$release/kernel/` and report `intree` as `Y`. Check
+other module providers against their own paths and signatures.
 
 ## Verify runtime binding
 
