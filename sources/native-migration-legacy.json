@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "image": "ghcr.io/closure-labs/finite@sha256:8f8bbf898e8b7564139f0d55a18222e63a08e06d81062872c7036ae8a46f7155",
+  "amd64Manifest": "sha256:6ae7a7b1e287461e9d2dd752543ba1990daa5543f8754c9109e7ddb40842954a",
+  "sourceRevision": "c8c3c3f46ccc943be58275c3bcd2a490bc7b3a4a"
+}
