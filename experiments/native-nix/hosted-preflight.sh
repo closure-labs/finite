@@ -40,11 +40,5 @@ archive=$work/root.oci.tar
 skopeo copy "docker-daemon:$image" "oci-archive:$archive"
 sha256sum -- "$archive" | cut -d' ' -f1 >"$evidence/root-archive.sha256"
 
-docker --context default run --rm --pull=never --network none --read-only --user 0:0 \
-  --cap-drop ALL --security-opt no-new-privileges --entrypoint /bin/bash "$image_id" -euo pipefail -c '
-    package_format="%{NAME} %{EPOCHNUM}:%{VERSION}-%{RELEASE} %{ARCH} %{SOURCERPM}\n"
-    rpm -qf --qf "$package_format" /usr/bin/nix /usr/bin/nix-daemon /usr/bin/nix-prefetch-url
-    rpm -q --whatprovides --qf "$package_format" "libcurl.so.4()(64bit)"
-    sha256sum -- /usr/bin/nix /usr/bin/nix-daemon /usr/bin/nix-prefetch-url
-  ' >"$evidence/pilot-rpms.txt"
-python3 experiments/native-nix/preflight.py "$archive" "$revision" | tee "$evidence/nix-preflight.json"
+python3 experiments/native-nix/preflight.py "$archive" "$revision" \
+  --rootful --rpm-evidence "$evidence/pilot-rpms.txt" | tee "$evidence/nix-preflight.json"

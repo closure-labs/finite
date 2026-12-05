@@ -69,11 +69,12 @@ revision, OCI manifest digest and archive checksum with the test evidence.
 
 ## Check the exact RPM before sealing
 
-Run the preflight while the candidate still exists in the local Docker
-daemon. It resolves the image by the archive's OCI config digest, verifies
-the pilot labels and reviewed source revision, and invokes the packaged Nix
-from `/usr/bin`. Both fixtures get only loopback, a read-only root and a
-temporary store. The signed NAR cases run after download resume passes.
+Run the preflight with local Podman and Skopeo. The preflight imports the OCI
+archive with its manifest preserved, verifies both image digests and pilot
+labels against the archive and reviewed revision, and runs the packaged Nix
+from `/usr/bin`. The RPM inventory comes from that same imported image. Both
+fixtures get only loopback, a read-only root and a temporary store. The signed
+NAR cases run after download resume passes.
 
 ```bash
 set -o pipefail
