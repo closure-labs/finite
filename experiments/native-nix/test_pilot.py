@@ -1,4 +1,6 @@
 """Local recipe and image configuration contracts for the Fedora Nix pilot."""
+from contextlib import nullcontext
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -58,10 +60,11 @@ class Pilot(unittest.TestCase):
         trusted = {'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': 'closure-labs/finite',
                    'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_REF': 'refs/heads/main',
                    'GITHUB_WORKFLOW_REF': 'closure-labs/finite/.github/workflows/fedora-nix-pilot.yml@refs/heads/main',
-                   'GITHUB_SHA': 'a' * 40}
+                   'GITHUB_SHA': 'a' * 40, 'GITHUB_WORKFLOW_SHA': 'a' * 40}
         for key, value in {'GITHUB_ACTIONS': 'false', 'GITHUB_REPOSITORY': 'fork/finite',
                            'GITHUB_EVENT_NAME': 'pull_request', 'GITHUB_REF': 'refs/heads/candidate',
                            'GITHUB_WORKFLOW_REF': 'closure-labs/finite/.github/workflows/build.yml@refs/heads/main',
+                           'GITHUB_WORKFLOW_SHA': 'b' * 40,
                            'GITHUB_SHA': 'main'}.items():
             with self.subTest(key=key), tempfile.TemporaryDirectory() as directory:
                 result = subprocess.run(['bash', DIRECTORY / 'hosted-preflight.sh'], cwd=directory,
@@ -71,6 +74,32 @@ class Pilot(unittest.TestCase):
                 self.assertIn('dedicated hosted workflow', result.stderr)
                 self.assertEqual(list(Path(directory).iterdir()), [])
 
+    def test_hosted_preflight_accepts_only_a_matching_workflow_and_checkout(self):
+        revision = 'a' * 40
+        for ref in ('refs/heads/main', 'refs/heads/qualification/fedora-nix-pilot'):
+            with self.subTest(ref=ref), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / 'bin').mkdir()
+                (root / 'scripts/bluebuild').mkdir(parents=True)
+                (root / 'scripts/bluebuild/install-cli.sh').write_text('exit 91\n')
+                git = root / 'bin/git'
+                git.write_text('#!/bin/sh\nprintf "%s\\n" "$CHECKOUT_SHA"\n')
+                git.chmod(0o755)
+                env = {**os.environ, 'PATH': f'{git.parent}:{os.environ["PATH"]}', 'RUNNER_TEMP': directory,
+                       'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': 'closure-labs/finite',
+                       'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_REF': ref,
+                       'GITHUB_WORKFLOW_REF': f'closure-labs/finite/.github/workflows/fedora-nix-pilot.yml@{ref}',
+                       'GITHUB_SHA': revision, 'GITHUB_WORKFLOW_SHA': revision, 'CHECKOUT_SHA': 'b' * 40}
+                command = ['bash', DIRECTORY / 'hosted-preflight.sh']
+                result = subprocess.run(command, cwd=directory, env=env, capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 2)
+                evidence = root / 'fedora-nix-pilot-evidence/source-revision.txt'
+                self.assertFalse(evidence.exists())
+                result = subprocess.run(command, cwd=directory, env={**env, 'CHECKOUT_SHA': revision},
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 91)
+                self.assertEqual(evidence.read_text(), revision + '\n')
+
     def test_hosted_preflight_is_manual_and_keeps_only_runner_evidence(self):
         workflow = yaml.load((ROOT / '.github/workflows/fedora-nix-pilot.yml').read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(set(workflow['on']), {'workflow_dispatch'})
@@ -78,9 +107,19 @@ class Pilot(unittest.TestCase):
         job = workflow['jobs']['preflight']
         self.assertNotIn('permissions', job)
         self.assertNotIn('environment', job)
+        self.assertIn("github.ref == 'refs/heads/qualification/fedora-nix-pilot'", job['if'])
+        self.assertEqual(job['steps'][0]['with'], {'ref': '${{ github.sha }}', 'persist-credentials': 'false'})
         upload = job['steps'][-1]
         self.assertEqual(upload['if'], 'always()')
         self.assertEqual(upload['with']['path'], '${{ runner.temp }}/fedora-nix-pilot-evidence/')
+
+    def test_hosted_preflight_reclaims_docker_storage_after_export(self):
+        script = (DIRECTORY / 'hosted-preflight.sh').read_text()
+        milestones = ('root-archive.sha256', 'image rm --force "$image_id"',
+                      'buildx prune --builder bluebuild --all --force', 'builder prune --all --force',
+                      'preflight.py "$archive" "$revision"')
+        positions = [script.index(milestone) for milestone in milestones]
+        self.assertEqual(positions, sorted(positions))
 
     def test_daemon_uses_immutable_policy_and_preserves_the_store_mount(self):
         script = (DIRECTORY / SCRIPT).read_text()
@@ -99,49 +138,72 @@ class Preflight(unittest.TestCase):
     image = 'sha256:' + 'a' * 64
     manifest = 'sha256:' + 'b' * 64
     revision = 'c' * 40
+    podman = ['podman', '--remote=false']
 
     def test_only_the_local_pilot_image_bound_to_the_archive_is_accepted(self):
         manifest = json.dumps({'config': {'digest': self.image}}).encode()
-        info = {'Id': self.image, 'Config': {'Labels': {
+        digest = 'sha256:' + hashlib.sha256(manifest).hexdigest()
+        info = {'Id': self.image.removeprefix('sha256:'), 'Digest': digest, 'Labels': {
             'io.finite.profile': PROFILE, 'io.finite.boot-architecture': 'native-composefs',
             'io.finite.validation-only': 'true', 'org.opencontainers.image.revision': self.revision,
-        }}}
-        with patch.object(preflight.subprocess, 'check_output', side_effect=[manifest, json.dumps([info])]) as run:
-            image, digest = preflight.candidate(Path('root.oci.tar'), self.revision)
-        self.assertEqual(image, self.image)
-        self.assertRegex(digest, r'^sha256:[0-9a-f]{64}$')
-        self.assertEqual(run.call_args.args[0][-1], self.image)
-        info['Config']['Labels']['io.finite.validation-only'] = 'false'
-        with patch.object(preflight.subprocess, 'check_output', side_effect=[manifest, json.dumps([info])]):
-            with self.assertRaisesRegex(ValueError, 'does not match'):
-                preflight.candidate(Path('root.oci.tar'), self.revision)
+        }}
+        with patch.object(preflight.subprocess, 'check_output', side_effect=[manifest, json.dumps([info])]) as read, \
+                patch.object(preflight.subprocess, 'run') as run:
+            with preflight.candidate(Path('root.oci.tar'), self.revision, rootful=True) as candidate:
+                self.assertEqual(candidate, (['sudo', '-n', '--', *self.podman], self.image, digest))
+        tag = read.call_args.args[0][-1]
+        self.assertRegex(tag, r'^localhost/finite-nix-preflight:[0-9a-f]{32}$')
+        copy, clean = (call.args[0] for call in run.call_args_list)
+        self.assertEqual(copy[:3], ['sudo', '-n', '--'])
+        self.assertEqual(copy[4:], ['copy', '--preserve-digests', 'oci-archive:root.oci.tar',
+                                    f'containers-storage:{tag}'])
+        self.assertEqual(clean, ['sudo', '-n', '--', *self.podman, 'image', 'rm', '--ignore', tag])
+        for mismatch in ({'Id': 'd' * 64}, {'Digest': self.manifest}, {'Labels': {}}):
+            wrong = json.dumps([{**info, **mismatch}])
+            with self.subTest(mismatch=mismatch), patch.object(preflight.subprocess, 'run'), \
+                    patch.object(preflight.subprocess, 'check_output', side_effect=[manifest, wrong]):
+                with self.assertRaisesRegex(ValueError, 'does not match'), \
+                        preflight.candidate(Path('root.oci.tar'), self.revision, rootful=False):
+                    self.fail('A different local image was admitted')
 
     def test_failed_resume_blocks_before_the_signed_nar_fixture(self):
         transfer = {'status': 'fail', 'version': 'Nix 2.35.6'}
-        with patch.object(preflight, 'candidate', return_value=(self.image, self.manifest)), \
+        with patch.object(preflight, 'candidate', return_value=nullcontext((self.podman, self.image, self.manifest))), \
                 patch.object(preflight, 'fixture', return_value=(1, transfer)) as run:
             report = preflight.preflight(Path('root.oci.tar'), self.revision)
         self.assertEqual(report, {'schema': 1, 'sourceRevision': self.revision, 'manifestDigest': self.manifest,
                                   'configDigest': self.image, 'status': 'blocked', 'downloadResume': transfer,
                                   'signedNar': None})
-        run.assert_called_once_with(self.image, 'tests/nix/completed-resume-416.py', '/usr/bin')
+        run.assert_called_once_with(self.podman, self.image, 'tests/nix/completed-resume-416.py', '/usr/bin')
 
     def test_fixture_uses_an_isolated_container_without_pulling_an_image(self):
         result = subprocess.CompletedProcess([], 0, stdout='{"status":"pass"}', stderr='')
         with patch.object(preflight.subprocess, 'run', return_value=result) as run:
-            self.assertEqual(preflight.fixture(self.image, 'tests/nix/completed-resume-416.py', '/usr/bin'),
+            self.assertEqual(preflight.fixture(self.podman, self.image, 'tests/nix/completed-resume-416.py', '/usr/bin'),
                              (0, {'status': 'pass'}))
         command = run.call_args.args[0]
-        self.assertEqual(command[:4], ['docker', '--context', 'default', 'run'])
-        for setting in ('--pull=never', '--read-only', 'no-new-privileges', 'ALL'):
+        self.assertEqual(command[:3], [*self.podman, 'run'])
+        for setting in ('--pull=never', '--read-only', '--read-only-tmpfs=false', 'no-new-privileges', 'ALL'):
             self.assertIn(setting, command)
         self.assertEqual(command[command.index('--network') + 1], 'none')
-        self.assertEqual(command[-3:], [self.image, '/run/finite-fixture.py', '/usr/bin'])
+        self.assertEqual(command[-3:], [self.image.removeprefix('sha256:'), '-', '/usr/bin'])
+        self.assertEqual(run.call_args.kwargs['input'], (ROOT / 'tests/nix/completed-resume-416.py').read_text())
+
+    def test_rpm_evidence_runs_in_the_same_verified_image(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(preflight, 'candidate', return_value=nullcontext((self.podman, self.image, self.manifest))), \
+                patch.object(preflight.subprocess, 'check_output', return_value='rpm receipt\n') as inventory, \
+                patch.object(preflight, 'fixture', return_value=(1, {'status': 'fail'})) as fixture:
+            evidence = Path(directory) / 'pilot-rpms.txt'
+            preflight.preflight(Path('root.oci.tar'), self.revision, rpm_evidence=evidence)
+            self.assertEqual(evidence.read_text(), 'rpm receipt\n')
+        self.assertEqual(inventory.call_args.args[0][-5], self.image.removeprefix('sha256:'))
+        self.assertEqual(fixture.call_args.args[:2], (self.podman, self.image))
 
     def test_pass_requires_both_transfer_and_signed_nar_success(self):
         for code, status, expected in ((0, 'pass', 'pass'), (1, 'fail', 'blocked'), (1, 'pass', 'blocked')):
             with self.subTest(code=code, status=status), \
-                    patch.object(preflight, 'candidate', return_value=(self.image, self.manifest)), \
+                    patch.object(preflight, 'candidate', return_value=nullcontext((self.podman, self.image, self.manifest))), \
                     patch.object(preflight, 'fixture', side_effect=[(0, {'status': 'pass'}), (code, {'status': status})]):
                 self.assertEqual(preflight.preflight(Path('root.oci.tar'), self.revision)['status'], expected)
 

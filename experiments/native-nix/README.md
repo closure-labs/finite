@@ -11,8 +11,11 @@ profile initialization is paused during the pilot.
 ## Check the exact image on GitHub Actions
 
 Run [Preflight the Fedora Nix pilot](../../.github/workflows/fedora-nix-pilot.yml)
-on `main`. It verifies Bluefin, builds the pilot locally on the hosted runner,
-and checks the RPM in that exact image. Retrieve the `fedora-nix-pilot-*`
+on `main` or on the dedicated `qualification/fedora-nix-pilot` branch at an
+independently reviewed commit. The workflow checks out the dispatch commit
+and verifies its revision before it builds. It authenticates Bluefin, builds
+the pilot on the hosted runner, and checks the RPM in that exact image.
+Retrieve the `fedora-nix-pilot-*`
 artifact even if the job fails. It records the reviewed revision, OCI archive
 checksum, Nix and libcurl RPM versions, executable hashes, and the preflight
 receipt with the manifest and configuration digests and transfer results. A
@@ -22,6 +25,11 @@ booting.
 ```bash
 gh workflow run fedora-nix-pilot.yml --ref main
 ```
+
+[The December 5 hosted run](https://github.com/closure-labs/finite/actions/runs/47501207500)
+recorded Fedora Nix `2.35.6-1.fc45` and libcurl `8.21.0-9.fc45`. It stopped
+before either transfer fixture when the Docker lookup used the normalized OCI
+config digest. The current workflow tests the preserved OCI export directly.
 
 ## Produce the local root archive
 
@@ -69,11 +77,12 @@ revision, OCI manifest digest and archive checksum with the test evidence.
 
 ## Check the exact RPM before sealing
 
-Run the preflight while the candidate still exists in the local Docker
-daemon. It resolves the image by the archive's OCI config digest, verifies
-the pilot labels and reviewed source revision, and invokes the packaged Nix
-from `/usr/bin`. Both fixtures get only loopback, a read-only root and a
-temporary store. The signed NAR cases run after download resume passes.
+Run the preflight with local Podman and Skopeo. The preflight imports the OCI
+archive with its manifest preserved, verifies both image digests and pilot
+labels against the archive and reviewed revision, and runs the packaged Nix
+from `/usr/bin`. The RPM inventory comes from that same imported image. Both
+fixtures get only loopback, a read-only root and a temporary store. The signed
+NAR cases run after download resume passes.
 
 ```bash
 set -o pipefail
