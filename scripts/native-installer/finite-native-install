@@ -19,6 +19,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 
@@ -39,6 +40,7 @@ BOOT_CERT = Path('/usr/share/finite/secure-boot/finite-boot.pem')
 MOK_BOOT_CERT = Path('/run/finite-install/finite-boot.der')
 MODULE_CERT = Path('/etc/pki/akmods/certs/akmods-ublue.der')
 SHIM_LOADER = r'\EFI\finite\shimx64.efi'
+DROP_CACHES = Path('/proc/sys/vm/drop_caches')
 
 
 class InstallError(Exception):
@@ -185,6 +187,36 @@ def plan(disk, pins, *, fido2=False, recovery_key=True):
         Step('Flush writes', ('sync',)),
     ]
     return steps
+
+
+def verify_staged_objects(target):
+    """Cold-read the staged composefs objects so fs-verity checks their data."""
+    objects = target / 'composefs/objects'
+    if objects.is_symlink() or not objects.is_dir():
+        raise ValueError('The staged image has no composefs object store')
+    subprocess.run(['sync', '-f', target], check=True, timeout=300)
+    DROP_CACHES.write_text('3\n')
+
+    def fail_walk(error):
+        raise error
+
+    count = 0
+    for directory, _, names in objects.walk(on_error=fail_walk):
+        for name in names:
+            path = directory / name
+            relative = path.relative_to(target)
+            try:
+                if not stat.S_ISREG(path.lstat().st_mode):
+                    raise ValueError(f'Unexpected staged object {relative}')
+                with path.open('rb') as stream:
+                    while stream.read(1024 * 1024):
+                        pass
+            except OSError as error:
+                raise ValueError(f'Cannot read staged object {relative}: {error.strerror}') from error
+            count += 1
+    if not count:
+        raise ValueError('The staged composefs object store is empty')
+    return count
 
 
 def verify_placement(target):
@@ -418,12 +450,17 @@ def main(argv=None):
         command.add_argument('--no-recovery-key', action='store_true')
     placement = sub.add_parser('verify-placement')
     placement.add_argument('target', type=Path)
+    readback = sub.add_parser('verify-staged-objects')
+    readback.add_argument('target', type=Path)
     sub.add_parser('configure-target')
     sub.add_parser('enroll-mok')
     args = parser.parse_args(argv)
     try:
         if args.command == 'verify-placement':
             verify_placement(args.target)
+            return 0
+        if args.command == 'verify-staged-objects':
+            print(f'Read back {verify_staged_objects(args.target)} staged composefs objects')
             return 0
         pins = load_pins()
         check_environment(pins)
