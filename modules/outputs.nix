@@ -69,6 +69,10 @@
     inherit (outputDependencies) foundation;
   };
   allRoles = catalog.roleNames;
+  defaultHomeFoundation =
+    if catalog.foundationsByName ? finite
+    then "finite"
+    else "bluefin";
   mkHomeProof = foundation: hardware: packages: roles: let
     username = "finite-check-${foundation}-${hardware}-${lib.concatStringsSep "-" packages}-${lib.concatStringsSep "-" roles}";
     evaluated = lib.evalModules {
@@ -100,7 +104,7 @@
     map (
       role:
         mkHomeProof
-        (builtins.head catalog.foundationNames)
+        defaultHomeFoundation
         (builtins.head catalog.homeHardwareNames)
         []
         [role]
@@ -108,13 +112,13 @@
     allRoles;
   allRolesProof =
     mkHomeProof
-    (lib.last catalog.foundationNames)
+    "bluefin-dx"
     (lib.last catalog.homeHardwareNames)
     []
     allRoles;
   allPackagesProof =
     mkHomeProof
-    (builtins.head catalog.foundationNames)
+    defaultHomeFoundation
     (builtins.head catalog.homeHardwareNames)
     catalog.packageNames
     [];

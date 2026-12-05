@@ -92,6 +92,16 @@ if [[ -e "$seed" || -L "$seed" ]]; then
 fi
 
 foundation=$(jq -er '.foundation' "$running")
+image_profile=$(jq -r '.profile // ""' "$running")
+# The home preset and the image's upstream lineage are separate identities.
+# Older bundled Foundation catalogs still need the compatible lineage value.
+case "$image_profile:$foundation" in
+	finite:bluefin|finite-dev:bluefin-dx|finite-native:bluefin|finite-native-dev:bluefin-dx)
+		if jq -e '.foundations | has("finite")' "$catalog" >/dev/null; then
+			foundation=finite
+		fi
+		;;
+esac
 image_hardware=$(jq -er '.hardware' "$running")
 hardware=generic-x86_64
 dmi_root="${FINITE_DMI_ROOT:-/sys/class/dmi/id}"

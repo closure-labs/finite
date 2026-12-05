@@ -17,6 +17,18 @@
   in
     evaluated.config.finite.home;
   current = project catalog;
+  expanded = import ../../lib/domain-catalog.nix {
+    homeCatalog =
+      catalog
+      // {
+        foundations =
+          (builtins.filter (entry: builtins.elem entry.name ["bluefin" "bluefin-dx"]) catalog.foundations)
+          ++ (map (name: {
+            inherit name;
+            template = "home-${name}";
+          }) ["finite" "silverblue" "bazzite"]);
+      };
+  };
   legacy = project ((builtins.removeAttrs catalog ["classifications" "classificationsByName" "classificationNames"])
     // {
       rolesByName = lib.mapAttrs (_: role: builtins.removeAttrs role ["classification"]) catalog.rolesByName;
@@ -30,6 +42,10 @@
     (builtins.filter (role: (catalog.rolesByName.${role}.classification or null) == name) catalog.roleNames);
   }) (catalog.classificationsByName or {});
 in
+  assert builtins.attrNames expanded.foundationsByName == ["bluefin" "bluefin-dx" "finite"];
+  assert builtins.attrNames expanded.profilesByName == ["finite" "finite-dev"];
+  assert expanded.profilesByName.finite-dev.foundation == "bluefin-dx";
+  assert expanded.foundationsByName.finite.profiles == {};
   assert current.classifications == expectedGroups;
   assert builtins.all (name: current.roles.${name}.classification == (catalog.rolesByName.${name}.classification or null)) catalog.roleNames;
   assert legacy.classifications == {};

@@ -246,6 +246,23 @@ if command == "zenity" and "--list" in sys.argv:
         self.assertEqual(generated, {"schema": 3, "foundation": "bluefin", "hardware": "generic-x86_64",
                                      "roles": ["developer", "it"], "packages": [], "capabilities": [], "identity": {}})
 
+    def test_finite_preset_is_used_when_the_bundled_catalog_supports_it(self):
+        catalog = json.loads(self.catalog.read_text())
+        catalog["foundations"]["bluefin-dx"] = catalog["foundations"]["bluefin"]
+        for edition, base in (("finite", "bluefin"), ("finite-dev", "bluefin-dx"),
+                              ("finite-native", "bluefin"), ("finite-native-dev", "bluefin-dx")):
+            self.running.write_text(json.dumps({"profile": edition, "foundation": base, "hardware": "generic-x86_64"}))
+            for modern in (False, True):
+                with self.subTest(edition=edition, modern=modern):
+                    candidate = {**catalog, "foundations": dict(catalog["foundations"])}
+                    if modern:
+                        candidate["foundations"]["finite"] = candidate["foundations"][base]
+                    self.catalog.write_text(json.dumps(candidate))
+                    result, events = self.run_login()
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    generated = json.loads(self.selections(events)[0][-1])
+                    self.assertEqual(generated["foundation"], "finite" if modern else base)
+
     def test_catalog_without_capabilities_is_rejected(self):
         value = json.loads(self.catalog.read_text())
         del value["profileCapabilities"]

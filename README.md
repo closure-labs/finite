@@ -24,7 +24,8 @@ and apply them with `nh home switch`. The shared Home Manager modules live in
 ## Updates and help
 
 System updates use signed images and keep the previous deployment available for
-rollback. `ujust update` also applies Foundation updates to your user environment.
+rollback. `ujust update` also applies CI-qualified Foundation updates to your
+user environment.
 [Update and rollback instructions](docs/installation.md#update-your-system)
 
 - [Configure your environment](docs/configuration.md)
