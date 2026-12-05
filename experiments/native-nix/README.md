@@ -98,6 +98,47 @@ profile stays `finite-native-fedora-nix-pilot`, and the validation report
 records the disposable certificate. Production tagging and native ISO
 workflows admit the production profiles only.
 
+## Run the encrypted disposable round trip
+
+Use the [round-trip driver](qualify-roundtrip.py) to exercise the provider
+switch and rollback on a fresh 64 GiB virtual disk. The commands below run on
+the disposable validation runner. Set `baseline_image` and `pilot_image` to
+two local unsigned roots from the same reviewed source revision. Build both
+observer overlays before sealing. The tags below belong to the local runner.
+
+```bash
+observer="$pilot/observer"
+python3 experiments/native-nix/qualify-roundtrip.py context "$observer"
+docker image inspect "$baseline_image" "$pilot_image" >/dev/null
+docker build --pull=false -f "$observer/Roundtrip.Containerfile" \
+  --build-arg "NATIVE_ROOT=$baseline_image" -t localhost/finite-nix-roundtrip:baseline "$observer"
+docker build --pull=false -f "$observer/Roundtrip.Containerfile" \
+  --build-arg "NATIVE_ROOT=$pilot_image" -t localhost/finite-nix-roundtrip:pilot "$observer"
+```
+
+Export both overlay images as OCI archives and seal each with the same
+disposable certificate using the validation-only command above. Build the
+baseline ISO from the sealed `finite-native` overlay through the existing
+guarded [native validation ISO path](../../scripts/native-installer/build-iso.sh).
+Retain its manifest, checksum inventory, and baseline seal receipt. The
+pilot stays an archive and is attached read-only during the first installed
+boot. Set `FINITE_VM_FIRMWARE_DIR` to the reviewed OVMF tool output and run
+from the checkout with two fresh directories on the pilot work disk.
+
+```bash
+python3 experiments/native-nix/qualify-roundtrip.py run \
+  --iso "$baseline_iso" --baseline-seal "$baseline_seal" \
+  --pilot-archive "$pilot_archive" --pilot-seal "$pilot_seal" \
+  --certificate "$vm_state/db.pem" --module-certificate "$module_certificate" \
+  --state "$pilot/roundtrip" --evidence "$pilot/roundtrip-evidence"
+```
+
+The report binds both artifact identities to distinct Secure Boot boots on
+the encrypted guest. It compares the store database schema, registered path,
+default profile, GC root and fixture generation through switch and rollback.
+The guest still rolls back when the signed NAR test fails, and keeps that
+failure in the evidence.
+
 ## Qualify the provider and rollback
 
 Use a disposable, encrypted VM and a copy of its persistent store. Before
