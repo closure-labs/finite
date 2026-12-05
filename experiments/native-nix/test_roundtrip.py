@@ -1,13 +1,19 @@
 """Contracts for the disposable encrypted Nix round-trip driver."""
+from contextlib import redirect_stderr
+import io
 import json
+import os
 from pathlib import Path
 import runpy
+import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 HERE = Path(__file__).resolve().parent
 DRIVER = runpy.run_path(str(HERE / 'qualify-roundtrip.py'))
+GUEST = runpy.run_path(str(HERE / 'roundtrip-guest.py'))
 BASE = {'imageDigest': 'sha256:' + 'a' * 64, 'rootDigest': 'b' * 128}
 PILOT = {'imageDigest': 'sha256:' + 'c' * 64, 'rootDigest': 'd' * 128}
 UKI = 'e' * 64
@@ -58,6 +64,23 @@ class Roundtrip(unittest.TestCase):
                    BASE, PILOT)
         with self.assertRaisesRegex(ValueError, 'both exact deployments'):
             verify({**records, 'pilot': {**pilot, 'transition': PILOT}}, BASE, PILOT)
+
+    def test_guest_signed_nar_uses_the_fixture_account_and_returns_failure_for_rollback(self):
+        result = subprocess.CompletedProcess([], 1, stdout='', stderr='signed-complete failed')
+        with patch.object(os, 'chown') as chown, patch.object(subprocess, 'run', return_value=result) as run, \
+                patch.object(Path, 'read_text', autospec=True, return_value='fixture program') as source, \
+                redirect_stderr(io.StringIO()) as stderr:
+            self.assertEqual(GUEST['signed_nar'](), {'signedNarExit': 1})
+        command = run.call_args.args[0]
+        isolated = command[-1]
+        self.assertEqual(command[:6], ['runuser', '-u', GUEST['USER'], '--', 'env', '-i'])
+        self.assertEqual(command[6:11], [f'HOME={isolated}', f'TMPDIR={isolated}', 'PATH=/usr/bin:/usr/sbin',
+                                         f'NIX_CONF_DIR={GUEST["POLICY"]}', 'NIX_USER_CONF_FILES='])
+        self.assertEqual(command[-5:], ['-', '--runtime', '/usr', '--isolated-selftest', isolated])
+        self.assertEqual(run.call_args.kwargs['input'], 'fixture program')
+        source.assert_called_once_with(HERE / 'check-native-nix-nars.py')
+        chown.assert_called_once_with(isolated, GUEST['UID'], -1)
+        self.assertIn('signed-complete failed', stderr.getvalue())
 
     def test_disposable_seal_accepts_the_canonical_and_validation_importers(self):
         seal = {'schema': 1, 'profile': DRIVER['BASE'], 'validationOnly': True, 'sourceRevision': '1' * 40,

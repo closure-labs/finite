@@ -166,7 +166,8 @@ python3 experiments/native-nix/qualify-roundtrip.py run \
 The report binds both artifact identities to distinct Secure Boot boots on
 the encrypted guest. It compares the store database schema, registered path,
 default profile, GC root and fixture generation through switch and rollback.
-The guest still rolls back when the signed NAR test fails, and keeps that
+The guest runs the signed NAR test as its unprivileged fixture account in a
+private scratch store. It still rolls back if the test fails and keeps that
 failure in the evidence.
 
 ## Qualify the provider and rollback
@@ -179,9 +180,9 @@ so a failed rollback is recoverable.
 
 After booting the sealed pilot, require Secure Boot, strict composefs and the
 expected image digest. Run the probe as root with an unprivileged guest account
-to test socket activation and the actual Fedora daemon executable. Pass a
-fresh scratch store to the upstream signed-NAR test to keep its temporary
-cache trust out of the persistent pilot daemon.
+to test socket activation and the actual Fedora daemon executable. Run the
+remaining commands as the unprivileged account and give the signed NAR test a
+fresh scratch store so its temporary cache trust stays out of the pilot daemon.
 
 ```bash
 sudo bash experiments/native-nix/probe.sh pilot-user

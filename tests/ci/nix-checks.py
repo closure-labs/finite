@@ -302,7 +302,8 @@ print('checks passed')
         self.assertEqual([call.args[0] for call in sleeps], [30])
 
     def test_interrupted_nar_transfer_then_range_error_can_recover(self):
-        for message in ('Failure when receiving data from the peer', 'Failed sending data to the peer'):
+        for message in ('Failure when receiving data from the peer', 'Failed sending data to the peer',
+                        'Transferred a partial file'):
             failure = ("warning: unable to download 'https://cache.nixos.org/nar/fixture.nar.zst': "
                        'HTTP error 200 (curl error: ' + message + '); retrying from offset 1966080\n'
                        "error: unable to download 'https://cache.nixos.org/nar/fixture.nar.zst': HTTP error 416\n"

@@ -17,8 +17,8 @@ download goes to a throwaway store below a temporary directory, so neither the
 daemon nor the real store is involved.
 
 Exit status: 0 the download succeeded with the right bytes (fix present);
-1 the scenario ran and the download failed (fix absent); 2 the scenario did
-not run as designed, so nothing was proven either way.
+1 the fixture URL failed with the expected HTTP 416 (fix absent);
+2 the result was inconclusive.
 """
 import argparse
 import hashlib
@@ -106,13 +106,16 @@ class Server:
         self.thread.join()
 
 
-def verdict(returncode, delivered, ranges, length):
+def verdict(returncode, delivered, ranges, length, *, stderr, url):
     """Classify one run. Only the exact designed exchange proves anything."""
     if ranges != [None, f'bytes={length}-']:
         return 'inconclusive'
     if returncode == 0 and delivered:
         return 'pass'
-    if returncode != 0 and not delivered:
+    last_line = stderr.rstrip().rsplit('\n', 1)[-1].strip()
+    failure = f"download '{url}': HTTP error 416"
+    if (returncode == 1 and not delivered
+            and last_line in (f'error: unable to {failure}', f'error: failed to {failure}')):
         return 'fail'
     return 'inconclusive'
 
@@ -156,7 +159,7 @@ def reproduce(prefetch, timeout=120):
         subprocess.run(['chmod', '-R', 'u+w', str(root)], check=False, timeout=60)
     return {
         'schema': 1,
-        'status': verdict(returncode, delivered, ranges, len(payload)),
+        'status': verdict(returncode, delivered, ranges, len(payload), stderr=stderr, url=server.url),
         'binary': str(prefetch.resolve()),
         'version': version,
         'payloadBytes': len(payload),

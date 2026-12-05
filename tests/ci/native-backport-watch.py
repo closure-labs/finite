@@ -271,13 +271,33 @@ class Reproducer(unittest.TestCase):
 
     def test_only_the_designed_exchange_is_a_verdict(self):
         designed = [None, 'bytes=10-']
-        self.assertEqual(reproducer.verdict(0, True, designed, 10), 'pass')
-        self.assertEqual(reproducer.verdict(1, False, designed, 10), 'fail')
+        url = 'http://127.0.0.1:8150/completed-resume-416.bin'
+        terminal = f"error: unable to download '{url}': HTTP error 416"
+        self.assertEqual(reproducer.verdict(0, True, designed, 10, stderr='', url=url), 'pass')
+        self.assertEqual(reproducer.verdict(1, False, designed, 10, stderr=terminal, url=url), 'fail')
         for returncode, delivered, ranges in ((0, True, [None]), (1, False, [None]), (0, False, designed),
                                               (1, True, designed), (0, True, [None, 'bytes=4-']),
                                               (1, False, [None, 'bytes=10-', 'bytes=10-']), (1, False, [])):
             with self.subTest(returncode=returncode, delivered=delivered, ranges=ranges):
-                self.assertEqual(reproducer.verdict(returncode, delivered, ranges, 10), 'inconclusive')
+                self.assertEqual(reproducer.verdict(returncode, delivered, ranges, 10, stderr=terminal, url=url),
+                                 'inconclusive')
+
+    def test_only_terminal_416_for_the_fixture_url_proves_the_bug(self):
+        url = 'http://127.0.0.1:8150/completed-resume-416.bin'
+        terminal = f"error: failed to download '{url}': HTTP error 416"
+        designed = [None, 'bytes=10-']
+        self.assertEqual(reproducer.verdict(1, False, designed, 10, stderr=terminal + '\n\n', url=url), 'fail')
+        inconclusive = (
+            (124, 'timed out after 120s'), (124, terminal), (-9, terminal),
+            (1, 'error: Permission denied'), (1, 'error: HTTP error 416'),
+            (1, terminal.replace(':8150/', ':8151/')), (1, terminal.replace('416', '4160')),
+            (1, terminal.replace('error:', 'warning:', 1)),
+            (1, terminal + '\nerror: No space left on device'),
+        )
+        for returncode, stderr in inconclusive:
+            with self.subTest(returncode=returncode, stderr=stderr):
+                self.assertEqual(reproducer.verdict(returncode, False, designed, 10, stderr=stderr, url=url),
+                                 'inconclusive')
 
 
 class Selection(unittest.TestCase):

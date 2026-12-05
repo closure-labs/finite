@@ -6,11 +6,55 @@ response then fails substitution. The temporary native backport accepts only
 a successful GET transfer with prior bytes and a valid Content-Range total
 exactly equal to the delivered length. Other 416 responses remain errors.
 
-Upstream: NixOS/nix#16722; DeterminateSystems/nix-src#750. Both were still open
-on 2026-11-29 and the latest release was 3.24.3, so the backport stays. The
-installer-version assertion deliberately blocks a newer installer from silently
-being combined with this older runtime. The backport is retired through the
-switch below once the released fix and its guest behavior are verified.
+Track [NixOS/nix#16722](https://github.com/NixOS/nix/pull/16722) and
+[DeterminateSystems/nix-src#750](https://github.com/DeterminateSystems/nix-src/issues/750).
+On 2026-12-05 the community fix was still open, and the source pinned by
+[Determinate 3.24.5](https://github.com/DeterminateSystems/determinate/releases/tag/v3.24.5)
+still lacked the completed-download recovery. The installer-version assertion
+couples the installer to the patched runtime until a released fix passes both
+the transfer fixture and the signed-NAR guest check.
+
+## Workflow privileges and verified results
+
+Run isolated transfer and signed-NAR fixtures as an ordinary user with a
+private temporary store. In the Fedora preflight container, UID 0 with all
+capabilities dropped stopped at a store ownership error before contacting the
+fixture server. The unprivileged account lets the fixture reach the transfer.
+The Fedora round-trip guest uses its existing fixture account for the isolated
+signed-NAR check and uses root for deployment switches and rollback.
+
+On 2026-12-05, both binaries reached `Range: bytes=262144-` under UID 1000
+using the same loopback fixture. Fedora Nix `2.35.6-1.fc45` with libcurl
+`8.21.0-9.fc45` exited 1 with HTTP 416. The patched Determinate Nix `3.24.2`
+exited 0 and the fixture verified the stored payload hash. In the separate
+signed-NAR fixture, the patched binary also accepted the two signed cases and
+rejected the unsigned, wrong-key, and bad-hash controls. Fedora Nix stopped at
+the signed completed-download case. The runtime backport still applies to
+both the standard and DX images built from the shared base recipe, across
+OSTree and native delivery.
+
+The hosted CI setup uses the official Determinate action. The updater fetches
+a released binary with local builds disabled. The image jobs share the locked
+payload containing the patched runtime and can reuse an authenticated artifact
+for the same derivation from protected `main`. The production VM uses a trusted
+client for its signed-NAR test against the installed daemon, since the client
+must pass the fixture's temporary substituter and signing key to that daemon.
+
+## Runner settings and retry
+
+The stock Fedora binary reproduced HTTP 416 with `http2 = false` and both
+three and eight `download-attempts`. One attempt stopped at the interrupted
+response and saved no payload. The retry limits and protocol setting cannot
+recover a completed transfer whose end marker was lost.
+
+The hosted source check can retry the entire Nix command within its existing
+retry budget. It requires an earlier interrupted transfer for the exact URL
+with a nonzero resume offset before retrying HTTP 416. A fresh command can
+recover from a transient interruption if the cache subsequently sends a
+complete response. In the loopback test, the first stock Nix command failed
+on HTTP 416, then a fresh command requested the whole file and the test
+verified its bytes. The workflow still fails for persistent errors or any
+reported integrity failure.
 
 ## The switch
 
@@ -105,11 +149,11 @@ an installed Nix. A local server sends the whole payload as a chunked 200 with
 `Accept-Ranges: bytes`, closes without the terminating zero-length chunk, and
 answers the resumed range request with 416 and `Content-Range: bytes */<length>`.
 The download goes to a throwaway store below a temporary directory. Exit 0
-means the download succeeded with the right bytes, 1 means the designed
-exchange happened and the download failed, and 2 means the exchange did not
-happen as designed and nothing was proven. Stock Determinate Nix 3.24.3 exits 1
-with `HTTP error 416`. The script is also the regression check for later
-releases: run it against any installed Nix.
+means the client stored the expected bytes. Exit 1 requires the designed
+exchange and a terminal `HTTP error 416` for the exact fixture URL. Exit 2
+covers inconclusive results, including timeouts and unrelated errors. Stock
+Determinate Nix 3.24.3 exits 1 with `HTTP error 416`. The fixture can test any
+installed Nix.
 
 ### What the workflow does with the result
 

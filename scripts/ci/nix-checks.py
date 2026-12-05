@@ -68,7 +68,7 @@ def transient(output):
         # Only retry a resumed URL interrupted earlier in this same attempt.
         interrupted = re.compile(r"(?:unable|failed) to download '([^'\n]+)': [^\n]*"
                                  r'curl error: (?:Failure when receiving data from the peer|'
-                                 r'Failed sending data to the peer)[^\n]*'
+                                 r'Failed sending data to the peer|Transferred a partial file)[^\n]*'
                                  r'retrying from offset [1-9][0-9]*', re.I)
         ranges = list(re.finditer(r"(?:unable|failed) to download '([^'\n]+)': HTTP error 416\b", output, re.I))
         return bool(ranges) and all(any(prior[1] == failure[1]
