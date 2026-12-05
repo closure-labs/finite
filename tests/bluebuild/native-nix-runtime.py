@@ -56,9 +56,18 @@ class Migration(unittest.TestCase):
         restorecon = self.bin/'restorecon'
         restorecon.write_text(shell+'echo "restorecon $*" >>"$CALLS"\nexit "${RESTORE_FAIL:-0}"\n')
         restorecon.chmod(0o755)
+        verifier = self.bin/'image-nix-store'
+        # A normalized archive exercises the shell's byte comparison without
+        # requiring Nix binaries or a local store in this fixture.
+        verifier.write_text(shell+'[[ "$1" == --dump ]]\nexec "'+shutil.which('tar')+'" '
+                            '--sort=name --mtime=@0 --owner=0 --group=0 -cf - '
+                            '-C "${2%/*}" "${2##*/}"\n')
+        verifier.chmod(0o755)
         text = (ROOT/'files/system/usr/libexec/finite/install-native-nix-runtime').read_text()
+        text = text.replace('export PATH=/usr/sbin:/usr/bin', 'export PATH')
         for old, new in (('/usr/lib/finite/nix-runtime', self.assets),
-                         ('/nix/var/nix/profiles/default', self.profile), ('/nix/store', self.store)):
+                         ('/nix/var/nix/profiles/default', self.profile), ('/nix/store', self.store),
+                         ('/usr/bin/nix-store', verifier)):
             text = text.replace(old, str(new))
         self.script = self.root/'migrate'; self.script.write_text(text)
         self.env = dict(os.environ, PATH=str(self.bin)+':'+os.environ['PATH'], CALLS=str(self.root/'calls'))
@@ -68,6 +77,11 @@ class Migration(unittest.TestCase):
 
     def run_migration(self, **env):
         return subprocess.run(['bash', str(self.script)], env=dict(self.env, **env), capture_output=True, text=True)
+
+    def assert_runtime_not_called(self):
+        calls = self.root/'calls'
+        self.assertFalse(calls.exists() and any(line.startswith('--') for line in calls.read_text().splitlines()))
+        self.assertFalse((self.profile/'bin/nix').exists())
 
     def test_preserves_and_is_idempotent(self):
         for _ in range(2):
@@ -105,12 +119,43 @@ class Migration(unittest.TestCase):
     def test_binary_tampering_blocks_activation(self):
         self.manifest['binarySha256'] = '0'*64; self.write_manifest()
         self.assertNotEqual(self.run_migration().returncode, 0)
-        self.assertFalse((self.profile/'bin/nix').exists())
+        self.assert_runtime_not_called()
 
     def test_library_tampering_blocks_activation(self):
         self.manifest['librarySha256'] = '0'*64; self.write_manifest()
         self.assertNotEqual(self.run_migration().returncode, 0)
-        self.assertFalse((self.profile/'bin/nix').exists())
+        self.assert_runtime_not_called()
+
+    def test_existing_closure_mismatch_blocks_all_runtime_execution(self):
+        shutil.copytree(self.assets/'store'/self.runtime.name, self.runtime)
+        shutil.copytree(self.assets/'store'/self.library.name, self.library)
+        mismatched = self.library/'extra-file'
+        mismatched.write_text('different contents')
+        result = self.run_migration()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(str(self.library), result.stderr)
+        self.assert_runtime_not_called()
+        self.assertEqual(mismatched.read_text(), 'different contents')
+
+    def test_store_symlink_is_rejected_before_runtime_execution(self):
+        self.runtime.symlink_to(self.assets/'store'/self.runtime.name)
+        result = self.run_migration()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(str(self.runtime), result.stderr)
+        self.assert_runtime_not_called()
+        self.assertTrue(self.runtime.is_symlink())
+
+    def test_interrupted_copy_leaves_no_partial_store_object(self):
+        copy = self.bin/'cp'
+        copy.write_text(f'#!{sys.executable}\nimport pathlib, sys\n'
+                        '(pathlib.Path(sys.argv[-1]) / pathlib.Path(sys.argv[-2]).name).mkdir()\n'
+                        'raise SystemExit(1)\n')
+        copy.chmod(0o755)
+        self.assertNotEqual(self.run_migration().returncode, 0)
+        self.assertFalse(self.runtime.exists())
+        copy.unlink()
+        result = self.run_migration()
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_existing_store_bytes_not_overwritten(self):
         self.runtime.mkdir(); (self.runtime/'marker').write_text('preserve')
