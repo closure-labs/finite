@@ -1,20 +1,16 @@
 # Configure your environment
 
-Choose roles and optional packages with `finite-configure`, then add your own
-apps and settings in `~/.config/home-manager/`. Your configuration uses a pinned
-[Foundation](https://github.com/closure-labs/foundation) source and stays with
-you across system updates.
+Choose roles and optional packages with `finite-configure`. Add personal apps
+and settings in `~/.config/home-manager/`. Your Home Manager configuration uses
+a pinned [Foundation](https://github.com/closure-labs/foundation) source and
+carries across system updates.
 
 ## Your personal configuration
 
-`~/.config/home-manager/` contains a small flake importing Foundation, its lock,
-`foundation.json` source provenance, `profile.json`, `customize.nix` and
-`modules/local.nix`. Shared modules stay in the pinned Foundation source.
-
-Use `finite-configure` to choose roles and optional packages. Edit
-`customize.nix` or `modules/local.nix` for personal settings. These Home Manager
-modules receive Foundation's `inputs`, `pkgs` and `finiteHomeAssets`, plus any
-additional inputs explicitly declared in your personal flake.
+Edit `customize.nix` or `modules/local.nix` to add packages and settings. These
+modules receive Foundation's `inputs`, `pkgs`, and `finiteHomeAssets`, along
+with inputs you declare in your personal flake. Use `profile.json` to see your
+selected roles and packages.
 
 ```nix
 {pkgs, ...}: {
@@ -23,14 +19,14 @@ additional inputs explicitly declared in your personal flake.
 }
 ```
 
-`nh home build` builds personal changes and `nh home switch` activates them.
-Keep `home.stateVersion` unchanged when updating. Keep your personal modules,
-profile, flake and lock together in your own Git repository.
+Run `nh home build` to check your changes and `nh home switch` to activate them.
+Keep `home.stateVersion` unchanged when updating. Track your modules, profile,
+`flake.nix`, and `flake.lock` together in your own Git repository.
 
 ## Add custom flake inputs
 
-Declare additional sources in `~/.config/home-manager/flake.nix` and use them
-through `inputs` in your personal modules. Update the lock, build, then activate:
+Declare additional inputs in `~/.config/home-manager/flake.nix` and access them
+through `inputs` in your personal modules.
 
 ```bash
 nix flake lock ~/.config/home-manager
@@ -38,66 +34,40 @@ nh home build
 nh home switch
 ```
 
-Keep `flake.nix`, `flake.lock` and your personal modules together in version
-control so they can be restored as one configuration.
-
 ## Update Foundation
 
-Foundation's main-delivery helpers create personal flakes tracking
-`github:closure-labs/foundation/main`. The lock records the exact source revision,
-content hash and dependency pins; a version tag is no longer required for an
-update. Existing installed helpers retain their previous release policy until
-Finite adopts the new Foundation source through a reviewed lock update.
+Run `finite-home-update --check` to see the available candidate. Run
+`finite-home-update` to stage, build and apply it, or use `ujust update` as part
+of your regular updates. When the helper tracks Foundation's `main` branch,
+it waits for CI to pass before installing that commit. Background checks notify
+you when an update is available. Use `finite-app-status --review` to open
+the review window or `finite-app-status --json` to read update status.
 
-`nh home switch -u` updates all personal inputs and activates the result. Use
-`nh home switch -U foundation` to update only Foundation, or `nh home switch`
-to keep the existing lock. Direct NH/Nix updates do not check Foundation's main
-CI qualification. The lock is authoritative if `foundation.json` still describes
-an earlier source after an NH update.
+To manage inputs directly, use `nh home switch -u` for all inputs,
+`nh home switch -U foundation` for Foundation alone, or `nh home switch` to
+activate the existing lock. These commands use NH's own update and activation
+path. Use `flake.lock` to identify the active source if `foundation.json` still
+records an earlier revision. To opt in from a fixed commit, set the Foundation
+input URL to `github:closure-labs/foundation/main` before updating that input.
 
-Existing fixed-commit consumers can opt in by changing their Foundation URL in
-`flake.nix` to `github:closure-labs/foundation/main` and updating that input.
-Existing configurations are never rewritten at login. The main-delivery helper
-migrates the former `latest-release` URL during an explicit accepted update.
-
-With the new helper, run `finite-home-update --check` to inspect the current main
-candidate. Run `finite-home-update`, or `ujust update`, to stage, build and apply
-that commit only after canonical upstream main CI passes. Pending or failed CI
-is reported without replacing the installed source. Revision identity, not a
-version bump, determines availability; backwards source updates are rejected.
-Foundation's tested dependency closure advances with the selected source;
-personal inputs and local modules remain yours. Finite's production proposal
-policy is described in [Foundation delivery](foundation-delivery.md).
-
-The updater runs as the desktop user with a 3 GiB memory limit, one build job
-and one core. Larger profiles can explicitly set
-`FOUNDATION_BUILD_MEMORY_MAX=5G finite-home-update`. These limits and backups
-belong to the staged updater; direct NH commands use NH's build and activation
-path. Failed builds leave the installed configuration in place. Successful
-updates keep a `home-manager.previous.*` backup. If activation fails, it restores
-the configuration and attempts to reactivate the previous generation. Homebrew
-and Flatpak side effects cannot all be undone by this rollback.
-
-Background checks can display a clickable update notification; they do not
-activate updates. `finite-app-status --json` reports update availability and
-`finite-app-status --review` opens the review window. An OS update or graphical
-login does not overwrite an existing user's configuration or select another
-Foundation source. Bluefin's root `uupd` timer remains separate from the explicit
-user update step.
+The staged updater runs as your desktop user with a 3 GiB memory limit,
+one build job and one core. For a larger profile, run
+`FOUNDATION_BUILD_MEMORY_MAX=5G finite-home-update`. A successful update keeps
+a `home-manager.previous.*` backup. If activation fails, the updater restores
+the previous configuration and attempts to reactivate it. Review any Homebrew
+and Flatpak changes separately.
 
 ## Migrate the former copied template
 
-Run `finite-home-migrate --check` to build a candidate without installation, then
-`finite-home-migrate` to migrate and activate it. Migration adopts Foundation's
-tested dependency pins, which can select older snapshots than personal pins.
-It preserves the account profile, personal modules and additional flake inputs.
+Run `finite-home-migrate --check` to build and inspect a candidate. When it is
+ready, run `finite-home-migrate` to apply it. Migration keeps your account
+profile, personal modules, and extra inputs while adopting Foundation's tested
+dependency pins, which can select older snapshots. Review modified shared files,
+custom flake outputs, Git checkouts and symlinked configurations manually if
+the helper stops. Keep the previous configuration and Home Manager generation
+for recovery.
 
-Modified upstream files, custom flake output functions, Git checkouts and symlink
-roots require manual review. Migration stops rather than discarding those changes.
-The previous configuration and Home Manager generation remain available for rollback.
-Until migrated, existing configurations remain usable and login leaves them alone.
-
-The migration command is also available from a published Foundation release:
+If your installation lacks the migration helper, use the published entry point.
 
 ```bash
 nix run github:closure-labs/foundation/v0.2.0#home-migrate -- --check
@@ -106,29 +76,27 @@ nix run github:closure-labs/foundation/v0.2.0#home-migrate -- --check
 ## Git-backed Espanso snapshots
 
 Keep private repository URLs, commit hashes and content hashes in your personal
-`modules/local.nix`. Home Manager can fetch pinned Git snapshots and link selected
-files into Espanso's configuration directory without custom template inputs.
-See [Foundation's snapshot workflow](https://github.com/closure-labs/foundation/blob/main/docs/ESPANSO.md).
-Workstation-specific Espanso declarations and files are never Foundation defaults.
+`modules/local.nix`. Home Manager can fetch pinned Git snapshots and link the
+selected files into Espanso's configuration directory.
+[Espanso snapshot setup](https://github.com/closure-labs/foundation/blob/main/docs/ESPANSO.md)
 
 ## Host permissions and provisioning
 
-The Support role includes Espanso's Wayland backend. A host administrator must
-explicitly grant keyboard access with `sudo finite-keyboard-access enable`.
-Inspect it with `finite-keyboard-access status`; revoke it with
-`sudo finite-keyboard-access disable` followed by a reboot. Access applies to
-programs running as active local seat users, rather than only Espanso.
+The Support role includes Espanso's Wayland backend. A host administrator can
+grant keyboard access with `sudo finite-keyboard-access enable`. This grants
+raw keyboard access to programs running as active local seat users. Inspect
+the setting with `finite-keyboard-access status`. To revoke it, run
+`sudo finite-keyboard-access disable` and reboot.
 
 ## Enable GPU access for Nix apps
 
-For non-NixOS graphical apps, run the generated `non-nixos-gpu-setup` helper after
-first activation as instructed by Home Manager. Finite's GPU boot integration
-continues restoring the driver links.
+If Home Manager prompts you after activation, run the generated
+`non-nixos-gpu-setup` helper as instructed.
 
 ## Provision a user
 
-`/usr/libexec/finite/home-init --profile PROFILE` provisions a new user's
-configuration from the image's pinned Foundation source. The existing YAML/JSON
-profile schema and cloud-init seed interface remain available. The initializer
-validates the invoking account and host compatibility, builds before installing,
-and leaves existing configurations to the explicit migration and update commands.
+Run `/usr/libexec/finite/home-init --profile PROFILE` as the account you want to
+provision. The initializer accepts YAML or JSON, builds the configuration, and
+installs it from the image's pinned Foundation source. To provision with
+cloud-init, see [application sources and provisioning](application-sources.md).
+Use the update or migration command for existing configurations.
