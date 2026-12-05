@@ -185,6 +185,8 @@ class Preflight(unittest.TestCase):
         self.assertEqual(command[:3], [*self.podman, 'run'])
         for setting in ('--pull=never', '--read-only', '--read-only-tmpfs=false', 'no-new-privileges', 'ALL'):
             self.assertIn(setting, command)
+        self.assertEqual(command[command.index('--user') + 1], '65534:65534')
+        self.assertNotIn('--cap-add', command)
         self.assertEqual(command[command.index('--network') + 1], 'none')
         self.assertEqual(command[-3:], [self.image.removeprefix('sha256:'), '-', '/usr/bin'])
         self.assertEqual(run.call_args.kwargs['input'], (ROOT / 'tests/nix/completed-resume-416.py').read_text())
@@ -197,7 +199,9 @@ class Preflight(unittest.TestCase):
             evidence = Path(directory) / 'pilot-rpms.txt'
             preflight.preflight(Path('root.oci.tar'), self.revision, rpm_evidence=evidence)
             self.assertEqual(evidence.read_text(), 'rpm receipt\n')
-        self.assertEqual(inventory.call_args.args[0][-5], self.image.removeprefix('sha256:'))
+        command = inventory.call_args.args[0]
+        self.assertEqual(command[-5], self.image.removeprefix('sha256:'))
+        self.assertEqual(command[command.index('--user') + 1], '65534:65534')
         self.assertEqual(fixture.call_args.args[:2], (self.podman, self.image))
 
     def test_pass_requires_both_transfer_and_signed_nar_success(self):
