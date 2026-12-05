@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Load the successful dependency's exact artifact, including on failed-job retries.
 set -euo pipefail
-profile=finite-native-dev
+profile=${PROFILE:?Native profile is required}
+[[ $profile == finite-native || $profile == finite-native-dev ]]
 [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
 python3 scripts/native-installer/artifact-attempt.py "$SEALED_EVIDENCE" "image-$profile" >/dev/null
 [[ $VM_ATTEMPT =~ ^[1-9][0-9]*$ && $SECURITY_ATTEMPT =~ ^[1-9][0-9]*$ ]]

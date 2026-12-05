@@ -53,7 +53,7 @@ on:
         description: Optional exact recovery packet for the selected release proposal
         type: string
       graphical_unlock:
-        description: Include graphical unlock checks on an explicit native qualification
+        description: Compatibility input; explicit native qualification always checks graphical unlock
         type: boolean
         default: false
 
@@ -583,7 +583,7 @@ jobs:
       packages: read
       actions: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 300
+    timeout-minutes: 350
     outputs:
       attempt: ${{ steps.vm.outputs.attempt }}
     steps:
@@ -621,7 +621,7 @@ jobs:
           SOURCE_REVISION: ${{ needs.native-root.outputs.source_revision }}
           SEAL_ARTIFACT: ${{ needs.native-seal.outputs.evidence }}
           PREVIOUS_DIGEST: ${{ needs.native-root.outputs.previous }}
-          GRAPHICAL_UNLOCK: ${{ needs.checks.outputs.native_channel == 'finite-native-dev' || inputs.graphical_unlock }}
+          GRAPHICAL_UNLOCK: 'true'
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 scripts/native-installer/watch-memory.py bash scripts/native-installer/hosted-production.sh
@@ -649,12 +649,12 @@ jobs:
           retention-days: 7
 
   native-security:
-    name: Native production / Scan the exact sealed native developer image
+    name: Native production / Scan the exact sealed native ${{ needs.checks.outputs.native_channel == 'finite-native' && 'stable' || 'developer' }} image
     needs: [checks, native-root, native-seal]
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'push') &&
-      needs.checks.outputs.native_channel == 'finite-native-dev'
+      (needs.checks.outputs.native_channel == 'finite-native' || needs.checks.outputs.native_channel == 'finite-native-dev')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     outputs:
@@ -664,7 +664,7 @@ jobs:
       packages: read
       actions: read
     env:
-      PROFILE: finite-native-dev
+      PROFILE: ${{ needs.checks.outputs.native_channel }}
       DIGEST: ${{ needs.native-seal.outputs.digest }}
       IDENTITY: ${{ needs.native-root.outputs.identity }}
       REVISION: ${{ needs.native-root.outputs.source_revision }}
@@ -689,7 +689,7 @@ jobs:
       - uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
         with:
           skip-if-available: "80G"
-      - name: Collect authenticated native developer security evidence
+      - name: Collect authenticated native security evidence
         id: scan
         env:
           # Inventory reuse admits the regular image workflow only. Generate
@@ -711,8 +711,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: security-finite-native-dev-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .bluebuild/security-finite-native-dev/
+          name: security-${{ needs.checks.outputs.native_channel }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .bluebuild/security-${{ needs.checks.outputs.native_channel }}/
           if-no-files-found: warn
           retention-days: 90
 
@@ -722,7 +722,7 @@ jobs:
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'push') &&
-      needs.checks.outputs.native_channel == 'finite-native-dev'
+      (needs.checks.outputs.native_channel == 'finite-native' || needs.checks.outputs.native_channel == 'finite-native-dev')
     uses: $/.github/workflows/attest-image.yml
     permissions:
       contents: read
@@ -731,18 +731,18 @@ jobs:
       id-token: write
       attestations: write
     with:
-      profile: finite-native-dev
+      profile: ${{ needs.checks.outputs.native_channel }}
       digest: ${{ needs.native-seal.outputs.digest }}
-      evidence: security-finite-native-dev-${{ github.run_id }}-${{ needs.native-security.outputs.attempt }}
+      evidence: security-${{ needs.checks.outputs.native_channel }}-${{ github.run_id }}-${{ needs.native-security.outputs.attempt }}
       evidence_attempt: ${{ needs.native-security.outputs.attempt }}
 
   native-registry-sign:
-    name: Native production / Sign the qualified native developer digest for bootc
+    name: Native production / Sign the qualified native ${{ needs.checks.outputs.native_channel == 'finite-native' && 'stable' || 'developer' }} digest for bootc
     needs: [checks, native-seal, native-exact-media, native-security, native-attest]
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'push') &&
-      needs.checks.outputs.native_channel == 'finite-native-dev'
+      (needs.checks.outputs.native_channel == 'finite-native' || needs.checks.outputs.native_channel == 'finite-native-dev')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: image-signing
@@ -751,6 +751,7 @@ jobs:
       packages: write
       actions: read
     env:
+      PROFILE: ${{ needs.checks.outputs.native_channel }}
       DIGEST: ${{ needs.native-seal.outputs.digest }}
       SEALED_EVIDENCE: ${{ needs.native-seal.outputs.evidence }}
       VM_ATTEMPT: ${{ needs.native-exact-media.outputs.attempt }}
@@ -775,7 +776,7 @@ jobs:
         with:
           client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
           private-key: ${{ secrets.DECIDER_KEY }}
-          reason: Native developer publication authority
+          reason: Native publication authority
           permissions: |
             contents: read
             actions: read
@@ -789,7 +790,7 @@ jobs:
         run: |
           bash scripts/bluebuild/native-publication-evidence.sh
           nix develop --file lib/ci-tools.nix shell --command python3 scripts/bluebuild/native-publication.py \
-            verify --vm .bluebuild/native-production-evidence
+            verify --profile "$PROFILE" --vm .bluebuild/native-production-evidence
           nix develop --file lib/ci-tools.nix shell --command python3 scripts/bluebuild/publication-current.py \
             --revision "$GITHUB_SHA" --output-head "$RUNNER_TEMP/eligible-native-head"
       - name: Prepare the scoped signing credential resolver
@@ -808,11 +809,12 @@ jobs:
           set -euo pipefail
           set +x
           [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ $PROFILE == finite-native || $PROFILE == finite-native-dev ]]
           eligible_head=$(cat "$RUNNER_TEMP/eligible-native-head")
           [[ $eligible_head =~ ^[0-9a-f]{40}$ ]]
           [[ $(gh api repos/closure-labs/finite/git/ref/heads/main --jq .object.sha) == "$eligible_head" ]]
           image="ghcr.io/closure-labs/finite@$DIGEST"
-          [[ $(cat .bluebuild/finite-native-dev-image-ref.txt) == "$image" ]]
+          [[ $(cat ".bluebuild/$PROFILE-image-ref.txt") == "$image" ]]
           if ! cosign verify --new-bundle-format=false --key cosign.pub "$image" >/dev/null 2>&1; then
             [[ $(timeout 30s cosign public-key --key env://COSIGN_PRIVATE_KEY 2>/dev/null) == "$(cat cosign.pub)" ]]
             trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
@@ -823,12 +825,12 @@ jobs:
           SIGN_NATIVE_IMAGE
 
   native-promote:
-    name: Native production / Publish the verified native developer update channel
+    name: Native production / Publish the verified native ${{ needs.checks.outputs.native_channel == 'finite-native' && 'stable' || 'developer' }} update channel
     needs: [checks, native-seal, native-exact-media, native-security, native-registry-sign]
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'push') &&
-      needs.checks.outputs.native_channel == 'finite-native-dev'
+      (needs.checks.outputs.native_channel == 'finite-native' || needs.checks.outputs.native_channel == 'finite-native-dev')
     concurrency:
       group: finite-native-public-${{ needs.checks.outputs.native_channel }}
       cancel-in-progress: false
@@ -839,6 +841,7 @@ jobs:
       packages: write
       actions: read
     env:
+      PROFILE: ${{ needs.checks.outputs.native_channel }}
       DIGEST: ${{ needs.native-seal.outputs.digest }}
       SEALED_EVIDENCE: ${{ needs.native-seal.outputs.evidence }}
       VM_ATTEMPT: ${{ needs.native-exact-media.outputs.attempt }}
@@ -859,7 +862,7 @@ jobs:
         with:
           client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
           private-key: ${{ secrets.DECIDER_KEY }}
-          reason: Native developer publication authority
+          reason: Native publication authority
           permissions: |
             contents: read
             actions: read
@@ -879,12 +882,12 @@ jobs:
           printf '%s' "$REGISTRY_TOKEN" | nix develop --file lib/ci-tools.nix shell --command \
             skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
           nix develop --file lib/ci-tools.nix shell --command python3 scripts/bluebuild/native-publication.py \
-            promote --vm .bluebuild/native-production-evidence
-      - name: Retain public native developer channel evidence
+            promote --profile "$PROFILE" --vm .bluebuild/native-production-evidence
+      - name: Retain public native channel evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-developer-promoted-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .bluebuild/finite-native-dev-promoted.json
+          name: native-${{ needs.checks.outputs.native_channel == 'finite-native' && 'stable' || 'developer' }}-promoted-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .bluebuild/${{ needs.checks.outputs.native_channel }}-promoted.json
           if-no-files-found: error
           retention-days: 90
 

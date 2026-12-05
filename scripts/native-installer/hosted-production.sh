@@ -50,41 +50,43 @@ cp -- "$work/production-input.json" "$work/registry-integrity.json" "$work/$PROF
 
 lifecycle_args=()
 previous=${PREVIOUS_DIGEST:-}
-if [[ $PROFILE == finite-native-dev ]]; then
-  [[ $previous == "$(jq -er .publishedDigest "$work/$PROFILE-publication.json")" ]]
-  if [[ -n $previous && $previous != "$DIGEST" ]]; then
-    [[ $previous =~ ^sha256:[0-9a-f]{64}$ ]]
-    baseline="$repository@$previous"
-    cosign verify --new-bundle-format=false --key cosign.pub "$baseline" >/dev/null
-    skopeo inspect --authfile "$work/auth.json" --no-tags "docker://$baseline" > "$work/predecessor-registry.json"
-    jq -e \
-      --arg profile "$PROFILE" --arg digest "$previous" '
-        .Digest == $digest and .Architecture == "amd64" and .Os == "linux" and
-        .Labels["io.finite.profile"] == $profile and .Labels["io.finite.boot-architecture"] == "native-composefs"
-      ' "$work/predecessor-registry.json" >/dev/null
-    skopeo copy --preserve-digests --authfile "$work/auth.json" \
-      "docker://$baseline" "oci-archive:$work/predecessor.oci.tar"
-    [[ $(skopeo inspect --raw "oci-archive:$work/predecessor.oci.tar" | sha256sum | cut -d' ' -f1) == "${previous#sha256:}" ]]
-    revision=$(jq -r '.Labels["org.opencontainers.image.revision"] // empty' "$work/predecessor-registry.json")
-    if GH_TOKEN="$artifact_token" timeout 150s python3 scripts/native-installer/predecessor-integrity.py \
-        "$revision" "$previous" "$work/predecessor.oci.tar" "$work/retained-integrity.json"; then
-      mv -- "$work/retained-integrity.json" "$work/predecessor-integrity.json"
-    else
-      python3 scripts/bluebuild/verify-native-oci.py --archive "$work/predecessor.oci.tar" \
-        --certificate "$certificate" --certificate-sha256 "$(jq -er .certificateDerSha256 sources/boot-signing.json)" \
-        --output "$work/predecessor-integrity.json" --temporary-root "$work"
-    fi
-    jq -e --arg image "$baseline" --arg profile "$PROFILE" '
-      select(.strictVerity == true and .validationOnly == false) |
-      {profile: $profile, image: $image, archiveSha256, bootableRootDigest, ukis,
-       bootCertificateDerSha256: .certificateDerSha256}
-    ' "$work/predecessor-integrity.json" > "$work/predecessor-proof.json"
-    # ISO assembly removes its input path. Keep the same bytes for the VM switch.
-    ln -- "$work/production.oci.tar" "$work/lifecycle-candidate.oci.tar"
-    lifecycle_args=(--candidate-archive "$work/lifecycle-candidate.oci.tar"
-                    --predecessor-archive "$work/predecessor.oci.tar"
-                    --predecessor-proof "$work/predecessor-proof.json")
+[[ $previous == "$(jq -er .publishedDigest "$work/$PROFILE-publication.json")" ]]
+if [[ $PROFILE == finite-native ]]; then
+  previous=$(python3 scripts/native-installer/native_predecessor.py "$previous" "$DIGEST")
+fi
+if [[ -n $previous && $previous != "$DIGEST" ]]; then
+  [[ $previous =~ ^sha256:[0-9a-f]{64}$ ]]
+  baseline="$repository@$previous"
+  cosign verify --new-bundle-format=false --key cosign.pub "$baseline" >/dev/null
+  skopeo inspect --authfile "$work/auth.json" --no-tags "docker://$baseline" > "$work/predecessor-registry.json"
+  jq -e \
+    --arg profile "$PROFILE" --arg digest "$previous" '
+      .Digest == $digest and .Architecture == "amd64" and .Os == "linux" and
+      .Labels["io.finite.profile"] == $profile and .Labels["io.finite.boot-architecture"] == "native-composefs"
+    ' "$work/predecessor-registry.json" >/dev/null
+  skopeo copy --preserve-digests --authfile "$work/auth.json" \
+    "docker://$baseline" "oci-archive:$work/predecessor.oci.tar"
+  [[ $(skopeo inspect --raw "oci-archive:$work/predecessor.oci.tar" | sha256sum | cut -d' ' -f1) == "${previous#sha256:}" ]]
+  revision=$(jq -r '.Labels["org.opencontainers.image.revision"] // empty' "$work/predecessor-registry.json")
+  if [[ $PROFILE == finite-native-dev ]] && \
+      GH_TOKEN="$artifact_token" timeout 150s python3 scripts/native-installer/predecessor-integrity.py \
+      "$revision" "$previous" "$work/predecessor.oci.tar" "$work/retained-integrity.json"; then
+    mv -- "$work/retained-integrity.json" "$work/predecessor-integrity.json"
+  else
+    python3 scripts/bluebuild/verify-native-oci.py --archive "$work/predecessor.oci.tar" \
+      --certificate "$certificate" --certificate-sha256 "$(jq -er .certificateDerSha256 sources/boot-signing.json)" \
+      --output "$work/predecessor-integrity.json" --temporary-root "$work"
   fi
+  jq -e --arg image "$baseline" --arg profile "$PROFILE" '
+    select(.strictVerity == true and .validationOnly == false) |
+    {profile: $profile, image: $image, archiveSha256, bootableRootDigest, ukis,
+     bootCertificateDerSha256: .certificateDerSha256}
+  ' "$work/predecessor-integrity.json" > "$work/predecessor-proof.json"
+  # ISO assembly removes its input path. Keep the same bytes for the VM switch.
+  ln -- "$work/production.oci.tar" "$work/lifecycle-candidate.oci.tar"
+  lifecycle_args=(--candidate-archive "$work/lifecycle-candidate.oci.tar"
+                  --predecessor-archive "$work/predecessor.oci.tar"
+                  --predecessor-proof "$work/predecessor-proof.json")
 fi
 unset artifact_token
 rm -- "$work/auth.json"
@@ -100,3 +102,10 @@ sudo podman image rm "localhost/finite-native-installer:$PROFILE" "$repository:$
 python3 scripts/native-installer/qualify-production.py --iso "$output/finite-native-installer-$PROFILE.iso" \
   --production-input "$work/production-input.json" --certificate "$certificate" --module-certificate "$work/module.pem" \
   --state "$work/guest" --evidence "$evidence" "${graphical_args[@]}" "${lifecycle_args[@]}"
+if [[ $PROFILE == finite-native ]]; then
+  rm -rf -- "$work/guest"
+  rm -- "$work/lifecycle-candidate.oci.tar" "$work/predecessor.oci.tar"
+  bash scripts/native-installer/hosted-production-migration.sh "$output/finite-native-installer-$PROFILE.iso" \
+    "$work/production-input.json" "$work/$PROFILE-native-seal.json" "$certificate" "$work/module.pem" \
+    "$work/migration" "$evidence"
+fi

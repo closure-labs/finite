@@ -62,8 +62,15 @@ class HumanDecisionRequired(AuthorityError):
 
 def proposal_path(proposal):
     if (not isinstance(proposal, dict) or set(proposal) != {'schema', 'kind', 'payload'}
-            or type(proposal['schema']) is not int or proposal['schema'] != 1 or proposal['kind'] not in KINDS
+            or type(proposal['schema']) is not int or proposal['schema'] != 1
             or not isinstance(proposal['payload'], dict)):
+        raise AuthorityError('Unsupported decision proposal envelope')
+    if proposal['kind'] == 'native-xps-acceptance':
+        digest = proposal['payload'].get('digest')
+        if not isinstance(digest, str) or not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
+            raise AuthorityError('Native hardware decision requires an exact candidate digest')
+        return 'docs/native-acceptance/' + digest.removeprefix('sha256:') + '.json'
+    if proposal['kind'] not in KINDS:
         raise AuthorityError('Unsupported decision proposal envelope')
     return 'automation/decisions/' + KINDS[proposal['kind']] + '/' + canonical_hash(proposal) + '.json'
 

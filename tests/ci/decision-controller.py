@@ -506,16 +506,28 @@ class Controller(unittest.TestCase):
             mod.collect(7, Path('/unused'))
 
     def test_mixed_build_creates_disjoint_native_and_ostree_packet_identities(self):
-        archive = {**artifacts()[0], 'id': 3, 'name': 'security-finite-native-dev-7-2'}
-        scans = [*artifacts(), archive]
-        with tempfile.TemporaryDirectory() as directory, mock.patch.object(mod, 'api', return_value=RUN), \
-                mock.patch.object(mod, 'collection', return_value=scans), mock.patch.object(mod, 'extract_artifact'), \
-                mock.patch.object(mod, 'native_result', return_value={'status': 'complete', 'scannerHealth': 'healthy',
-                                                                      'observations': []}):
-            for native, profiles, entries in ((True, ('finite-native-dev',), [archive]), (False, mod.PROFILES, artifacts())):
-                origin, _ = mod.collect(7, Path(directory) / profiles[0], native=native)
-                self.assertEqual(mod.scan_profiles(origin), profiles)
-                self.assertEqual([entry['id'] for entry in origin['artifacts']], [entry['id'] for entry in entries])
+        for profile in mod.NATIVE_PROFILES:
+            archive = {**artifacts()[0], 'id': 3, 'name': f'security-{profile}-7-2'}
+            scans = [*artifacts(), archive]
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as directory, \
+                    mock.patch.object(mod, 'api', return_value=RUN), mock.patch.object(mod, 'collection', return_value=scans), \
+                    mock.patch.object(mod, 'extract_artifact'), mock.patch.object(mod, 'native_result', return_value={
+                        'status': 'complete', 'scannerHealth': 'healthy', 'observations': []}):
+                for native, profiles, entries in ((True, (profile,), [archive]), (False, mod.PROFILES, artifacts())):
+                    origin, _ = mod.collect(7, Path(directory) / profiles[0], native=native)
+                    self.assertEqual(mod.scan_profiles(origin), profiles)
+                    self.assertEqual([entry['id'] for entry in origin['artifacts']], [entry['id'] for entry in entries])
+
+    def test_native_build_scan_cannot_mix_profiles_or_use_a_previous_attempt(self):
+        stable, developer = [{**artifacts()[0], 'name': f'security-{profile}-7-2'} for profile in mod.NATIVE_PROFILES]
+        with mock.patch.object(mod, 'producer', return_value=ORIGIN), \
+                mock.patch.object(mod, 'collection', return_value=[stable, developer]), \
+                self.assertRaisesRegex(ValueError, 'one native scan profile per run'):
+            mod.collect(7, Path('/unused'), native=True)
+        with mock.patch.object(mod, 'producer', return_value=ORIGIN), \
+                mock.patch.object(mod, 'collection', return_value=[{**stable, 'name': 'security-finite-native-7-1'}]), \
+                self.assertRaises(mod.NoImageWork):
+            mod.collect(7, Path('/unused'), native=True)
 
     def test_native_developer_admission_does_not_supersede_grub_decisions(self):
         import security_admission

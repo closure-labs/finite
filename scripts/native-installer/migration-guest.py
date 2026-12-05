@@ -14,6 +14,7 @@ import tempfile
 
 import migration_layout as layout
 from serial_records import emit_record
+import verity_stress
 
 WORK = Path('/run/finite-migration')
 TOP = WORK / 'top'
@@ -26,7 +27,8 @@ UID, GID = 1234, 2345
 ACCOUNT = 'finite-rehearsal'
 HOME_MARKER = f'{ACCOUNT}/documents/example.txt'
 MARKER = 'disposable workstation layout fixture\n'
-OBSERVATION = Path('/usr/libexec/finite/observe-migration.py')
+HARNESS = Path(__file__).resolve().parent
+OBSERVATION = HARNESS / 'observe-migration.py'
 
 
 def run(*args, stdin=None, timeout=120):
@@ -102,7 +104,7 @@ def add_observation(root):
     (etc / 'finite-migration').mkdir(mode=0o700)
     (etc / 'finite-migration/observe.py').write_bytes(OBSERVATION.read_bytes())
     (etc / 'finite-migration/preflight.py').write_bytes(
-        Path('/usr/libexec/finite/systemd-boot-preflight.py').read_bytes())
+        (HARNESS / 'systemd-boot-preflight.py').read_bytes())
     (etc / 'finite-migration/serial_records.py').write_bytes(
         OBSERVATION.with_name('serial_records.py').read_bytes())
     (etc / 'finite-migration/migration_layout.py').write_bytes(
@@ -241,6 +243,21 @@ def efi_inventory(esp, names):
             for path in (esp / name).rglob('*') if path.is_file()}
 
 
+def stress(disk, secret):
+    # The host forks this disposable VM disk before running the probe.
+    open_root(layout.partition(disk, 8), secret)
+    mount(DEVICE, TOP, 'subvolid=5')
+    directory = TOP / 'verity-stress'
+    process('btrfs', 'subvolume', 'create', directory)
+    try:
+        findings = verity_stress.run(directory)
+    finally:
+        process('btrfs', 'subvolume', 'delete', directory)
+        process('umount', TOP)
+        process('cryptsetup', 'close', MAPPER)
+    mark('verity-stress', **findings)
+
+
 def native(disk, phase):
     installer = runpy.run_path('/usr/libexec/finite/finite-native-install')
     pins = installer['load_pins']()
@@ -278,7 +295,7 @@ def native(disk, phase):
             require(name.upper() == 'EFI/BOOT/BOOTX64.EFI', 'Unexpected replacement fallback path')
             (esp / name).unlink()
     require(efi_inventory(esp, old_efi) == original, 'Original shim, GRUB or fallback files changed')
-    installer['verify_staged_objects'](TARGET)
+    mark('staged-readback', objects=installer['verify_staged_objects'](TARGET))
     installer['verify_placement'](TARGET)
     DEPLOYMENT.mkdir()
     process('bootc', 'install', 'mount', '--sysroot', TARGET, '--latest', DEPLOYMENT)
@@ -341,7 +358,7 @@ def native(disk, phase):
 
 def main():
     phase = Path('/sys/class/dmi/id/product_serial').read_text().strip().removeprefix('finite-migration-')
-    require(phase in {'legacy', 'shrink-fault', 'efi-fault', 'selector-fault', 'native'},
+    require(phase in {'legacy', 'verity-stress', 'shrink-fault', 'efi-fault', 'selector-fault', 'native'},
             'Unexpected rescue rehearsal phase')
     disk = disk_for(phase)
     firmware, order = boot_firmware()
@@ -349,20 +366,24 @@ def main():
     require(re.fullmatch(r'[0-9A-Fa-f]{4}', current), 'Invalid rescue boot entry number')
     entry = next((line for line in firmware if re.match(r'Boot' + current + r'\*?\s+', line)), '')
     require(entry, 'The running rescue boot entry is missing')
-    mark('rescue-boot', bootCurrent=current, bootOrder=order, bootDevice=entry)
+    kernel_before = verity_stress.kernel_reports()
+    mark('rescue-boot', bootCurrent=current, bootOrder=order, bootDevice=entry,
+         kernelRelease=os.uname().release)
     # A real tty with echo disabled keeps even the disposable password out of
     # retained serial transcripts. cryptsetup reads it through stdin pipes.
     secret = getpass.getpass('LUKS passphrase: ').encode()
     require(bool(secret), 'Empty disposable LUKS passphrase')
+    WORK.mkdir()
     if phase == 'legacy':
-        WORK.mkdir()
         alternate = getpass.getpass('LUKS alternate passphrase: ').encode()
         require(alternate and alternate != secret, 'Expected a distinct alternate LUKS passphrase')
         legacy(disk, secret, alternate)
+    elif phase == 'verity-stress':
+        stress(disk, secret)
     elif resize(disk, secret, interrupt=phase == 'shrink-fault'):
         native(disk, phase)
     process('sync')
-    mark('shutdown', action=phase)
+    mark('shutdown', action=phase, kernelCorruptionReports=len(verity_stress.kernel_reports() - kernel_before))
     process('systemctl', '--no-block', 'poweroff')
 
 

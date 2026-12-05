@@ -20,7 +20,7 @@ RELATED_ADVISORY = re.compile(r'(?:' + ADVISORY.pattern + r'|FEDORA(?:-EPEL)?-[0
 RISK_CLASSES = {'desktop-takeover', 'local-privilege-escalation', 'container-escape',
                 'authentication-bypass', 'tls-identity-bypass', 'major-data-loss', 'unresolved-serious'}
 PROFILES = {'finite', 'finite-dev'}
-SCANNED_PROFILES = PROFILES | {'finite-native-dev'}
+SCANNED_PROFILES = PROFILES | {'finite-native', 'finite-native-dev'}
 RISK_MODES = {'upstream-maintained-risk', 'desktop-critical-only', 'maintainer-decision'}
 DECISION_MODE = 'maintainer-decision'
 DECISION_FIELDS = {'schema', 'mode', 'maxDatabaseAgeHours', 'maxEvidenceAgeHours',

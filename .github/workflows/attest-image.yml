@@ -44,7 +44,7 @@ jobs:
           EVIDENCE: ${{ inputs.evidence }}
           EVIDENCE_ATTEMPT: ${{ inputs.evidence_attempt || github.run_attempt }}
         run: |
-          [[ $PROFILE == finite || $PROFILE == finite-dev || $PROFILE == finite-native-dev ]]
+          [[ $PROFILE == finite || $PROFILE == finite-dev || $PROFILE == finite-native || $PROFILE == finite-native-dev ]]
           [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
           [[ $EVIDENCE_ATTEMPT =~ ^[1-9][0-9]*$ ]] && (( EVIDENCE_ATTEMPT <= GITHUB_RUN_ATTEMPT ))
           [[ $EVIDENCE == "security-$PROFILE-$GITHUB_RUN_ID-$EVIDENCE_ATTEMPT" ]]

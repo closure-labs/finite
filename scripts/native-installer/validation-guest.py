@@ -11,6 +11,7 @@ from finite_mok import enrolled_mok_certificates
 from serial_records import emit_record
 
 SENTINELS = (Path('/etc/finite-validation-persistence'), Path('/var/lib/finite-validation-persistence'))
+NIX_SENTINEL = Path('/nix/.finite-validation-persistence')
 SENTINEL = 'finite native lifecycle\n'
 
 
@@ -83,7 +84,8 @@ def remove_test_candidate(receipt):
             'Expected only the verified predecessor after removing the inactive test candidate')
 
 
-def lifecycle(phase):
+def lifecycle(phase, sentinels=None):
+    sentinels = SENTINELS if sentinels is None else sentinels
     if phase in {'stage', 'stage-predecessor', 'stage-candidate'}:
         media = Path('/dev/disk/by-id/virtio-FINITEUPDATE')
         require(capture('blockdev', '--getro', media) == '1', 'Update disk is writable')
@@ -96,7 +98,7 @@ def lifecycle(phase):
             archive = mount / 'update.oci.tar'
             receipt = json.loads((mount / 'update.json').read_text())
             require(sha256(archive) == receipt['archiveSha256'], 'Update archive hash differs')
-            for path in SENTINELS:
+            for path in sentinels:
                 if phase == 'stage-candidate':
                     require(path.is_file() and path.read_text() == SENTINEL, 'Persistence sentinel differs')
                 else:
@@ -181,6 +183,11 @@ def main():
     if graphical_upgrade:
         identifier = identifier.removesuffix('-graphical')
     production_lifecycle = identifier.startswith('finite-production-lifecycle-')
+    sentinels = SENTINELS
+    if production_lifecycle and facts['profile'] == 'finite-native':
+        mount = capture('findmnt', '--noheadings', '--output', 'TARGET', '--mountpoint', NIX_SENTINEL.parent)
+        require(mount == '/nix', 'Stable lifecycle requires the persistent /nix mount')
+        sentinels += (NIX_SENTINEL,)
     phase = (identifier.removeprefix('finite-production-lifecycle-') if production_lifecycle
              else identifier.removeprefix('finite-lifecycle-'))
     if phase != identifier:
@@ -190,7 +197,7 @@ def main():
             'loaderInfo': efi_string('LoaderInfo'),
             'espLoaderSha256': sha256(Path('/efi/EFI/finite/grubx64.efi')),
             'fallbackLoaderSha256': sha256(Path('/efi/EFI/BOOT/grubx64.efi')),
-            'persistence': {str(path): path.is_file() and path.read_text() == SENTINEL for path in SENTINELS},
+            'persistence': {str(path): path.is_file() and path.read_text() == SENTINEL for path in sentinels},
         })
     graphical = identifier in {'finite-graphical-graphical', 'finite-graphical-details'}
     if identifier == 'finite-production-boot' or graphical or production_lifecycle:
@@ -217,7 +224,7 @@ def main():
         capture('sync')
         capture('systemctl', '--no-block', 'poweroff')
     if phase != identifier:
-        lifecycle(phase)
+        lifecycle(phase, sentinels)
 
 
 if __name__ == '__main__':

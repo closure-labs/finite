@@ -183,6 +183,7 @@ in {
     python3 tests/bluebuild/native-handoff.py
     python3 tests/bluebuild/efi-update.py
     python3 tests/bluebuild/native-installer.py
+    python3 tests/bluebuild/native-migration.py
     python3 tests/bluebuild/boot-signer.py
     python3 tests/bluebuild/bootc-runtime.py
     python3 tests/bluebuild/vm-mok.py

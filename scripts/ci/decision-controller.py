@@ -60,8 +60,8 @@ def main():
                 print(json.dumps({'status': 'covered', 'profiles': list(profiles), 'proposalRequired': False}))
                 return
         if any(controller.has_reused_evidence(args.packet_directory / profile) for profile in profiles):
-            if profiles == ('finite-native-dev',):
-                raise ValueError('Native developer proposals require fresh same-run scan evidence')
+            if len(profiles) == 1 and profiles[0] in controller.NATIVE_PROFILES:
+                raise ValueError('Native proposals require fresh same-run scan evidence')
             print(json.dumps(controller.request_fresh_scans(origin)))
             return
         # Every current profile leaf must be explicitly superseded by this full snapshot.

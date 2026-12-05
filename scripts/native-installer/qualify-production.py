@@ -272,6 +272,9 @@ def qualify_publication_lifecycle(args, state, command, recovery, proof, fresh):
             'The verified public predecessor must use the same profile and production boot certificate')
     observed = {}
     boot_ids = {fresh['bootId']}
+    persistence = {'/etc/finite-validation-persistence', '/var/lib/finite-validation-persistence'}
+    if proof['profile'] == 'finite-native':
+        persistence.add('/nix/.finite-validation-persistence')
     phases = (
         ('stage-predecessor', proof, ('predecessor', args.predecessor_archive, predecessor)),
         ('stage-candidate', predecessor, ('candidate', args.candidate_archive, proof)),
@@ -316,8 +319,7 @@ def qualify_publication_lifecycle(args, state, command, recovery, proof, fresh):
             require(facts['installedUkiSha256'] in {uki['sha256'] for uki in expected['ukis']}
                     and facts['bootId'] not in boot_ids, f'{phase}: different UKI or repeated boot')
             if phase != 'stage-predecessor':
-                require(set(facts['persistence']) == {'/etc/finite-validation-persistence',
-                                                     '/var/lib/finite-validation-persistence'}
+                require(set(facts['persistence']) == persistence
                         and all(facts['persistence'].values()), f'{phase}: persistence differs')
             if transition or phase == 'rollback':
                 receipt = guest.record('FINITE_NATIVE_TRANSITION')

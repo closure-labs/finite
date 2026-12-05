@@ -878,7 +878,7 @@ class Media(unittest.TestCase):
         self.assertEqual(consumer['env']['DIGEST'], '${{ needs.native-seal.outputs.digest }}')
         self.assertEqual(consumer['env']['SEAL_ARTIFACT'], '${{ needs.native-seal.outputs.evidence }}')
         self.assertEqual(consumer['env']['SOURCE_REVISION'], '${{ needs.native-root.outputs.source_revision }}')
-        self.assertEqual(consumer['env']['GRAPHICAL_UNLOCK'], "${{ needs.checks.outputs.native_channel == 'finite-native-dev' || inputs.graphical_unlock }}")
+        self.assertEqual(consumer['env']['GRAPHICAL_UNLOCK'], 'true')
         self.assertNotIn('GRAPHICAL_UNLOCK', jobs['seal']['env'])
         self.assertEqual(jobs['exact-media']['permissions']['packages'], 'read')
         self.assertNotIn('secrets', jobs['exact-media'])
