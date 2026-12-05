@@ -853,17 +853,22 @@ class Wiring(unittest.TestCase):
         for workflow_name in ('build', 'native-qualification-inputs'):
             producer = workflow(workflow_name)['jobs']['payload']
             self.assertEqual(producer['permissions'], {'contents': 'read', 'actions': 'read'})
-            self.assertTrue(any(step.get('uses') == action for step in producer['steps']))
-        steps = yaml.safe_load((ROOT/'.github/actions/materialize-image-payload/action.yml').read_text())['runs']['steps']
+            materialize = next(step for step in producer['steps'] if step.get('uses') == action)
+            self.assertEqual(materialize['with']['reuse'], "${{ vars.FINITE_PAYLOAD_REUSE || 'on' }}")
+        metadata = (ROOT/'.github/actions/materialize-image-payload/action.yml').read_text()
+        self.assertNotIn('vars.', metadata)
+        composite = yaml.safe_load(metadata)
+        self.assertEqual(composite['inputs']['reuse']['default'], 'on')
+        steps = composite['runs']['steps']
         ids = {step.get('id'): step for step in steps}
         self.assertEqual(ids['cache']['env']['GH_TOKEN'], '${{ github.token }}')
         self.assertIs(ids['cache']['continue-on-error'], True)
         self.assertIn('create --drv-file .bluebuild/payload-drv', ids['pack']['run'])
         self.assertIn('steps.cache.outputs.hit', next(step for step in steps if
                       step['name'] == 'Build the common locked payload once')['if'])
-        self.assertIn("vars.FINITE_PAYLOAD_REUSE || 'on'", ids['cache']['env']['FINITE_PAYLOAD_REUSE'])
+        self.assertEqual(ids['cache']['env']['FINITE_PAYLOAD_REUSE'], '${{ inputs.reuse }}')
         for scope in [m.REPOSITORY, "github.ref == 'refs/heads/main'", *m.TRUSTED_EVENTS, m.WORKFLOW,
-                      "(vars.FINITE_PAYLOAD_REUSE || 'on') == 'on'"]:
+                      "inputs.reuse == 'on'"]:
             self.assertIn(scope, ids['cache-upload']['if'])
         self.assertIs(ids['cache-upload']['continue-on-error'], True)
         self.assertIn("steps.cache-upload.outputs.artifact-id == ''", ids['upload']['if'])
