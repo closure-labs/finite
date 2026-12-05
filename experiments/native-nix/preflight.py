@@ -51,7 +51,7 @@ def candidate(archive, revision, rootful):
 
 def container(podman, image, entrypoint, *arguments):
     return [*podman, 'run', '--rm', '--pull=never', '--network', 'none', '--read-only',
-            '--read-only-tmpfs=false', '--user', '0:0',
+            '--read-only-tmpfs=false', '--user', '65534:65534',
             '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--interactive',
             '--tmpfs', '/tmp:rw,nodev,nosuid,noexec,mode=1777,size=256m',
             '--env', 'HOME=/tmp', '--env', 'XDG_CACHE_HOME=/tmp/cache',

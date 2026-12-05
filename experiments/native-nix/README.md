@@ -31,6 +31,12 @@ recorded Fedora Nix `2.35.6-1.fc45` and libcurl `8.21.0-9.fc45`. It stopped
 before either transfer fixture when the Docker lookup used the normalized OCI
 config digest. The current workflow tests the preserved OCI export directly.
 
+[The qualification rerun](https://github.com/closure-labs/finite/actions/runs/47554745182)
+verified both image digests and recorded the same RPM versions. The transfer
+fixture stopped before its first HTTP request when root tried to change
+ownership of the temporary Nix store with no capabilities. The fixture now
+starts as an unprivileged user that owns its temporary store.
+
 ## Produce the local root archive
 
 Use a separate disposable export of the reviewed revision. Run the existing
@@ -81,8 +87,8 @@ Run the preflight with local Podman and Skopeo. The preflight imports the OCI
 archive with its manifest preserved, verifies both image digests and pilot
 labels against the archive and reviewed revision, and runs the packaged Nix
 from `/usr/bin`. The RPM inventory comes from that same imported image. Both
-fixtures get only loopback, a read-only root and a temporary store. The signed
-NAR cases run after download resume passes.
+fixtures run unprivileged with only loopback, a read-only root and a temporary
+store. The signed NAR cases run after download resume passes.
 
 ```bash
 set -o pipefail
