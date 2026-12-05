@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Contracts for independent images and the trusted publication boundary."""
 from pathlib import Path
+import hashlib
 import json
 import unittest
 import yaml
@@ -75,6 +76,7 @@ class BlueBuildContracts(unittest.TestCase):
             self.assertTrue(all('@v' in m['type'] for m in expanded))
             scripts = [s for m in expanded for s in m.get('scripts', [])]
             self.assertNotIn('kernel-next.sh', scripts)
+            self.assertEqual(scripts.count('install-kiri-lite.sh'), int(foundation == 'bluefin-dx'))
             for script in scripts:
                 self.assertTrue((ROOT / 'files/scripts' / script).is_file())
             kinds = [m['type'].split('@')[0] for m in expanded]
@@ -99,6 +101,19 @@ class BlueBuildContracts(unittest.TestCase):
             self.assertLess(kinds.index('dnf'), kinds.index('files'))
             self.assertLess(kinds.index('signing'), len(kinds)-1)
         self.assertEqual(len(tags), len(set(tags)))
+
+    def test_kiri_lite_requires_explicit_activation_and_a_private_socket(self):
+        scripts = ROOT / 'files/scripts'
+        installer = (scripts / 'install-kiri-lite.sh').read_text()
+        settings = scripts / 'kiri-lite'
+        certificate_sha256 = hashlib.sha256((settings / 'release-key.asc').read_bytes()).hexdigest()
+        self.assertIn(f'public_certificate_sha256={certificate_sha256}\n', installer)
+        self.assertIn("--define '_pkgverify_level all'", installer)
+        self.assertLess(installer.index('--checksig'), installer.index('--install --noscripts --notriggers'))
+        self.assertIn('--excludepath /usr/share/polkit-1/actions/dev.kiri.host-access.policy', installer)
+        self.assertEqual((settings / 'socket.conf').read_text(), '[Service]\nExecStartPost=\nExecStopPost=\n')
+        self.assertEqual((settings / 'disabled.preset').read_text(), 'disable kiri.service\n')
+        self.assertEqual((settings / 'group.conf').read_text(), 'g kiri -\n')
 
     def test_ostree_publication_and_native_signing_are_separate(self):
         publication = read('.github/workflows/publication.yml')

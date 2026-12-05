@@ -23,6 +23,7 @@ modules:
       - install -Dm755 "$CONFIG_DIRECTORY/scripts/upstream-kernel.py" /usr/libexec/finite/check-upstream-kernel
       - python3 /usr/libexec/finite/check-upstream-kernel snapshot
   - from-file: shared/base.yml
+  - from-file: shared/kiri-lite.yml
   - type: script@v1
     snippets:
       - bash "$CONFIG_DIRECTORY/scripts/profile.sh" finite-native-dev bluefin-dx generic-x86_64 finite-native-dev

@@ -37,6 +37,9 @@ mapfile -t units < <(jq -er '.systemUnits[]' /ctx/plan.json)
 systemctl -f enable "${units[@]}"
 mapfile -t units < <(jq -er '.userUnits[]' /ctx/plan.json)
 systemctl --global -f enable "${units[@]}"
+if [[ $profile == finite-dev ]]; then
+  bash "$CONFIG_DIRECTORY/scripts/install-kiri-lite.sh"
+fi
 bash "$CONFIG_DIRECTORY/scripts/profile.sh" "$profile" "$foundation" generic-x86_64 "$profile"
 
 # Same dracut semantics as BlueBuild initramfs@v1; no host-derived archive.

@@ -82,6 +82,9 @@
           "from-file": "shared/base.yml"
         },
         {
+          "from-file": "shared/kiri-lite.yml"
+        },
+        {
           "type": "script@v1",
           "snippets": [
             "bash \"$CONFIG_DIRECTORY/scripts/profile.sh\" finite-dev bluefin-dx generic-x86_64 finite-dev"
@@ -200,6 +203,16 @@
         }
       ]
     },
+    "recipes/shared/kiri-lite.yml": {
+      "modules": [
+        {
+          "type": "script@v1",
+          "scripts": [
+            "install-kiri-lite.sh"
+          ]
+        }
+      ]
+    },
     "recipes/shared/final.yml": {
       "modules": [
         {
@@ -230,6 +243,7 @@
     "nixIdentities": "files/scripts/nix-identities.sh",
     "securityRemediation": "files/scripts/security-remediate.py",
     "tailscaleSecurity": "files/scripts/tailscale-security.py",
+    "kiriLite": "files/scripts/install-kiri-lite.sh",
     "nixLifecycle": "files/scripts/nix-install.sh",
     "pamAndFido2": "files/scripts/authselect.sh",
     "profileAndChannel": "files/scripts/profile.sh",
