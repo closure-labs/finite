@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """The native installer's disk choice, layout and command contract, without touching disks."""
+from contextlib import nullcontext, redirect_stdout
+from errno import EIO
 from importlib.machinery import SourceFileLoader
 import importlib.util
-from io import BytesIO
+from io import BytesIO, StringIO
 import json
 import dataclasses
 from pathlib import Path
@@ -13,7 +15,7 @@ import time
 from types import SimpleNamespace
 import unittest
 from subprocess import CalledProcessError, CompletedProcess
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'scripts/native-installer/finite-native-install'
@@ -282,6 +284,32 @@ class Environment(unittest.TestCase):
 
 
 class Placement(unittest.TestCase):
+    def test_staged_object_readback_flushes_then_checks_the_whole_store(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary)
+            objects = target / 'composefs/objects/ab'
+            filesystem = Mock()
+            with patch.object(installer, 'DROP_CACHES', filesystem.cache), patch.object(
+                    installer.subprocess, 'run', filesystem.sync):
+                with self.assertRaisesRegex(ValueError, 'no composefs object store'):
+                    installer.verify_staged_objects(target)
+                self.assertEqual(filesystem.mock_calls, [])
+                objects.mkdir(parents=True)
+                with self.assertRaisesRegex(ValueError, 'object store is empty'):
+                    installer.verify_staged_objects(target)
+                stream = BytesIO(b'a' * (2 * 1024 * 1024 + 1))
+                obj = objects / 'file'
+                obj.touch()
+                filesystem.reset_mock()
+                with redirect_stdout(StringIO()) as output, patch.object(Path, 'open', return_value=stream), patch.object(
+                        stream, 'read', wraps=stream.read) as read:
+                    self.assertEqual(installer.main(['verify-staged-objects', str(target)]), 0)
+                self.assertIn('Read back 1 staged composefs objects', output.getvalue())
+                self.assertEqual(read.call_count, 4)
+                self.assertEqual(filesystem.mock_calls, [
+                    call.sync(['sync', '-f', target], check=True, timeout=300), call.cache.write_text('3\n')
+                ])
+
     def test_ukis_and_entries_must_be_on_xbootldr_only(self):
         with tempfile.TemporaryDirectory() as temporary:
             target = Path(temporary)
@@ -420,6 +448,40 @@ class Media(unittest.TestCase):
         guest = (self.directory / 'migration-guest.py').read_text()
         self.assertIn("(TARGET / 'ostree/repo/config').is_file()", guest)
         self.assertIn("'--composefs-backend', '--bootloader', 'systemd'", guest)
+
+    def test_migration_stops_on_staged_object_eio_before_mount_or_activation(self):
+        native = runpy.run_path(str(self.directory / 'migration-guest.py'))['native']
+        with tempfile.TemporaryDirectory() as temporary:
+            top = Path(temporary)
+            target, deployment = top / 'target', top / 'deployment'
+            shim = target / 'efi/EFI/fedora/shimx64.efi'
+            shim.parent.mkdir(parents=True)
+            shim.write_bytes(b'legacy shim')
+            obj = target / 'composefs/objects/ab/uki'
+            obj.parent.mkdir(parents=True)
+            obj.touch()
+            failed_read = Mock(side_effect=[b'a' * (1024 * 1024), OSError(EIO, 'Input/output error')])
+            placement = Mock(side_effect=AssertionError('Placement ran before integrity was checked'))
+            rescue = {'load_pins': Mock(return_value=PINS), 'check_environment': Mock(),
+                      'verify_payload': Mock(), 'verify_placement': placement,
+                      'verify_staged_objects': installer.verify_staged_objects}
+            open_path = Path.open
+
+            def read(path, *args, **kwargs):
+                if path == obj:
+                    return nullcontext(SimpleNamespace(read=failed_read))
+                return open_path(path, *args, **kwargs)
+
+            with patch.dict(native.__globals__, TOP=top, TARGET=target, DEPLOYMENT=deployment,
+                            mount=Mock(), process=Mock(), boot_firmware=Mock(return_value=([], '0003'))), \
+                    patch('runpy.run_path', return_value=rescue), patch.object(Path, 'open', read), \
+                    patch.object(installer, 'DROP_CACHES', top / 'drop-caches'), \
+                    patch.object(installer.subprocess, 'run'):
+                with self.assertRaisesRegex(ValueError, 'composefs/objects/ab/uki: Input/output error'):
+                    native('/dev/vdb', 'native')
+            placement.assert_not_called()
+            self.assertEqual(failed_read.call_count, 2)
+            self.assertFalse(deployment.exists())
 
     def test_migration_rescue_arms_the_iso_gpt_entry_without_reordering(self):
         module = runpy.run_path(str(self.directory / 'observe-migration.py'))

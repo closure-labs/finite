@@ -22,6 +22,39 @@ OVMF with Fedora shim and GRUB. Production signing, interactive MOK enrollment,
 the workstation's rEFInd and firmware path, its data and optional FIDO2 unlock
 need their own checks. [Rollout record](native-rollout-progress.md)
 
+### Staging integrity
+
+Four of ten staging attempts in the later Btrfs rehearsals reported fs-verity
+read errors. Three stopped while bootc copied the UKI from the object store to
+XBOOTLDR. Run `46321492356` on Fedora kernel `7.2.11-300.fc45.x86_64` reached
+the installed-object readback and failed with `EIO` on one of 118,196 objects.
+The diagnostic rescan read that object successfully. The direct stress probe
+recorded 24 clean verity and control readbacks and counted ten messages from
+the guest's cumulative kernel log. [Retained failure evidence](https://github.com/closure-labs/finite/actions/runs/46321492356/artifacts/15338712126)
+
+Fedora kernel `7.3.6-300.fc45.x86_64` includes the Btrfs fix that limits
+fs-verity verification to the completed read range. The validation rehearsal
+and the exact production-media rehearsal both ran this kernel in rescue and
+native boots. Each completed 24 stress rounds at 256 MiB per file with clean
+verity and control reads and zero new fs-verity corruption messages. The
+production run also recovered the legacy boot after the shrink, EFI and
+selector interruptions, then booted the sealed native root once with the
+alternate LUKS keyslot and returned to the legacy default. The fix is a
+candidate explanation for the historical errors. Use exact-media evidence for
+each new candidate. [Linux fix](https://linux.googlesource.com/linux/kernel/git/torvalds/linux/+/254e15591ee4590064e0c55285cdcb4f4519133c)
+[Fedora kernel changelog](https://packages.fedoraproject.org/pkgs/kernel/kernel-core/fedora-45-updates.html)
+[Validation rehearsal](https://github.com/closure-labs/finite/actions/runs/46335847050/artifacts/15345169802)
+[Production rehearsal](https://github.com/closure-labs/finite/actions/runs/46503896711/artifacts/15420474305)
+
+The rehearsal guest and the operator command share the readback in
+`finite-native-install`. It flushes the target filesystem, drops clean caches
+and reads each staged composefs object before mounting the deployment. The
+local regression injected `EIO` during a UKI object read and verified that
+staging stopped before deployment mount or activation. Both Streamline native
+recipe digests report `7.3.6-300.fc45.x86_64` in Bluefin's OCI metadata. Qualify
+newly built rescue media and the exact sealed image together before writing
+the workstation GPT.
+
 ## Prepare on the existing installation
 
 1. Wait for the reviewed production seal and VM qualification for the exact
@@ -321,6 +354,8 @@ for directory in fedora refind BOOT; do
   fi
 done
 test "$result" = 0
+python3 "$repo/scripts/native-installer/finite-native-install" verify-staged-objects "$target" 2>&1 \
+  | tee "$records/staged-object-readback.txt"
 bootc install mount --sysroot "$target" --latest "$deployment"
 python3 - "$deployment" "$target" <<'PY'
 from pathlib import Path
@@ -338,6 +373,9 @@ PY
 if awk '$1 !~ /^#/ && $2 == "/var/home" { found = 1 } END { exit !found }' "$deployment/etc/fstab"; then exit 1; fi
 printf '\nUUID=%s /var/home btrfs subvol=/home 0 0\n' "$fsuuid" >> "$deployment/etc/fstab"
 ```
+
+If the readback reports an I/O error, record it and follow the partial native
+staging recovery below. Leave the Btrfs default and BootNext alone.
 
 Enter the account and primary group values from step 4. Check the destination
 account database for collisions first. The commands below assume neither name
