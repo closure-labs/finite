@@ -67,8 +67,8 @@ use the personal `flake.lock`. A future personal Tack migration needs support
 across those commands and compatibility with existing user configurations.
 
 The Tack migration preserved Finite's reviewed Foundation revision
-`813ca6ce266f5e60f4c0baab7635ebe4cca43bdd`, hash and existing upstream CI evidence.
-[Foundation qualification](https://github.com/closure-labs/foundation/actions/runs/46440561636)
+`53f279bc4d6d62515035718a657e91b67ca92f09`, hash and existing upstream CI evidence.
+[Foundation qualification](https://github.com/closure-labs/foundation/actions/runs/47199914416)
 
 ## Rollout boundary
 
