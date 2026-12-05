@@ -219,6 +219,9 @@ def main():
             require(time.monotonic() < deadline, 'Display manager did not become active')
             time.sleep(1)
         facts['displayManagerActive'] = True
+    if identifier == 'finite-native-kiri-smoke':
+        from kiri_smoke import probe
+        facts['kiriSmoke'] = probe()
     emit_record('FINITE_NATIVE_FRESH_BOOT', facts)
     if identifier == 'finite-production-boot' or graphical:
         capture('sync')
