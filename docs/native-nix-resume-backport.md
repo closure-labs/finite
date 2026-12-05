@@ -40,6 +40,22 @@ for the same derivation from protected `main`. The production VM uses a trusted
 client for its signed-NAR test against the installed daemon, since the client
 must pass the fixture's temporary substituter and signing key to that daemon.
 
+## Runner settings and retry
+
+The stock Fedora binary reproduced HTTP 416 with `http2 = false` and both
+three and eight `download-attempts`. One attempt stopped at the interrupted
+response and saved no payload. The retry limits and protocol setting cannot
+recover a completed transfer whose end marker was lost.
+
+The hosted source check can retry the entire Nix command within its existing
+retry budget. It requires an earlier interrupted transfer for the exact URL
+with a nonzero resume offset before retrying HTTP 416. A fresh command can
+recover from a transient interruption if the cache subsequently sends a
+complete response. In the loopback test, the first stock Nix command failed
+on HTTP 416, then a fresh command requested the whole file and the test
+verified its bytes. The workflow still fails for persistent errors or any
+reported integrity failure.
+
 ## The switch
 
 `sources/determinate-nix.json` has a required `nativeBackport` field:
