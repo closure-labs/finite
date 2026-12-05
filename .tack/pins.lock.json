@@ -1,0 +1,13 @@
+{
+  "$declared": {
+    "foundation": "github:closure-labs/foundation/main"
+  },
+  "foundation": {
+    "lastModified": 1796049295,
+    "narHash": "sha256-fvVlJhkSn/hJFJcTC6Rztq9rU3JT2P/6e8zd4MY5Zjk=",
+    "owner": "closure-labs",
+    "repo": "foundation",
+    "rev": "813ca6ce266f5e60f4c0baab7635ebe4cca43bdd",
+    "type": "github"
+  }
+}

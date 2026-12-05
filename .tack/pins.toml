@@ -1,0 +1,3 @@
+# Advance this pin with finite-update-foundation.
+[inputs.foundation]
+url = "github:closure-labs/foundation/main"

@@ -1,6 +1,7 @@
 """Offline regressions for CI-qualified, transactional Foundation proposals."""
-import copy
+from contextlib import redirect_stdout
 import importlib.util
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -100,34 +101,39 @@ class Transaction(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         (self.root / 'sources').mkdir()
-        (self.root / 'flake.nix').write_text(f'foundation.url = "github:closure-labs/foundation/{OLD}";\n')
-        self.lock = {'version': 7, 'root': 'root', 'nodes': {
-            'root': {'inputs': {'foundation': 'foundation', 'other': 'other'}},
-            'foundation': {'locked': {**LOCKED, 'rev': OLD},
-                           'original': {'type': 'github', 'owner': 'closure-labs', 'repo': 'foundation', 'rev': OLD}},
-            'other': {'locked': {'rev': 'c' * 40}, 'inputs': {'nested': 'nested'}},
-            'nested': {'locked': {'rev': 'd' * 40}}}}
-        (self.root / 'flake.lock').write_text(json.dumps(self.lock))
-        (self.root / 'sources/foundation.json').write_text(json.dumps({**METADATA, 'rev': OLD}))
+        (self.root / '.tack').mkdir()
+        (self.root / updater.PINS).write_text(f'[inputs.foundation]\nurl = "{updater.MAIN}"\n')
+        (self.root / 'flake.nix').write_text('{ inputs = {}; }\n')
+        (self.root / 'flake.lock').write_text('{"version": 7}\n')
+        self.lock = {'$declared': {'foundation': updater.MAIN, 'other': 'github:example/other'},
+                     'foundation': {**LOCKED, 'rev': OLD}, 'other': {'rev': 'c' * 40}}
+        (self.root / updater.LOCK).write_text(json.dumps(self.lock))
+        (self.root / updater.RECEIPT).write_text(json.dumps({**METADATA, 'rev': OLD}))
         self.before = {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
         self.evidence = {'workflow': updater.WORKFLOW, 'runId': 42, 'runAttempt': 2, 'url': 'https://github.com/closure-labs/foundation/actions/runs/42'}
 
-    def execute(self, mutate=None, metadata=None, main=REV, evidence=None, comparison=None, resolved=None):
-        def capture(command, **kwargs):
-            if command[1:3] == ['flake', 'metadata']:
-                return json.dumps({'locked': LOCKED if resolved is None else resolved, 'locks': {'root': 'root', 'nodes': {'root': {}}}})
-            if command[1] == 'eval':
-                return json.dumps({'metadata': metadata or METADATA, 'lock': {'root': 'root', 'nodes': {'root': {}}}})
-            self.assertEqual(command, ['nix', 'flake', 'update', 'foundation'])
-            lock = copy.deepcopy(self.lock)
-            lock['nodes']['foundation'] = {'locked': copy.deepcopy(LOCKED),
-                'original': {'type': 'github', 'owner': 'closure-labs', 'repo': 'foundation', 'ref': 'main'}}
-            if mutate:
-                mutate(lock)
-            (self.root / 'flake.lock').write_text(json.dumps(lock))
-            return ''
-        with patch.object(updater, 'api', return_value=comparison or {'status': 'ahead', 'base_commit': {'sha': OLD}, 'merge_base_commit': {'sha': OLD}}), patch.object(updater, 'capture', side_effect=capture), patch.object(updater, 'main_revision', return_value=main), patch.object(updater, 'qualification', return_value=evidence or self.evidence):
-            return updater.update(self.root, REV, self.evidence)
+    def execute(self, metadata=None, main=REV, evidence=None, comparison=None, pin=None, check=False,
+                during_resolution=None):
+        comparison = comparison or {'status': 'ahead', 'base_commit': {'sha': OLD},
+                                    'merge_base_commit': {'sha': OLD}}
+
+        def capture(command):
+            self.assertEqual(command[:-1], ['nix', 'eval', '--extra-experimental-features', 'fetch-tree',
+                                            '--json', '--expr'])
+            self.assertIn('builtins.fetchTree', command[-1])
+            self.assertIn(f'rev = "{REV}"', command[-1])
+            self.assertNotIn('getFlake', command[-1])
+            if during_resolution:
+                during_resolution()
+            return json.dumps({'metadata': METADATA if metadata is None else metadata,
+                               'pin': {key: LOCKED[key] for key in ('rev', 'narHash', 'lastModified')}
+                               if pin is None else pin})
+
+        with patch.object(updater, 'api', return_value=comparison), \
+                patch.object(updater, 'capture', side_effect=capture), \
+                patch.object(updater, 'main_revision', return_value=main), \
+                patch.object(updater, 'qualification', return_value=evidence or self.evidence):
+            return updater.update(self.root, REV, self.evidence, check=check)
 
     def assert_unchanged(self):
         for path, before in self.before.items():
@@ -135,54 +141,45 @@ class Transaction(unittest.TestCase):
 
     def test_same_version_new_revision_with_provenance(self):
         self.execute()
-        self.assertIn('/main"', (self.root / 'flake.nix').read_text())
-        metadata = json.loads((self.root / 'sources/foundation.json').read_text())
+        lock = json.loads((self.root / updater.LOCK).read_text())
+        self.assertEqual(lock, {**self.lock, 'foundation': LOCKED})
+        metadata = json.loads((self.root / updater.RECEIPT).read_text())
         self.assertEqual(metadata['version'], '0.5.1')
         self.assertEqual(metadata['rev'], REV)
+        self.assertEqual(metadata['narHash'], HASH)
         self.assertEqual(metadata['upstreamCI'], self.evidence)
+        for path in ('flake.nix', 'flake.lock', updater.PINS):
+            self.assertEqual((self.root / path).read_bytes(), self.before[self.root / path])
 
-    def test_metadata_without_hash_uses_exact_evaluated_source(self):
-        self.execute(resolved={key: value for key, value in LOCKED.items() if key != 'narHash'})
-        node = json.loads((self.root / 'flake.lock').read_text())['nodes']['foundation']
-        self.assertEqual(node['locked'], LOCKED)
-        self.assertEqual(json.loads((self.root / 'sources/foundation.json').read_text())['narHash'], HASH)
+    def test_source_metadata_identity_can_only_come_from_the_exact_tree(self):
+        result = self.execute(metadata={**METADATA, 'rev': OLD, 'narHash': 'claimed'})
+        self.assertEqual((result['rev'], result['narHash']), (REV, HASH))
 
-    def test_nix_metadata_final_marker_is_implicit_in_persisted_lock(self):
-        self.execute(resolved={**LOCKED, '__final': True})
-        node = json.loads((self.root / 'flake.lock').read_text())['nodes']['foundation']
-        self.assertEqual(node['locked'], LOCKED)
+    def test_check_reports_candidate_without_changing_files(self):
+        self.assertEqual(self.execute(check=True)['rev'], REV)
+        self.assert_unchanged()
 
-    def test_invalid_final_marker_and_unknown_source_fields_are_rejected(self):
-        for delta in [{'__final': False}, {'__final': 1}, {'__final': 'true'},
-                      {'__final': None}, {'unknown': True}]:
+    def test_malformed_or_mismatched_exact_source_never_mutates(self):
+        pin = {key: LOCKED[key] for key in ('rev', 'narHash', 'lastModified')}
+        for delta in [{'rev': OLD}, {'narHash': None}, {'narHash': 'wrong'}, {'lastModified': True},
+                      {'lastModified': 0}, {'repo': 'other'}, {'unexpected': True}]:
             with self.subTest(delta=delta), self.assertRaises(ValueError):
-                self.execute(resolved={**LOCKED, **delta})
+                self.execute(pin={**pin, **delta})
             self.assert_unchanged()
 
-    def test_malformed_or_mismatched_resolution_hash_never_mutates(self):
-        for value in [None, False, 'wrong', 'sha256-' + 'B' * 43 + '=']:
-            with self.subTest(value=value), self.assertRaises(ValueError):
-                self.execute(resolved={**LOCKED, 'narHash': value})
-            self.assert_unchanged()
-
-    def test_missing_metadata_hash_does_not_allow_invalid_evaluated_source(self):
-        for delta in [{'rev': OLD}, {'narHash': None}, {'narHash': 'wrong'}]:
-            with self.subTest(delta=delta), self.assertRaises(ValueError):
-                self.execute(resolved={key: value for key, value in LOCKED.items() if key != 'narHash'},
-                             metadata={**METADATA, **delta})
-            self.assert_unchanged()
-
-    def test_wrong_lock_hash_revision_original_or_unrelated_closure_rolls_back(self):
-        for mutate in [lambda lock: lock['nodes']['foundation']['locked'].update(rev=OLD),
-                       lambda lock: lock['nodes']['foundation'].update(locked={**LOCKED, 'narHash': 'wrong'}),
-                       lambda lock: lock['nodes']['foundation']['original'].update(rev=REV),
-                       lambda lock: lock['nodes']['nested']['locked'].update(rev='e' * 40)]:
-            with self.subTest(mutate=mutate), self.assertRaises(ValueError):
-                self.execute(mutate=mutate)
-            self.assert_unchanged()
+    def test_mismatched_lock_or_manifest_requires_review(self):
+        lock = {**self.lock, '$declared': {'foundation': updater.MAIN.replace('/main', '/other')}}
+        (self.root / updater.LOCK).write_text(json.dumps(lock))
+        with self.assertRaisesRegex(ValueError, 'lock differs'):
+            self.execute()
+        self.assertEqual(json.loads((self.root / updater.LOCK).read_text()), lock)
+        (self.root / updater.PINS).write_text(f'[inputs.foundation]\nurl = "{updater.MAIN}"\nflake = false\n')
+        with self.assertRaisesRegex(ValueError, 'Foundation main flake pin'):
+            self.execute()
 
     def test_unsupported_or_inconsistent_metadata_no_mutation(self):
-        for delta in [{'schema': 2}, {'version': '0.5.0'}, {'compatibility': True}, {'rev': OLD}, {'narHash': 'wrong'}, {'version': 'injected\nchanged=true'}]:
+        for delta in [{'schema': 2}, {'version': '0.5.0'}, {'compatibility': True},
+                      {'version': 'injected\nchanged=true'}]:
             with self.subTest(delta=delta), self.assertRaises(ValueError):
                 self.execute(metadata={**METADATA, **delta})
             self.assert_unchanged()
@@ -193,27 +190,6 @@ class Transaction(unittest.TestCase):
                 self.execute(**kwargs)
             self.assert_unchanged()
 
-    def test_source_dependency_override_is_rejected(self):
-        def override(lock):
-            lock['nodes']['foundation']['inputs'] = {'injected': 'other'}
-        with self.assertRaises(ValueError):
-            self.execute(mutate=override)
-        self.assert_unchanged()
-
-    def test_rerun_during_lock_update_rolls_back(self):
-        def rerun(lock):
-            updater.qualification.return_value = {**self.evidence, 'runAttempt': 3}
-        with self.assertRaises(ValueError):
-            self.execute(mutate=rerun)
-        self.assert_unchanged()
-
-    def test_main_advancement_during_lock_update_rolls_back(self):
-        def advance(lock):
-            updater.main_revision.return_value = 'e' * 40
-        with self.assertRaisesRegex(ValueError, 'qualification changed during the lock update'):
-            self.execute(mutate=advance)
-        self.assert_unchanged()
-
     def test_nonforward_history_is_rejected(self):
         for comparison in [{'status': 'behind'}, {'status': 'diverged'},
                            {'status': 'ahead', 'base_commit': {'sha': OLD}, 'merge_base_commit': {'sha': REV}}]:
@@ -221,13 +197,43 @@ class Transaction(unittest.TestCase):
                 self.execute(comparison=comparison)
             self.assert_unchanged()
 
-    def test_failed_lock_update_restores_all_files(self):
-        def fail(lock):
-            (self.root / 'flake.lock').write_text('partial lock')
-            raise RuntimeError('Nix update failed')
-        with self.assertRaises(RuntimeError):
-            self.execute(mutate=fail)
+    def test_user_edit_during_source_resolution_is_preserved(self):
+        changed = self.root / updater.PINS
+        content = self.before[changed] + b'\n# local change\n'
+        with self.assertRaisesRegex(ValueError, 'changed while preparing'):
+            self.execute(during_resolution=lambda: changed.write_bytes(content))
+        self.before[changed] = content
         self.assert_unchanged()
+
+    def test_failed_ci_receipt_write_restores_the_lock(self):
+        replace = updater.replace
+
+        def fail_receipt(path, content):
+            if path == self.root / updater.RECEIPT:
+                raise OSError('receipt write failed')
+            replace(path, content)
+
+        with patch.object(updater, 'replace', side_effect=fail_receipt), self.assertRaises(OSError):
+            self.execute()
+        self.assert_unchanged()
+        self.assertEqual({p for p in self.root.rglob('*') if p.is_file()}, set(self.before))
+
+    def test_cli_check_and_github_output_contract(self):
+        github_output = self.root / 'github-output'
+        with patch.dict(os.environ, {'FINITE_SOURCE_ROOT': str(self.root)}), \
+                patch.object(updater, 'main_revision', return_value=REV), \
+                patch.object(updater, 'qualification', return_value=self.evidence), \
+                patch.object(updater, 'update', return_value=METADATA) as update:
+            with redirect_stdout(StringIO()) as displayed:
+                updater.main(['--check'])
+            self.assertIn('changed=false\n', displayed.getvalue())
+            self.assertIn('status=update-available\n', displayed.getvalue())
+            update.assert_called_once_with(self.root, REV, self.evidence, check=True)
+
+            updater.main([str(github_output)])
+            self.assertEqual(github_output.read_text(),
+                             f'changed=true\nrelease=0.5.1\nrevision={REV}\nstatus=qualified-main\n')
+            update.assert_called_with(self.root, REV, self.evidence, check=False)
 
 
 if __name__ == '__main__':

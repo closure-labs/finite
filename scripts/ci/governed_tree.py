@@ -4,10 +4,10 @@ import re
 SHA = re.compile(r'[0-9a-f]{40}')
 
 GOVERNED_PREFIXES = ('scripts/ci/', 'scripts/bluebuild/', '.github/workflows/', '.github/actions/', 'automation/security/',
-                     'automation/github/', 'automation/decisions/', 'lib/ci-applications/')
+                     'automation/github/', 'automation/decisions/', 'lib/ci-applications/', '.tack/')
 GOVERNED_FILES = {'flake.nix', 'flake.lock', 'cosign.pub', '.github/CODEOWNERS',
                   'lib/vm-tools.nix', 'lib/mk-pkgs.nix', 'lib/project-policy.nix', 'lib/secretspec.nix',
-                  'sources/bluefin.pub', 'sources/bluefin-trust.json', 'sources/cosign-runtime.json',
+                  'sources/bluefin.pub', 'sources/bluefin-trust.json', 'sources/cosign-runtime.json', 'sources/foundation.json',
                   'scripts/ci/verify-security-admission.py', 'scripts/ci/reconcile-decisions.py',
                   'scripts/ci/verify-attestation-subject.py', 'scripts/ci/inventory-evidence.py',
                   'secretspec.toml', 'sources/secretspec.json', 'lib/ci-tools.nix',

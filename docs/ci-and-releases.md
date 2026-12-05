@@ -83,7 +83,8 @@ configuration. SecretSpec mapping and trusted PR validation use the same
 lightweight entry point and retain their existing credential and review checks.
 The devenv check and lock-validation tasks also obtain their launchers here.
 Image identity calculation and payload staging use `lib/ci-payload.nix` to
-evaluate the existing payload directly from the root flake's locked inputs.
+evaluate the existing payload from the root flake's locked tools and the
+same Foundation Tack pin used by the public image outputs.
 The root flake defers its nine existing exports, avoiding Den composition when
 reading inputs; accessing an export still evaluates the original module result.
 The aggregate's
@@ -98,11 +99,11 @@ does not evaluate Den or Home Manager. The lock updater retains its exact
 flake-provided devenv package and reviewed weekly update workflow.
 
 Foundation owns the Home Manager modules, catalog and tested dependency lock.
-Finite pins a published Foundation release commit and includes its source and
-an offline-ready personal consumer in the image. The Foundation update workflow
-opens a reviewed PR changing only its pin, lock and source provenance. It never
-merges that PR automatically. Foundation's own CI validates its default profile
-and role/package combinations before release; Finite validates its OS integration.
+Finite pins a CI-qualified Foundation main commit with Tack and includes its
+source and an offline-ready personal consumer in the image. The Foundation
+update workflow proposes changes to the Tack lock and source provenance for
+review. Foundation's CI validates its default profile and role/package
+combinations. Finite validates its OS integration.
 
 Finite still pins Den and its gen hub for repository module orchestration. These
 tooling dependencies do not override Foundation's independent Home Manager pins.
@@ -117,7 +118,7 @@ two cores per job and one evaluation thread. See the
 
 The shared Nix setup applies the centralized public substituters and trust keys
 for both flakes and lightweight CI tools. The checks store and downloaded source
-trees use platform/dependency-generation keys. Checks generations bind both lockfiles,
+trees use platform/dependency-generation keys. Checks generations bind the Nix and Tack locks,
 the tool-shell definition and SecretSpec source identity, so ordinary source commits
 do not repack the store. Nix still evaluates every current check derivation.
 Successful check aggregates retain a temporary GC root through post-job save.

@@ -90,10 +90,11 @@ def authorized_revision():
 
 
 def foundation_source(root=ROOT):
-    lock = json.loads((root / 'flake.lock').read_text())
-    node = lock['nodes'][lock['nodes'][lock['root']]['inputs']['foundation']]['locked']
+    lock = json.loads((root / '.tack/pins.lock.json').read_text())
+    node = lock['foundation']
     source = json.loads((root / 'sources/foundation.json').read_text())
-    if (node.get('type'), node.get('owner'), node.get('repo')) != ('github', 'closure-labs', 'foundation'):
+    if (lock['$declared'].get('foundation') != 'github:closure-labs/foundation/main'
+            or (node.get('type'), node.get('owner'), node.get('repo')) != ('github', 'closure-labs', 'foundation')):
         raise ValueError('Unexpected Foundation lock source')
     if (not re.fullmatch('[a-f0-9]{40}', node.get('rev', ''))
             or any(source.get(key) != node.get(key) for key in ('rev', 'narHash'))):

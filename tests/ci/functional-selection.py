@@ -18,8 +18,26 @@ def lock():
 class Selection(unittest.TestCase):
     def test_current_lock_resolves_and_no_change_selects_none(self):
         current = json.loads((ROOT / 'flake.lock').read_text())
-        self.assertIn('foundation', m.snapshot(current))
-        self.assertEqual(m.select([], current, current)['suites'], [])
+        tack = json.loads((ROOT / '.tack/pins.lock.json').read_text())
+        self.assertNotIn('foundation', m.snapshot(current))
+        self.assertEqual(m.snapshot(current, tack)['foundation'], tack['foundation'])
+        self.assertEqual(m.select([], current, current, tack_before=tack, tack_after=tack)['suites'], [])
+
+    def test_tack_transition_and_later_updates_require_all_suites(self):
+        before = lock()
+        after = {'root': 'root', 'nodes': {'root': {}}}
+        pin = {'$declared': {'foundation': 'github:closure-labs/foundation/main'},
+               'foundation': before['nodes']['f']['locked']}
+        value = m.select(['.tack/pins.lock.json', 'flake.lock'], before, after, tack_after=pin)
+        self.assertEqual(value['resolvedInputs']['before']['foundation'], value['resolvedInputs']['after']['foundation'])
+        self.assertEqual(set(value['suites']), m.ALL)
+        changed = copy.deepcopy(pin)
+        changed['foundation']['rev'] = 'c' * 40
+        value = m.select(['.tack/pins.lock.json'], after, after, tack_before=pin, tack_after=changed)
+        self.assertEqual(set(value['suites']), m.ALL)
+        self.assertEqual(value['resolvedInputs']['after']['foundation']['rev'], 'c' * 40)
+        changed['foundation']['narHash'] = None
+        self.assertEqual(set(m.select([], after, after, tack_before=pin, tack_after=changed)['suites']), m.ALL)
 
     def test_home_manager_move_out_of_flake_graph_selects_all(self):
         before = lock()

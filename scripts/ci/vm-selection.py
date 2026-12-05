@@ -8,7 +8,7 @@ from pathlib import Path
 
 from impact import actions_file, changed_paths, event_pins, revisions
 
-PREFIXES = ('files/system/usr/lib/systemd/', 'files/system/usr/lib/tmpfiles.d/',
+PREFIXES = ('.tack/', 'files/system/usr/lib/systemd/', 'files/system/usr/lib/tmpfiles.d/',
             'files/system/usr/lib/udev/', 'files/system/usr/lib/NetworkManager/',
             'files/system/usr/lib/bootc/', 'files/system/usr/lib/dracut/',
             'files/system/usr/lib/kernel/', 'files/system/usr/share/selinux/', 'files/system/usr/libexec/', 'files/system/etc/',

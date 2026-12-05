@@ -1,16 +1,24 @@
 #!/usr/bin/env python3
 """Propose an immutable, CI-qualified Foundation main commit, never deploy it."""
+import argparse
 import json
 import os
 import re
+import stat
 import subprocess
-import sys
+import tempfile
+import tomllib
 from pathlib import Path
 
 from github_api import get_json
 
 REPOSITORY = "closure-labs/foundation"
 WORKFLOW = ".github/workflows/check.yml"
+ORIGIN = {"type": "github", "owner": "closure-labs", "repo": "foundation"}
+MAIN = "github:" + REPOSITORY + "/main"
+PINS = Path(".tack/pins.toml")
+LOCK = Path(".tack/pins.lock.json")
+RECEIPT = Path("sources/foundation.json")
 
 
 def capture(command, **kwargs):
@@ -72,68 +80,74 @@ def qualification(rev):
             "url": f"https://github.com/{REPOSITORY}/actions/runs/{run['id']}"}
 
 
-def input_closure(lock, root=None):
-    """Compare dependency meaning, not Nix's incidental node suffixes."""
-    nodes = lock["nodes"]
-
-    def resolve(ref):
-        if isinstance(ref, list):
-            node = lock["root"]
-            for part in ref:
-                node = resolve(nodes[node]["inputs"][part])
-            return node
-        return ref
-
-    def tree(ref, parents=()):
-        name = resolve(ref)
-        if name in parents:
-            return {"cycle": parents.index(name)}
-        node = nodes[name]
-        return {**{key: value for key, value in node.items() if key != "inputs"},
-                "inputs": {key: tree(value, (*parents, name))
-                           for key, value in node.get("inputs", {}).items()}}
-
-    return {name: tree(ref) for name, ref in nodes[root or lock["root"]].get("inputs", {}).items()}
+def matches(pattern, value):
+    return isinstance(value, str) and re.fullmatch(pattern, value) is not None
 
 
-def unrelated_inputs(lock):
-    return {name: value for name, value in input_closure(lock).items() if name != "foundation"}
-
-
-def update(root, rev, evidence):
-    resolved = json.loads(capture(["nix", "flake", "metadata", "--no-update-lock-file", "--json", "github:" + REPOSITORY + "/" + rev]))
-    locked = resolved["locked"]
-    # Nix metadata exposes its internal finality marker; lockfile.cc omits it
-    # because persisted lock entries are implicitly final. Normalize only this
-    # known marker, rejecting false/malformed values; compare all source fields.
-    if "__final" in locked:
-        if locked["__final"] is not True:
-            raise ValueError("Foundation resolution is not final")
-        locked = {key: value for key, value in locked.items() if key != "__final"}
-    supplied_hash = locked.get("narHash")
-    if (locked.get("type") != "github" or locked.get("owner") != "closure-labs"
-            or locked.get("repo") != "foundation" or locked.get("rev") != rev
-            or ("narHash" in locked and (not isinstance(supplied_hash, str)
-                or not re.fullmatch(r"sha256-[A-Za-z0-9+/]{43}=", supplied_hash)))):
-        raise ValueError("Foundation resolution differs from qualified source")
-    expression = ('let f = builtins.getFlake "github:' + REPOSITORY + '/' + rev
-                  + '"; in { metadata = (builtins.fromJSON (builtins.readFile (f.outPath + "/foundation.json")))'
-                  + ' // { narHash = f.narHash; rev = f.rev; }; lock = builtins.fromJSON (builtins.readFile (f.outPath + "/flake.lock")); }')
-    source = json.loads(capture(["nix", "eval", "--json", "--expr", expression]))
-    metadata = source["metadata"]
-    if (type(metadata.get("schema")) is not int or metadata["schema"] != 1
+def validate_metadata(metadata):
+    if (not isinstance(metadata, dict)
+            or type(metadata.get("schema")) is not int or metadata["schema"] != 1
             or type(metadata.get("compatibility")) is not int or metadata["compatibility"] != 1
-            or not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", metadata.get("version", ""))
-            or metadata.get("rev") != rev
-            or not isinstance(metadata.get("narHash"), str)
-            or not re.fullmatch(r"sha256-[A-Za-z0-9+/]{43}=", metadata["narHash"])
-            or (supplied_hash is not None and metadata["narHash"] != supplied_hash)):
+            or not matches(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", metadata.get("version"))):
         raise ValueError("Foundation source metadata or compatibility is unsupported")
-    # Nix's lazy source metadata may omit narHash until the immutable source is
-    # evaluated. Its evaluated content hash is authoritative; a supplied hash
-    # still has to agree before any lock or consumer file can be changed.
-    locked = {**locked, "narHash": metadata["narHash"]}
-    current = json.loads((root / "sources/foundation.json").read_text())
+
+
+def validate_pin(pin, rev):
+    if (not isinstance(pin, dict) or pin.keys() != ORIGIN.keys() | {"rev", "narHash", "lastModified"}
+            or any(pin.get(key) != value for key, value in ORIGIN.items())
+            or not matches(r"[0-9a-f]{40}", rev) or pin.get("rev") != rev
+            or not matches(r"sha256-[A-Za-z0-9+/]{43}=", pin.get("narHash"))
+            or type(pin.get("lastModified")) is not int or pin["lastModified"] <= 0):
+        raise ValueError("Foundation Tack pin differs from its immutable source")
+
+
+def snapshot(root):
+    before = {path: (root / path).read_bytes() for path in (PINS, LOCK, RECEIPT)}
+    pins = tomllib.loads(before[PINS].decode())
+    if (pins["inputs"].get("foundation") != {"url": MAIN}
+            or pins.get("tack", {}).get("type", "flake") != "flake"):
+        raise ValueError("Expected the Foundation main flake pin in the Tack manifest")
+    lock = json.loads(before[LOCK])
+    current = json.loads(before[RECEIPT])
+    validate_metadata(current)
+    validate_pin(lock["foundation"], current.get("rev"))
+    if lock["$declared"].get("foundation") != MAIN or lock["foundation"]["narHash"] != current.get("narHash"):
+        raise ValueError("Foundation Tack lock differs from its manifest or CI receipt")
+    return before, lock, current
+
+
+def exact_source(rev):
+    if not matches(r"[0-9a-f]{40}", rev):
+        raise ValueError("Foundation revision must be a full commit")
+    # Resolve the source without evaluating its outputs or resolving a moving ref.
+    expression = ("let source = builtins.fetchTree { type = \"github\"; owner = \"closure-labs\"; "
+                  f"repo = \"foundation\"; rev = \"{rev}\"; }}; in {{ "
+                  "pin = { inherit (source) rev narHash lastModified; }; "
+                  "metadata = builtins.fromJSON (builtins.readFile (source.outPath + \"/foundation.json\")); }")
+    source = json.loads(capture(["nix", "eval", "--extra-experimental-features", "fetch-tree",
+                                 "--json", "--expr", expression]))
+    locked = {**ORIGIN, **source["pin"]}
+    validate_pin(locked, rev)
+    metadata = source["metadata"]
+    validate_metadata(metadata)
+    return locked, {**metadata, "rev": rev, "narHash": locked["narHash"]}
+
+
+def replace(path, content):
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            os.fchmod(stream.fileno(), stat.S_IMODE(path.stat().st_mode))
+            stream.write(content)
+            stream.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def update(root, rev, evidence, *, check=False):
+    before, lock, current = snapshot(root)
+    locked, metadata = exact_source(rev)
     if tuple(map(int, metadata["version"].split("."))) < tuple(map(int, current["version"].split("."))):
         raise ValueError("Foundation milestone version would move backwards")
     comparison = api(f"compare/{current['rev']}...{rev}")
@@ -141,41 +155,38 @@ def update(root, rev, evidence):
             or comparison.get("base_commit", {}).get("sha") != current["rev"]
             or comparison.get("merge_base_commit", {}).get("sha") != current["rev"]):
         raise ValueError("Foundation update is not a forward main descendant")
-    paths = [root / name for name in ("flake.nix", "flake.lock", "sources/foundation.json")]
-    before = {path: path.read_bytes() for path in paths}
-    old_lock = json.loads(before[paths[1]])
-    after, count = re.subn(r'foundation.url = "github:closure-labs/foundation/(?:[a-f0-9]{40}|main)";',
-                          f'foundation.url = "github:{REPOSITORY}/main";', before[paths[0]].decode())
-    if count != 1:
-        raise ValueError("Expected exactly one Foundation input")
-    # Revalidate before mutation; an advancing main or rerun waits for the next poll.
+    lock["foundation"] = locked
+    after = {path: (json.dumps(value, indent=2, sort_keys=True) + "\n").encode()
+             for path, value in ((LOCK, lock), (RECEIPT, {**metadata, "upstreamCI": evidence}))}
     if main_revision() != rev or qualification(rev) != evidence:
         raise ValueError("Foundation qualification changed while preparing the proposal")
+    if any((root / path).read_bytes() != data for path, data in before.items()):
+        raise ValueError("Foundation pins or CI receipt changed while preparing the proposal")
+    if check:
+        return metadata
+
+    written = []
     try:
-        paths[0].write_text(after)
-        capture(["nix", "flake", "update", "foundation"], cwd=root)
-        new_lock = json.loads(paths[1].read_text())
-        node = new_lock["nodes"][new_lock["nodes"][new_lock["root"]]["inputs"]["foundation"]]
-        if node["locked"] != locked or node["original"] != {"type": "github", "owner": "closure-labs", "repo": "foundation", "ref": "main"}:
-            raise ValueError("Updated lock differs from qualified immutable source")
-        foundation_node = new_lock["nodes"][new_lock["root"]]["inputs"]["foundation"]
-        if input_closure(new_lock, foundation_node) != input_closure(source["lock"]):
-            raise ValueError("Updated Foundation dependency closure differs from its source lock")
-        if unrelated_inputs(old_lock) != unrelated_inputs(new_lock):
-            raise ValueError("Foundation update changed unrelated dependency closure")
-        if main_revision() != rev or qualification(rev) != evidence:
-            raise ValueError("Foundation qualification changed during the lock update")
-        paths[2].write_text(json.dumps({**metadata, "upstreamCI": evidence}, indent=2, sort_keys=True) + "\n")
+        for path, data in after.items():
+            if (root / path).read_bytes() != before[path]:
+                raise ValueError(f"{path} changed while writing the Foundation proposal")
+            written.append(path)
+            replace(root / path, data)
     except BaseException:
-        for path, data in before.items():
-            path.write_bytes(data)
+        for path in reversed(written):
+            if (root / path).read_bytes() == after[path]:
+                replace(root / path, before[path])
         raise
     return metadata
 
 
-def main():
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="report a qualified candidate without changing pins")
+    parser.add_argument("output", type=Path, nargs="?", help="append results to a GitHub Actions output file")
+    args = parser.parse_args(argv)
     root = Path(os.environ.get("FINITE_SOURCE_ROOT", Path.cwd()))
-    current = json.loads((root / "sources/foundation.json").read_text())
+    _, _, current = snapshot(root)
     rev = main_revision()
     changed = False
     status = "current"
@@ -183,12 +194,13 @@ def main():
         evidence = qualification(rev)
         status = "waiting-for-main-ci"
         if evidence is not None:
-            current = update(root, rev, evidence)
-            changed, status = True, "qualified-main"
+            current = update(root, rev, evidence, check=args.check)
+            changed = not args.check
+            status = "qualified-main" if changed else "update-available"
     output = (f"changed={str(changed).lower()}\nrelease={current['version']}\n"
               f"revision={current['rev']}\nstatus={status}\n")
-    if len(sys.argv) > 1:
-        with Path(sys.argv[1]).open("a") as stream:
+    if args.output is not None:
+        with args.output.open("a") as stream:
             stream.write(output)
     else:
         print(output, end="")

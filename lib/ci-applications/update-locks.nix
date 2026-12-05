@@ -26,8 +26,8 @@ pkgs.writeShellApplication {
       unset GH_TOKEN GITHUB_TOKEN MERGE_QUEUE_TOKEN RELEASE_PUBLISH_TOKEN REGISTRY_TOKEN
       unset SECAUDIT_PEM SECAUDIT_CLIENTID FINITE_REVIEW_PRIVATE_KEY
     }
-    # Foundation has a separate exact-main CI qualification and provenance
-    # transaction. A general refresh must not advance it implicitly.
+    # Foundation's Tack pin is updated by its own qualified proposal. Keep the
+    # exclusion when this command is run against a pre-Tack checkout as well.
     inputs_json=$(jq -ce '.nodes[.root].inputs | keys | map(select(. != "foundation"))' flake.lock)
     mapfile -t update_inputs < <(jq -r '.[]' <<<"$inputs_json")
     [[ "''${#update_inputs[@]}" -gt 0 ]] || {
