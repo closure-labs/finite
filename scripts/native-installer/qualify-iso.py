@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 
+import kiri_smoke
 from serial_records import EVIDENCE_NAME, MAX_RECORD_BYTES
 
 MEMORY_MIB = 3072
@@ -173,11 +174,13 @@ class Guest:
         raise RuntimeError('Timed out waiting for clean guest shutdown')
 
 
-def boot_facts(guest, password, seal):
+def boot_facts(guest, password, seal, *, kiri=False):
     guest.expect_unlock()
     guest.send(password)
     facts = guest.record('FINITE_NATIVE_FRESH_BOOT')
     validate_boot_facts(facts, seal)
+    if kiri:
+        kiri_smoke.validate_receipt(facts.get('kiriSmoke'))
     return facts
 
 
@@ -343,9 +346,11 @@ def qualify(args):
     elif args.graphical_unlock:
         facts = qualify_graphical_unlock(args, state, common, password, seal)
     else:
+        kiri = profile == kiri_smoke.PROFILE
+        extra = ['-smbios', 'type=1,serial=' + kiri_smoke.SERIAL] if kiri else []
         with (args.evidence / 'first-boot-serial.log').open('xb') as serial:
-            with Guest(common, serial, 900) as guest:
-                facts = boot_facts(guest, password, seal)
+            with Guest(common + extra, serial, 900) as guest:
+                facts = boot_facts(guest, password, seal, kiri=kiri)
     report = {'schema': 1, 'scope': 'fresh encrypted installation and boot', 'validationOnly': True,
               'sourceRevision': seal['sourceRevision'], 'image': metadata['payload'], 'isoSha256': iso_hash,
               'bootCertificateDerSha256': seal['certificateDerSha256'],

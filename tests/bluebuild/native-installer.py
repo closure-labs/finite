@@ -2,6 +2,7 @@
 """The native installer's disk choice, layout and command contract, without touching disks."""
 from contextlib import nullcontext, redirect_stdout
 from errno import EIO
+import hashlib
 from importlib.machinery import SourceFileLoader
 import importlib.util
 from io import BytesIO, StringIO
@@ -10,6 +11,7 @@ import dataclasses
 from pathlib import Path
 import runpy
 import sys
+import tarfile
 import tempfile
 import time
 from types import SimpleNamespace
@@ -24,6 +26,7 @@ spec = importlib.util.spec_from_loader(loader.name, loader)
 installer = importlib.util.module_from_spec(spec)
 sys.path[:0] = [str(ROOT / 'scripts/native-installer'), str(ROOT / 'files/system/usr/libexec/finite')]
 loader.exec_module(installer)
+import kiri_smoke
 import serial_records
 
 GIB = 1024**3
@@ -619,6 +622,61 @@ class Media(unittest.TestCase):
                 facts['signedModules'] = []
                 with self.assertRaisesRegex(ValueError, 'required boot facts'):
                     qual['boot_facts'](guest, 'disposable-password', seal)
+
+    def test_dx_smoke_boot_requires_exact_kiri_receipt(self):
+        boot = runpy.run_path(str(self.directory / 'qualify-iso.py'))['boot_facts']
+        seal = {'profile': 'finite-native-dev', 'bootableRootDigest': 'a' * 128}
+        facts = dict(seal, secureBoot=True, selinuxEnforcing=True, encryptedRoot=True,
+                     efiUpdaterSucceeded=True, zfsProvided=False, signedModules=['v4l2loopback'],
+                     espBytes=600 * 1024**2, xbootldrBytes=4 * GIB)
+        guest = SimpleNamespace(expect_unlock=Mock(), send=Mock(), record=lambda _: facts)
+        receipt = {'package': 'kiri-lite-0.3.0-1.x86_64', 'podman': 'podman version 5.7.0',
+                   'socket': '/run/kiri/docker.sock', 'offlineImage': 'sha256:' + 'b' * 64,
+                   'smokeBinarySha256': 'c' * 64, 'disabledByDefault': True, 'unauthorizedDenied': True,
+                   'globalSocketUnclaimed': True, 'serviceStopped': True}
+        with self.assertRaisesRegex(ValueError, 'required Kiri smoke evidence'):
+            boot(guest, 'disposable-password', seal, kiri=True)
+        self.assertEqual(boot(guest, 'disposable-password', seal), facts)
+        facts['kiriSmoke'] = receipt
+        self.assertEqual(boot(guest, 'disposable-password', seal, kiri=True), facts)
+        for changes in ({'disabledByDefault': False}, {'unauthorizedDenied': False}, {'serviceStopped': 1},
+                        {'socket': '/run/docker.sock'}, {'offlineImage': 'latest'}, {'podman': []}):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, 'required Kiri smoke evidence'):
+                facts['kiriSmoke'] = {**receipt, **changes}
+                boot(guest, 'disposable-password', seal, kiri=True)
+
+    def test_kiri_probe_cannot_start_a_host_service(self):
+        with patch.object(kiri_smoke, 'capture', return_value='none') as capture, \
+                self.assertRaisesRegex(ValueError, 'disposable native DX guest'):
+            kiri_smoke.probe()
+        capture.assert_called_once_with('systemd-detect-virt', '--vm')
+
+    def test_kiri_container_loads_only_the_local_payload_and_runs_its_image_id(self):
+        image = 'sha256:' + 'd' * 64
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            engine = root / 'kiri-cli'
+            engine.write_bytes(b'signed build fixture')
+            commands = []
+
+            def capture(*args, stdin=None):
+                commands.append(args)
+                if 'import' in args:
+                    with tarfile.open(mode='r', fileobj=stdin) as layer:
+                        self.assertEqual(layer.getnames(), ['kiri'])
+                        self.assertEqual(layer.extractfile('kiri').read(), engine.read_bytes())
+                    self.assertEqual(args[-2:], ('-', 'localhost/finite-kiri-smoke:fixture'))
+                    return image
+                return 'kiri 0.3.0'
+
+            with patch.multiple(kiri_smoke, ENGINE=engine, capture=capture,
+                                tempfile=SimpleNamespace(TemporaryDirectory=lambda **_: nullcontext(directory))):
+                self.assertEqual(kiri_smoke.offline_container(), (image, hashlib.sha256(engine.read_bytes()).hexdigest()))
+            self.assertEqual(commands[0][:5], ('/usr/bin/docker', '--config', root / 'docker',
+                                               '--host', 'unix:///run/kiri/docker.sock'))
+            self.assertEqual(commands[1][5:], ('run', '--rm', '--pull=never', '--network=none', '--read-only',
+                                             '--user=65534:65534', '--cap-drop=ALL', '--security-opt=no-new-privileges',
+                                             image, '/kiri', '--version'))
 
     def test_production_console_validates_recovery_key_and_ignores_monitor_events(self):
         production = runpy.run_path(str(self.directory / 'qualify-production.py'))

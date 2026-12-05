@@ -98,6 +98,12 @@ docker --context kiri info
 Stop the optional engine with `sudo systemctl stop kiri.service`. The signed
 RPM is updated through the Finite image. [Kiri on Linux](https://docs.runkiri.com/linux/)
 
+The disposable `qualification/native-iso` workflow checks Kiri on the first
+encrypted Finite Native Dev boot with SELinux enforcing. Its `fresh-acceptance.json`
+includes `kiriSmoke` with the package, Podman version, socket access results,
+and the local smoke image ID. The guest starts and stops Kiri without enabling
+it and runs a container from its sealed Kiri CLI with networking disabled.
+
 ## Work on Home Manager
 
 The Home Manager implementation lives in `closure-labs/foundation`. Finite
