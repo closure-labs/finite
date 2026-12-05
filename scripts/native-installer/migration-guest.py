@@ -278,6 +278,7 @@ def native(disk, phase):
             require(name.upper() == 'EFI/BOOT/BOOTX64.EFI', 'Unexpected replacement fallback path')
             (esp / name).unlink()
     require(efi_inventory(esp, old_efi) == original, 'Original shim, GRUB or fallback files changed')
+    installer['verify_staged_objects'](TARGET)
     installer['verify_placement'](TARGET)
     DEPLOYMENT.mkdir()
     process('bootc', 'install', 'mount', '--sysroot', TARGET, '--latest', DEPLOYMENT)
