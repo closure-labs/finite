@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The signed OS supplies this local seed, as it supplies the installer seed.
-# Register its closure with the native installer API, then verify every NAR hash.
+# Verify its closure with image-owned tools before registering or executing it.
 # No network cache trust or signature setting is changed.
 set -euo pipefail
+export PATH=/usr/sbin:/usr/bin
 assets=/usr/lib/finite/nix-runtime
 profile=/nix/var/nix/profiles/default
 [[ ${1:-} == '' || ${1:-} == --image-build ]]
@@ -26,15 +27,41 @@ runtime=$(jq -er .runtime "$assets/runtime.json")
   exit 1
 }
 certificate_before=$(sha256sum "$profile/etc/ssl/certs/ca-bundle.crt" | cut -d' ' -f1)
+library=$(jq -er .library "$assets/runtime.json")
+[[ $library =~ ^/nix/store/[a-z0-9]{32}-[^/]+/lib/libnixstore.so$ ]]
 mapfile -t paths <"$assets/store-paths"
-((${#paths[@]} > 0))
+grep -Fxq -- "$runtime" "$assets/store-paths"
+grep -Fxq -- "${library%/lib/libnixstore.so}" "$assets/store-paths"
+stage=
+trap '[[ -z $stage ]] || rm -rf -- "$stage"' EXIT
 for path in "${paths[@]}"; do
   [[ $path =~ ^/nix/store/[a-z0-9]{32}-[^/]+$ ]]
   source="$assets/store/${path##*/}"
   [[ -e $source && ! -L $source ]]
-  # Existing paths belong to persistent state. Never overwrite their bytes.
-  if [[ ! -e $path ]]; then cp -a -- "$source" /nix/store/; fi
+  if [[ ! -e $path && ! -L $path ]]; then
+    # Publish a complete path or leave it absent so a partial copy can retry.
+    [[ -n $stage ]] || stage=$(mktemp -d /nix/store/.finite-runtime.XXXXXXXX)
+    cp -a --reflink=auto -- "$source" "$stage/"
+    mv -nT -- "$stage/${path##*/}" "$path"
+  fi
 done
+
+nar_hash() {
+  env -i NIX_CONF_DIR="${assets%/*}" NIX_USER_CONF_FILES= \
+    /usr/bin/nix-store --dump "$1" | sha256sum
+}
+for path in "${paths[@]}"; do
+  # NARs cover contents, executable bits, directory names and symlink targets.
+  # The Fedora RPM verifier runs without consulting the persistent Nix store.
+  if [[ -L $path ]] || ! expected=$(nar_hash "$assets/store/${path##*/}") ||
+     ! actual=$(nar_hash "$path") || [[ $expected != "$actual" ]]; then
+    echo "Native Nix store path differs from the sealed seed: $path" >&2
+    exit 1
+  fi
+done
+echo "$(jq -er .binarySha256 "$assets/runtime.json")  $runtime/bin/nix" | sha256sum -c -
+echo "$(jq -er .librarySha256 "$assets/runtime.json")  $library" | sha256sum -c -
+
 if [[ ${1:-} != --image-build ]]; then
   # The seed provisioner labels existing state before /nix is mounted. New
   # paths copied into preserved state need the same existing policy labels.
@@ -44,10 +71,6 @@ fi
 export NIX_REMOTE=local
 "$runtime/bin/nix-store" --load-db <"$assets/registration"
 "$runtime/bin/nix-store" --verify-path "${paths[@]}"
-echo "$(jq -er .binarySha256 "$assets/runtime.json")  $runtime/bin/nix" | sha256sum -c -
-library=$(jq -er .library "$assets/runtime.json")
-[[ $library =~ ^/nix/store/[a-z0-9]{32}-[^/]+/lib/libnixstore.so$ ]]
-echo "$(jq -er .librarySha256 "$assets/runtime.json")  $library" | sha256sum -c -
 printf 'Prior native Nix: %s\n' "$(readlink -f "$profile/bin/nix")"
 if [[ $(readlink -f "$profile/bin/nix") != "$runtime/bin/nix" ]]; then
   # Native nix-env replaces the same determinate-nix package name atomically,
