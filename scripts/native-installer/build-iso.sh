@@ -39,7 +39,7 @@ migration=false
 migration_inputs=()
 if [[ $validation_archive == --production-candidate ]]; then
   [[ ${GITHUB_REF:-} == refs/heads/main && $# == 5 ]]
-  [[ ${GITHUB_WORKFLOW_REF:-} == closure-labs/finite/.github/workflows/native-production-validation.yml@refs/heads/main ]]
+  [[ ${GITHUB_WORKFLOW_REF:-} == closure-labs/finite/.github/workflows/build.yml@refs/heads/main ]]
   [[ $validation_receipt == "$RUNNER_TEMP"/native-production.???????? ]]
   payload_archive="$validation_receipt/production.oci.tar"
   [[ -f $payload_archive && $(realpath -- "$payload_archive") == "$payload_archive" ]]

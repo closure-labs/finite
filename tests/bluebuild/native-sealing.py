@@ -26,6 +26,15 @@ class KernelArguments(unittest.TestCase):
         self.assertEqual(self.arguments('kargs = ["rw", "quiet"]'),
                          'rw quiet composefs.digest=v1-sha512-12:' + 'a' * 128)
 
+    def test_graphical_unlock_uses_native_renderer_for_gpt_discovered_luks(self):
+        config = ROOT / 'files/scripts/lib/native-kargs.toml'
+        command_line = self.arguments(config.read_text()).split()
+        self.assertIn('rhgb', command_line)
+        self.assertIn('plymouth.use-simpledrm=0', command_line)
+        self.assertEqual(command_line[-1], 'composefs.digest=v1-sha512-12:' + 'a' * 128)
+        self.assertFalse(any(arg.startswith(('rd.luks.', 'console=', 'plymouth.enable='))
+                             for arg in command_line))
+
     def test_existing_digest_ostree_readonly_and_unsupported_encoding_are_rejected(self):
         for text in ['kargs = ["ro"]', 'kargs = ["rw", "ro"]',
                      'kargs = ["rw", "ostree=/old"]', 'kargs = ["rw", "composefs=?wrong"]',

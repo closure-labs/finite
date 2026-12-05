@@ -437,6 +437,17 @@ class Costs(unittest.TestCase):
         self.assertEqual(costs.job_role('Publish (finite) / build / root / build'), 'build')
         self.assertEqual(costs.job_role('Publish (finite) / build / seal / seal'), 'boot-signing')
 
+    def test_native_production_timings_follow_the_same_phase_across_the_move(self):
+        for name, role in (('Verify exact production image and boot its ISO', 'qualification'),
+                           ('Seal the exact native root in the protected environment', 'boot-signing'),
+                           ('Scan the exact sealed native developer image', 'security'),
+                           ('Sign the qualified native developer digest for bootc', 'sign'),
+                           ('Publish the verified native developer update channel', 'promote')):
+            with self.subTest(name=name):
+                self.assertEqual(costs.job_role(name, '.github/workflows/native-production-validation.yml'), role)
+                self.assertEqual(costs.job_role('Native production / ' + name, '.github/workflows/build.yml'), role)
+                self.assertEqual(costs.job_role(name, '.github/workflows/other.yml'), 'unknown')
+
     def test_authority_roles_bind_native_workflow_and_conserve_retry_cost(self):
         worker = 'authority (269, ' + 'a' * 40 + ', ' + 'b' * 40 + ')'
         self.run['path'] = '.github/workflows/decision-authority.yml'

@@ -38,7 +38,9 @@ class Manifest(unittest.TestCase):
                 choices = value.get('options', [])
                 if set(choices) & channels:
                     with self.subTest(workflow=path.name, input=name):
-                        self.assertEqual(set(choices) - {'automatic'}, channels)
+                        expected = (channels | {'finite-native', 'finite-native-dev'}
+                                    if path.name == 'build.yml' and name == 'target' else channels)
+                        self.assertEqual(set(choices) - {'automatic'}, expected)
                 if set(choices) & profiles and name != 'target':
                     with self.subTest(workflow=path.name, input=name):
                         self.assertEqual(set(choices), profiles)
@@ -142,18 +144,22 @@ class Manifest(unittest.TestCase):
         self.assertNotIn('MERGE_QUEUE_PAT', foundation)
         self.assertNotIn('MERGE_QUEUE_TOKEN', foundation)
         self.assertFalse((ROOT / '.github/workflows/update-kernel.yml').exists())
-        for name in ('release', 'release-recovery'):
-            data = yaml.safe_load((ROOT / '.github/workflows' / (name + '.yml')).read_text())
-            steps = data['jobs']['sign-release']['steps']
-            publisher = next(step for step in steps if step.get('name') == 'Create draft release with durable evidence')
-            signer = next(step for step in steps if step.get('name') == 'Sign release manifest in an isolated job')
-            with self.subTest(publisher=name):
-                self.assertEqual(publisher['env']['MERGE_QUEUE_TOKEN'], pat)
-                self.assertIn('finite-ci-secrets-run release-publishing --', publisher['run'])
-                self.assertNotIn('MERGE_QUEUE_TOKEN', signer.get('env', {}))
-                self.assertNotIn('MERGE_QUEUE_PAT', signer.get('env', {}))
-                self.assertNotIn('MERGE_QUEUE_PAT', data.get('env', {}))
-                self.assertNotIn('MERGE_QUEUE_TOKEN', data.get('env', {}))
+        workflows = ROOT / '.github/workflows'
+        publisher = yaml.safe_load((workflows / 'build.yml').read_text())
+        self.assertNotIn('MERGE_QUEUE_PAT', json.dumps(publisher.get('env', {})))
+        scoped = []
+        for job_name, job in publisher['jobs'].items():
+            for step in job.get('steps', []):
+                if pat in json.dumps(step):
+                    self.assertEqual(step['env']['RELEASE_PUBLISH_TOKEN'], pat)
+                    self.assertNotIn('COSIGN_PRIVATE_KEY', step['env'])
+                    scoped.append((job_name, step['run']))
+        self.assertEqual(len(scoped), 2)
+        for (job_name, command), phase in zip(scoped, ('stage-publication', 'commit-publication'), strict=True):
+            self.assertEqual(job_name, 'release-publish')
+            self.assertIn('execute-release-set.py ' + phase, command)
+        holders = [name for name, job in publisher['jobs'].items() if pat in json.dumps(job)]
+        self.assertEqual(holders, ['release-publish'])
 
     def test_default_devenv_profile_contains_no_signing_or_github_credentials(self):
         self.assertEqual(set(MANIFEST['profiles']['default']), PUBLIC_OPTIONS)

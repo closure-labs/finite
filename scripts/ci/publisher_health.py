@@ -4,6 +4,7 @@ import json
 import re
 import subprocess
 import tempfile
+import time
 import zipfile
 
 import archive_read
@@ -43,7 +44,8 @@ def correlation_identity(artifacts, run, api):
         jobs = api(PREFIX + f'/actions/runs/{run["id"]}/attempts/{number}/jobs?per_page=100')
         if jobs['total_count'] > 100:
             raise ValueError('Publisher job inventory is incomplete')
-        prepared = [job for job in jobs['jobs'] if job.get('name') == 'prepare']
+        name = 'Publish release / prepare' if run['path'] == '.github/workflows/build.yml' else 'prepare'
+        prepared = [job for job in jobs['jobs'] if job.get('name') == name]
         if (len(prepared) != 1 or prepared[0].get('status') != 'completed'
                 or prepared[0].get('conclusion') != 'success'):
             raise ValueError('Earlier identity requires reused successful native preparation')
@@ -84,12 +86,11 @@ def read_identity(artifact, run):
 def publication_state(proposal, api):
     """Check public products independently of discovery metadata and job success."""
     identity = canonical_hash(proposal['payload'])
-    states = []
+    published_at = {}
     for channel in CHANNELS:
         entry = proposal['payload']['channels'][channel]
         release = api(PREFIX + '/releases/tags/' + entry['tag'], missing=True)
         if release is None or release.get('draft') is not False:
-            states.append(False)
             continue
         assets = release.get('assets', [])
         hashes = {item['name']: item.get('digest') for item in assets if item.get('state') == 'uploaded'}
@@ -109,21 +110,51 @@ def publication_state(proposal, api):
             obj = api(PREFIX + '/git/tags/' + obj['sha'])['object']
         if obj.get('type') != 'commit' or obj.get('sha') != proposal['payload']['sourceRevision']:
             raise ValueError('Published source tag differs from recorded payload')
-        states.append(True)
-    return 'published' if all(states) else 'partial' if any(states) else None
+        published_at[channel] = release.get('published_at')
+    state = 'published' if len(published_at) == len(CHANNELS) else 'partial' if published_at else None
+    return state, published_at
 
 
-def inspect_publisher(proposal, api, identity_reader=read_identity):
+def release_lead_time(revision, published_at, api):
+    """Measure elapsed time only for a uniquely matched merged source PR."""
+    try:
+        published = [datetime.strptime(published_at[channel], '%Y-%m-%dT%H:%M:%SZ') for channel in CHANNELS]
+        # Two rows suffice to detect ambiguity. This optional read has its own time budget.
+        pulls = api(PREFIX + f'/commits/{revision}/pulls?per_page=2', deadline=time.monotonic() + 5)
+        if not isinstance(pulls, list) or len(pulls) != 1:
+            return None
+        pull = pulls[0]
+        if (pull['merge_commit_sha'] != revision or pull['state'] != 'closed'
+                or pull['base']['ref'] != 'main' or pull['base']['repo']['full_name'] != REPOSITORY
+                or type(pull['number']) is not int or pull['number'] <= 0):
+            return None
+        opened = datetime.strptime(pull['created_at'], '%Y-%m-%dT%H:%M:%SZ')
+        merged = datetime.strptime(pull['merged_at'], '%Y-%m-%dT%H:%M:%SZ')
+        if not opened <= merged <= min(published):
+            return None
+        end = max(published)
+        return {'pullRequest': pull['number'], 'sourceRevision': revision, 'openedAt': pull['created_at'],
+                'mergedAt': pull['merged_at'], 'publishedAt': end.strftime('%Y-%m-%dT%H:%M:%SZ'),
+                'openToPublishSeconds': int((end - opened).total_seconds()),
+                'mergeToPublishSeconds': int((end - merged).total_seconds())}
+    except (ValueError, TypeError, KeyError, OSError, RuntimeError, subprocess.SubprocessError):
+        return None
+
+
+def inspect_publisher(proposal, api, identity_reader=read_identity, *, routed_runs=()):
     proposal_hash = canonical_hash(proposal)
     expected = {'schema': 1, 'proposalHash': proposal_hash, 'payloadDigest': canonical_hash(proposal['payload']),
                 'version': proposal['payload']['version'], 'repository': REPOSITORY,
                 'workflow': 'publish-release-set.yml'}
-    runs = api(PREFIX + '/actions/workflows/publish-release-set.yml/runs?branch=main&per_page=100')['workflow_runs']
+    # Stable native ID for the retired direct publisher, including run 47222826239.
+    legacy = api(PREFIX + '/actions/workflows/389737679/runs?branch=main&per_page=100', missing=True)
+    runs = [] if legacy is None else legacy['workflow_runs']
     if not isinstance(runs, list) or len(runs) >= 100:
         raise ValueError('Publisher run inventory is incomplete')
     candidates, unknown = [], []
-    for run in runs:
-        if (run.get('path') != '.github/workflows/publish-release-set.yml' or run.get('head_branch') != 'main'
+    for run in [*runs, *routed_runs]:
+        if (run.get('path') not in ('.github/workflows/build.yml', '.github/workflows/publish-release-set.yml')
+                or run.get('head_branch') != 'main'
                 or run.get('head_repository', {}).get('full_name') != REPOSITORY
                 or run.get('event') not in ('push', 'workflow_dispatch')
                 or type(run.get('id')) is not int or type(run.get('run_attempt')) is not int
@@ -148,7 +179,7 @@ def inspect_publisher(proposal, api, identity_reader=read_identity):
             unknown.append({'runUrl': link, 'reason': str(error) + '; inspect identity and native producer.'})
             continue
         candidates.append((run, link, producer['run_attempt']))
-    public = publication_state(proposal, api)
+    public, published_at = publication_state(proposal, api)
     if not candidates:
         if unknown:
             return {'state': 'unknown', **unknown[0], 'uncorrelatedRuns': unknown}
@@ -157,7 +188,11 @@ def inspect_publisher(proposal, api, identity_reader=read_identity):
     jobs = api(PREFIX + f'/actions/runs/{run["id"]}/attempts/{run["run_attempt"]}/jobs?per_page=100')
     if jobs['total_count'] > 100:
         raise ValueError('Publisher job inventory is incomplete')
-    failed = [job for job in jobs['jobs'] if job.get('conclusion') in ('failure', 'cancelled', 'timed_out', 'action_required', 'startup_failure')]
+    phases = jobs['jobs']
+    if run['path'] == '.github/workflows/build.yml':
+        phases = [job for job in phases if job.get('name') in (
+            'Publish release / prepare', 'Publish release / sign', 'Publish release / publish')]
+    failed = [job for job in phases if job.get('conclusion') in ('failure', 'cancelled', 'timed_out', 'action_required', 'startup_failure')]
     phase = None
     if failed:
         job = failed[0]
@@ -166,7 +201,8 @@ def inspect_publisher(proposal, api, identity_reader=read_identity):
     status = run.get('status')
     if public == 'partial':
         state, reason = 'partial', 'One channel is published; inspect and resume the original approved execution.'
-    elif status == 'completed' and run.get('conclusion') != 'success':
+    elif (status == 'completed' and run.get('conclusion') != 'success'
+          and (run['path'] != '.github/workflows/build.yml' or failed)):
         state, reason = 'failed', 'Publisher failed; inspect the failing phase before explicit recovery.'
     elif public == 'published':
         state, reason = 'published', 'Both matching release inventories are public.'
@@ -184,5 +220,10 @@ def inspect_publisher(proposal, api, identity_reader=read_identity):
         state, reason = 'running', 'Publisher is running.'
     else:
         state, reason = 'unknown', 'Unrecognized publisher status; inspect the native run.'
-    return {'state': state, 'reason': reason, 'runUrl': link, 'phase': phase,
-            'proposalHash': proposal_hash, 'identityRunAttempt': identity_attempt, 'uncorrelatedRuns': unknown}
+    report = {'state': state, 'reason': reason, 'runUrl': link, 'phase': phase,
+              'proposalHash': proposal_hash, 'identityRunAttempt': identity_attempt, 'uncorrelatedRuns': unknown}
+    if state == 'published':
+        timing = release_lead_time(proposal['payload']['sourceRevision'], published_at, api)
+        if timing:
+            report['leadTime'] = timing
+    return report

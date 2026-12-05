@@ -55,11 +55,11 @@ Root build artifacts use `root-image-*` only for native signing; default
 publication retains `image-*`. Setup actions declare the current workload roles.
 
 `publication.yml` routes the qualified OSTree pair through `image.yml`.
-`native-production-validation.yml` passes same-run payload identities to
-`image.yml` and seals the resulting digest in its protected `seal` job. This
+`build.yml` passes same-run payload identities to `image.yml` and seals
+the resulting native digest in its protected signing environment. This
 workflow writes an isolated candidate tag for qualification.
-The protected workflow schedules `finite-native-dev` daily and accepts manual
-dispatches on main. Scheduled runs retain qualification receipts. Manual runs
+The protected `build.yml` schedule includes `finite-native-dev`. Operators can also
+dispatch `build.yml` on main with either native channel as the target. Scheduled runs retain qualification receipts. Manual runs
 also retain the tested ISO. Native Dev has a separate promotion path. It requires
 fresh encrypted Secure Boot and both graphical unlock observations for the
 exact production digest. Once the channel exists, each different candidate
@@ -68,9 +68,10 @@ to that predecessor with configuration and persistent state intact.
 
 CI scans the sealed image and attests the exact digest. The existing maintainer
 decision process covers Native Dev in its own review scope. New or worsened
-findings require an approved decision before registry signing. Scheduled runs
-can reuse active decisions that cover their findings. When a decision changes,
-the next native run builds from current main and scans again. The publication step
+findings require an approved decision before registry signing. Merging a new
+accepted Native Dev decision on main starts Native Dev qualification and a fresh
+scan. Scheduled runs can also use active decisions that cover their findings.
+The publication step
 checks main, the live review authority and the public predecessor before
 changing the tag. A failed job leaves the tag at its last accepted digest.
 

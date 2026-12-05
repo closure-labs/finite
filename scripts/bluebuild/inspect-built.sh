@@ -11,10 +11,14 @@ jq -e --arg channel "$channel" --arg profile "$profile" \
   '.profile == $profile and (.tags | index($channel) != null)' "$record" >/dev/null
 expected_base=$(jq -er .digest "$record")
 if [[ $published == true ]]; then
-  candidate=$(jq -er .candidate "$record")
-  # Resolve once, then pull and inspect that immutable candidate throughout.
-  candidate_digest=$("${measure[@]}" registry-resolution timeout 150s skopeo --command-timeout 30s inspect --retry-times 3 --no-tags \
-    "docker://$repository:$candidate" | jq -er .Digest)
+  # The sealed builder already knows the immutable digest it uploaded. Other
+  # callers capture the candidate while they still own their build tag.
+  candidate_digest=${4:-}
+  if (( $# < 4 )); then
+    candidate=$(jq -er .candidate "$record")
+    candidate_digest=$("${measure[@]}" registry-resolution timeout 150s skopeo --command-timeout 30s inspect --retry-times 3 --no-tags \
+      "docker://$repository:$candidate" | jq -er .Digest)
+  fi
   [[ $candidate_digest =~ ^sha256:[0-9a-f]{64}$ ]]
   image="$repository@$candidate_digest"
   for attempt in 1 2 3; do

@@ -446,30 +446,13 @@ class NativeGateTests(unittest.TestCase):
         self.assertNotIn('if', job)
         self.assertEqual(job['timeout-minutes'], 25)
         self.assertEqual(job['permissions'], {'contents': 'read'})
-        caller = workflow()['jobs']['incoming-scan']
+        caller = workflow()['jobs']['repository-secrets']
         self.assertEqual(caller, {
             'name': 'Incoming secret scan',
             'if': "github.event_name == 'pull_request' || github.event_name == 'merge_group'",
             'permissions': {'contents': 'read'},
             'uses': '$/.github/workflows/incoming-secret-scan.yml',
         })
-
-    def test_compatibility_status_fails_closed_for_every_non_success_result(self):
-        job = workflow()['jobs']['repository-secrets']
-        self.assertEqual(job['needs'], ['incoming-scan'])
-        self.assertEqual(len(job['steps']), 1)
-        step = job['steps'][0]
-        self.assertEqual(step['env'], {'SCAN_RESULT': '${{ needs.incoming-scan.result }}'})
-        self.assertNotIn('continue-on-error', job)
-        self.assertNotIn('continue-on-error', step)
-        for state in ('success', 'failure', 'cancelled', 'skipped', 'pending', ''):
-            with self.subTest(state=state):
-                result = subprocess.run(['bash', '-euc', step['run']],
-                    env={**os.environ, 'SCAN_RESULT': state}, capture_output=True)
-                self.assertEqual(result.returncode == 0, state == 'success')
-        # always() prevents GitHub's implicit success() from silently skipping
-        # this compatibility status when the called workflow fails or cancels.
-        self.assertTrue(job['if'].startswith('always() && '))
 
     def needs(self):
         return {'repository-secrets': {'result': 'success'},
@@ -501,15 +484,11 @@ class NativeGateTests(unittest.TestCase):
 
     def test_native_same_run_dependency_and_real_job_name(self):
         jobs = workflow()['jobs']
-        self.assertEqual(jobs['repository-secrets']['name'], 'Repository security audit')
-        self.assertEqual(jobs['repository-secrets']['if'],
-                         "always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group')")
-        self.assertEqual(jobs['repository-secrets']['permissions'], {'contents': 'read'})
         self.assertIn('repository-secrets', jobs['gate']['needs'])
-        self.assertEqual(jobs['gate']['name'], 'CI gate')
-        self.assertEqual(jobs['gate']['if'], 'always()')
+        self.assertEqual(jobs['gate']['name'], "${{ github.event_name == 'pull_request_review' && 'Review event (no source gate)' || 'CI gate' }}")
+        self.assertEqual(jobs['gate']['if'], "always() && github.event_name != 'pull_request_review'")
         self.assertEqual(jobs['gate']['env']['NEEDS'], '${{ toJSON(needs) }}')
-        self.assertNotIn('uses', jobs['repository-secrets'])
+        self.assertEqual(jobs['repository-secrets']['uses'], '$/.github/workflows/incoming-secret-scan.yml')
         steps = scanner()['steps']
         checkout = steps[0]['with']
         self.assertEqual(checkout['ref'], '${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}')
@@ -525,7 +504,7 @@ class NativeGateTests(unittest.TestCase):
 
     def test_supported_triggers_and_history_main_guard(self):
         build = yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)
-        self.assertEqual(set(build['on']), {'pull_request', 'merge_group', 'push', 'schedule', 'workflow_dispatch'})
+        self.assertEqual(set(build['on']), {'pull_request', 'pull_request_review', 'merge_group', 'push', 'schedule', 'workflow_dispatch'})
         self.assertEqual(build['on']['merge_group']['types'], ['checks_requested'])
         history = yaml.load((ROOT / '.github/workflows/repository-secret-history.yml').read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(set(history['on']), {'schedule', 'workflow_dispatch'})

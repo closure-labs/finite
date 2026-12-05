@@ -46,6 +46,11 @@ class Unavailable(ValueError):
 
 def metadata(run, jobs, artifacts, profile, run_id):
     image_artifact, build_job = publication.origin_metadata(run, jobs, artifacts, profile, run_id)
+    artifact, security_job = security_artifact(run, jobs, artifacts, profile, run_id)
+    return artifact, image_artifact, build_job, security_job
+
+
+def security_artifact(run, jobs, artifacts, profile, run_id):
     matches = [job for job in jobs if job.get('name') == f'Publish ({profile}) / security']
     if len(matches) != 1:
         raise ValueError('Reuse requires one exact original security job')
@@ -69,7 +74,7 @@ def metadata(run, jobs, artifacts, profile, run_id):
             or type(artifact.get('size_in_bytes')) is not int or not 0 < artifact['size_in_bytes'] <= ARCHIVE_LIMIT
             or binding.get('id') != run['id'] or binding.get('head_sha') != run['head_sha']):
         raise ValueError('Original security artifact lacks exact immutable run/archive binding')
-    return artifact, image_artifact, build_job, job['id']
+    return artifact, job['id']
 
 
 def extract(archive, artifact, directory):

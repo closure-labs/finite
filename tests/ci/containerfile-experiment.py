@@ -198,6 +198,8 @@ class Contract(unittest.TestCase):
 
     def test_no_publication_or_shared_image_workflow(self):
         workflow = (ROOT / '.github/workflows/containerfile-experiment.yml').read_text()
+        self.assertNotIn('pull_request:', workflow)
+        self.assertIn('workflow_dispatch:', workflow)
         self.assertIn('contents: read', workflow)
         self.assertNotIn('write', workflow)
         self.assertNotIn('secrets.', workflow)

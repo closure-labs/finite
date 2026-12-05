@@ -344,7 +344,7 @@ class BoundedGuestLogs(unittest.TestCase):
             self.assertLess(capture.bytes, 16 * 1024 * 1024)
             raw.seek(0)
             digest = hashlib.sha256()
-            with gzip.GzipFile(fileobj=raw) as recovered:
+            with gzip.GzipFile(fileobj=raw, mode='rb') as recovered:
                 while chunk := recovered.read(65536):
                     digest.update(chunk)
             self.assertEqual(digest.digest(), source.digest.digest())

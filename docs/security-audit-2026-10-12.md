@@ -62,7 +62,7 @@ data loss matter even when the project has only one primary user.
 
 ### R1: vulnerability evidence does not gate daily image publication
 
-Evidence: [.github/workflows/release.yml](../.github/workflows/release.yml),
+Evidence: [.github/workflows/release.yml](../archive/workflows/release.yml),
 lines 52-65, and
 [.github/workflows/publication.yml](../.github/workflows/publication.yml).
 SBOM generation and Grype exist only in the manually dispatched draft-release

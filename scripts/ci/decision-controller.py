@@ -16,6 +16,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=('collect', 'propose', 'revoke', 'propose-cutover'))
     parser.add_argument('--run', type=int)
+    parser.add_argument('--native-build-scan', action='store_true', help='Collect the native scope of a unified build')
     parser.add_argument('--kind', choices=('security-findings', 'security-revocation', 'release-set'))
     parser.add_argument('--packet-directory', type=Path, default=Path('.bluebuild/decision-packet'))
     parser.add_argument('--disposition', choices=('accepted', 'rejected'), default='accepted')
@@ -41,7 +42,10 @@ def main():
         if args.disposition == 'rejected' and (not args.rationale or not args.rationale.strip()):
             raise ValueError('An explicit rejection rationale is required')
         try:
-            origin, findings = controller.collect(args.run, args.packet_directory)
+            if args.native_build_scan:
+                origin, findings = controller.collect(args.run, args.packet_directory, native=True)
+            else:
+                origin, findings = controller.collect(args.run, args.packet_directory)
         except controller.NoImageWork as skipped:
             print(json.dumps({'schema': 1, 'status': 'no-image-work', 'sourceRun': skipped.origin['runId'],
                               'proposalRequired': False, 'authorizesPublication': False}))
@@ -56,7 +60,7 @@ def main():
                 print(json.dumps({'status': 'covered', 'profiles': list(profiles), 'proposalRequired': False}))
                 return
         if any(controller.has_reused_evidence(args.packet_directory / profile) for profile in profiles):
-            if origin['workflow'] == controller.NATIVE_PRODUCTION:
+            if profiles == ('finite-native-dev',):
                 raise ValueError('Native developer proposals require fresh same-run scan evidence')
             print(json.dumps(controller.request_fresh_scans(origin)))
             return

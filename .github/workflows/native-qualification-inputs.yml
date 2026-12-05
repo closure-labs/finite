@@ -1,6 +1,14 @@
 name: Build inputs for native qualification
 on:
   workflow_call:
+    inputs:
+      build_payload:
+        description: Build the payload when the caller has no shared payload from this run
+        type: boolean
+        default: true
+      build_runtime:
+        type: boolean
+        default: true
     outputs:
       payload_id:
         value: ${{ jobs.payload.outputs.artifact_id }}
@@ -12,6 +20,8 @@ on:
         value: ${{ jobs.payload.outputs.run }}
       payload_attempt:
         value: ${{ jobs.payload.outputs.attempt }}
+      importer_id:
+        value: ${{ jobs.runtime.outputs.importer_id }}
       runtime_id:
         value: ${{ jobs.runtime.outputs.artifact_id }}
 permissions:
@@ -22,18 +32,21 @@ jobs:
   payload:
     name: Build shared native payload once
     if: >-
-      github.repository == 'closure-labs/finite' &&
+      inputs.build_payload && github.repository == 'closure-labs/finite' &&
       (github.ref == 'refs/heads/qualification/native-lifecycle' ||
       github.ref == 'refs/heads/qualification/native-migration' ||
-      github.workflow_ref == 'closure-labs/finite/.github/workflows/native-production-validation.yml@refs/heads/main')
+      github.workflow_ref == 'closure-labs/finite/.github/workflows/build.yml@refs/heads/main')
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
     outputs:
-      artifact_id: ${{ steps.upload.outputs.artifact-id }}
-      sha256: ${{ steps.pack.outputs.sha256 }}
-      revision: ${{ steps.pack.outputs.revision }}
-      run: ${{ steps.pack.outputs.runId }}
-      attempt: ${{ steps.pack.outputs.runAttempt }}
+      artifact_id: ${{ steps.materialize.outputs.artifact-id }}
+      sha256: ${{ steps.materialize.outputs.sha256 }}
+      revision: ${{ steps.materialize.outputs.revision }}
+      run: ${{ steps.materialize.outputs.run }}
+      attempt: ${{ steps.materialize.outputs.attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,36 +55,24 @@ jobs:
         with:
           job-profile: image
           resource-mode: native-qualification
-      - name: Materialize the locked payload
-        run: |
-          mkdir -p .bluebuild
-          python3 scripts/native-installer/watch-memory.py \
-            nix build --impure --accept-flake-config --no-update-lock-file --no-write-lock-file \
-            --max-jobs 1 --cores 2 --file lib/ci-payload.nix payload --no-link --print-out-paths > .bluebuild/payload-path
-      - name: Bind payload archive to this source and run
-        id: pack
-        run: |
-          python3 scripts/bluebuild/shared-payload.py create "$(cat .bluebuild/payload-path)" .bluebuild/payload.tar
-      - name: Upload the immutable shared payload
-        id: upload
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Materialize the shared image payload
+        id: materialize
+        uses: $/.github/actions/materialize-image-payload
         with:
-          name: native-qualification-payload-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .bluebuild/payload.tar
-          include-hidden-files: true
-          if-no-files-found: error
-          retention-days: 7
+          native: "true"
 
   runtime:
     name: Build the locked bootc RPM once
     if: >-
-      github.repository == 'closure-labs/finite' &&
+      inputs.build_runtime && github.repository == 'closure-labs/finite' &&
       (github.ref == 'refs/heads/qualification/native-lifecycle' ||
-      github.ref == 'refs/heads/qualification/native-migration')
+      github.ref == 'refs/heads/qualification/native-migration' ||
+      github.workflow_ref == 'closure-labs/finite/.github/workflows/build.yml@refs/heads/main')
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     outputs:
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      importer_id: ${{ steps.importer.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,5 +88,24 @@ jobs:
           name: native-qualification-runtime-${{ github.run_id }}-${{ github.run_attempt }}
           path: .bluebuild/qualification-runtime/
           include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+      - uses: $/.github/actions/setup-nix
+        if: github.ref == 'refs/heads/main'
+        with:
+          job-profile: image
+          resource-mode: native-qualification
+      - name: Prepare the reviewed host importer
+        if: github.ref == 'refs/heads/main'
+        run: |
+          python3 scripts/native-installer/watch-memory.py bash scripts/native-installer/shared-importer.sh \
+            create "$RUNNER_TEMP/importer"
+      - name: Retain the host importer for sealing and media verification
+        id: importer
+        if: github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-importer-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/importer/
           if-no-files-found: error
           retention-days: 7

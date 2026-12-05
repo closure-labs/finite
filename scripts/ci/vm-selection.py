@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Select premerge VM work from boot, installer and test-harness changes."""
+"""Classify boot, installer and harness changes for local VM diagnostics."""
 import json
 import os
 import re
@@ -31,10 +31,8 @@ HOST_CONTROLLER_ONLY = frozenset({
 })
 
 
-# Workflow files are deliberately absent from FILES: build.yml and image.yml
-# take one premerge image build (impact.PREMERGE_BUILD_PATH), qualification.yml
-# only runs on main, and the queue guest uses local-vm.sh instead. `pins` names
-# composite actions whose whole diff is immutable pin updates.
+# The diagnostic VM boots local-vm.sh. Workflow orchestration is outside
+# that guest, and reviewed composite action pin updates do not change its inputs.
 def required(paths, *, lock_metadata_only=False, pins=frozenset()):
     return paths is None or any((path in FILES or path.startswith(PREFIXES))
                                and path not in HOST_CONTROLLER_ONLY and not (path in pins and actions_file(path))
@@ -97,7 +95,7 @@ def main():
     with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
         print('vm=' + str(selected).lower(), file=output)
     with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-        summary.write('\nPremerge VM validation: ' + ('required for both profiles.' if selected else 'not selected for this change.') + '\n')
+        summary.write('\nLocal VM inputs: ' + ('changed.' if selected else 'unchanged.') + '\n')
         if metadata_only:
             summary.write('\nLock comparison: only original reference metadata changed; resolved inputs and graph match.\n')
 

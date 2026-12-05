@@ -85,6 +85,16 @@ class HandoffTests(unittest.TestCase):
             with self.subTest(jobs=jobs), self.assertRaises(ValueError):
                 handoff.native_preparation(self.identity, lambda _: self.run, lambda *_: jobs)
 
+    def test_build_entrypoint_requires_publisher_job_from_a_trusted_event(self):
+        run = {**self.run, 'path': '.github/workflows/build.yml', 'event': 'push'}
+        job = {**self.job, 'name': 'Publish release / prepare'}
+        handoff.native_preparation(self.identity, lambda _: run, lambda *_: [job])
+        for event, name in [('pull_request', job['name']), ('schedule', job['name']),
+                            ('push', 'Prepare release / prepare')]:
+            with self.subTest(event=event, name=name), self.assertRaises(ValueError):
+                handoff.native_preparation(self.identity, lambda _: {**run, 'event': event},
+                                           lambda *_: [{**job, 'name': name}])
+
     def test_current_approval_and_original_immutable_reference_cannot_be_substituted(self):
         for field, value in (('proposalHash', '0' * 64), ('payloadDigest', '0' * 64),
                              ('productReference', self.reference.replace('f' * 64, 'e' * 64))):

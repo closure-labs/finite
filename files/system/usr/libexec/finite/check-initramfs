@@ -31,7 +31,7 @@ if [[ $backend == native ]] && grep -Fx ostree <<<"$included" >/dev/null; then
   exit 1
 fi
 if [[ $backend == native ]]; then
-  for module in plymouth systemd-ask-password; do
+  for module in drm plymouth systemd-ask-password; do
     if ! grep -Fx "$module" <<<"$included" >/dev/null; then
       echo "Native initramfs lacks required graphical or console unlock module: $module" >&2
       exit 1

@@ -2,31 +2,29 @@ name: Delivery and decision pipeline health
 on:
   schedule:
     - cron: '47 */6 * * *'
-  workflow_run: # zizmor: ignore[dangerous-triggers] Trusted main code reads metadata only.
-    workflows: [Build Finite, Prepare two-image release approval, Publish approved two-image release]
-    types: [completed]
-    branches: [main]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      after_publication:
+        type: boolean
+        required: true
+    secrets:
+      DECIDER_CLIENT:
+        required: false
+      DECIDER_KEY:
+        required: true
 permissions:
   contents: read
   actions: read
-concurrency:
-  group: finite-delivery-health
-  cancel-in-progress: false
 env:
   FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
   FINITE_CI_VARS: ${{ toJSON(vars) }}
 jobs:
   reconcile:
+    concurrency: finite-delivery-health
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
-      vars.FINITE_REVIEW_APP_ID != '' &&
-      (github.event_name != 'workflow_run' ||
-       (github.event.workflow_run.head_repository.full_name == 'closure-labs/finite' &&
-        github.event.workflow_run.head_branch == 'main' &&
-        (github.event.workflow_run.event == 'push' ||
-         github.event.workflow_run.event == 'schedule' ||
-         github.event.workflow_run.event == 'workflow_dispatch')))
+      vars.FINITE_REVIEW_APP_ID != '' && !inputs.after_publication
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -52,7 +50,7 @@ jobs:
             contents: read
             pull-requests: read
             actions: read
-      - name: Generate the preparation and audit token
+      - name: Generate the audit issue token
         id: review-token
         if: always()
         uses: $/.github/actions/review-app-token
@@ -63,7 +61,7 @@ jobs:
           permissions: |
             contents: read
             pull-requests: read
-            actions: write
+            actions: read
             issues: write
       - name: Report delivery and publisher health
         id: health
@@ -79,13 +77,6 @@ jobs:
           name: delivery-health-${{ github.run_id }}-${{ github.run_attempt }}
           path: .bluebuild/delivery-health.json
           retention-days: 30
-      - name: Reconcile release preparation from the same-job snapshot
-        id: preparation
-        if: always() && steps.health.outputs.snapshot == 'true' && steps.review-token.outcome == 'success'
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ steps.review-token.outputs.token }}
-        run: python3 scripts/ci/reconcile-delivery.py --report .bluebuild/delivery-health.json
       - name: Report audit and human decision health independently
         id: decision-health
         if: always() && steps.review-token.outcome == 'success'
@@ -93,23 +84,21 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.review-token.outputs.token }}
         run: python3 scripts/ci/decision-health.py
-      - name: Preserve independent health and preparation failures
+      - name: Require delivery and audit reports
         if: always()
         env:
           HEALTH_OUTCOME: ${{ steps.health.outcome }}
-          PREPARATION_OUTCOME: ${{ steps.preparation.outcome }}
           AUDIT_OUTCOME: ${{ steps.decision-health.outcome }}
         run: |
-          [[ $HEALTH_OUTCOME == success && $PREPARATION_OUTCOME == success && $AUDIT_OUTCOME == success ]]
+          [[ $HEALTH_OUTCOME == success && $AUDIT_OUTCOME == success ]]
   next-development:
+    concurrency: finite-release-cycle-pr
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
-      vars.FINITE_REVIEW_APP_ID != '' &&
-      (github.event_name != 'workflow_run' ||
-       (github.event.workflow_run.name == 'Publish approved two-image release' &&
-        github.event.workflow_run.conclusion == 'success' &&
-        github.event.workflow_run.head_branch == 'main' &&
-        github.event.workflow_run.head_repository.full_name == 'closure-labs/finite'))
+      vars.FINITE_REVIEW_APP_ID != ''
+    # The signed pair is already public. A failed follow-up stays visible and
+    # the scheduled run retries the same version PR independently.
+    continue-on-error: ${{ inputs.after_publication == true }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -119,7 +108,7 @@ jobs:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Stage the next development cycle after both stable releases
         id: cycle

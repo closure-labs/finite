@@ -198,7 +198,7 @@ class Integration(unittest.TestCase):
                     'head_sha': HEAD, 'head_branch': self.source.pull['head']['ref'], 'event': 'pull_request',
                     'status': 'completed', 'conclusion': 'action_required', 'pull_requests': [{'number': 7}]}
         self.collector = {**deepcopy(self.run), 'id': 41, 'workflow_id': 51, 'event': 'pull_request_review',
-                          'path': '.github/workflows/decision-events.yml', 'conclusion': 'success'}
+                          'path': '.github/workflows/build.yml', 'conclusion': 'success'}
         self.recovery = {**deepcopy(self.run), 'id': 42, 'workflow_id': 52, 'event': 'schedule',
                          'head_branch': 'main', 'head_sha': BASE,
                          'path': '.github/workflows/decision-authority.yml', 'conclusion': 'success'}
@@ -427,7 +427,8 @@ class Integration(unittest.TestCase):
         self.assertEqual(self.admit()['runs'][0]['status'], 'execution-approved')
         self.assertEqual(len(self.posts), 1)
         self.assertEqual(self.review_reads, 0)
-        mutations = [{'head_branch': 'attacker'}, {'event': 'pull_request'}, {'conclusion': 'cancelled'},
+        mutations = [{'head_branch': 'attacker'}, {'event': 'pull_request'}, {'event': 'workflow_run'},
+                     {'conclusion': 'cancelled'},
                      {'conclusion': 'timed_out'},
                      {'run_attempt': True}, {'repository': {'id': 9, 'full_name': dependency.REPOSITORY}},
                      {'head_repository': {'id': 9, 'full_name': dependency.REPOSITORY}}]

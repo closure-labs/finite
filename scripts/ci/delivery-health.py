@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import sys
 import time
 from threading import BoundedSemaphore, Lock
@@ -14,7 +13,7 @@ from threading import BoundedSemaphore, Lock
 from publisher_health import inspect_publisher
 from security_decisions import canonical_hash, load_json
 from github_api import get_json
-from release_readiness import CHANNELS, PREFIX, eligible_build, release_status, root_version
+from release_readiness import CHANNELS, PREFIX, REPOSITORY, eligible_build, release_status, root_version
 
 
 def snapshot_identity(env=os.environ):
@@ -28,22 +27,6 @@ def snapshot_identity(env=os.environ):
             or not isinstance(identity['jobName'], str) or not re.fullmatch('[A-Za-z0-9_-]{1,100}', identity['jobName'])):
         raise ValueError('Delivery snapshot requires the exact native job identity')
     return identity
-
-
-def read_snapshot(path, env=os.environ):
-    path = Path(path)
-    if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 1024 * 1024:
-        raise ValueError('Delivery snapshot must be a bounded regular file')
-    report = load_json(path)
-    if (not isinstance(report, dict) or not isinstance(report.get('snapshot'), dict)
-            or type(report['snapshot'].get('schema')) is not int
-            or report['snapshot'] != snapshot_identity(env)
-            or type(report.get('healthy')) is not bool or not isinstance(report.get('release'), dict)
-            or not isinstance(report['release'].get('state'), str)
-            or len(report['release']['state']) > 64 or 'buildRun' not in report
-            or report['buildRun'] is not None and (type(report['buildRun']) is not int or report['buildRun'] <= 0)):
-        raise ValueError('Delivery snapshot differs from this job or has invalid dispatch fields')
-    return report
 
 
 def failed_phases(jobs):
@@ -229,7 +212,11 @@ def inspect_history(revision, version, bot, api, now, observe):
     active, active_problems, active_blockers = [], [], []
     channels = {channel: {'qualified': None, 'promoted': None} for channel in CHANNELS}
     latest_failed_build, selected, completed_index = None, None, 0
+    routed_publishers = []
     for run, jobs in job_inventories(runs, observe):
+        if any(job.get('name') == 'Publish release / prepare' and job.get('conclusion') != 'skipped'
+               for job in jobs['jobs']):
+            routed_publishers.append(run)
         if run.get('status') != 'completed':
             if run.get('status') not in ('queued', 'in_progress', 'waiting', 'pending', 'requested'):
                 raise ValueError('Unknown active build status')
@@ -304,7 +291,7 @@ def inspect_history(revision, version, bot, api, now, observe):
         raise ValueError('Multiple release decisions claim this version; inspect reservations')
     blockers = active_blockers
     if proposals:
-        release = inspect_publisher(proposals[0], api)
+        release = inspect_publisher(proposals[0], api, routed_runs=routed_publishers)
         if release['state'] in ('failed', 'partial', 'not_started', 'unknown'):
             problems.append('Release ' + version + ': ' + release['reason'])
         if release['state'] == 'waiting_approval':
@@ -321,32 +308,6 @@ def inspect_history(revision, version, bot, api, now, observe):
     return {'schema': 1, 'healthy': not problems, 'blockers': blockers, 'problems': problems, 'channels': channels,
             'version': version, 'release': release, 'buildRun': selected, 'activeBuilds': active,
             'latestFailedBuild': latest_failed_build, 'buildHistory': history}
-
-
-def dispatch(report, revision, api=get_json):
-    if report['release']['state'] != 'unprepared' or report['buildRun'] is None:
-        return 'No preparation dispatch needed.'
-    if api(PREFIX + '/git/ref/heads/main')['object']['sha'] != revision:
-        return 'Main advanced; waiting for its delivery reconciliation.'
-    runs = api(PREFIX + f'/actions/workflows/release-set.yml/runs?branch=main&head_sha={revision}&per_page=100')['workflow_runs']
-    if len(runs) >= 100:
-        raise ValueError('Preparation run inventory is incomplete')
-    if any(run.get('head_sha') == revision and run.get('status') != 'completed' for run in runs):
-        return 'Preparation is already queued or running.'
-    if any(run.get('head_sha') == revision and run.get('conclusion') == 'success' for run in runs):
-        return 'Preparation already succeeded; inspect its proposal or explicitly recover its retained packet.'
-    if any(run.get('head_sha') == revision and run.get('status') == 'completed'
-           and run.get('conclusion') != 'success' for run in runs):
-        raise ValueError('Paired preparation already failed or was cancelled at this revision; '
-                         'inspect release-set.yml and explicitly rerun preparation after resolving the failure.')
-    # Dispatch once. On an ambiguous write failure, the next health run first
-    # reconciles remote runs/proposals; the HTTP request itself is never retried.
-    result = subprocess.run(['gh', 'api', '--method', 'POST', PREFIX + '/actions/workflows/release-set.yml/dispatches',
-                             '--input', '-'], input=json.dumps({'ref': 'main', 'inputs': {'build_run': str(report['buildRun'])}}),
-                            text=True, capture_output=True, check=False, timeout=30)
-    if result.returncode:
-        raise ValueError('Preparation dispatch did not confirm success; next reconciliation checks remote state.')
-    return 'Dispatched paired preparation for build ' + str(report['buildRun']) + '.'
 
 
 def summary(report):
@@ -369,6 +330,12 @@ def summary(report):
         lines += ['', f'Build history: {history["runs"]} runs across {history["pages"]} pages ({history["state"]}).']
     release = report['release']
     lines += ['', 'Release publication: ' + release['state'] + ' — ' + release['reason'], '']
+    if timing := release.get('leadTime'):
+        number = timing['pullRequest']
+        opened = timedelta(seconds=timing['openToPublishSeconds'])
+        merged = timedelta(seconds=timing['mergeToPublishSeconds'])
+        lines.append(f'Both signed releases were public {opened} after source PR '
+                     f'[#{number}](https://github.com/{REPOSITORY}/pull/{number}) opened and {merged} after it merged.')
     if release.get('runUrl'):
         lines.append('[Publisher run](' + release['runUrl'] + ')')
     if release.get('phase'):
@@ -395,9 +362,6 @@ def main():
     temporary = target.with_suffix('.tmp')
     temporary.write_text(raw)
     temporary.replace(target)
-    if output := os.environ.get('GITHUB_OUTPUT'):
-        with open(output, 'a') as stream:
-            stream.write('snapshot=true\n')
     with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as output:
         output.write(summary(report))
     return 0 if report['healthy'] else 1

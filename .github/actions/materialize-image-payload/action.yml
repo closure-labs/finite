@@ -1,0 +1,92 @@
+name: Materialize the shared image payload
+description: Resolve the locked Nix payload once for every selected boot architecture
+inputs:
+  native:
+    description: Apply the native qualification runner's memory and CPU limits
+    default: "false"
+outputs:
+  artifact-id:
+    description: Immutable payload artifact ID
+    value: ${{ steps.cache-upload.outputs.artifact-id || steps.upload.outputs.artifact-id }}
+  sha256:
+    description: SHA-256 of the complete run-bound tar archive
+    value: ${{ steps.pack.outputs.sha256 }}
+  revision:
+    description: Git revision staging the payload
+    value: ${{ steps.pack.outputs.revision }}
+  run:
+    description: Workflow run staging the payload
+    value: ${{ steps.pack.outputs.runId }}
+  attempt:
+    description: Workflow attempt staging the payload
+    value: ${{ steps.pack.outputs.runAttempt }}
+runs:
+  using: composite
+  steps:
+    - name: Evaluate the locked payload derivation
+      shell: bash
+      run: |
+        mkdir -p .bluebuild
+        nix eval --impure --accept-flake-config --no-update-lock-file --no-write-lock-file \
+          --file lib/ci-payload.nix --raw payload.drvPath >.bluebuild/payload-drv
+    - name: Restore an authenticated protected-main payload for this derivation
+      id: cache
+      continue-on-error: true
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        FINITE_PAYLOAD_REUSE: ${{ vars.FINITE_PAYLOAD_REUSE || 'on' }}
+      run: python3 scripts/bluebuild/shared-payload.py cache
+    - name: Make room for a cold payload build
+      if: steps.cache.outputs.hit != 'true' && inputs.native != 'true'
+      uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
+      with:
+        skip-if-available: "80G"
+    - name: Build the common locked payload once
+      if: steps.cache.outputs.hit != 'true'
+      shell: bash
+      env:
+        NATIVE: ${{ inputs.native }}
+      run: |
+        command=(nix build --impure --accept-flake-config --no-update-lock-file --no-write-lock-file)
+        if [[ $NATIVE == true ]]; then
+          command=(python3 scripts/native-installer/watch-memory.py "${command[@]}" --max-jobs 1 --cores 2)
+        fi
+        python3 scripts/bluebuild/measure.py payload-build "${command[@]}" \
+          --file lib/ci-payload.nix payload --no-link --print-out-paths >.bluebuild/payload-path
+    - name: Archive the selected payload for this attempt
+      id: pack
+      shell: bash
+      env:
+        CACHE_HIT: ${{ steps.cache.outputs.hit }}
+      run: |
+        path=.bluebuild/cached-payload
+        if [[ $CACHE_HIT != true ]]; then path=$(cat .bluebuild/payload-path); fi
+        python3 scripts/bluebuild/measure.py payload-archive \
+          python3 scripts/bluebuild/shared-payload.py create --drv-file .bluebuild/payload-drv \
+          "$path" .bluebuild/payload.tar | tee .bluebuild/payload-archive.json
+    - name: Share the cold build by derivation on protected main
+      id: cache-upload
+      if: >-
+        (vars.FINITE_PAYLOAD_REUSE || 'on') == 'on' && steps.cache.outputs.hit != 'true' && steps.cache.outputs.name != '' &&
+        github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
+        (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+        github.workflow_ref == 'closure-labs/finite/.github/workflows/build.yml@refs/heads/main'
+      continue-on-error: true
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ steps.cache.outputs.name }}
+        path: .bluebuild/payload.tar
+        include-hidden-files: true
+        if-no-files-found: error
+        retention-days: 14
+    - name: Upload the immutable job payload
+      id: upload
+      if: steps.cache-upload.outputs.artifact-id == ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.native == 'true' && 'native-qualification-payload' || 'image-payload' }}-${{ github.run_id }}-${{ github.run_attempt }}
+        path: .bluebuild/payload.tar
+        include-hidden-files: true
+        if-no-files-found: error
+        retention-days: 14

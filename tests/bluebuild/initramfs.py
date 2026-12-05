@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'files/system/usr/libexec/finite/check-initramfs'
 RELEASE = '7.2.6-300.fc45.x86_64'
 MODULES = ['ostree', 'crypt', 'systemd-cryptsetup', 'fido2']
-NATIVE_MODULES = ['bootc', 'crypt', 'systemd-cryptsetup', 'systemd-ask-password', 'fido2', 'plymouth']
+NATIVE_MODULES = ['bootc', 'crypt', 'systemd-cryptsetup', 'systemd-ask-password', 'fido2', 'drm', 'plymouth']
 CONTENTS = f'lrwxrwxrwx 1 root root 23 init -> usr/lib/systemd/systemd\nusr/lib/modules/{RELEASE}/kernel/dm-crypt.ko.xz\n'
 CONSOLE_PATH = ('lrwxrwxrwx 1 root root 36 usr/lib/systemd/system/sysinit.target.wants/'
                 'systemd-ask-password-console.path -> ../systemd-ask-password-console.path\n')
@@ -69,7 +69,7 @@ class Initramfs(unittest.TestCase):
                                        backend='native').returncode, 0)
 
     def test_native_backend_requires_graphical_and_console_agents(self):
-        for missing in ('plymouth', 'systemd-ask-password'):
+        for missing in ('drm', 'plymouth', 'systemd-ask-password'):
             with self.subTest(module=missing):
                 result = self.check(modules=[m for m in NATIVE_MODULES if m != missing],
                                     contents=NATIVE_CONTENTS, backend='native')

@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Stage one payload artifact from this run or, once verified, from the
-merge-queue run of the same commit; this never authorizes publication."""
+"""Stage validated Nix payloads and reuse immutable protected-main build inputs."""
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -26,6 +25,8 @@ CONTEXT = 'context.json'
 REPOSITORY = 'closure-labs/finite'
 WORKFLOW = '.github/workflows/build.yml'
 PRODUCER_JOB = 'Stage shared image payload'
+CACHE_WORKFLOWS = {WORKFLOW, '.github/workflows/native-production-validation.yml'}
+CACHE_JOBS = {PRODUCER_JOB, 'Build shared native payload once'}
 # The repository variable that selects cross-run reuse. Unset means off.
 REUSE_OPTION = 'FINITE_PAYLOAD_REUSE'
 MODES = ('off', 'shadow', 'on')
@@ -282,6 +283,129 @@ def transport(artifact):
         yield output
 
 
+def download_payload(artifact, path, reader):
+    reading = ci('archive_read')
+    with reader(artifact) as raw:
+        reading.authenticate(raw, artifact)
+        with zipfile.ZipFile(raw) as zipped:
+            entries = list(reading.members(zipped, max_files=1, max_bytes=MAX_BYTES))
+            if [name for name, _ in entries] != ['payload.tar']:
+                raise ValueError('Unexpected payload archive member')
+            with path.open('xb') as output:
+                for chunk in reading.chunks(zipped, entries[0][1]):
+                    output.write(chunk)
+
+
+def cache_name(drv):
+    if not DERIVATION.fullmatch(drv):
+        raise ValueError('Invalid payload derivation path')
+    return 'finite-shared-payload-v1-' + Path(drv).name.split('-', 1)[0]
+
+
+def cache_producer(artifact, name, env, api):
+    origin = artifact.get('workflow_run') or {}
+    repo_id = int(env['GITHUB_REPOSITORY_ID'])
+    rid, head = origin.get('id'), origin.get('head_sha')
+    if (artifact.get('name') != name or artifact.get('expired') is not False
+            or origin.get('head_branch') != 'main' or origin.get('repository_id') != repo_id
+            or origin.get('head_repository_id') != repo_id or type(rid) is not int or rid < 1
+            or rid == int(env['GITHUB_RUN_ID']) or not re.fullmatch('[0-9a-f]{40}', head or '')
+            or type(artifact.get('id')) is not int or artifact['id'] < 1
+            or type(artifact.get('size_in_bytes')) is not int
+            or not 0 < artifact['size_in_bytes'] <= MAX_BYTES + 1024**2
+            or not re.fullmatch('sha256:[0-9a-f]{64}', artifact.get('digest') or '')):
+        return None
+    prefix = f'repos/{REPOSITORY}/actions/runs/{rid}'
+    run = api(prefix)
+    if (run.get('id') != rid or run.get('head_sha') != head or run.get('head_branch') != 'main'
+            or run.get('path') not in CACHE_WORKFLOWS or run.get('event') not in TRUSTED_EVENTS
+            or any(run.get(key, {}).get('id') != repo_id or run.get(key, {}).get('full_name') != REPOSITORY
+                   for key in ('head_repository', 'repository'))):
+        return None
+    # The archive belongs to a specific successful producer attempt. A partial
+    # workflow rerun must never silently rebind it to the latest attempt.
+    latest = run.get('run_attempt')
+    if type(latest) is not int or latest < 1:
+        return None
+    jobs = []
+    for page in range(1, 11):
+        result = api(f'{prefix}/jobs?filter=all&per_page=100&page={page}')
+        entries = result['jobs']
+        if not isinstance(entries, list) or len(entries) > 100:
+            return None
+        jobs.extend(entries)
+        if len(jobs) == result['total_count']:
+            break
+        if len(entries) != 100:
+            return None
+    else:
+        return None
+    created = timestamp(artifact['created_at'])
+    producers = [job for job in jobs if job.get('name', '').split(' / ')[-1] in CACHE_JOBS
+                 and job.get('run_id') == rid and type(job.get('run_attempt')) is int
+                 and 1 <= job['run_attempt'] <= latest
+                 and job.get('head_sha') == head and job.get('status') == 'completed'
+                 and job.get('conclusion') == 'success' and 'ubuntu-24.04' in job.get('labels', [])
+                 and any(step.get('name') == 'Materialize the shared image payload'
+                         and step.get('conclusion') == 'success'
+                         and timestamp(step['started_at']) <= created <= timestamp(step['completed_at']) + timedelta(seconds=1)
+                         for step in job.get('steps', []))]
+    if len(producers) != 1:
+        return None
+    return {'repository': REPOSITORY, 'revision': head, 'runId': str(rid),
+            'runAttempt': str(producers[0]['run_attempt'])}
+
+
+def restore_cache(drv, destination, env, api=None, reader=transport):
+    name = cache_name(drv)
+    if api is None:
+        deadline = time.monotonic() + 60
+        def api(endpoint):
+            return ci('github_api').get_json(endpoint, deadline=deadline)
+    artifacts = api(f'repos/{REPOSITORY}/actions/artifacts?name={name}&per_page=10')['artifacts']
+    # Discovery is a bounded optimization. Every candidate is authenticated
+    # independently; a miss or an unverifiable entry is safe to rebuild.
+    for artifact in artifacts[:10]:
+        producer = cache_producer(artifact, name, env, api)
+        if producer is None:
+            continue
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='finite-cache-', dir=destination.parent) as temporary:
+            root = Path(temporary)
+            archive = root / 'payload.tar'
+            download_payload(artifact, archive, reader)
+            summary, _ = inspect(archive, {**producer, 'drvPath': drv}, tree=True)
+            subprocess.run(['tar', '--no-same-owner', '-C', temporary, '-xf', str(archive.resolve())],
+                           check=True, timeout=300)
+            payload = root / 'payload'
+            if not complete(payload):
+                raise ValueError('Incomplete cached image payload')
+            payload.rename(destination)
+            return {**producer, 'artifactId': artifact['id'], 'artifactDigest': artifact['digest'],
+                    'drvPath': drv, **summary}
+    return None
+
+
+def cache_command(args, env):
+    drv = args.drv_file.read_text().strip()
+    name = cache_name(drv)
+    record = None
+    if env.get(REUSE_OPTION) == 'on' and token(env):
+        try:
+            record = restore_cache(drv, args.destination, env)
+        except (KeyError, TypeError, ValueError, OSError, RuntimeError, tarfile.TarError,
+                zipfile.BadZipFile, subprocess.SubprocessError) as error:
+            print('::warning::Shared payload cache unavailable; building locally: ' + type(error).__name__)
+    write(args.record, {'drvPath': drv, 'producer': record})
+    with open(env['GITHUB_OUTPUT'], 'a') as output:
+        print(f'name={name}', file=output)
+        print('hit=' + str(record is not None).lower(), file=output)
+    if record and env.get('GITHUB_STEP_SUMMARY'):
+        with open(env['GITHUB_STEP_SUMMARY'], 'a') as output:
+            print(f"Reused the locked Nix payload from run {record['runId']}, attempt {record['runAttempt']}, "
+                  f"artifact {record['artifactId']}, tree `{record['treeSha256']}`.", file=output)
+
+
 def lookup(env, drv, api=None, reader=transport, now=None):
     """Find and fully verify the queue payload for this commit, or say why not."""
     if not isinstance(drv, str) or not DERIVATION.fullmatch(drv):
@@ -292,20 +416,9 @@ def lookup(env, drv, api=None, reader=transport, now=None):
     run, job, artifact = found['run'], found['job'], found['artifact']
     expected = {'repository': REPOSITORY, 'revision': run['head_sha'],
                 'runId': str(run['id']), 'runAttempt': str(run['run_attempt'])}
-    reading = ci('archive_read')
     with tempfile.TemporaryDirectory(prefix='finite-payload-reuse-') as temporary:
         path = Path(temporary) / 'payload.tar'
-        with reader(artifact) as raw:
-            # The API digest authenticates the ZIP; the archive digest exported
-            # to the image jobs is then computed here from those exact bytes.
-            reading.authenticate(raw, artifact)
-            with zipfile.ZipFile(raw) as zipped:
-                entries = list(reading.members(zipped, max_files=1, max_bytes=MAX_BYTES))
-                if [name for name, _ in entries] != ['payload.tar']:
-                    raise ValueError('Unexpected payload archive member')
-                with path.open('xb') as output:
-                    for chunk in reading.chunks(zipped, entries[0][1]):
-                        output.write(chunk)
+        download_payload(artifact, path, reader)
         summary, actual = inspect(path, expected, tree=True)
     if actual['schema'] != 2:
         return {'eligible': False, 'reason': 'derivation-unrecorded'}
@@ -515,6 +628,10 @@ def main():
         observe.add_argument('--record', type=Path, default=Path('.bluebuild/payload-reuse.json'))
     commands.choices['reuse'].add_argument('--drv-file', type=Path, default=Path('.bluebuild/payload-drv'))
     commands.choices['compare'].add_argument('--built', type=Path, default=Path('.bluebuild/payload-archive.json'))
+    cached = commands.add_parser('cache')
+    cached.add_argument('--drv-file', type=Path, default=Path('.bluebuild/payload-drv'))
+    cached.add_argument('--destination', type=Path, default=Path('.bluebuild/cached-payload'))
+    cached.add_argument('--record', type=Path, default=Path('.bluebuild/payload-cache.json'))
     commands.add_parser('validate')
     unpack = commands.add_parser('stage')
     unpack.add_argument('archive', type=Path)
@@ -523,6 +640,9 @@ def main():
             commands.choices[command].add_argument('--' + name, required=True)
     unpack.add_argument('--destination', type=Path, default=Path('files/payload'))
     args = parser.parse_args()
+    if args.command == 'cache':
+        cache_command(args, os.environ)
+        return
     if args.command in ('reuse', 'compare'):
         # Observation and lookup only: nothing here may fail the payload job.
         try:

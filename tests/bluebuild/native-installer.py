@@ -566,7 +566,9 @@ class Media(unittest.TestCase):
         self.assertIsNotNone(fullmatch(production['RECOVERY_KEY'], key))
         self.assertIsNone(fullmatch(production['RECOVERY_KEY'], key.replace(b'c', b'x')))
         self.assertTrue(production['UNLOCK_SCREEN'].search('Please enter pass phrase for disk'))
-        self.assertFalse(production['UNLOCK_SCREEN'].search('Login:'))
+        for status in ('Login:', 'Started Forward Password Requests to Plymouth Directory Watch',
+                       'Started systemd-ask-password-console.service', 'Listening on encrypted volumes.'):
+            self.assertFalse(production['UNLOCK_SCREEN'].search(status))
         channel = Mock()
         channel.__iter__ = Mock(return_value=iter((b'{"event":"RESUME"}\r\n', b'{"return": {}}\r\n')))
         self.assertEqual(production['qmp_command'](channel, 'send-key', **{'hold-time': 30}), {})
@@ -665,6 +667,33 @@ class Media(unittest.TestCase):
                 wait(guest, None, Path('screen.ppm'), 80, 55)
         read_screen.assert_not_called()
 
+    def test_graphical_unlock_checks_running_cmdline_and_password_agent(self):
+        check = runpy.run_path(str(self.directory / 'validation-guest.py'))['graphical_unlock_agent']
+        started = '39f53479d3a045ac8e11786248231fbf'
+        with patch.dict(check.__globals__, capture=Mock(return_value=started)) as scope:
+            self.assertEqual(check(['rw', 'plymouth.use-simpledrm=0']), 'systemd-ask-password-plymouth.service')
+            self.assertIn('UNIT=systemd-ask-password-plymouth.service', scope['capture'].call_args.args)
+            for event_field in ('--boot', '_PID=1', '_RUNTIME_SCOPE=initrd'):
+                self.assertIn(event_field, scope['capture'].call_args.args)
+        for args in ([], ['plymouth.use-simpledrm=1'], ['plymouth.use-simpledrm=0', 'plymouth.use-simpledrm']):
+            with self.subTest(args=args), self.assertRaisesRegex(ValueError, 'renderer preference'):
+                check(args)
+        with patch.dict(check.__globals__, capture=Mock(return_value='')), self.assertRaisesRegex(ValueError, 'agent'):
+            check(['plymouth.use-simpledrm=0'])
+
+    def test_graphical_unlock_rejects_details_prompt_before_escape(self):
+        wait = runpy.run_path(str(self.directory / 'qualify-production.py'))['wait_for_unlock_screen']
+        guest = Mock(output=b'')
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / 'frame.ppm'
+            image.write_bytes(b'P6\n1024 768\n255\n')
+            ocr = ('level\tblock_num\tpar_num\tline_num\tleft\ttop\twidth\ttext\n'
+                   '5\t1\t1\t1\t4\t702\t220\tEnter passphrase for disk\n')
+            with patch.dict(wait.__globals__, qmp_command=Mock()), patch('time.monotonic', return_value=1), \
+                    patch('subprocess.check_output', return_value=ocr), self.assertRaisesRegex(ValueError, 'before Escape'):
+                wait(guest, None, image, 5, 0, layout='graphical')
+            guest.read_console.assert_not_called()
+
     def test_graphical_unlock_requires_the_requested_screen_layout(self):
         production = runpy.run_path(str(self.directory / 'qualify-production.py'))
         classify = production['prompt_in_layout']
@@ -678,6 +707,10 @@ class Media(unittest.TestCase):
                 other = 'details' if mode == 'graphical' else 'graphical'
                 self.assertFalse(classify(image, columns + row, other))
             self.assertFalse(classify(image, columns + '5\t1\t1\t1\t400\t280\t200\tLogin\n', 'graphical'))
+            for status in ('Started Forward Password Requests to Plymouth Directory Watch',
+                           'systemd-ask-password-plymouth.path'):
+                log_line = f'5\t1\t1\t1\t4\t702\t480\t{status}\n'
+                self.assertFalse(classify(image, columns + log_line, 'details'))
 
     def test_production_observer_uses_bounded_private_unlock_checkpoints(self):
         production = runpy.run_path(str(self.directory / 'qualify-production.py'))
@@ -728,15 +761,20 @@ class Media(unittest.TestCase):
     def test_production_workflow_keeps_branch_readiness_outside_signing(self):
         import yaml
 
-        document = yaml.safe_load((ROOT / '.github/workflows/native-production-validation.yml').read_text())
+        readiness = yaml.safe_load((ROOT / '.github/workflows/native-production-validation.yml').read_text())
+        self.assertEqual(list(readiness['jobs']), ['importer-readiness'])
+        self.assertIn("github.ref == 'refs/heads/qualification/native-production-readiness'",
+                      readiness['jobs']['importer-readiness']['if'])
+        document = yaml.safe_load((ROOT / '.github/workflows/build.yml').read_text())
         self.assertEqual(document['permissions'], {'contents': 'read'})
-        jobs = document['jobs']
-        for name in ('inputs', 'root', 'seal', 'exact-media', 'security', 'attest', 'registry-sign', 'promote'):
+        jobs = {name.removeprefix('native-'): job for name, job in document['jobs'].items()
+                if name.startswith('native-')}
+        for name in ('root', 'seal', 'exact-media', 'security', 'attest', 'registry-sign', 'promote'):
             self.assertIn("github.ref == 'refs/heads/main'", jobs[name]['if'])
-        self.assertIn("github.ref == 'refs/heads/qualification/native-production-readiness'", jobs['importer-readiness']['if'])
         seal = jobs['seal']
         self.assertEqual(seal['environment'], 'boot-signing')
-        self.assertEqual(seal['needs'], 'root')
+        self.assertIn('native-root', seal['needs'])
+        self.assertIn("needs.native-root.result == 'success'", seal['if'])
         self.assertIn("github.event_name == 'workflow_dispatch'", seal['if'])
         self.assertNotIn('uses', seal)
         secret_steps = [(name, step['name'], key) for name, job in jobs.items()
@@ -749,14 +787,17 @@ class Media(unittest.TestCase):
         ])
         triggers = document.get('on', document.get(True))
         self.assertIn('schedule', triggers)
+        self.assertIn('workflow_dispatch', triggers)
         self.assertIn("github.event_name == 'schedule'", seal['if'])
-        self.assertIn("inputs.channel || 'finite-native-dev'", document['concurrency']['group'])
+        self.assertIn('finite-native-candidate-', jobs['root']['concurrency']['group'])
+        self.assertNotIn('concurrency', seal)
+        self.assertIn('needs.checks.outputs.native_channel', jobs['promote']['concurrency']['group'])
         signer = jobs['registry-sign']
-        self.assertEqual(signer['needs'], ['seal', 'exact-media', 'security', 'attest'])
+        self.assertEqual(signer['needs'], ['checks', 'native-seal', 'native-exact-media', 'native-security', 'native-attest'])
         self.assertEqual(signer['environment'], 'image-signing')
         self.assertLess(next(i for i, step in enumerate(signer['steps']) if 'native-publication.py' in step.get('run', '')),
                         next(i for i, step in enumerate(signer['steps']) if 'COSIGN_PRIVATE_KEY' in step.get('env', {})))
-        self.assertIn('registry-sign', jobs['promote']['needs'])
+        self.assertIn('native-registry-sign', jobs['promote']['needs'])
         for job in (signer, jobs['promote']):
             review = next(step for step in job['steps'] if step.get('id') == 'review-token')
             admission = next(step for step in job['steps'] if 'native-publication.py' in step.get('run', ''))
@@ -766,17 +807,40 @@ class Media(unittest.TestCase):
         upload = next(step['run'] for step in seal['steps'] if 'skopeo' in step.get('run', '')
                       and 'copy --preserve-digests' in step['run'])
         self.assertIn('python3 scripts/bluebuild/native_oci.py', upload)
-        self.assertIn('"$layout" "docker://ghcr.io/closure-labs/finite:candidate-$PROFILE"', upload)
-        self.assertEqual(jobs['exact-media']['needs'], ['root', 'seal'])
+        self.assertIn('candidate-sealed-$PROFILE-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT', upload)
+        self.assertIn('--digestfile "$RUNNER_TEMP/native-uploaded-digest" "$layout" "docker://$stage"', upload)
+        inspect = next(step['run'] for step in seal['steps'] if 'inspect-built.sh' in step.get('run', ''))
+        self.assertIn('true "$(cat "$RUNNER_TEMP/native-uploaded-digest")"', inspect)
+        self.assertEqual(jobs['exact-media']['needs'], ['checks', 'native-tools', 'native-root', 'native-seal'])
         consumer = next(step for step in jobs['exact-media']['steps'] if 'hosted-production.sh' in step.get('run', ''))
-        self.assertEqual(consumer['env']['DIGEST'], '${{ needs.seal.outputs.digest }}')
-        self.assertEqual(consumer['env']['SEAL_ARTIFACT'], '${{ needs.seal.outputs.evidence }}')
-        self.assertEqual(consumer['env']['SOURCE_REVISION'], '${{ needs.root.outputs.source_revision }}')
-        self.assertEqual(consumer['env']['GRAPHICAL_UNLOCK'], "${{ (inputs.channel || 'finite-native-dev') == 'finite-native-dev' || inputs.graphical_unlock }}")
+        self.assertEqual(consumer['env']['DIGEST'], '${{ needs.native-seal.outputs.digest }}')
+        self.assertEqual(consumer['env']['SEAL_ARTIFACT'], '${{ needs.native-seal.outputs.evidence }}')
+        self.assertEqual(consumer['env']['SOURCE_REVISION'], '${{ needs.native-root.outputs.source_revision }}')
+        self.assertEqual(consumer['env']['GRAPHICAL_UNLOCK'], "${{ needs.checks.outputs.native_channel == 'finite-native-dev' || inputs.graphical_unlock }}")
         self.assertNotIn('GRAPHICAL_UNLOCK', jobs['seal']['env'])
         self.assertEqual(jobs['exact-media']['permissions']['packages'], 'read')
         self.assertNotIn('secrets', jobs['exact-media'])
         self.assertNotIn('always()', jobs['exact-media']['steps'][-1].get('if', ''))
+
+    def test_native_receipts_follow_successful_producers_across_partial_retries(self):
+        attempt = runpy.run_path(str(self.directory / 'artifact-attempt.py'))['producer_attempt']
+        for producer in ('1', '3'):
+            self.assertEqual(attempt(f'image-finite-native-dev-10-{producer}', 'image-finite-native-dev', '10', '3'),
+                             producer)
+        for invalid in ('image-finite-native-dev-10-4', 'image-finite-native-dev-10-0',
+                        'image-finite-native-dev-11-2', 'image-finite-native-10-1', 'image-finite-native-dev-10-01'):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                attempt(invalid, 'image-finite-native-dev', '10', '3')
+
+        import yaml
+        build = yaml.safe_load((ROOT / '.github/workflows/build.yml').read_text())['jobs']
+        jobs = {name.removeprefix('native-'): job for name, job in build.items() if name.startswith('native-')}
+        for name in ('registry-sign', 'promote'):
+            self.assertEqual(jobs[name]['env']['SECURITY_ATTEMPT'], '${{ needs.native-security.outputs.attempt }}')
+            self.assertEqual(jobs[name]['env']['VM_ATTEMPT'], '${{ needs.native-exact-media.outputs.attempt }}')
+        self.assertEqual(jobs['attest']['with']['evidence_attempt'], '${{ needs.native-security.outputs.attempt }}')
+        self.assertIs(jobs['tools']['with']['build_payload'], False)
+        self.assertEqual(jobs['root']['with']['runtime_artifact_id'], '${{ needs.native-tools.outputs.runtime_id }}')
 
     def test_workflow_is_manual_main_only_and_uploads_unqualified_media(self):
         import yaml

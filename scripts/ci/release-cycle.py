@@ -51,7 +51,7 @@ def main():
     argparse.ArgumentParser(description=__doc__).parse_args()
     if (os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('GITHUB_REPOSITORY') != 'closure-labs/finite'
             or os.environ.get('GITHUB_REF') != 'refs/heads/main'
-            or os.environ.get('GITHUB_EVENT_NAME') not in ('workflow_run', 'schedule', 'workflow_dispatch')):
+            or os.environ.get('GITHUB_EVENT_NAME') not in ('push', 'schedule', 'workflow_dispatch')):
         raise ValueError('Post-release preparation requires trusted hosted main')
     revision = os.environ.get('GITHUB_SHA', '')
     checkout = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True, timeout=10).strip()

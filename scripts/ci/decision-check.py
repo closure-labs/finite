@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from urllib.parse import urlencode
 
 from security_decisions import canonical_hash
 
@@ -16,7 +17,7 @@ SPEC = importlib.util.spec_from_file_location('decision_authority', Path(__file_
 authority = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(authority)
 CHECK_NAME = 'Maintainer decision authority'
-COLLECTOR = '.github/workflows/decision-events.yml'
+COLLECTOR = '.github/workflows/build.yml'
 CONTROLLER = '.github/workflows/decision-authority.yml'
 REVIEW_STAMP = 'finite-authority-v1:'
 QUEUE = re.compile(r'gh-readonly-queue/main/pr-([1-9][0-9]*)-[0-9a-f]{7,40}')
@@ -119,7 +120,7 @@ def collector_targets(run, repository, github=None):
     if (not isinstance(run, dict) or run.get('path') != COLLECTOR
             or run.get('repository', {}).get('full_name') != repository
             or run.get('status') != 'completed' or run.get('conclusion') != 'success'
-            or run.get('event') not in ('pull_request', 'pull_request_review', 'merge_group')
+            or run.get('event') not in ('pull_request_review', 'merge_group')
             or not authority.SHA.fullmatch(run.get('head_sha', ''))):
         raise authority.AuthorityError('Untrusted or incomplete decision-event collector run')
     if run['event'] == 'merge_group':
@@ -133,17 +134,32 @@ def collector_targets(run, repository, github=None):
     pulls = run.get('pull_requests', [])
     if not isinstance(pulls, list):
         raise authority.AuthorityError('Invalid collector PR metadata')
-    if not pulls:
-        # GitHub omits PR associations for some review-triggered workflow runs.
-        pulls = authority.collection(api, f'repos/{repository}/pulls?state=open&base=main')
+    lookup_source = not pulls
+    if lookup_source:
+        # A review run for a fork may omit pull_requests. Match only its native
+        # branch and repository rather than rechecking every open PR.
+        source = run.get('head_repository') or {}
+        source_name, branch = source.get('full_name'), run.get('head_branch')
+        if (not isinstance(source_name, str) or not authority.REPOSITORY.fullmatch(source_name)
+                or not isinstance(branch, str) or not branch):
+            raise authority.AuthorityError('Review event lacks its native source repository or branch')
+        query = urlencode({'state': 'open', 'base': 'main', 'head': source_name.split('/')[0] + ':' + branch})
+        pulls = authority.collection(api, f'repos/{repository}/pulls?{query}')
     targets = []
     for pull in pulls:
         if not isinstance(pull, dict) or type(pull.get('number')) is not int or pull['number'] < 1:
             raise authority.AuthorityError('Invalid collector PR identity')
         live = api(f'repos/{repository}/pulls/{pull["number"]}')
-        if live.get('state') == 'open' and live.get('base', {}).get('ref') == 'main':
-            targets.append((pull['number'], None))
-    return sorted(set(targets))
+        if live.get('state') != 'open' or live.get('base', {}).get('ref') != 'main':
+            continue
+        if lookup_source:
+            head = live.get('head', {})
+            if (head.get('sha') != run['head_sha'] or head.get('ref') != branch
+                    or (head.get('repo') or {}).get('full_name') != source_name):
+                continue
+        targets.append((pull['number'], None))
+        targets.extend((pull['number'], sha) for sha in queue_targets(api, repository, pull['number']))
+    return sorted(set(targets), key=lambda item: (item[0], item[1] or ''))
 
 
 def resolve_targets(repository, run_id, github=None):
@@ -341,13 +357,12 @@ def run_checks(repository, run_id, expected_bot, app_id, github=None, api_post=N
         targets = collector_targets(run, repository, api)
     if expected is not None:
         number, head, target = expected
+        selected = (number, target if target != head or run['event'] == 'merge_group' else None)
         if (type(number) is not int or number < 1 or not isinstance(head, str)
                 or not authority.SHA.fullmatch(head) or not isinstance(target, str)
-                or not authority.SHA.fullmatch(target)
-                or (number, target if recovery and target != head or run['event'] == 'merge_group' else None) not in targets
-                or not recovery and run['event'] != 'merge_group' and target != head):
+                or not authority.SHA.fullmatch(target) or selected not in targets):
             raise authority.AuthorityError('Worker differs from authenticated collector targets')
-        targets = [(n, t) for n, t in targets if n == number]
+        targets = [selected]
     for number, target in targets:
         pull = api(f'repos/{repository}/pulls/{number}')
         sha = target or pull.get('head', {}).get('sha', '')

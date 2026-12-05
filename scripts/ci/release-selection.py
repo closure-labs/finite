@@ -3,7 +3,9 @@
 import json
 import os
 import re
+import subprocess
 import sys
+from pathlib import Path
 
 from impact import PROFILES
 
@@ -49,6 +51,46 @@ def select(event_name, target, reconcile):
     return {'checks': True, 'nix': False, 'profiles': [CHANNELS[target]]}
 
 
+def release_route(env):
+    """Identify a recorded proposal without treating the push itself as approval."""
+    event = env['GITHUB_EVENT_NAME']
+    protected = env.get('GITHUB_REPOSITORY') == 'closure-labs/finite' and env.get('GITHUB_REF') == 'refs/heads/main'
+    proposal = env.get('PROPOSAL_HASH', '')
+    prepare = env.get('PREPARE_RUN', '')
+    packet = env.get('PACKET_REF', '')
+    if proposal or packet or prepare:
+        if event != 'workflow_dispatch' or not protected:
+            raise ValueError('Release recovery requires a manual dispatch on protected main')
+        if prepare:
+            if proposal or packet or not re.fullmatch(r'[1-9][0-9]{0,19}(/[1-9][0-9]{0,9})?', prepare):
+                raise ValueError('Prepare requires one build run ID with an optional attempt')
+        elif not re.fullmatch('[0-9a-f]{64}', proposal):
+            raise ValueError('Publication requires an approved proposal hash')
+        if (env.get('RELEASE_TARGET', 'automatic') != 'automatic'
+                or any(env.get(key) for key in ('RESUME_RUN', 'RESUME_DIGEST', 'DECISION_REQUEST'))
+                or any(env.get(key) == 'true' for key in
+                       ('RECONCILE', 'DIAGNOSTIC_SECURITY', 'GRAPHICAL_UNLOCK', 'FORCE_QUALIFY'))):
+            raise ValueError('Release recovery cannot be combined with image qualification options')
+        return proposal, True
+    if event != 'push' or not protected:
+        return '', False
+    payload = json.loads(Path(env['GITHUB_EVENT_PATH']).read_text())
+    before, after = payload['before'], payload['after']
+    if (after != env['GITHUB_SHA'] or not all(re.fullmatch('[0-9a-f]{40}', rev) and int(rev, 16)
+                                              for rev in (before, after))):
+        raise ValueError('Cannot identify protected push revisions')
+    raw = subprocess.check_output(['git', 'diff', '--name-status', '--no-renames', '-z', before, after, '--'])
+    fields = raw.split(b'\0')[:-1]
+    changes = list(zip(fields[::2], fields[1::2], strict=True))
+    proposals = [path for status, path in changes if status == b'A' and
+                 re.fullmatch(rb'automation/decisions/releases/[0-9a-f]{64}\.json', path)]
+    if len(proposals) > 1:
+        raise ValueError('Multiple release decisions merged together; dispatch each approved proposal explicitly')
+    if not proposals:
+        return '', False
+    return proposals[0].rsplit(b'/', 1)[1][:-5].decode(), len(changes) == 1
+
+
 def main():
     reconcile = os.environ.get('RECONCILE', 'false')
     if reconcile not in {'true', 'false'}:
@@ -61,26 +103,42 @@ def main():
                         reconcile == 'true', os.environ.get('RESUME_RUN', ''),
                         os.environ.get('RESUME_DIGEST', ''), os.environ.get('GITHUB_REPOSITORY', ''),
                         os.environ.get('GITHUB_REF', ''))
-    plan = select(os.environ['GITHUB_EVENT_NAME'], target, reconcile == 'true')
+    proposal, publication_only = release_route(os.environ)
+    if publication_only:
+        plan = {'checks': False, 'nix': False, 'profiles': [], 'native_profiles': []}
+    elif target in ('finite-native', 'finite-native-dev'):
+        if (os.environ['GITHUB_EVENT_NAME'] != 'workflow_dispatch' or reconcile == 'true'
+                or os.environ.get('GITHUB_REPOSITORY') != 'closure-labs/finite'
+                or os.environ.get('GITHUB_REF') != 'refs/heads/main'):
+            raise ValueError('Native qualification requires an explicit protected main dispatch')
+        plan = {'checks': True, 'nix': False, 'profiles': [], 'native_profiles': [target]}
+    else:
+        if os.environ.get('GRAPHICAL_UNLOCK') == 'true':
+            raise ValueError('Graphical unlock selection requires an explicit native target')
+        plan = select(os.environ['GITHUB_EVENT_NAME'], target, reconcile == 'true')
     validate_resume(os.environ['GITHUB_EVENT_NAME'], target, reconcile == 'true',
                     os.environ.get('RESUME_RUN', ''), os.environ.get('RESUME_DIGEST', ''),
                     os.environ.get('GITHUB_REPOSITORY', ''), os.environ.get('GITHUB_REF', ''))
     with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+        if proposal:
+            print('proposal=' + proposal, file=output)
+        if publication_only:
+            print('publication_only=true', file=output)
         print('selected=' + str(plan is not None).lower(), file=output)
         if plan is not None:
             for name, value in plan.items():
                 print(name + '=' + json.dumps(value, separators=(',', ':')), file=output)
     if plan is not None:
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-            summary.write('### Explicit manual channel selection\n\n')
-            summary.write(f'Channel: {target}; profile: {plan["profiles"][0]}.\n\n')
-            summary.write('All source/runtime checks remain required. Trusted main publication '
-                          'also requires candidate security, isolated signing and boot qualification. '
-                          'Other refs validate only.\n')
+            if publication_only:
+                summary.write(f'Publishing approved release proposal `{proposal}`.\n' if proposal else
+                              f'Preparing qualified build `{os.environ["PREPARE_RUN"]}` for review.\n')
+            else:
+                summary.write(f'Selected image channel: `{target}`.\n')
 
 
 if __name__ == '__main__':
     try:
         main()
-    except (KeyError, ValueError, OSError) as error:
+    except (KeyError, ValueError, OSError, subprocess.SubprocessError) as error:
         sys.exit(f'Release selection failed: {error}')

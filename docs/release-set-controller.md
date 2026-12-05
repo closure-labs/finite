@@ -71,12 +71,14 @@ including partial execution, permanent version conflicts, CAS contention,
 changed remote assets, local symlinks, mismatched qualification, and idempotent
 retry. No live release is created by these tests.
 
-The active `release-set.yml` workflow prepares a packet through
-`prepare-release-set.py` and optionally opens a bot-authored release proposal
-when the review App is configured. It does not sign or publish. Retained legacy
-recovery workflows cannot bypass the current decision and publication controls.
-Preparation uses a successful build at the same trusted main checkout revision,
-requires preserved qualified ISOs for both channels, and collects fresh scans.
+On trusted main, **Build Finite** starts **Prepare release / prepare** after its CI gate,
+both promotions, both qualifications and their preserved ISOs succeed for that
+attempt. Preparation checks its own in-progress job and producer identity,
+collects the release packet, and opens the paired proposal when the review App
+is configured. For manual preparation, dispatch **Build Finite** on main with `prepare_run`
+set to the completed producer at the same revision (`RUN_ID` or `RUN_ID/ATTEMPT`).
+A completed producer with an isolated native or subsequent preparation failure
+can supply the same attempt’s successful OSTree gate, promotions, qualification and ISOs. An existing published or proposed version skips preparation.
 The initial packet reference belongs in the PR review material or immutable
 external evidence storage; refreshed evidence must not enter the immutable
 release proposal envelope. Root controller integration must reauthenticate
@@ -84,9 +86,9 @@ accepted scan decisions and the merged release approval before execution.
 
 ## Approved publication and recovery
 
-`publish-release-set.yml` is active with the configured maintainer-decision
-mode, App and approved baseline. Dispatch on main with the merged
-proposal's full canonical hash. Preparation reauthenticates that proposal,
+**Build Finite** routes its prepare, sign and publish jobs using the merged proposal’s
+canonical hash. For manual publication or recovery, dispatch **Build Finite** on
+main with the full hash in `proposal_hash`. Preparation reauthenticates that proposal,
 resolves exactly one initial packet reference from its originating bot PR body,
 fetches by OCI digest, checks the successful trusted release-set producer, and
 checks every approved product hash. The PR body is a discovery aid, never authority.
@@ -99,15 +101,19 @@ incomplete inventories, authentication failures and malformed responses stop
 execution. This discovery fallback does not grant approval: the reviewed and
 merged proposal bytes, ancestry and current human authority are still checked.
 Large transfers finish before the final authority token is issued. The publisher
-first checks live release approval, then stages the OCI products and original
-Actions ZIP using the job's read-only artifact credential. This keeps archive
+first checks live release approval, then stages the OCI evidence and the small
+product manifest from Actions using the job's read-only artifact credential.
+It verifies the approved ISO part and Containerfile hashes against both the
+native inventory and the digest-addressed OCI layer descriptors. The publication
+job fetches the product bytes and verifies their signed hashes before staging
+the two release pages. Historical packets use their original product ZIP. This keeps archive
 retries from consuming the one-hour App installation token used for team and
 security-decision authentication. A fresh repository-scoped App token is issued
 after staging and its private key is cleared before scans run.
 
 The scan phase fetches the immutable OCI manifest again, rehashes every staged
 member, reauthenticates the original artifact producer and ZIP size/digest, and
-compares every archived member with the approved products. Staged bytes are
+compares every product with its recorded hash and size. Staged bytes are
 never trusted merely because a prior step succeeded. Missing or changed bytes
 fail rather than being silently redownloaded during authority processing. The
 temporary ZIP is deleted before scans and excluded from retained evidence.
@@ -121,15 +127,16 @@ for its push and manual dispatch events, as well as the manual preparation
 workflow. It reuses inventory bytes only; vulnerability findings, database
 freshness and current security admission are evaluated again for both images.
 
-An isolated signer job uses the main-only `release` environment without a second
-manual reviewer. The release proposal supplies the human decision. It checks
+The signer binds the main-only `release` environment directly in **Build Finite**,
+so it can resolve the environment-scoped Cosign key. The release proposal supplies the human decision. It checks
 current authority before exposing scoped signing keys, signs
 both complete asset checksum manifests and verifies them with the public key.
 A separate publisher rechecks release and security authority, verifies both
 checksum bundles and exact product/evidence byte coverage, stages both releases,
 then publishes. Its repository-writing token is separate from the read-only
-App token used for reviewer verification. All normal and legacy recovery release
-workflows share `finite-official-release` concurrency.
+App token used for reviewer verification. Preparation, signing and publication each serialize attempts for the same
+proposal. Separate proposals can progress independently. The publication journal
+reserves each version across payloads and leases each payload before writes.
 
 The signer saves an immutable OCI envelope of the exact signed manifests and
 reports plus the original immutable product reference; its digest appears in
@@ -144,17 +151,22 @@ digest and bounded regular members before extraction. Expired signed artifacts
 require the immutable signed OCI packet. Missing or conflicting remote evidence
 stops recovery rather than overwriting or retargeting anything.
 
-Merging one new canonical release decision on main starts publication automatically;
-manual dispatch is reserved for explicit execution or recovery. The push handler
+Merging one new canonical release decision on main routes **Build Finite**
+to the paired publisher. Manual dispatch remains available for recovery. The push handler
 uses the authenticated before/after comparison, requires exactly one newly added
 release ledger record, verifies its canonical filename, and then performs the
 same live human authority checks. Multiple release decisions in one push require
 an explicit dispatch rather than an arbitrary selection.
 
-An initial packet must also bind the actual uploaded
-`release-set-packet-RUN-ATTEMPT` artifact. Proposal creation and initial execution
-stream the original Actions ZIP, authenticate its exact size and SHA-256, reject
-unsafe or duplicate members, and compare every file hash with the OCI packet.
+Preparation uploads a small `release-set-manifest-RUN-ATTEMPT` artifact with
+the source revision, run, attempt, size and SHA-256 for every product packet
+member. It persists the product bytes in GHCR and binds the native artifact ID
+and digest into the immutable OCI packet. The publisher authenticates the trusted
+preparation job and its upload, reads the bounded manifest and compares its
+complete inventory with the OCI descriptors. All downloaded bytes are checked
+against their descriptors.
+A missing or invalid manifest stops publication. Historical packets bind the
+original `release-set-packet-RUN-ATTEMPT` instead and use full ZIP verification.
 The immutable archive GET allows three attempts of at most 30 minutes each for
 transport timeouts, connection interruptions and transient HTTP failures, with
 2- and 4-second backoff. Every retry discards partial bytes and obtains a fresh
@@ -284,6 +296,14 @@ missing and uncorrelated publication states are unhealthy. A verified native
 identity metadata remain unknown and require native-run inspection. Health reads
 metadata only; it does not approve, clean assets, dispatch preparation or restart
 publication. Explicit recovery continues to use the original approved bytes.
+
+For a published pair, the delivery summary shows elapsed wall time from the
+source PR opening and from its merge to the later of the two GitHub release
+publication timestamps. These intervals include time waiting for reviews,
+queueing and approvals. The observer records them when GitHub identifies one
+merged PR into this repository's `main` whose merge commit equals both release
+tags' verified source revision. Missing or ambiguous timing leaves health and
+publication status unchanged. The JSON snapshot stores timestamps and seconds.
 
 ### First-login readiness rollout
 

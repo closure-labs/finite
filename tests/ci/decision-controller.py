@@ -416,6 +416,46 @@ class Controller(unittest.TestCase):
                 else:
                     self.fail('Missing native scans must fail closed')
 
+    def test_native_signer_awaiting_review_does_not_create_a_paired_scan_requirement(self):
+        jobs = self.no_image_jobs()
+        jobs.append({**jobs[0], 'name': 'Native production / Sign the qualified native developer digest for bootc',
+                     'conclusion': 'failure'})
+        native = {**artifacts()[0], 'name': 'security-finite-native-dev-7-2'}
+        with mock.patch.object(mod, 'producer', return_value=ORIGIN), \
+                mock.patch.object(mod, 'collection', side_effect=[[native], jobs]), \
+                self.assertRaises(mod.NoImageWork):
+            mod.collect(7, Path('/unused'))
+
+    def test_only_a_new_accepted_native_decision_on_protected_main_selects_native(self):
+        import impact
+        event = {'before': 'b' * 40, 'after': HEAD}
+        contexts = {'GITHUB_EVENT_NAME': 'push', 'GITHUB_REF': 'refs/heads/main',
+                    'GITHUB_REPOSITORY': mod.REPOSITORY, 'GITHUB_SHA': HEAD}
+        for disposition, profiles, expected in (('accepted', ['finite-native-dev'], True),
+                                                ('rejected', ['finite-native-dev'], False),
+                                                ('revoked', ['finite-native-dev'], False),
+                                                ('accepted', list(mod.PROFILES), False)):
+            record = proposal()
+            record['payload'].update(profiles=profiles, disposition=disposition)
+            if disposition == 'revoked':
+                record['kind'] = 'security-revocation'
+                record['payload']['supersedes'] = ['b' * 64]
+            path = mod.authority.proposal_path(record)
+            added = path.encode() + b'\0'
+            with self.subTest(disposition=disposition, profiles=profiles), mock.patch.dict(impact.os.environ, contexts), \
+                    mock.patch.object(impact.subprocess, 'check_output', side_effect=[added, json.dumps(record)]) as read:
+                self.assertEqual(impact.added_native_acceptance('push', event, [path, 'recipes/finite.yml']), expected)
+                self.assertIn('--diff-filter=A', read.call_args_list[0].args[0])
+                self.assertEqual(read.call_args.args[0], ['git', 'show', f'{HEAD}:{path}'])
+        with mock.patch.dict(impact.os.environ, contexts), mock.patch.object(impact.subprocess, 'check_output', return_value=b''):
+            self.assertFalse(impact.added_native_acceptance('push', event, [path]))
+        for name, context in (('pull_request', {}), ('push', {'GITHUB_REF': 'refs/heads/topic'}),
+                              ('push', {'GITHUB_SHA': 'c' * 40}), ('push', {'GITHUB_REPOSITORY': 'fork/finite'})):
+            with self.subTest(context=context), mock.patch.dict(impact.os.environ, {**contexts, **context}), \
+                    mock.patch.object(impact.subprocess, 'check_output') as read:
+                self.assertFalse(impact.added_native_acceptance(name, event, [path]))
+                read.assert_not_called()
+
     def test_no_image_detection_never_hides_wrong_attempt_or_partial_scan_archives(self):
         for values in ([{**artifacts()[0], 'name': 'security-finite-7-1'}], artifacts()[:1]):
             with self.subTest(values=values), mock.patch.object(mod, 'producer', return_value=ORIGIN), \
@@ -464,6 +504,18 @@ class Controller(unittest.TestCase):
                 mock.patch.object(mod, 'collection', return_value=artifacts()), \
                 self.assertRaises(mod.NoImageWork):
             mod.collect(7, Path('/unused'))
+
+    def test_mixed_build_creates_disjoint_native_and_ostree_packet_identities(self):
+        archive = {**artifacts()[0], 'id': 3, 'name': 'security-finite-native-dev-7-2'}
+        scans = [*artifacts(), archive]
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(mod, 'api', return_value=RUN), \
+                mock.patch.object(mod, 'collection', return_value=scans), mock.patch.object(mod, 'extract_artifact'), \
+                mock.patch.object(mod, 'native_result', return_value={'status': 'complete', 'scannerHealth': 'healthy',
+                                                                      'observations': []}):
+            for native, profiles, entries in ((True, ('finite-native-dev',), [archive]), (False, mod.PROFILES, artifacts())):
+                origin, _ = mod.collect(7, Path(directory) / profiles[0], native=native)
+                self.assertEqual(mod.scan_profiles(origin), profiles)
+                self.assertEqual([entry['id'] for entry in origin['artifacts']], [entry['id'] for entry in entries])
 
     def test_native_developer_admission_does_not_supersede_grub_decisions(self):
         import security_admission

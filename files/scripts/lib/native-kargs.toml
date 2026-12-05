@@ -1,0 +1,4 @@
+# The installer creates a GPT-discoverable LUKS root. Fedora's Plymouth
+# cannot infer that from rd.luks.uuid because the signed UKI has no disk UUID.
+# Draw the unlock prompt on the native GPU, with Plymouth's usual timeout.
+kargs = ["rw", "quiet", "rhgb", "plymouth.use-simpledrm=0"]

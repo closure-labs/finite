@@ -5,12 +5,10 @@ import os
 from pathlib import Path
 import re
 import subprocess
-from image_identity import QUALIFICATION_ONLY as IMAGE_QUALIFICATION_ONLY
+from image_identity import (NATIVE_BUILD, NATIVE_ONLY, NATIVE_PRODUCTS, PRODUCTS,
+                            QUALIFICATION_ONLY as IMAGE_QUALIFICATION_ONLY, native_producers)
 
-PROFILES = {
-    'finite': 'finite',
-    'finite-dev': 'finite-dev',
-}
+PROFILES = {profile: profile for profile in PRODUCTS if profile not in NATIVE_PRODUCTS}
 # These files qualify an existing immutable image; they are not filesystem
 # inputs. Keep source/security checks while reusing already validated builds.
 QUALIFICATION_ONLY = {
@@ -41,7 +39,8 @@ QUALIFICATION_ONLY = {
     "scripts/ci/release-readiness.py", "scripts/ci/delivery-health.py",
     'scripts/ci/release_versions.py', 'scripts/ci/release-cycle.py',
     'scripts/ci/release_set.py', 'scripts/ci/release_artifact.py',
-    'scripts/ci/archive_read.py', 'scripts/ci/publisher_health.py', 'scripts/ci/reconcile-delivery.py',
+    'scripts/ci/release_scans.py',
+    'scripts/ci/archive_read.py', 'scripts/ci/publisher_health.py',
     'scripts/ci/prepare-release-set.py', 'scripts/ci/execute-release-set.py',
     ".github/workflows/delivery-health.yml",
     "scripts/ci/vm-selection.py", "scripts/ci/local_vm.py",
@@ -90,8 +89,6 @@ QUALIFICATION_ONLY = {
     'scripts/bluebuild/unlock-vm.py',
     'scripts/bluebuild/release-evidence.py', '.github/workflows/qualification.yml',
     'scripts/ci/release-request.py',
-    # These host-side harnesses consume native artifacts in a separate workflow.
-    'scripts/native-installer/qualify-iso.py', 'scripts/native-installer/qualify-production.py',
     # These reviewed helpers only transport/sign already qualified release
     # packets; they are not image payload or ISO/VM qualification inputs.
     'scripts/ci/release-recovery.py', 'scripts/ci/create-release-draft.sh',
@@ -122,12 +119,9 @@ HOST_SCANNER_ONLY = frozenset({
 })
 QUALIFICATION_ONLY |= HOST_SCANNER_ONLY
 QUALIFICATION_ONLY |= IMAGE_QUALIFICATION_ONLY
-# The only workflows that assemble an image before merge. A change confined to
-# them is exercised by one image build; main still fully qualifies both
-# profiles on a real guest before any channel moves.
-PREMERGE_BUILD_PATH = frozenset({'.github/workflows/build.yml', '.github/workflows/image.yml'})
-SMOKE_PROFILE = 'finite'
-
+# The native installer and its test observers are separate from both OSTree
+# images. Changes exercise the native media workflow on the protected checkout.
+NATIVE_MEDIA = 'scripts/native-installer/'
 
 # Same shapes as dependency_update.py, kept local: this stdlib selector is a
 # declared input of several narrow checks and must not import worker modules.
@@ -153,21 +147,26 @@ def pin_only(before, after):
     return before != after and normalized(before) == normalized(after)
 
 
-def classify(paths, pins=frozenset()):
+def product_plan(paths, pins=frozenset(), *, native_jobs_changed=True):
     """Select work from paths; `pins` names Actions files whose diff is pin-only."""
     checks, nix = not paths, False
-    profiles = set(PROFILES) if not paths else set()
+    profiles = set(PRODUCTS) if not paths else set()
     for path in paths:
         if path in {'README.md', 'CHANGELOG.md', 'LICENSE', 'LICENSE.md', '.great_cto/tasks.md'} or path.startswith('docs/'):
             continue
         checks = True
-        if path in PREMERGE_BUILD_PATH:
-            profiles.add(SMOKE_PROFILE)
+        if path == NATIVE_BUILD:
+            if native_jobs_changed:
+                profiles.update(NATIVE_PRODUCTS)
+            continue
+        if path.startswith(NATIVE_MEDIA) or path in NATIVE_ONLY:
+            if path not in pins or not actions_file(path):
+                profiles.update(NATIVE_PRODUCTS)
             continue
         if path in QUALIFICATION_ONLY or path in pins and actions_file(path):
             continue
         if path.startswith('automation/security/') or path in {'sources/bluefin-trust.json', 'sources/bluefin.pub'}:
-            profiles.update(PROFILES)
+            profiles.update(PRODUCTS)
             continue
         if path.startswith(('tests/', 'automation/')):
             continue
@@ -190,15 +189,22 @@ def classify(paths, pins=frozenset()):
             'flake.nix', 'flake.lock', 'VERSION', 'sources/determinate-nix.json',
         }:
             nix = True
-        elif path in {f'recipes/{profile}.yml' for profile in PROFILES}:
+        elif path in {f'recipes/{profile}.yml' for profile in PRODUCTS}:
             profiles.add(Path(path).stem)
+        elif path == '.github/workflows/image.yml':
+            profiles.update(PRODUCTS)
         elif WORKFLOW.fullmatch(path):
-            # No other workflow runs before merge without build.yml calling it,
-            # and that call is itself a build.yml change. Source checks lint it.
+            # Control-plane changes still run source checks.
             continue
         else:
-            profiles.update(PROFILES)
+            profiles.update(PRODUCTS)
     return {'checks': checks, 'nix': nix, 'profiles': sorted(profiles)}
+
+
+def classify(paths, pins=frozenset()):
+    """Expose the existing selector interface to OSTree reconciliation callers."""
+    plan = product_plan(paths, pins)
+    return {**plan, 'profiles': [name for name in plan['profiles'] if name in PROFILES]}
 
 
 def revisions(event_name, event):
@@ -257,14 +263,69 @@ def event_pins(event_name, event, paths):
     return pin_only_paths(paths, comparison[0], head)
 
 
+def native_workflow_changed(event_name, event, paths):
+    if NATIVE_BUILD not in (paths or ()):
+        return False
+    comparison = revisions(event_name, event)
+    head = os.environ.get('GITHUB_SHA', '')
+    if comparison is None or not re.fullmatch(r'[0-9a-f]{40,64}', head):
+        return True
+
+    def producers(revision):
+        source = subprocess.check_output(['git', 'show', revision + ':' + NATIVE_BUILD], timeout=30)
+        return native_producers(source)
+
+    try:
+        return producers(comparison[0]) != producers(head)
+    except (ImportError, ValueError, OSError, subprocess.SubprocessError):
+        return True  # Older layouts and incomplete comparisons qualify conservatively.
+
+
+def added_native_acceptance(event_name, event, paths):
+    """Route a newly merged Native Dev acceptance to qualification, never to signing authority."""
+    if (event_name != 'push' or os.environ.get('GITHUB_REPOSITORY') != 'closure-labs/finite'
+            or os.environ.get('GITHUB_REF') != 'refs/heads/main'
+            or event.get('after') != os.environ.get('GITHUB_SHA')):
+        return False
+    candidates = {path for path in paths or () if re.fullmatch(r'automation/decisions/security/[0-9a-f]{64}\.json', path)}
+    if not candidates:
+        return False
+    comparison = revisions(event_name, event)
+    if comparison is None:
+        return False
+    base, head, _ = comparison
+    added = subprocess.check_output(['git', 'diff', '--diff-filter=A', '--no-renames', '--name-only', '-z',
+                                     base, head, '--', 'automation/decisions/security'])
+    # Keep the ordinary path selector importable in narrow Nix source closures.
+    import security_admission
+    for path in sorted(candidates.intersection(os.fsdecode(added).split('\0'))):
+        raw = subprocess.check_output(['git', 'show', f'{head}:{path}'])
+        try:
+            record = security_admission.authority.decode_document(raw)
+            if security_admission.authority.proposal_path(record) != path:
+                continue
+            payload = security_admission.validate_proposal(record, 'closure-labs/finite')
+        except (KeyError, TypeError, ValueError):
+            continue
+        if payload['profiles'] == ['finite-native-dev'] and payload['disposition'] == 'accepted':
+            return True
+    return False
+
+
 def main():
     try:
         event_name, event = os.environ['GITHUB_EVENT_NAME'], json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
         paths = changed_paths(event_name, event)
-        plan = classify(paths or [], event_pins(event_name, event, paths))
+        plan = product_plan(paths or [], event_pins(event_name, event, paths),
+                            native_jobs_changed=native_workflow_changed(event_name, event, paths))
+        if added_native_acceptance(event_name, event, paths):
+            plan['profiles'] = sorted(set(plan['profiles']) | {'finite-native-dev'})
     except (KeyError, ValueError, OSError, subprocess.CalledProcessError) as error:
         print(f'::warning::Change detection unavailable; running full validation ({type(error).__name__}).')
-        plan = classify([])
+        plan = product_plan([])
+    selected = plan['profiles']
+    plan['profiles'] = [profile for profile in selected if profile in PROFILES]
+    plan['native_profiles'] = [profile for profile in selected if profile in NATIVE_PRODUCTS]
     with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
         for name, value in plan.items():
             print(f'{name}={json.dumps(value, separators=(",", ":"))}', file=output)
@@ -272,7 +333,7 @@ def main():
         summary.write('### Selected checks\n\nDocumentation checks run for every change.\n\n')
         summary.write(f'- Nix/runtime checks: {"run" if plan["checks"] else "skip"}\n')
         summary.write(f'- Compare Nix payloads: {"yes" if plan["nix"] else "no"}\n')
-        summary.write(f'- Images selected by paths: {", ".join(plan["profiles"]) or "none"}\n')
+        summary.write(f'- Products selected by paths: {", ".join(selected) or "none"}\n')
 
 
 if __name__ == '__main__':

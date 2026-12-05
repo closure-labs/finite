@@ -40,6 +40,8 @@ class PublisherHealth(unittest.TestCase):
                       'steps': [{'name': 'stage-publication', 'conclusion': 'failure'}]}]
         self.runs = [self.run]
         self.public = []
+        self.published_at = {}
+        self.pulls = []
         self.requests = []
         self.producer = None
         self.producer_jobs = []
@@ -54,7 +56,7 @@ class PublisherHealth(unittest.TestCase):
 
     def api(self, endpoint, **kwargs):
         self.requests.append(endpoint)
-        if '/workflows/publish-release-set.yml/' in endpoint: return {'workflow_runs': self.runs}
+        if '/workflows/389737679/' in endpoint: return {'workflow_runs': self.runs}
         if '/artifacts?' in endpoint: return {'total_count': len(self.artifacts), 'artifacts': self.artifacts}
         if endpoint.endswith('/attempts/2') and self.producer is not None: return self.producer
         if '/attempts/2/jobs?' in endpoint and self.producer is not None:
@@ -65,10 +67,18 @@ class PublisherHealth(unittest.TestCase):
             channel = endpoint.rsplit('/', 1)[1].removesuffix('-1.2.3')
             if channel not in self.public: return None
             return {'tag_name': channel + '-1.2.3', 'draft': False, 'prerelease': False,
+                    'published_at': self.published_at.get(channel),
                     'body': '<!-- finite-release-set:' + canonical_hash(self.proposal['payload']) + ' -->',
                     'assets': [{'name': name, 'state': 'uploaded', 'digest': 'sha256:' + 'b' * 64}
                                for name in ('image.iso', 'SHA256SUMS', 'SHA256SUMS.bundle.json')]}
         if '/git/ref/tags/' in endpoint: return {'object': {'type': 'commit', 'sha': 'a' * 40}}
+        if '/commits/' in endpoint:
+            self.assertEqual(endpoint, health.PREFIX + '/commits/' + self.proposal['payload']['sourceRevision'] + '/pulls?per_page=2')
+            self.assertGreater(kwargs['deadline'], health.time.monotonic())
+            self.assertLessEqual(kwargs['deadline'], health.time.monotonic() + 5)
+            if isinstance(self.pulls, Exception):
+                raise self.pulls
+            return self.pulls
         raise AssertionError(endpoint)
 
     def download(self, *args, **kwargs):
@@ -77,6 +87,19 @@ class PublisherHealth(unittest.TestCase):
     def inspect(self):
         with patch.object(health.subprocess, 'run', side_effect=self.download):
             return health.inspect_publisher(self.proposal, self.api)
+
+    def test_retired_legacy_workflow_does_not_hide_routed_publisher(self):
+        routed = {**self.run, 'path': '.github/workflows/build.yml'}
+        self.jobs[0]['name'] = 'Publish release / publish'
+        def api(endpoint, **kwargs):
+            if '/workflows/389737679/' in endpoint:
+                self.assertIs(kwargs.get('missing'), True)
+                return None
+            return self.api(endpoint, **kwargs)
+        with patch.object(health.subprocess, 'run', side_effect=self.download):
+            result = health.inspect_publisher(self.proposal, api, routed_runs=[routed])
+        self.assertEqual(result['state'], 'failed')
+        self.assertEqual(result['phase'], 'Publish release / publish / stage-publication')
 
     def test_failed_publisher_reports_phase_and_link(self):
         result = self.inspect()
@@ -96,9 +119,73 @@ class PublisherHealth(unittest.TestCase):
         self.run.update(conclusion='success')
         self.assertEqual(self.inspect()['state'], 'published')
 
+    def published_pair(self):
+        self.public = list(health.CHANNELS)
+        self.run.update(conclusion='success')
+        self.published_at = {'finite': '2026-12-01T14:30:00Z', 'finite-dev': '2026-12-01T14:15:00Z'}
+        self.pulls = [{'number': 12, 'state': 'closed', 'base': {'ref': 'main', 'repo': {'full_name': health.REPOSITORY}},
+                       'merge_commit_sha': self.proposal['payload']['sourceRevision'],
+                       'created_at': '2026-12-01T11:15:00Z', 'merged_at': '2026-12-01T12:30:00Z'}]
+
+    def test_published_pair_reports_exact_source_open_and_merge_until_last_channel(self):
+        self.published_pair()
+        result = self.inspect()
+        self.assertEqual(result['leadTime'], {'pullRequest': 12, 'sourceRevision': 'a' * 40,
+                         'openedAt': self.pulls[0]['created_at'], 'mergedAt': self.pulls[0]['merged_at'],
+                         'publishedAt': self.published_at['finite'], 'openToPublishSeconds': 3 * 3600 + 15 * 60,
+                         'mergeToPublishSeconds': 2 * 3600})
+        self.assertEqual(sum('/releases/tags/' in endpoint for endpoint in self.requests), 2)
+        self.assertEqual(sum('/commits/' in endpoint for endpoint in self.requests), 1)
+        rendered = delivery.summary({'channels': {}, 'release': result, 'problems': []})
+        self.assertIn('3:15:00 after source PR [#12](https://github.com/closure-labs/finite/pull/12)', rendered)
+        self.assertIn('2:00:00 after it merged', rendered)
+
+    def test_missing_ambiguous_or_invalid_timing_leaves_publication_healthy(self):
+        self.published_pair()
+        pull = self.pulls[0]
+        for pulls in ([], [pull, pull], [None], [dict(pull, merge_commit_sha='d' * 40)],
+                      [dict(pull, state='open')], [dict(pull, base={'ref': 'other', 'repo': {'full_name': health.REPOSITORY}})],
+                      [dict(pull, base={'ref': 'main', 'repo': {'full_name': 'other/repository'}})],
+                      [dict(pull, number=False)], [dict(pull, merged_at=None)], [dict(pull, created_at='invalid')],
+                      [dict(pull, merged_at='2026-12-01T11:00:00Z')], [dict(pull, merged_at='2026-12-01T14:20:00Z')],
+                      RuntimeError('GitHub GET quota exhausted')):
+            with self.subTest(pulls=pulls):
+                self.pulls = pulls
+                result = self.inspect()
+                self.assertEqual(result['state'], 'published')
+                self.assertNotIn('leadTime', result)
+        self.pulls = [pull]
+        self.requests.clear()
+        self.published_at['finite'] = None
+        result = self.inspect()
+        self.assertEqual(result['state'], 'published')
+        self.assertNotIn('leadTime', result)
+        self.assertFalse(any('/commits/' in endpoint for endpoint in self.requests))
+        self.published_pair()
+        self.public.pop()
+        self.assertEqual(self.inspect()['state'], 'partial')
+        self.assertFalse(any('/commits/' in endpoint for endpoint in self.requests))
+
     def test_successful_job_without_public_products_is_unknown(self):
         self.run['conclusion'] = 'success'
         self.assertEqual(self.inspect()['state'], 'unknown')
+
+    def test_routed_release_uses_its_own_jobs_and_immutable_public_products(self):
+        self.runs = []
+        self.run.update(path='.github/workflows/build.yml', event='push', conclusion='failure')
+        self.public = list(health.CHANNELS)
+        self.jobs = [{'name': 'Native production / seal', 'conclusion': 'failure'},
+                     {'name': 'Publish release / next-development', 'conclusion': 'failure'},
+                     {'name': 'Publish release / publish', 'conclusion': 'success'}]
+        with patch.object(health.subprocess, 'run', side_effect=self.download):
+            result = health.inspect_publisher(self.proposal, self.api, routed_runs=[self.run])
+            self.assertEqual(result['state'], 'published')
+            self.public = []
+            self.assertEqual(health.inspect_publisher(self.proposal, self.api, routed_runs=[self.run])['state'], 'unknown')
+            self.jobs[-1].update(conclusion='failure', steps=[{'name': 'Commit both releases', 'conclusion': 'failure'}])
+            result = health.inspect_publisher(self.proposal, self.api, routed_runs=[self.run])
+            self.assertEqual(result['state'], 'failed')
+            self.assertEqual(result['phase'], 'Publish release / publish / Commit both releases')
 
     def test_missing_identity_and_no_runs_are_distinguished(self):
         self.artifacts = []
@@ -166,16 +253,6 @@ class PublisherHealth(unittest.TestCase):
         self.artifact = dict(self.artifact, id=11, name='release-execution-identity-99-3')
         self.artifacts.append(self.artifact)
         self.assertEqual(self.inspect()['state'], 'unknown')
-
-    def test_successful_preparation_is_never_automatically_redispatched(self):
-        report = {'release': {'state': 'unprepared'}, 'buildRun': 8}
-        def api(endpoint):
-            if endpoint.endswith('/git/ref/heads/main'):
-                return {'object': {'sha': 'a' * 40}}
-            return {'workflow_runs': [{'head_sha': 'a' * 40, 'status': 'completed', 'conclusion': 'success'}]}
-        with patch.object(delivery.subprocess, 'run') as mutation:
-            self.assertIn('already succeeded', delivery.dispatch(report, 'a' * 40, api))
-        mutation.assert_not_called()
 
     def test_healthy_builds_do_not_hide_failed_publisher_and_wait_is_informational(self):
         with tempfile.TemporaryDirectory() as temporary:

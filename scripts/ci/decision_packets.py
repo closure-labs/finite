@@ -102,7 +102,7 @@ def push(directory, producer):
         path.unlink(missing_ok=True)
 
 
-def fetch(reference, output, expected=None, *, existing=False):
+def fetch(reference, output, expected=None, *, existing=False, defer=None):
     """Inspect the manifest before fetching fixed regular members, never oras pull."""
     if not isinstance(reference, str) or not REFERENCE.fullmatch(reference):
         raise ValueError('Packet requires a digest in the dedicated evidence repository')
@@ -139,11 +139,12 @@ def fetch(reference, output, expected=None, *, existing=False):
                 raise ValueError('Unsafe staged packet member')
             if path.is_file():
                 local.add(safe_name(path.relative_to(output).as_posix()))
-        if local != set(members):
-            raise ValueError('Staged packet member inventory differs from OCI manifest')
     else:
         output.mkdir(parents=True, exist_ok=False)
+    deferred = {}
     for name in ['decision-packet.json', *sorted(set(members) - {'decision-packet.json'})]:
+        if name in deferred:
+            continue
         path = output / name
         path.parent.mkdir(parents=True, exist_ok=True)
         if not existing:
@@ -158,4 +159,11 @@ def fetch(reference, output, expected=None, *, existing=False):
                     or packet['files'] != {k: v for k, v in members.items() if k != name}
                     or (expected is not None and canonical_hash(packet) != expected)):
                 raise ValueError('Packet contents differ from approved manifest')
+            # A metadata-only signer can defer known approved products. All
+            # descriptors still bind to the OCI manifest and internal inventory.
+            deferred = defer(packet) if defer else {}
+            if any(packet['files'].get(member, {}).get('sha256') != digest for member, digest in deferred.items()):
+                raise ValueError('Deferred product descriptor differs from its approved digest')
+            if existing and local != set(members) - set(deferred):
+                raise ValueError('Staged packet member inventory differs from OCI manifest')
     return packet

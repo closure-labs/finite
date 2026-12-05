@@ -9,7 +9,7 @@ import sys
 
 
 ROOT = Path(__file__).resolve().parents[2]
-WORKFLOW = 'closure-labs/finite/.github/workflows/native-production-validation.yml@refs/heads/main'
+WORKFLOW = 'closure-labs/finite/.github/workflows/build.yml@refs/heads/main'
 REPO = 'ghcr.io/closure-labs/finite'
 
 
@@ -48,7 +48,7 @@ def bind(directory, profile, digest):
         raise ValueError('Independent production import differs from the protected signer receipt')
     return {'schema': 1, 'profile': profile, 'image': reference, 'sourceRevision': revision,
             'producerRun': os.environ['GITHUB_RUN_ID'], 'producerAttempt': os.environ['GITHUB_RUN_ATTEMPT'],
-            'artifact': f'image-{profile}-{os.environ["GITHUB_RUN_ID"]}-{os.environ["GITHUB_RUN_ATTEMPT"]}',
+            'artifact': os.environ['SEAL_ARTIFACT'],
             'archiveSha256': verified['archiveSha256'], 'bootableRootDigest': verified['bootableRootDigest'],
             'bootCertificateDerSha256': verified['certificateDerSha256'], 'ukis': verified['ukis']}
 

@@ -32,7 +32,7 @@ access to this repository. Maintainer-team membership or repository admin
 access outside Super Admins does not grant this exception. Membership/API
 failures leave execution unapproved.
 
-Each run must belong to a reviewed PR CI workflow. The decision-event collector
+Each run must belong to a reviewed PR CI workflow. The review-only job in `build.yml`
 also permits native `pull_request_review` executions, so an execution hold cannot
 strand a late review before authority validation. Other review-triggered,
 manual, schedule, merge-group and publication runs are excluded. Runs target this repository, and match the open main-targeting
@@ -47,13 +47,10 @@ closed; the lookup never grants author trust.
 Draft and ready PRs use the same authorization. Opening, pushing, reopening or
 changing draft state triggers a cheap read-only discovery. An empty inventory
 starts no Nix setup or App worker. A native blocked-run completion also triggers
-discovery, covering a run created after the initial PR event. A successful
-review-event collector also re-scans blocked runs, so a later human review does
-not depend on another blocked-run event. Successful ordinary CI completions do
-not start a discovery runner. A completed trusted-main authority workflow also
-reconciles blocked official dependency PRs as bounded recovery; its success
-never supplies approval, and the worker verifies live bot identity and the
-complete pin delta again.
+discovery, covering a run created after the initial PR event. A successful Build
+review signal rechecks held runs for that PR. Daily and manual trusted-main
+authority runs reconcile blocked official dependency PRs across the repository.
+The admission worker verifies live bot identity and the complete pin delta again.
 
 Immediately before each approval, the worker reads live identity, PR head,
 run attempt and approval state again. A moved or closed PR, changed author,
@@ -114,9 +111,8 @@ main. The ordinary PR permission audit below remains a separate requirement.
 
 ## Unprivileged PR execution
 
-The admitted workflows are Build Finite, CodeQL Advanced and the metadata-only
-decision-event collector. Their native `pull_request` triggers run on opening
-and synchronization, including draft PRs, without depending on another event.
+Build Finite and CodeQL Advanced run on native `pull_request` opening and
+synchronization events, including draft PRs.
 The controller only releases precisely bound `action_required` runs through the
 existing restricted App token. It does not dispatch replacement validation.
 
@@ -138,9 +134,9 @@ Its existing `Analyze (actions)` and `Analyze (python)` PR check names and resul
 categories remain intact. The separate non-PR job retains security-events write
 for main analysis and uses distinct `Analyze branch (...)` names so a skipped job
 cannot supply a successful result for the PR's required analysis context.
-The decision-event collector has contents read only and executes a fixed echo;
-it never checks out candidate code. None of these PR jobs receives the
-controller's App token, signing keys, publication secrets or write permissions.
+Build's separate review-event job has an empty token permission set and runs
+a fixed command. A successful review signal wakes the trusted controller, which
+reads live GitHub review state for that PR and its current merge queue target.
 
 The full pin classifier remains shared with merge authority, unchanged. Only
 execution admission omits `authority.approval`; decision-check still validates
@@ -177,6 +173,6 @@ The current lookup rejects missing source identity, ambiguous or oversized
 results, changed heads, mismatched source repositories and unavailable metadata.
 An existing explicit PR association is still authenticated directly. Source
 branches are URL encoded, never inserted into shell commands. The reconciled
-blocked-run inventory also includes review-event collectors, so replacing an
-older pending worker cannot strand a late-review collector. Other review
+blocked-run inventory also includes Build review signals, so replacing an
+older pending worker preserves late-review processing. Other review
 workflows and manual, schedule, merge-group or publication runs remain excluded.

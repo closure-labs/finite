@@ -25,7 +25,13 @@ PRODUCERS = {**SCAN_PRODUCERS, 'release-set.yml': {'workflow_dispatch'}}
 
 
 def scan_profiles(origin):
-    return ('finite-native-dev',) if origin['workflow'] == NATIVE_PRODUCTION else PROFILES
+    if origin['workflow'] == NATIVE_PRODUCTION:
+        return ('finite-native-dev',)
+    artifacts = origin.get('artifacts', [])
+    if (origin['workflow'] == 'build.yml' and len(artifacts) == 1
+            and artifacts[0].get('name') == f'security-finite-native-dev-{origin["runId"]}-{origin["runAttempt"]}'):
+        return ('finite-native-dev',)
+    return PROFILES
 
 
 def module(name, path):
@@ -257,9 +263,11 @@ def skipped_image_work(origin):
         if (not isinstance(job, dict) or not isinstance(job.get('name'), str)
                 or job['name'] in by_name or job.get('run_id') != origin['runId']
                 or job.get('run_attempt') != origin['runAttempt'] or job.get('head_sha') != origin['headSha']
-                or job.get('status') != 'completed' or job.get('conclusion') not in ('success', 'skipped')):
-            raise ValueError('Cannot authenticate successful no-image build job inventory')
+                or job.get('status') != 'completed'):
+            raise ValueError('Cannot authenticate completed no-image build job inventory')
         by_name[job['name']] = job
+    # A sibling native signing job can legitimately await a decision. Only
+    # the paired selectors, gate, and matrix jobs establish the paired scope.
     skipped = {'Validate (${{ matrix.profile }})', 'Publish (${{ matrix.profile }})'}
     if any(name.startswith(('Publish (', 'Validate (')) and name not in skipped for name in by_name):
         return False
@@ -308,16 +316,22 @@ def extract_artifact(artifact, target):
         reuse.extract(archive, artifact, target)
 
 
-def collect(run_id, directory):
+def collect(run_id, directory, *, native=False):
     """Authenticate the same-attempt scan archives before proposing a scoped decision."""
     origin = producer(run_id, SCAN_PRODUCERS)
     artifacts = collection(f'repos/{REPOSITORY}/actions/runs/{run_id}/artifacts', 'artifacts')
-    if (origin['workflow'] == 'build.yml'
+    if native and origin['workflow'] != 'build.yml':
+        raise NoImageWork(origin)
+    native_prefix = 'security-finite-native-dev-'
+    if native and not any(isinstance(a, dict) and a.get('name') == f'{native_prefix}{run_id}-{origin["runAttempt"]}'
+                          for a in artifacts):
+        raise NoImageWork(origin)
+    if not native and (origin['workflow'] == 'build.yml'
             and not any(isinstance(a, dict) and isinstance(a.get('name'), str)
-                        and a['name'].startswith('security-') for a in artifacts)
+                        and a['name'].startswith('security-') and not a['name'].startswith(native_prefix) for a in artifacts)
             and skipped_image_work(origin)):
         raise NoImageWork(origin)
-    profiles = scan_profiles(origin)
+    profiles = ('finite-native-dev',) if native else scan_profiles(origin)
     expected = {profile: f'security-{profile}-{run_id}-{origin["runAttempt"]}' for profile in profiles}
     present = [profile for profile, name in expected.items()
                if sum(isinstance(a, dict) and a.get('name') == name for a in artifacts) == 1]
@@ -327,7 +341,7 @@ def collect(run_id, directory):
         raise ConsolidationRequired(origin)
     if origin['workflow'] == NATIVE_PRODUCTION and len(missing) == len(profiles):
         raise NoImageWork(origin)
-    selected = artifacts_for(origin, artifacts)
+    selected = artifacts_for(origin, artifacts, profiles)
     window = producer_window(origin)
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=False)
@@ -531,14 +545,16 @@ def validate_proposal_packet(proposal):
         raise ValueError('Unsupported complete security decision proposal')
     packet = payload['packet']
     live = producer(packet['producer']['runId'], SCAN_PRODUCERS)
-    profiles = scan_profiles(live)
+    # Build Finite can produce both disjoint scopes. The exact run artifact
+    # inventory below authenticates the scope claimed by the proposed packet.
+    profiles = scan_profiles({**live, 'artifacts': packet['producer']['artifacts']})
     if payload['profiles'] != list(profiles):
         raise ValueError('Proposal profiles differ from the authenticated scan producer scope')
     for key in ('repository', 'workflow', 'runId', 'runAttempt', 'headSha'):
         if live[key] != packet['producer'][key]:
             raise ValueError('Proposal producer identity changed')
     artifacts = collection(f'repos/{REPOSITORY}/actions/runs/{live["runId"]}/artifacts', 'artifacts')
-    selected = artifacts_for(live, artifacts)
+    selected = artifacts_for(live, artifacts, profiles)
     window = producer_window(live)
     exact = [{key: artifact[key] for key in ('id', 'name', 'digest')}
              for artifact in selected.values()]
@@ -823,14 +839,14 @@ def propose(proposal, packet_directory=None):
                   'runId': int(os.environ['GITHUB_RUN_ID']),
                   'runAttempt': int(os.environ['GITHUB_RUN_ATTEMPT']), 'headSha': os.environ['GITHUB_SHA'], 'artifacts': []}
         import release_artifact
-        original = release_artifact.bound_artifact(REPOSITORY, origin['runId'], origin['runAttempt'], origin['headSha'], collection)
-        release_artifact.verify_archive(packet_directory, original, REPOSITORY)
+        origin['transport'] = release_artifact.MANIFEST_FORMAT
+        original = release_artifact.bound_artifact(REPOSITORY, origin['runId'], origin['runAttempt'],
+                                                    origin['headSha'], collection, prefix=release_artifact.MANIFEST_PREFIX)
+        files = release_artifact.read_manifest(original, origin)
         origin['artifacts'] = [{key: original[key] for key in ('id', 'name', 'digest')}]
         reference = decision_packets.push(packet_directory, origin)
-        # Emitted only after native ZIP authentication and durable OCI persistence.
-        import release_origin
-        release_origin.write(packet_directory, origin, original, reference, collection,
-                             ROOT / '.bluebuild/release-set-origin.json')
+        if reference['sha256'] != canonical_hash({'schema': 1, 'producer': origin, 'files': files}):
+            raise ValueError('Persisted release products differ from the native qualified manifest')
     identity = canonical_hash(proposal)
     branch = 'automation/decision-' + identity
     existing = collection(f'repos/{REPOSITORY}/pulls?state=all&head=closure-labs:{branch}')

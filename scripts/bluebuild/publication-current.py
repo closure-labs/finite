@@ -33,6 +33,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--revision', default=os.environ.get('GITHUB_SHA'))
     parser.add_argument('--record', type=Path)
+    parser.add_argument('--output-head', type=Path, help='Write the checked eligible main head for a later mutation')
     args = parser.parse_args()
     current = require_current(args.revision)
     if args.record:
@@ -40,6 +41,8 @@ def main():
         if record.get('revision') != args.revision:
             raise ValueError('Publication record identifies another revision')
         publication.promotion_state(record)
+    if args.output_head:
+        args.output_head.write_text(current + '\n')
     print('Publication remains eligible at main ' + current)
 
 

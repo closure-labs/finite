@@ -43,7 +43,7 @@ class Selection(unittest.TestCase):
                      'files/system/etc/changed.conf'):
             self.assertEqual(impact.classify([*impact.HOST_SCANNER_ONLY, path])['profiles'], sorted(impact.PROFILES))
         self.assertEqual(impact.classify([*impact.HOST_SCANNER_ONLY, '.github/workflows/image.yml'])['profiles'],
-                         [impact.SMOKE_PROFILE])
+                         sorted(impact.PROFILES))
         self.assertEqual(impact.classify([*impact.HOST_SCANNER_ONLY, 'recipes/finite-dev.yml'])['profiles'], ['finite-dev'])
         self.assertEqual(impact.classify([*impact.HOST_SCANNER_ONLY, 'flake.lock']),
                          {'checks': True, 'nix': True, 'profiles': []})
@@ -65,7 +65,7 @@ class Selection(unittest.TestCase):
             value = yaml.safe_load(path.read_text())
             for name, job in value.get('jobs', {}).items():
                 if 'incoming-secret-scan.yml' in job.get('uses', ''):
-                    self.assertEqual((path.name, name), ('build.yml', 'incoming-scan'))
+                    self.assertEqual((path.name, name), ('build.yml', 'repository-secrets'))
                     self.assertNotIn('secrets', job)
                 if needle in str(job):
                     self.assertIn((path.name, name), allowed)
@@ -83,72 +83,68 @@ class Selection(unittest.TestCase):
         payload = (ROOT/'lib/image-payload.nix').read_bytes()
         self.assertFalse(any(marker in payload for marker in markers))
 
-    def test_reusable_scanner_skips_vms_but_extraction_and_vm_controls_do_not(self):
-        spec = importlib.util.spec_from_file_location('vm_selection_scanner', ROOT / 'scripts/ci/vm-selection.py')
-        vm = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(vm)
-        scanner = '.github/workflows/incoming-secret-scan.yml'
-        self.assertIn(scanner, impact.HOST_SCANNER_ONLY)
-        cases = [([scanner], set()),
-                 ([scanner, 'tests/ci/gitleaks-workflow.py'], set())]
-        # Premerge build workflows take one image and no guest; main-only
-        # qualification.yml cannot be exercised before merge at all.
-        for control in impact.PREMERGE_BUILD_PATH:
-            cases.append(([scanner, control], {impact.SMOKE_PROFILE}))
-        cases.append(([scanner, '.github/workflows/qualification.yml'], set()))
-        for control in ('scripts/ci/vm-selection.py',
-                        'scripts/bluebuild/vm-acceptance.sh', 'recipes/finite.yml',
-                        'files/system/usr/libexec/finite/example'):
-            cases.append(([scanner, control], set(impact.PROFILES)))
-        for changed, expected in cases:
-            with self.subTest(changed=changed):
-                plan = impact.classify(changed)
-                output = run_script('payloads.py', {}, GITHUB_EVENT_NAME='merge_group', GITHUB_SHA='a' * 40,
-                    IMPACT=json.dumps({key: json.dumps(plan[key]) for key in ('nix', 'profiles')}),
-                    VM_VALIDATION=str(vm.required(changed)).lower())
-                self.assertEqual({row['profile'] for row in json.loads(output['matrix'])['include']}, expected)
-                self.assertEqual(vm.required(changed), expected == set(impact.PROFILES))
-        # A new workflow cannot run before merge unless build.yml calls it, and
-        # that call selects the build-path image. Unknown actions stay conservative.
-        self.assertEqual(impact.classify(['.github/workflows/incoming-secret-scan-new.yml'])['profiles'], [])
-        self.assertEqual(impact.classify(['.github/workflows/incoming-secret-scan-new.yml',
-                                          '.github/workflows/build.yml'])['profiles'], [impact.SMOKE_PROFILE])
-        self.assertEqual(set(impact.classify(['.github/actions/setup-gitleaks/new-helper.sh'])['profiles']),
-                         set(impact.PROFILES))
+    def test_shared_and_family_specific_product_selection(self):
+        common = set(image_identity.PRODUCTS)
+        native = set(image_identity.NATIVE_PRODUCTS)
+        cases = {
+            'recipes/shared/base.yml': common,
+            'files/system/usr/libexec/finite/example': common,
+            'recipes/finite-dev.yml': {'finite-dev'},
+            'recipes/finite-native-dev.yml': {'finite-native-dev'},
+            '.github/workflows/build.yml': native,
+            '.github/workflows/image.yml': common,
+            '.github/workflows/native-production-validation.yml': set(),
+            'scripts/native-installer/validation-guest.py': native,
+            'scripts/native-installer/qualify-production.py': native,
+            'scripts/ci/new-unclassified-helper.py': common,
+        }
+        for path in image_identity.NATIVE_ONLY:
+            cases[path] = native
+        for path, expected in cases.items():
+            with self.subTest(path=path):
+                plan = impact.product_plan([path])
+                self.assertEqual(set(plan['profiles']), expected)
+                self.assertTrue(plan['checks'])
+        mixed = ['scripts/native-installer/validation-guest.py', 'recipes/finite-dev.yml']
+        self.assertEqual(set(impact.product_plan(mixed)['profiles']), native | {'finite-dev'})
+        for pin in ('.github/workflows/image.yml', '.github/workflows/native-production-validation.yml'):
+            self.assertEqual(impact.product_plan([pin], {pin})['profiles'], [])
+        shipped = 'files/system/etc/example'
+        self.assertEqual(set(impact.product_plan([shipped], {shipped})['profiles']), common)
 
-    def test_workflow_only_changes_take_one_image_and_no_guest(self):
-        spec = importlib.util.spec_from_file_location('vm_selection_workflows', ROOT / 'scripts/ci/vm-selection.py')
-        vm = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(vm)
-        # The paths of an Actions version bump such as Dependabot PR 434.
-        bump = ['.github/workflows/build.yml', '.github/workflows/image.yml',
-                '.github/workflows/native-production-validation.yml',
-                '.github/workflows/update-bootc-runtime.yml',
-                '.github/actions/review-app-token/action.yml']
-        pins = frozenset(bump)
-        self.assertEqual(impact.classify(bump, pins), {'checks': True, 'nix': False, 'profiles': [impact.SMOKE_PROFILE]})
-        self.assertFalse(vm.required(bump, pins=pins))
-        # A real edit to an unreviewed composite action is not a pin update.
-        self.assertEqual(impact.classify(bump)['profiles'], sorted(impact.PROFILES))
-        for path in ('.github/workflows/native-production-validation.yml', '.github/workflows/qualification.yml',
-                     '.github/workflows/update-bootc-runtime.yml'):
-            with self.subTest(path=path):
-                self.assertEqual(impact.classify([path]), {'checks': True, 'nix': False, 'profiles': []})
-                self.assertFalse(vm.required([path]))
-        # Guest harness actions need a guest for real edits, not for pin updates.
-        for path in ('.github/actions/setup-cosign/action.yml', '.github/actions/setup-vm-tools/action.yml'):
-            with self.subTest(path=path):
-                self.assertTrue(vm.required([path]))
-                self.assertFalse(vm.required([path], pins=frozenset({path})))
-        # Pins never excuse a real image or guest input in the same change.
-        for extra in ('recipes/finite-dev.yml', 'files/system/etc/changed.conf', 'scripts/bluebuild/vm-functional.sh'):
-            with self.subTest(extra=extra):
-                self.assertTrue(vm.required([*bump, extra], pins=pins))
-                self.assertIn('finite-dev', impact.classify([*bump, extra], pins)['profiles'])
-        # Only Actions files can ever be excused as pin updates.
-        shipped = ['files/system/etc/changed.conf']
-        self.assertEqual(impact.classify(shipped, frozenset(shipped))['profiles'], sorted(impact.PROFILES))
-        self.assertTrue(vm.required(shipped, pins=frozenset(shipped)))
+    def test_checkout_workflow_selects_native_only_if_producers_change(self):
+        workflow = ('env: {BOOT: one}\njobs:\n  native-root: {uses: image.yml}\n'
+                    '  native-seal: {steps: [{run: seal}]}\n  publish: {steps: [{run: upload}]}\n')
+        base, head = 'a' * 40, 'b' * 40
+        event = {'before': base, 'after': head}
+        path = image_identity.NATIVE_BUILD
+        for edited, selected in ((workflow.replace('run: upload', 'run: release'), False),
+                                 (workflow + '# formatting\n', False),
+                                 (workflow.replace('BOOT: one', 'BOOT: two'), True),
+                                 (workflow.replace('run: seal', 'run: other'), True),
+                                 (workflow.replace('image.yml', 'other.yml'), True),
+                                 ('jobs: {}', True)):
+            with self.subTest(edited=edited), unittest.mock.patch.dict(os.environ, GITHUB_SHA=head), \
+                    unittest.mock.patch.object(impact.subprocess, 'check_output', side_effect=[workflow, edited]) as git:
+                changed = impact.native_workflow_changed('push', event, [path])
+                plan = impact.product_plan([path, 'scripts/ci/release_scans.py'], native_jobs_changed=changed)
+                self.assertEqual(set(plan['profiles']), image_identity.NATIVE_PRODUCTS if selected else set())
+                self.assertEqual([call.args[0][-1] for call in git.call_args_list], [base + ':' + path, head + ':' + path])
+        with unittest.mock.patch.object(impact.subprocess, 'check_output') as git:
+            self.assertFalse(impact.native_workflow_changed('push', event, ['docs/example.md']))
+            self.assertTrue(impact.native_workflow_changed('schedule', {}, [path]))
+            git.assert_not_called()
+
+    def test_release_evidence_and_native_helpers_take_their_own_routes(self):
+        scanner = 'scripts/ci/release_scans.py'
+        self.assertEqual(impact.product_plan([scanner]), {'checks': True, 'nix': False, 'profiles': []})
+        for helper in ('artifact-attempt.py', 'predecessor-integrity.py', 'shared-importer.sh'):
+            plan = impact.product_plan([scanner, 'scripts/native-installer/' + helper])
+            self.assertEqual(set(plan['profiles']), image_identity.NATIVE_PRODUCTS)
+            self.assertTrue(plan['checks'])
+        self.assertEqual(impact.product_plan([scanner, 'recipes/finite-dev.yml'])['profiles'], ['finite-dev'])
+        for path in ('.github/actions/materialize-image-payload/action.yml', 'scripts/ci/new-scan-helper.py'):
+            self.assertEqual(set(impact.product_plan([scanner, path])['profiles']), set(image_identity.PRODUCTS))
 
     def test_pin_only_comparison_reads_the_assembled_checkout(self):
         old, new = 'a' * 40, 'b' * 40
@@ -196,7 +192,7 @@ class Selection(unittest.TestCase):
                 os.chdir(current)
             output = directory / 'output'
             (directory / 'event').write_text(json.dumps(event))
-            for script, expected in (('impact.py', 'profiles=["finite"]'), ('vm-selection.py', 'vm=true')):
+            for script, expected in (('impact.py', 'profiles=[]'), ('vm-selection.py', 'vm=true')):
                 output.write_text('')
                 subprocess.run([sys.executable, str(ROOT / 'scripts/ci' / script)], cwd=directory, check=True, capture_output=True,
                                env={**os.environ, 'GITHUB_EVENT_NAME': 'merge_group', 'GITHUB_SHA': head,
@@ -205,7 +201,7 @@ class Selection(unittest.TestCase):
                 self.assertIn(expected, output.read_text().splitlines())
             pinned = commit([text % (new, new), text % (new, new)])
             (directory / 'event').write_text(json.dumps({'merge_group': {'base_sha': base, 'head_sha': pinned}}))
-            for script, expected in (('impact.py', 'profiles=["finite"]'), ('vm-selection.py', 'vm=false')):
+            for script, expected in (('impact.py', 'profiles=[]'), ('vm-selection.py', 'vm=false')):
                 output.write_text('')
                 subprocess.run([sys.executable, str(ROOT / 'scripts/ci' / script)], cwd=directory, check=True, capture_output=True,
                                env={**os.environ, 'GITHUB_EVENT_NAME': 'merge_group', 'GITHUB_SHA': pinned,
@@ -227,7 +223,7 @@ class Selection(unittest.TestCase):
                  'scripts/ci/reconcile-decisions.py', 'scripts/ci/recovery_completion.py',
                  'scripts/ci/decision_controller.py', 'scripts/ci/security_admission.py',
                  'scripts/ci/release_artifact.py', 'scripts/ci/decision_packets.py',
-                 'scripts/ci/archive_read.py', 'scripts/ci/publisher_health.py', 'scripts/ci/reconcile-delivery.py',
+                 'scripts/ci/archive_read.py', 'scripts/ci/publisher_health.py',
                  'scripts/ci/devenv_cache.py']
         self.assertEqual(impact.classify(paths), {'checks': True, 'nix': False, 'profiles': []})
         for payload in ('files/system/shipped-file', 'recipes/finite.yml', 'scripts/ci/new-controller.py'):
@@ -252,7 +248,7 @@ class Selection(unittest.TestCase):
         for path, profiles in [('files/system/usr/libexec/finite/guest-check.py', sorted(impact.PROFILES)),
                                ('scripts/ci/new-cost-helper.py', sorted(impact.PROFILES)),
                                ('.github/workflows/new-cost-report.yml', []),
-                               ('.github/workflows/image.yml', [impact.SMOKE_PROFILE]),
+                               ('.github/workflows/image.yml', sorted(impact.PROFILES)),
                                ('recipes/finite-dev.yml', ['finite-dev'])]:
             with self.subTest(path=path):
                 self.assertEqual(impact.classify([*paths, path]),
@@ -265,22 +261,6 @@ class Selection(unittest.TestCase):
                  'automation/github/ci-execution.json', 'tests/ci/ci-run-admission.py']
         self.assertEqual(impact.classify(paths), {'checks': True, 'nix': False, 'profiles': []})
         self.assertEqual(impact.classify(paths + ['files/system/etc/changed.conf'])['profiles'], sorted(impact.PROFILES))
-
-    def test_cost_report_mixed_with_vm_inputs_keeps_both_premerge_profiles(self):
-        spec = importlib.util.spec_from_file_location('vm_selection', ROOT / 'scripts/ci/vm-selection.py')
-        vm = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(vm)
-        for changed in (['scripts/ci/cost_receipts.py'],
-                        ['scripts/ci/cost_receipts.py', 'scripts/bluebuild/vm-acceptance.sh'],
-                        ['scripts/ci/cost_receipts.py', 'files/system/usr/libexec/finite/guest-check.py']):
-            with self.subTest(changed=changed):
-                plan = impact.classify(changed)
-                output = run_script('payloads.py', {}, GITHUB_EVENT_NAME='merge_group', GITHUB_SHA='a' * 40,
-                                    IMPACT=json.dumps({key: json.dumps(plan[key]) for key in ('nix', 'profiles')}),
-                                    VM_VALIDATION=str(vm.required(changed)).lower())
-                expected = set(impact.PROFILES) if len(changed) > 1 else set()
-                self.assertEqual({row['profile'] for row in json.loads(output['matrix'])['include']}, expected)
-
 
     def test_only_active_recipes_are_selected(self):
         for profile in impact.PROFILES:
@@ -385,21 +365,6 @@ class HostControllerSelection(unittest.TestCase):
         self.assertTrue(plan['checks'])
         self.assertEqual(output['images'], 'false')
 
-    def test_mixed_or_unknown_vm_inputs_keep_both_profiles(self):
-        for path in ('recipes/finite.yml', 'files/scripts/upstream-kernel.py',
-                     'files/system/usr/lib/systemd/system/example.service',
-                     'files/system/usr/libexec/finite/provision-determinate-nix',
-                     'files/installer/Containerfile', 'scripts/bluebuild/vm-acceptance.sh',
-                     'scripts/bluebuild/redact-vm-logs.py', '.github/actions/setup-cosign/action.yml',
-                     'flake.lock', 'scripts/bluebuild/new-controller.py',
-                     'scripts/bluebuild/security-scan.py', 'scripts/bluebuild/reuse-qualification.py'):
-            with self.subTest(path=path):
-                _, output = self.selected(sorted(self.paths) + [path])
-                self.assertEqual({row['profile'] for row in json.loads(output['matrix'])['include']}, set(impact.PROFILES))
-        self.assertTrue(self.vm.required(None))
-        output = run_script('vm-selection.py', {}, GITHUB_EVENT_NAME='merge_group', GITHUB_SHA='a' * 40)
-        self.assertEqual(output['vm'], 'true')
-
     def test_rename_diff_retains_both_old_and_new_paths(self):
         from unittest.mock import patch
         old = 'scripts/bluebuild/audit-published.sh'
@@ -426,7 +391,7 @@ class HostControllerSelection(unittest.TestCase):
             bad[job]['result'] = 'success'
             self.assertTrue(gate.failures(bad, False, 'merge_group'))
         bad = copy.deepcopy(needs)
-        bad['checks']['outputs'] = {}
+        bad['impact']['outputs']['checks'] = 'invalid'
         self.assertTrue(gate.failures(bad, False, 'merge_group'))
 
 
@@ -435,7 +400,7 @@ class Payloads(unittest.TestCase):
     def test_shared_payload_selects_both_active_variants(self):
         before = {'generic': 'generic-a'}
         self.assertEqual(payloads.select([], before, before), [])
-        self.assertEqual(payloads.select([], before, {'generic': 'generic-b'}), sorted(impact.PROFILES))
+        self.assertEqual(payloads.select([], before, {'generic': 'generic-b'}), sorted(image_identity.PRODUCTS))
         self.assertEqual(payloads.select(['finite'], before, before), ['finite'])
         for retired in ('bluefin-next', 'bluefin-dx-next'):
             with self.assertRaises(ValueError):
@@ -456,7 +421,7 @@ class Payloads(unittest.TestCase):
     def test_no_evaluation_for_explicit_full_builds(self):
         def unexpected(_):
             self.fail('Explicit full build must not evaluate payloads')
-        all_profiles = sorted(impact.PROFILES)
+        all_profiles = sorted(image_identity.PRODUCTS)
         self.assertEqual(payloads.refine({'nix': True, 'profiles': all_profiles}, 'push', {}, '', unexpected)[0], all_profiles)
 
     def test_missing_comparison_selects_all_images(self):
@@ -464,6 +429,18 @@ class Payloads(unittest.TestCase):
                             IMPACT=json.dumps({'nix': 'true', 'profiles': '[]'}))
         self.assertEqual(output['images'], 'true')
         self.assertEqual({row['profile'] for row in json.loads(output['matrix'])['include']}, set(impact.PROFILES))
+
+    def test_native_only_main_selects_native_qualification_and_no_ostree_jobs(self):
+        output = run_script('payloads.py', {}, GITHUB_EVENT_NAME='push', GITHUB_SHA='a' * 40,
+                            IMPACT=json.dumps({'nix': 'false', 'profiles': '[]',
+                                               'native_profiles': '["finite-native-dev"]'}))
+        self.assertEqual(output['images'], 'false')
+        self.assertEqual(output['native_dev'], 'true')
+        self.assertEqual(json.loads(output['matrix']), {'include': []})
+        output = run_script('payloads.py', {}, GITHUB_EVENT_NAME='push', GITHUB_SHA='a' * 40,
+                            IMPACT=json.dumps({'nix': 'false', 'profiles': '[]',
+                                               'native_profiles': '["finite-native"]'}))
+        self.assertEqual(output['native_dev'], 'false')
 
     def test_check_only_outputs_an_empty_matrix(self):
         output = run_script('payloads.py', {}, GITHUB_EVENT_NAME='push', GITHUB_SHA='a' * 40,
@@ -480,8 +457,8 @@ class Gate(unittest.TestCase):
             'docs': {'result': 'success'},
             'repository-secrets': {'result': 'skipped' if publish else 'success'},
             'checks': {'result': 'success' if checks else 'skipped', 'outputs': {'images': str(bool(selected)).lower(), 'matrix': json.dumps(matrix)} if checks else {}},
-            'payload': {'result': 'success' if selected else 'skipped'},
-            'images': {'result': 'success' if selected and not publish else 'skipped'},
+            'payload': {'result': 'success' if selected and publish else 'skipped'},
+            'images': {'result': 'skipped'},
             'publish': {'result': 'success' if selected and publish else 'skipped'},
         }
 
@@ -493,7 +470,7 @@ class Gate(unittest.TestCase):
     def test_failed_cancelled_or_unexpectedly_skipped_jobs_block(self):
         for publish in (False, True):
             good = self.needs(True, sorted(impact.PROFILES), publish)
-            for job in ('impact', 'docs', 'checks', 'payload', 'publish' if publish else 'images'):
+            for job in ('impact', 'docs', 'checks', *(('payload', 'publish') if publish else ())):
                 for result in ('failure', 'cancelled', 'skipped'):
                     needs = copy.deepcopy(good)
                     needs[job]['result'] = result
@@ -514,26 +491,25 @@ class Gate(unittest.TestCase):
         needs['checks']['result'] = 'failure'
         self.assertEqual(gate.failures(needs, False, 'merge_group'), ['checks: expected success, got failure'])
 
-    def test_pr_runs_source_checks_and_queue_requires_the_complete_os_jobs(self):
-        for checks, selected in [(False, []), (True, []), (True, ['finite']), (True, sorted(impact.PROFILES))]:
-            needs = self.needs(checks, selected)
-            needs['images']['result'] = 'skipped'
-            needs['payload']['result'] = 'skipped'
-            self.assertEqual(gate.failures(needs, False, 'pull_request'), [])
-            if selected:
-                self.assertTrue(gate.failures(needs, False, 'merge_group'))
-                for status in ('failure', 'cancelled', 'skipped'):
-                    failed = copy.deepcopy(needs)
-                    failed['checks']['result'] = status
-                    self.assertTrue(gate.failures(failed, False, 'pull_request'))
-                malformed = copy.deepcopy(needs)
-                malformed['checks']['outputs'] = {}
-                self.assertTrue(gate.failures(malformed, False, 'pull_request'))
-        needs = self.needs(True, sorted(impact.PROFILES))
-        needs['images']['result'] = 'skipped'
-        needs['impact']['outputs']['vm'] = 'true'
-        needs['checks']['outputs']['matrix'] = json.dumps({'include': [{'profile': 'finite', 'channel': 'finite'}]})
-        self.assertTrue(gate.failures(needs, False, 'pull_request'))
+    def test_pr_and_queue_check_sources_without_any_image_work(self):
+        for event in ('pull_request', 'merge_group'):
+            for selected in ([], ['finite'], sorted(impact.PROFILES)):
+                needs = self.needs(True, selected)
+                needs['checks']['outputs'] = {}  # no payload comparison runs on these events
+                self.assertEqual(gate.failures(needs, False, event), [])
+                for job in ('payload', 'images', 'publish'):
+                    bad = copy.deepcopy(needs)
+                    bad[job]['result'] = 'success'
+                    self.assertTrue(gate.failures(bad, False, event))
+
+    def test_native_only_main_still_requires_shared_payload(self):
+        needs = self.needs(True, [], publish=True)
+        needs['checks']['outputs']['native_channel'] = 'finite-native-dev'
+        self.assertTrue(gate.failures(needs, True, 'push'))
+        needs['payload']['result'] = 'success'
+        self.assertEqual(gate.failures(needs, True, 'push'), [])
+        needs['checks']['outputs']['native_channel'] = 'invalid'
+        self.assertTrue(gate.failures(needs, True, 'push'))
 
     def test_unknown_events_and_premerge_publication_fail_closed(self):
         for event in ('', 'pull_request_target', 'workflow_run', 'unknown'):
@@ -683,12 +659,12 @@ class Gate(unittest.TestCase):
         self.assertEqual(output, '')
 
     def test_missing_matrix_and_omitted_explicit_image_block(self):
-        needs = self.needs(True, ['finite'])
+        needs = self.needs(True, ['finite'], publish=True)
         needs['checks']['outputs'] = {}
-        self.assertTrue(gate.failures(needs, False, 'merge_group'))
-        needs = self.needs(True, ['finite'])
+        self.assertTrue(gate.failures(needs, True, 'push'))
+        needs = self.needs(True, ['finite'], publish=True)
         needs['checks']['outputs'] = {'images': 'false', 'matrix': '{"include":[]}'}
-        self.assertTrue(gate.failures(needs, False, 'merge_group'))
+        self.assertTrue(gate.failures(needs, True, 'push'))
 
 
 if __name__ == '__main__':

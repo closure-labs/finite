@@ -19,6 +19,7 @@ import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
 from github_api import get_json, get_metadata
+from release_readiness import eligible_build, read_build_run
 
 desktop_spec = importlib.util.spec_from_file_location('desktop_qualification', Path(__file__).with_name('desktop-qualification.py'))
 desktop = importlib.util.module_from_spec(desktop_spec)
@@ -39,6 +40,36 @@ def validate_run(run, workflow, revision):
             or run['head_sha'] != revision or run['path'] != '.github/workflows/' + workflow
             or run['head_repository']['full_name'] != REPOSITORY):
         raise ValueError('Release evidence must come from successful matching main-branch runs')
+
+
+def validate_release_build(run, revision):
+    """A proposal inside the producer may use its completed qualification jobs."""
+    if run.get('event') not in ('push', 'schedule', 'workflow_dispatch'):
+        raise ValueError('Build producer must be a trusted main event')
+    if run.get('status') == 'completed' and run.get('conclusion') == 'success':
+        validate_run(run, 'build.yml', revision)
+        return
+    if run.get('status') != 'completed' and (run.get('status') != 'in_progress' or run.get('conclusion') is not None
+            or run.get('head_sha') != revision or run.get('head_branch') != 'main'
+            or run.get('path') != '.github/workflows/build.yml'
+            or run.get('repository', {}).get('full_name') != REPOSITORY
+            or run.get('head_repository', {}).get('full_name') != REPOSITORY
+            or os.environ.get('GITHUB_WORKFLOW_REF') != REPOSITORY + '/.github/workflows/build.yml@refs/heads/main'
+            or os.environ.get('GITHUB_REF') != 'refs/heads/main' or os.environ.get('GITHUB_JOB') != 'prepare-release'
+            or os.environ.get('GITHUB_EVENT_NAME') != run['event']
+            or os.environ.get('GITHUB_SHA') != revision
+            or str(run.get('id')) != os.environ.get('GITHUB_RUN_ID')
+            or str(run.get('run_attempt')) != os.environ.get('GITHUB_RUN_ATTEMPT')):
+        raise ValueError('In-progress release evidence requires this exact trusted build attempt')
+    if type(run.get('id')) is not int or type(run.get('run_attempt')) is not int:
+        raise ValueError('Missing release build attempt identity')
+    pages = get_metadata(f'repos/{REPOSITORY}/actions/runs/{run["id"]}/attempts/{run["run_attempt"]}/jobs?per_page=100',
+                         collection='jobs')
+    jobs = [job for page in pages for job in page['jobs']]
+    artifacts = artifact_names(str(run['id']))
+    active = (str(run['id']), str(run['run_attempt'])) if run.get('status') == 'in_progress' else None
+    if not eligible_build(run, jobs, artifacts, revision, active_run=active):
+        raise ValueError('This build attempt lacks its successful qualification, promotions or CI gate')
 
 
 def artifact(run_id, name, destination):
@@ -268,21 +299,34 @@ def main():
     parser.add_argument('iso_run')
     parser.add_argument('build_run')
     args = parser.parse_args()
-    for run_id in (args.iso_run, args.build_run):
-        if run_id and not run_id.isdecimal():
-            raise ValueError('Invalid run ID')
+    if args.iso_run and not args.iso_run.isdecimal():
+        raise ValueError('Invalid ISO run ID')
     revision = os.environ['GITHUB_SHA']
-    build_run = github('actions/runs/' + args.build_run)
-    validate_run(build_run, 'build.yml', revision)
+    build_run = read_build_run(args.build_run)
+    run_id = str(build_run['id'])
+    if args.iso_run:
+        # Legacy manual media has its own completed workflow and provenance.
+        validate_run(build_run, 'build.yml', revision)
+    else:
+        validate_release_build(build_run, revision)
     profile = PROFILES[args.channel]
-    build_artifacts = artifact_names(args.build_run)
+    build_artifacts = artifact_names(run_id)
     destination = Path('.bluebuild/release')
     destination.mkdir(parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory() as temporary:
         temporary = Path(temporary)
-        suffix = f'{profile}-{args.build_run}-'
-        artifact(args.build_run, latest_artifact(build_artifacts, 'qualification-' + suffix), temporary / 'qualification')
-        artifact(args.build_run, latest_artifact(build_artifacts, 'image-' + suffix), temporary / 'image')
+        suffix = f'{profile}-{run_id}-'
+        if args.iso_run:
+            qualification_name = latest_artifact(build_artifacts, 'qualification-' + suffix)
+            image_name = latest_artifact(build_artifacts, 'image-' + suffix)
+        else:
+            qualification_name = 'qualification-' + suffix + str(build_run['run_attempt'])
+            image_name = 'image-' + suffix + str(build_run['run_attempt'])
+            for name in (qualification_name, image_name):
+                if sum(entry.get('name') == name and entry.get('expired') is False for entry in build_artifacts) != 1:
+                    raise ValueError('Current release requires unique artifacts from its producing attempt')
+        artifact(run_id, qualification_name, temporary / 'qualification')
+        artifact(run_id, image_name, temporary / 'image')
         acceptance_path = temporary / 'qualification' / (profile + '-acceptance.json')
         publication_path = temporary / 'image' / (profile + '-publication.json')
         acceptance = json.loads(acceptance_path.read_text())
@@ -290,15 +334,15 @@ def main():
         # Prefer the pristine ISO from the exact successful qualification attempt.
         reuse = acceptance.get('qualificationReuse', {})
         iso_origin = acceptance.get('qualifiedIsoOrigin', reuse)
-        origin_id = str(iso_origin.get('run', args.build_run))
+        origin_id = str(iso_origin.get('run', run_id))
         origin_attempt = iso_origin.get('attempt')
         if origin_attempt is None:
-            qualification_name = latest_artifact(build_artifacts, 'qualification-' + suffix)
             origin_attempt = int(qualification_name.rsplit('-', 1)[1])
-        origin_run = build_run if origin_id == args.build_run else github('actions/runs/' + origin_id)
+        origin_run = build_run if origin_id == run_id else github('actions/runs/' + origin_id)
         origin_revision = iso_origin.get('revision', reuse.get('qualificationRevision', revision))
-        validate_run(origin_run, 'build.yml', origin_revision)
-        origin_artifacts = build_artifacts if origin_id == args.build_run else artifact_names(origin_id)
+        if origin_id != run_id or origin_revision != revision:
+            validate_run(origin_run, 'build.yml', origin_revision)
+        origin_artifacts = build_artifacts if origin_id == run_id else artifact_names(origin_id)
         preserved = qualified_iso_artifact(origin_artifacts, profile, origin_id, origin_attempt) if acceptance.get('qualifiedIso') else None
         exact_iso = preserved is not None
         if exact_iso:

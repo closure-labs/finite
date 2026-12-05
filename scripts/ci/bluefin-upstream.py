@@ -21,15 +21,9 @@ image_identity = identity_module.identity
 
 ROOT = Path(__file__).resolve().parents[2]
 REPOSITORY = 'ghcr.io/closure-labs/finite'
-PROFILES = {
-    'finite': ('bluefin', ['finite', 'latest']),
-    'finite-dev': ('bluefin-dx', ['finite-dev']),
-}
-# Supported native recipes are staged separately until native qualification is wired.
-NATIVE_PROFILES = {
-    'finite-native': ('bluefin', ['finite-native']),
-    'finite-native-dev': ('bluefin-dx', ['finite-native-dev']),
-}
+PROFILES = {name: recipe for name, recipe in identity_module.PRODUCTS.items()
+            if name not in identity_module.NATIVE_PRODUCTS}
+NATIVE_PROFILES = {name: identity_module.PRODUCTS[name] for name in sorted(identity_module.NATIVE_PRODUCTS)}
 DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
 CHANNELS = ('stable', 'latest')
 TRANSIENT = re.compile(r'too many requests|429|50[0-9]|timeout|timed out|connection reset|connection refused|temporary failure|no such host|server misbehaving|network is unreachable|unexpected EOF|TLS handshake', re.I)
@@ -269,6 +263,9 @@ def main():
     else:
         result = globals()[args.command]()
     if args.command == 'reconcile' and (impact := json.loads(os.environ.get('IMPACT', '{}'))):
+        # Native impact is consumed by the native qualifier. This reconciler
+        # repairs the independently promoted OSTree channels.
+        impact.pop('native_profiles', None)
         result = merge_impact(result, {key: json.loads(value) for key, value in impact.items()})
     print(json.dumps(result, indent=2))
     if path := os.environ.get('GITHUB_OUTPUT'):

@@ -700,6 +700,97 @@ def workflow(name):
     return yaml.safe_load((ROOT / '.github/workflows' / (name + '.yml')).read_text())
 
 
+class DerivationCache(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.consumer = {**self.env, **MAIN, 'GITHUB_SHA': 'c' * 40}
+        self.producer = {**self.env, 'GITHUB_RUN_ATTEMPT': '1', 'GITHUB_RUN_ID': '987'}
+        self.payload = self.root / 'protected.tar'
+        self.built = m.create(self.source, self.payload, self.producer, DRV)
+        self.cache = self.root / 'restored'
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, 'w') as zipped:
+            zipped.writestr('payload.tar', self.payload.read_bytes())
+        self.raw = packed.getvalue()
+        repo = {'id': 77, 'full_name': m.REPOSITORY}
+        head = self.producer['GITHUB_SHA']
+        start = '2026-12-04T16:00:00Z'
+        end = '2026-12-04T16:01:00Z'
+        self.artifact = {'name': m.cache_name(DRV), 'id': 12, 'expired': False,
+                         'size_in_bytes': len(self.raw), 'digest': 'sha256:' + hashlib.sha256(self.raw).hexdigest(),
+                         'created_at': start, 'workflow_run': {'head_sha': head, 'id': 987,
+                         'head_branch': 'main', 'repository_id': 77, 'head_repository_id': 77}}
+        self.run = {'id': 987, 'run_attempt': 1, 'path': m.WORKFLOW, 'event': 'push',
+                    'head_sha': head, 'head_branch': 'main', 'repository': repo, 'head_repository': repo}
+        self.job = {'status': 'completed', 'conclusion': 'success', 'name': m.PRODUCER_JOB, 'run_id': 987,
+                    'run_attempt': 1, 'head_sha': head, 'labels': ['ubuntu-24.04'], 'steps': [
+                        {'name': 'Materialize the shared image payload', 'conclusion': 'success',
+                         'started_at': start, 'completed_at': end}]}
+
+    def api(self, endpoint):
+        if '/actions/artifacts?' in endpoint:
+            self.assertIn('name=' + m.cache_name(DRV), endpoint)
+            return {'artifacts': [self.artifact]}
+        if endpoint.endswith('/runs/987'):
+            return self.run
+        if endpoint.endswith('/runs/987/jobs?filter=all&per_page=100&page=1'):
+            return {'jobs': [self.job], 'total_count': 1}
+        raise AssertionError(endpoint)
+
+    def restore(self):
+        return m.restore_cache(DRV, self.cache, self.consumer, self.api, lambda _: io.BytesIO(self.raw))
+
+    def test_native_and_ostree_share_payload_across_git_revisions(self):
+        for workflow, job in ((m.WORKFLOW, m.PRODUCER_JOB), ('.github/workflows/native-production-validation.yml',
+                              'inputs / Build shared native payload once')):
+            with self.subTest(workflow=workflow):
+                self.run['path'] = workflow
+                self.job['name'] = job
+                self.cache = self.root / Path(workflow).stem
+                origin = self.restore()
+                self.assertEqual(origin['revision'], self.producer['GITHUB_SHA'])
+                self.assertNotEqual(origin['revision'], self.consumer['GITHUB_SHA'])
+                rebound = m.create(self.cache, self.root / (self.cache.name + '.tar'), self.consumer, DRV)
+                self.assertEqual(rebound['treeSha256'], self.built['treeSha256'])
+                self.assertNotEqual(rebound['sha256'], self.built['sha256'])
+
+    def test_untrusted_or_incomplete_cache_producers_are_misses(self):
+        for row, field, bad in ((self.run, 'event', 'pull_request_target'), (self.run, 'head_branch', 'topic'),
+                                (self.run, 'path', '.github/workflows/other.yml'),
+                                (self.run, 'head_repository', {'id': 88, 'full_name': 'attacker/finite'}),
+                                (self.artifact, 'expired', True), (self.artifact, 'name', 'finite-shared-payload-v0'),
+                                (self.artifact['workflow_run'], 'head_repository_id', 88),
+                                (self.job, 'run_attempt', 2), (self.job, 'conclusion', 'failure'),
+                                (self.job, 'steps', []),
+                                (self.artifact, 'created_at', '2026-12-04T17:00:00Z')):
+            with self.subTest(field=field, bad=bad), patch.dict(row, {field: bad}):
+                self.assertIsNone(self.restore())
+                self.assertFalse(self.cache.exists())
+
+    def test_partial_workflow_rerun_keeps_the_successful_source_attempt_on_a_later_page(self):
+        self.run['run_attempt'] = 2
+        def api(endpoint):
+            if '/jobs?' in endpoint:
+                return {'jobs': [self.job] if endpoint.endswith('page=2') else [{'name': 'Other job'}] * 100,
+                        'total_count': 101}
+            return self.api(endpoint)
+        origin = m.restore_cache(DRV, self.cache, self.consumer, api, lambda _: io.BytesIO(self.raw))
+        self.assertEqual(origin['runAttempt'], '1')
+
+    def test_tampered_archive_or_mismatched_derivation_never_enters_checkout(self):
+        self.raw += b'x'
+        with self.assertRaises(ValueError):
+            self.restore()
+        self.assertFalse(self.cache.exists())
+        self.raw = self.raw[:-1]
+        mismatched = DRV.replace('0.8.3-dev', '0.9.0')
+        # A store hash token in an artifact name cannot replace the complete
+        # in-archive derivation comparison.
+        with self.assertRaises(ValueError):
+            m.restore_cache(mismatched, self.cache, self.consumer, self.api, lambda _: io.BytesIO(self.raw))
+        self.assertFalse(self.cache.exists())
+
+
 class Wiring(unittest.TestCase):
     def test_one_producer_and_both_consumers_share_exact_native_outputs(self):
         jobs = workflow('build')['jobs']
@@ -715,7 +806,7 @@ class Wiring(unittest.TestCase):
         for name in ('images', 'publish'):
             self.assertFalse(jobs[name]['strategy']['fail-fast'])
             self.assertEqual(jobs[name]['permissions']['actions'], 'read')
-        self.assertEqual(jobs['images']['with']['vm_validation'], "${{ needs.impact.outputs.vm == 'true' }}")
+        self.assertIn("github.event_name == 'workflow_dispatch'", jobs['images']['if'])
 
     def test_pr_no_images_and_resume_skip_new_compilation(self):
         producer = workflow('build')['jobs']['payload']
@@ -733,7 +824,7 @@ class Wiring(unittest.TestCase):
                              '${{ inputs.payload_'+key+' }}')
         steps = workflow('image')['jobs']['build']['steps']
         validate = next(s for s in steps if s.get('name') == 'Validate payload outputs before setup or download')
-        download = next(s for s in steps if s.get('uses', '').startswith('actions/download-artifact@'))
+        download = next(s for s in steps if s.get('name') == 'Download the validated shared payload')
         stage = next(s for s in steps if s.get('name') == 'Stage pinned payload')
         setup = next(s for s in steps if s.get('uses') == '$/.github/actions/setup-nix')
         self.assertLess(steps.index(validate), steps.index(setup))
@@ -757,50 +848,26 @@ class Wiring(unittest.TestCase):
         self.assertIn('!.bluebuild/shared-payload/**', retain['with']['path'])
         self.assertIn('.bluebuild/shared-payload.json', stage['run'])
 
-    def test_reuse_lookup_is_trusted_main_only_optional_and_cannot_fail_the_job(self):
-        producer = workflow('build')['jobs']['payload']
-        steps = producer['steps']
-        names = [step.get('name') for step in steps]
-        order = ['Stop obsolete publication before the payload build', 'Evaluate the locked payload derivation',
-                 'Look up the queue payload for this exact commit', 'Make room for the native payload build',
-                 'Build the common locked payload once', 'Archive the exact same-run payload',
-                 'Record the shadow comparison with the queue payload', 'Upload one immutable payload artifact',
-                 'Retain payload build and archive measurements']
-        self.assertEqual([name for name in names if name in order], order)
-        step = dict(zip(names, steps))
-        lookup = step['Look up the queue payload for this exact commit']
-        self.assertEqual(lookup['if'], step['Stop obsolete publication before the payload build']['if'])
-        self.assertEqual(lookup['id'], 'reuse')
-        self.assertIs(lookup['continue-on-error'], True)
-        self.assertEqual(lookup['env'], {'GH_TOKEN': '${{ github.token }}',
-                                         'FINITE_PAYLOAD_REUSE': '${{ vars.FINITE_PAYLOAD_REUSE }}'})
-        self.assertEqual(lookup['run'], 'python3 scripts/bluebuild/shared-payload.py reuse')
-        # Only the lookup holds a token; the compiling and packing steps hold none.
-        for name in order[3:7]:
-            self.assertNotIn('GH_TOKEN', step[name].get('env', {}))
-        for name in ('Make room for the native payload build', 'Build the common locked payload once',
-                     'Archive the exact same-run payload', 'Upload one immutable payload artifact'):
-            self.assertEqual(step[name]['if'], "steps.reuse.outputs.hit != 'true'")
-        self.assertNotIn('if', step['Evaluate the locked payload derivation'])
-        self.assertIn('--raw payload.drvPath >.bluebuild/payload-drv', step['Evaluate the locked payload derivation']['run'])
-        self.assertIn('create --drv-file .bluebuild/payload-drv', step['Archive the exact same-run payload']['run'])
-        shadow = step['Record the shadow comparison with the queue payload']
-        self.assertEqual(shadow['if'], "steps.reuse.outputs.shadow == 'true'")
-        self.assertIs(shadow['continue-on-error'], True)
-        retain = step['Retain payload build and archive measurements']
-        self.assertEqual(retain['if'], 'always()')
-        for path in ('.bluebuild/payload-reuse.json', '.bluebuild/payload-drv', '.bluebuild/payload-archive.json'):
-            self.assertIn(path, retain['with']['path'])
-        self.assertEqual(producer['outputs'], {
-            'artifact_id': '${{ steps.reuse.outputs.artifact_id || steps.upload.outputs.artifact-id }}',
-            'sha256': '${{ steps.reuse.outputs.sha256 || steps.pack.outputs.sha256 }}',
-            'revision': '${{ steps.reuse.outputs.revision || steps.pack.outputs.revision }}',
-            'run': '${{ steps.reuse.outputs.run || steps.pack.outputs.runId }}',
-            'attempt': '${{ steps.reuse.outputs.attempt || steps.pack.outputs.runAttempt }}'})
-        # The switch stays out of the hashed public options: flipping it must
-        # not invalidate exact-commit source proofs.
-        self.assertNotIn('FINITE_PAYLOAD_REUSE', (ROOT / 'scripts/ci/ci-options.py').read_text())
-        self.assertEqual((m.REUSE_OPTION, m.MODES), ('FINITE_PAYLOAD_REUSE', ('off', 'shadow', 'on')))
+    def test_shared_materializer_restricts_cache_writes_and_has_a_cold_path(self):
+        action = '$/.github/actions/materialize-image-payload'
+        for workflow_name in ('build', 'native-qualification-inputs'):
+            producer = workflow(workflow_name)['jobs']['payload']
+            self.assertEqual(producer['permissions'], {'contents': 'read', 'actions': 'read'})
+            self.assertTrue(any(step.get('uses') == action for step in producer['steps']))
+        steps = yaml.safe_load((ROOT/'.github/actions/materialize-image-payload/action.yml').read_text())['runs']['steps']
+        ids = {step.get('id'): step for step in steps}
+        self.assertEqual(ids['cache']['env']['GH_TOKEN'], '${{ github.token }}')
+        self.assertIs(ids['cache']['continue-on-error'], True)
+        self.assertIn('create --drv-file .bluebuild/payload-drv', ids['pack']['run'])
+        self.assertIn('steps.cache.outputs.hit', next(step for step in steps if
+                      step['name'] == 'Build the common locked payload once')['if'])
+        self.assertIn("vars.FINITE_PAYLOAD_REUSE || 'on'", ids['cache']['env']['FINITE_PAYLOAD_REUSE'])
+        for scope in [m.REPOSITORY, "github.ref == 'refs/heads/main'", *m.TRUSTED_EVENTS, m.WORKFLOW,
+                      "(vars.FINITE_PAYLOAD_REUSE || 'on') == 'on'"]:
+            self.assertIn(scope, ids['cache-upload']['if'])
+        self.assertIs(ids['cache-upload']['continue-on-error'], True)
+        self.assertIn("steps.cache-upload.outputs.artifact-id == ''", ids['upload']['if'])
+        self.assertFalse(any('GH_TOKEN' in step.get('env', {}) for step in steps if step.get('id') != 'cache'))
 
 
 if __name__ == '__main__':

@@ -708,11 +708,11 @@ class PublicationBoundary(unittest.TestCase):
                              {'bin', 'cosign.pub', 'invalid.calls', 'mismatch.calls', 'matching.calls'})
 
     def test_release_scan_cannot_share_signing_credentials(self):
-        jobs = yaml.safe_load((ROOT / '.github/workflows/release.yml').read_text())['jobs']
-        self.assertEqual(jobs['sign-release']['needs'], 'release')
-        self.assertEqual(jobs['sign-release']['environment'], 'release')
-        self.assertNotIn('COSIGN_PRIVATE_KEY', json.dumps(jobs['release']))
-        self.assertNotIn('continue-on-error', json.dumps(jobs['release']))
+        jobs = yaml.safe_load((ROOT / '.github/workflows/build.yml').read_text())['jobs']
+        self.assertEqual(jobs['release-sign']['needs'], 'release-prepare')
+        self.assertEqual(jobs['release-sign']['environment'], 'release')
+        self.assertNotIn('COSIGN_PRIVATE_KEY', json.dumps(jobs['release-prepare']))
+        self.assertNotIn('continue-on-error', json.dumps(jobs['release-prepare']))
 
     def test_policy_or_signature_failure_leaves_public_tags_untouched(self):
         spec = importlib.util.spec_from_file_location('publication_security', ROOT / 'scripts/bluebuild/publication.py')
