@@ -1,34 +1,28 @@
 # Roadmap
 
-Finite focuses on a personal workstation with recoverable updates, useful app
-choices and clear security decisions. The two active profiles are `finite`
-and `finite-dev`, built on approved Bluefin and Bluefin DX images.
+Finite builds on the Bluefin and Bluefin DX desktops. The next delivery work
+focuses on bringing signed UKI and composefs updates to the native stable
+channel, with a tested way back to a working system.
 
 ## Delivery priorities
 
-| Priority | Result | Evidence |
-| --- | --- | --- |
-| Human security decisions | Super Admins review new or worsened risk once; covered builds proceed unattended | [Implementation and rollout](ci-maintainer-decisions.md) |
-| Recoverable system updates | Each published digest passes signed fresh-install, upgrade and rollback qualification | [Workstation qualification](workstation-qualification.md) |
-| Consistent official releases | One review binds both profiles' versions, images, qualified ISOs and assets | [Release coordinator](release-set-controller.md) |
-| Personal app maintenance | Users choose roles, preserve custom modules and control Foundation updates | [Configuration](configuration.md) |
-| Measured CI improvements | Adopt changes supported by comparable hosted timings | [Reports and measurements](reports.md#releases-and-measurements) |
+- [Qualify the first native stable release](native-stable-promotion.md) against
+  the exact signed image, with fresh install, update, rollback, and XPS checks.
+- [Review new or worsened security findings](ci-maintainer-decisions.md) before
+  distributing an affected image.
+- [Keep personal settings portable](configuration.md) so app choices and custom
+  modules carry across Foundation and OS updates.
+- [Measure CI changes](reports.md#releases-and-measurements) on comparable hosted
+  runs before adopting them.
 
 ## Hardware and recovery
 
-Record the image digest, firmware, hardware model and test date when qualifying
-a workstation. Use the
-[physical checklist](workstation-qualification.md#physical-hardware-checklist)
-for suspend, power, displays, connectivity, media, authentication and persistence.
-Retain the previous working deployment before changing channels.
-
-Both profiles preserve their approved upstream kernel and modules. Hardware
-observations belong with the tested image and device; see the
-[Dell guide](dell-xps-9350.md) for model-specific checks.
+Keep a working deployment available when changing channels. Record the image
+digest, hardware model, firmware, and test date when you run the
+[physical hardware checklist](workstation-qualification.md#physical-hardware-checklist).
+Use the [Dell guide](dell-xps-9350.md) for XPS-specific display and camera checks.
 
 ## How to contribute
 
-Start with the [development guide](development.md), choose a focused change,
-and record the checks that establish its behavior. Use hosted runners for image
-builds and VM qualification. Keep performance reports dated and compare queue,
-evaluation, transfer, build and qualification costs before adopting an optimization.
+Start with the [development guide](development.md). Keep the change focused and
+record how you verified it. Run image builds and VM qualification on hosted runners.
