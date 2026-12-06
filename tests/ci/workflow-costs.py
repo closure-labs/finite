@@ -333,6 +333,21 @@ class Costs(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Conflicting'):
             cost_receipts.payload_receipt(report, artifact, {**value, 'seconds': 31}, seen)
 
+    def test_payload_cache_observes_reuse_without_charging_the_producer(self):
+        artifact, _ = self.payload_costs()
+        report = self.observe()
+        derivation = '/nix/store/' + 'a' * 32 + '-finite-image-payload.drv'
+        producer = {'repository': costs.REPOSITORY, 'drvPath': derivation, 'artifactId': 12,
+                    'artifactDigest': 'sha256:' + 'b' * 64}
+        value = {'drvPath': derivation, 'producer': producer}
+        cost_receipts.join(report, [artifact, artifact], self.scanner_reader(value, 'payload-cache.json'))
+        self.assertEqual(report['jobs'][0]['payloadCache'], {'derivation': derivation, 'reused': True})
+        self.assertEqual(costs.aggregate([report])[0]['runnerSeconds'], 120)
+        with self.assertRaisesRegex(ValueError, 'Conflicting shared payload'):
+            cost_receipts.payload_cache_receipt(report, artifact, {**value, 'producer': None})
+        with self.assertRaisesRegex(ValueError, 'Invalid shared payload cache producer'):
+            cost_receipts.payload_cache_receipt(report, artifact, {**value, 'producer': {**producer, 'artifactId': 0}})
+
     def test_reused_native_job_is_charged_once_with_failed_work(self):
         report = self.observe()
         self.assertEqual(len(report['attempts']), 2)
@@ -447,6 +462,39 @@ class Costs(unittest.TestCase):
                 self.assertEqual(costs.job_role(name, '.github/workflows/native-production-validation.yml'), role)
                 self.assertEqual(costs.job_role('Native production / ' + name, '.github/workflows/build.yml'), role)
                 self.assertEqual(costs.job_role(name, '.github/workflows/other.yml'), 'unknown')
+
+    def test_delivery_cost_attributes_native_jobs_without_charging_the_shared_payload(self):
+        self.run.update(event='push', head_branch='main')
+        self.jobs = [dict(self.job, id=index + 1, name=name, conclusion='success') for index, name in enumerate((
+            'Stage shared image payload',
+            'Publish (finite-dev) / promote',
+            'Native production / root',
+            'Native production / Verify exact production image and boot its ISO',
+            'Native production / Publish the verified native developer update channel',
+        ))]
+        report = self.observe()
+        self.assertEqual([job['profile'] for job in report['jobs']], [
+            'shared_or_unknown', 'finite-dev', 'finite-native-dev', 'finite-native-dev', 'finite-native-dev'])
+        standard, dev, native, native_dev = costs.delivery_observations([report])
+        self.assertEqual((standard['runnerSeconds'], native['runnerSeconds']), (0, 0))
+        self.assertEqual((dev['runnerSeconds'], native_dev['runnerSeconds']), (120, 360))
+        self.assertEqual(native_dev['successfulPromotionJobs'], 1)
+        self.assertEqual(native_dev['medianRunToPromotionSeconds'], 180)
+        self.assertIsNone(native_dev['p95RunToPromotionSeconds'])
+
+    def test_delivery_percentile_uses_completed_timed_promotions_and_requires_coverage(self):
+        self.run.update(event='workflow_dispatch', head_branch='main')
+        self.job.update(name='Native production / Publish the verified native stable update channel',
+                        conclusion='success')
+        report = self.observe()
+        runs = [deepcopy(report) for _ in range(20)]
+        start = costs.timestamp(report['createdAt'])
+        for offset, run in enumerate(runs, 1):
+            run['jobs'][0]['completedAt'] = (start + costs.timedelta(seconds=offset)).isoformat()
+        self.assertIsNone(costs.delivery_observations(runs[:19])[2]['p95RunToPromotionSeconds'])
+        self.assertEqual(costs.delivery_observations(runs)[2]['p95RunToPromotionSeconds'], 19)
+        runs[-1]['jobs'][0]['completedAt'] = (start - costs.timedelta(seconds=1)).isoformat()
+        self.assertIsNone(costs.delivery_observations(runs)[2]['p95RunToPromotionSeconds'])
 
     def test_authority_roles_bind_native_workflow_and_conserve_retry_cost(self):
         worker = 'authority (269, ' + 'a' * 40 + ', ' + 'b' * 40 + ')'
