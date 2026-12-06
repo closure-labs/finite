@@ -591,6 +591,24 @@ class Qualification(unittest.TestCase):
         self.assertIn('--diagnostics ".bluebuild/$PROFILE-predecessor-reuse.json"',
                       (ROOT / 'scripts/bluebuild/qualify.sh').read_text())
 
+    def test_only_the_installer_phase_can_write_packages(self):
+        workflow = yaml.safe_load((ROOT / '.github/workflows/qualification.yml').read_text())
+        effective = {name: job.get('permissions', workflow['permissions'])
+                     for name, job in workflow['jobs'].items()}
+        self.assertEqual([name for name, permissions in effective.items() if permissions.get('packages') == 'write'],
+                         ['phase'])
+        reader = {'contents': 'read', 'actions': 'read', 'packages': 'read'}
+        for job in ('prepare', 'functional'):
+            self.assertEqual(effective[job], reader)
+
+        publisher = yaml.safe_load((ROOT / '.github/workflows/publication.yml').read_text())['jobs']
+        self.assertEqual(publisher['qualification']['permissions'], {**reader, 'packages': 'write'})
+        workflow_call = workflow.get('on', workflow.get(True))['workflow_call']
+        self.assertEqual(workflow_call['outputs']['evidence']['value'], '${{ jobs.functional.outputs.evidence }}')
+        download = next(step for step in publisher['promote']['steps']
+                        if step.get('name') == 'Download candidate and qualification evidence')
+        self.assertEqual(download['env']['QUALIFICATION_ARTIFACT'], '${{ needs.qualification.outputs.evidence }}')
+
     def test_predecessor_diagnostics_cli_preserves_hit_miss_and_integrity_error(self):
         from contextlib import redirect_stdout, redirect_stderr
         for error, expected, outcome in ((None, 0, 'hit'),
