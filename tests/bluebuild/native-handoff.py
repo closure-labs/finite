@@ -201,6 +201,16 @@ class NativePromotion(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'exact production encrypted Secure Boot receipt'):
                 self.validate()
 
+    def test_retained_vm_receipt_requires_the_original_producer_run_and_revision(self):
+        self.validate()
+        validate = self.module['validate_vm']
+        for revision, run in ((self.revision, '11'), ('9' * 40, '10')):
+            with self.subTest(revision=revision, run=run):
+                record = {**self.record, 'revision': revision}
+                with self.assertRaisesRegex(ValueError, 'exact production encrypted Secure Boot receipt'):
+                    validate(self.directory, record, self.image, run, self.proof['producerAttempt'],
+                             self.seal, self.proof['artifact'])
+
     def test_channel_update_requires_exact_previous_image_update_and_rollback(self):
         self.record['publishedDigest'] = self.previous
         with self.assertRaises(ValueError):
