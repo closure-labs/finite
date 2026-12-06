@@ -139,6 +139,27 @@ def verify(root=ROOT, *, include_native=False):
     return {'verified': [authenticate(base, value, root) for base, value in sorted(bases.items())]}
 
 
+def stable_pilot(root=ROOT):
+    """Compare authentic Classic subjects without altering recipe pins or public tags."""
+    current = recipes(root, include_native=True)['finite']
+    base = current['base']
+    proposed = resolve(base, 'stable')
+    subjects = {}
+    for value in dict.fromkeys((current['digest'], proposed)):
+        verified = authenticate(base, value, root)
+        metadata = inspect(base + '@' + value)
+        if metadata['Architecture'] != 'amd64' or metadata['Os'] != 'linux':
+            raise ValueError('Classic pilot requires linux/amd64 subjects')
+        labels = metadata.get('Labels') or {}
+        subjects[value] = {'digest': value, 'publisher': verified,
+                           'version': labels.get('org.opencontainers.image.version'),
+                           'revision': labels.get('org.opencontainers.image.revision')}
+    return {'profiles': ['finite', 'finite-native'], 'repository': base,
+            'approved': {'channel': current['channel'], **subjects[current['digest']]},
+            'candidate': {'channel': 'stable', **subjects[proposed]},
+            'authorizesPublication': False}
+
+
 def update(root=ROOT, observed=None):
     approved = recipes(root, include_native=True)
     # Complete every registry read before changing any file. Failures cannot
@@ -328,7 +349,7 @@ def freshness(now=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['update', 'apply', 'verify', 'reconcile', 'recover', 'freshness'])
+    parser.add_argument('command', choices=['update', 'apply', 'verify', 'stable-pilot', 'reconcile', 'recover', 'freshness'])
     parser.add_argument('--include-native', action='store_true', help='verify foundation pins across all four recipes')
     args = parser.parse_args()
     if args.include_native and args.command != 'verify':
@@ -337,6 +358,8 @@ def main():
         result = verify(include_native=True)
     elif args.command == 'apply':
         result = update(observed=json.loads(os.environ['OBSERVED_DIGESTS']))
+    elif args.command == 'stable-pilot':
+        result = stable_pilot()
     else:
         result = globals()[args.command]()
     if args.command == 'reconcile' and (impact := json.loads(os.environ.get('IMPACT', '{}'))):

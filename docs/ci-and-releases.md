@@ -293,6 +293,15 @@ and 8-second retry delays for transient errors. Authentication failures, invalid
 metadata and exhausted retries fail explicitly. Only GHCR's `manifest unknown`
 response denotes a missing public tag; a generic 404 or outage is an error.
 
+Use the read-only Classic pilot to record the current standard input and the
+authenticated `stable` candidate. Run kernel regression, encrypted boot,
+migration, and security qualification on the reported digest before proposing a
+channel change. Both developer profiles continue to follow Bluefin DX.
+
+```bash
+nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py stable-pilot
+```
+
 [Bluefin upstream check freshness](https://github.com/closure-labs/finite/actions/workflows/upstream-health.yml)
 runs daily at 07:11 UTC and fails if no resolution job succeeded in 24 hours.
 It checks the resolution job rather than the parent workflow, so an unrelated

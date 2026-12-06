@@ -92,6 +92,33 @@ class BluefinTests(unittest.TestCase):
         self.assertEqual(set(upstream.recipes(self.root, include_native=True)),
                          {'finite', 'finite-dev', 'finite-native', 'finite-native-dev'})
 
+    def test_stable_pilot_compares_only_authenticated_classic_subjects(self):
+        before = self.snapshot()
+        base = self.approved['finite']['base']
+        old = self.approved['finite']['digest']
+        metadata = {'Architecture': 'amd64', 'Os': 'linux', 'Labels': {'org.opencontainers.image.version': '45'}}
+        with (patch.object(upstream, 'resolve', return_value=NEW) as resolve,
+              patch.object(upstream, 'inspect', return_value=metadata) as inspect,
+              patch.object(upstream, 'authenticate', side_effect=lambda base, digest, root: {'image': base + '@' + digest}) as verify):
+            result = upstream.stable_pilot(self.root)
+        resolve.assert_called_once_with(base, 'stable')
+        self.assertEqual([call.args for call in inspect.call_args_list], [(base + '@' + old,), (base + '@' + NEW,)])
+        self.assertEqual([call.args for call in verify.call_args_list], [(base, old, self.root), (base, NEW, self.root)])
+        self.assertEqual(result['profiles'], ['finite', 'finite-native'])
+        self.assertEqual(result['approved']['digest'], old)
+        self.assertEqual(result['candidate']['version'], '45')
+        self.assertFalse(result['authorizesPublication'])
+        self.assertEqual(self.snapshot(), before)
+
+    def test_stable_pilot_rejects_unverified_candidate_without_editing_recipes(self):
+        before = self.snapshot()
+        with (patch.object(upstream, 'resolve', return_value=NEW),
+              patch.object(upstream, 'inspect', return_value={'Architecture': 'amd64', 'Os': 'linux'}),
+              patch.object(upstream, 'authenticate', side_effect=[{}, ValueError('bad signature')])):
+            with self.assertRaisesRegex(ValueError, 'bad signature'):
+                upstream.stable_pilot(self.root)
+        self.assertEqual(self.snapshot(), before)
+
     def test_default_channel_cannot_silently_become_native(self):
         path = self.root / 'recipes/finite.yml'
         path.write_text(path.read_text().replace('labels:\n',
