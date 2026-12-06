@@ -9,6 +9,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('pilot', ROOT / 'scripts/bluebuild/bootability-pilot.py')
 pilot = importlib.util.module_from_spec(spec); spec.loader.exec_module(pilot)
@@ -113,6 +115,8 @@ class Receipt(unittest.TestCase):
         self.assertNotIn('rollback', pilot_branch)
         self.assertIn('--enforce-container-sigpolicy', (ROOT / 'scripts/bluebuild/vm-upgrade.py').read_text())
         workflow = (ROOT / '.github/workflows/bootability-pilot.yml').read_text()
+        self.assertEqual(yaml.safe_load(workflow)['jobs']['pilot']['permissions'],
+                         {'contents': 'read', 'packages': 'read'})
         artifact = workflow.split('name: Retain only allowlisted diagnostic receipts', 1)[1]
         self.assertNotIn('*.log', artifact)
         self.assertNotIn('*.qcow2', artifact)

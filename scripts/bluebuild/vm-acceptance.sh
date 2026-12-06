@@ -111,6 +111,8 @@ source=$(jq -er .image "$artifact/installation.json")
 channel=$(jq -er .updateChannel "$artifact/installation.json")
 installation_tag=$(jq -er .installationTag "$artifact/installation.json")
 profile=$(jq -er .profile "$artifact/installation.json")
+jq -e --argjson pilot "$pilot" '(.pilotOnly // false) == $pilot' "$artifact/installation.json" >/dev/null
+if [[ $pilot == true ]]; then [[ $installation_tag == "$source" ]]; fi
 qualification_profile=${PROFILE:-$profile}
 case "$phase_name:$qualification_profile:$profile" in
 upgrade:finite:bluefin-generic|upgrade:finite-dev:bluefin-dx-generic) ;;

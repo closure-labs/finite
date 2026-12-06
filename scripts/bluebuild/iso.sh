@@ -7,6 +7,16 @@ finite|latest|finite-dev) ;;
 *) echo 'Unsupported update channel' >&2; exit 2 ;;
 esac
 [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+script_dir=$(dirname "${BASH_SOURCE[0]}")
+mode=${3:-registry}
+case "$mode" in
+registry) ;;
+pilot-archive)
+  python3 "$script_dir/bootability-pilot.py" preflight
+  [[ ${FINITE_PREDECESSOR_DIGEST:-} == "$digest" && ${PROFILE:-} == "$channel" ]]
+  ;;
+*) echo 'Unsupported installation image source' >&2; exit 2 ;;
+esac
 export ISO_OUTPUT_DIR="${ISO_OUTPUT_DIR:-.bluebuild/iso}"
 repository=ghcr.io/closure-labs/finite
 source="$repository@$digest"
@@ -18,9 +28,11 @@ tag="i$(printf '%s-%s-%s' "${GITHUB_RUN_ID:?}" "${GITHUB_RUN_ATTEMPT:?}" \
   "$(cat /proc/sys/kernel/random/uuid)" | sha256sum | cut -c1-16)"
 volume_id="finite-x86_64-$tag"
 [[ ${#volume_id} -le 32 ]]
-# List must succeed: authentication/transport errors are not proof of absence.
-skopeo list-tags "docker://$repository" >"$ISO_OUTPUT_DIR"/tags.json
-jq -e --arg tag "$tag" '.Tags | index($tag) == null' "$ISO_OUTPUT_DIR"/tags.json >/dev/null
+if [[ $mode == registry ]]; then
+  # List must succeed: authentication/transport errors are not proof of absence.
+  skopeo list-tags "docker://$repository" >"$ISO_OUTPUT_DIR"/tags.json
+  jq -e --arg tag "$tag" '.Tags | index($tag) == null' "$ISO_OUTPUT_DIR"/tags.json >/dev/null
+fi
 # Inspect the verified digest, not a channel that daily builds may have advanced.
 skopeo inspect "docker://$source" >"$ISO_OUTPUT_DIR"/source.json
 [[ $(jq -r .Digest "$ISO_OUTPUT_DIR"/source.json) == "$digest" ]]
@@ -37,23 +49,33 @@ finite:bluefin-generic|finite-dev:bluefin-dx-generic)
   ;;
 *) echo 'Image profile does not match the requested channel' >&2; exit 1 ;;
 esac
-python3 "$(dirname "${BASH_SOURCE[0]}")/measure.py" installer-prepare bash "$(dirname "${BASH_SOURCE[0]}")/prepare-installer.sh"
+python3 "$script_dir/measure.py" installer-prepare bash "$script_dir/prepare-installer.sh"
 iso_started=$SECONDS
-python3 "$(dirname "${BASH_SOURCE[0]}")/measure.py" image-acquisition skopeo copy --all --preserve-digests "docker://$source" "docker://$repository:$tag"
-[[ $(skopeo inspect --format '{{.Digest}}' "docker://$repository:$tag") == "$digest" ]]
-cosign verify --new-bundle-format=false --key cosign.pub "$repository:$tag" >/dev/null
-jq -n --arg image "$source" --arg tag "$repository:$tag" \
+iso_name="${channel/latest/finite}.iso"
+if [[ $mode == pilot-archive ]]; then
+  installation_ref=$source
+else
+  installation_ref="$repository:$tag"
+  python3 "$script_dir/measure.py" image-acquisition skopeo copy --all --preserve-digests "docker://$source" "docker://$installation_ref"
+  [[ $(skopeo inspect --format '{{.Digest}}' "docker://$installation_ref") == "$digest" ]]
+  cosign verify --new-bundle-format=false --key cosign.pub "$installation_ref" >/dev/null
+fi
+jq -n --arg image "$source" --arg tag "$installation_ref" \
   --arg channel "$repository:$channel" --arg profile "$profile" \
+  --arg mode "$mode" \
   --slurpfile installer "$ISO_OUTPUT_DIR"/installer.json \
   '{image: $image, installationTag: $tag, updateChannel: $channel, profile: $profile,
-    installer: $installer[0]}' \
+    installer: $installer[0]} + (if $mode == "pilot-archive" then {pilotOnly:true} else {} end)' \
   >"$ISO_OUTPUT_DIR"/installation.json
-# v0.9.37 constructs IMAGE_TAG from a tag; a digest-only reference becomes latest.
-iso_command=(sudo bluebuild generate-iso)
-python3 "$(dirname "${BASH_SOURCE[0]}")/measure.py" iso-build "${iso_command[@]}" --run-driver docker --variant kinoite --output-dir "$ISO_OUTPUT_DIR" \
-  --iso-name "${channel/latest/finite}.iso" image "$repository:$tag"
-# Confirm that the install source tag has not changed while the ISO was assembled.
-[[ $(skopeo inspect --format '{{.Digest}}' "docker://$repository:$tag") == "$digest" ]]
+if [[ $mode == pilot-archive ]]; then
+  bash "$script_dir/pilot-iso.sh" "$source" "$tag" "$iso_name"
+else
+  # v0.9.37 constructs IMAGE_TAG from a tag; a digest-only reference becomes latest.
+  python3 "$script_dir/measure.py" iso-build sudo bluebuild generate-iso --run-driver docker --variant kinoite --output-dir "$ISO_OUTPUT_DIR" \
+    --iso-name "$iso_name" image "$installation_ref"
+  # Confirm that the install source tag did not change while assembling the ISO.
+  [[ $(skopeo inspect --format '{{.Digest}}' "docker://$installation_ref") == "$digest" ]]
+fi
 (cd "$ISO_OUTPUT_DIR" && sha256sum -- *.iso installation.json >SHA256SUMS)
 
 printf "ISO generation completed in %s seconds\n" "$((SECONDS - iso_started))"

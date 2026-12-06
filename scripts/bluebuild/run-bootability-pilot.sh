@@ -24,7 +24,7 @@ docker rm "$container" >/dev/null
 trap - EXIT
 # Use exactly the existing encrypted installer, fstab hook, firmware and bootloader.
 FINITE_PREDECESSOR_DIGEST="$PREVIOUS_DIGEST" ISO_OUTPUT_DIR=.bluebuild/pilot-iso \
-  bash scripts/bluebuild/iso.sh "$PROFILE" "$PREVIOUS_DIGEST"
+  bash scripts/bluebuild/iso.sh "$PROFILE" "$PREVIOUS_DIGEST" pilot-archive
 FINITE_BOOTABILITY_PILOT=true FINITE_SECURE_BOOT=true \
   bash scripts/bluebuild/vm-acceptance.sh .bluebuild/pilot-iso "$candidate" upgrade
 python3 scripts/bluebuild/bootability-pilot.py validate .bluebuild/bootability-pilot/receipt.json

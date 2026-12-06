@@ -14,6 +14,12 @@ import yaml
 
 SCRIPT = Path(__file__).resolve().parents[2] / 'scripts/bluebuild/iso.sh'
 DIGEST = 'sha256:' + 'a' * 64
+PLATFORM_MANIFEST = '{"schemaVersion":2}'
+PLATFORM_DIGEST = 'sha256:' + hashlib.sha256(PLATFORM_MANIFEST.encode()).hexdigest()
+INDEX_MANIFEST = json.dumps({'schemaVersion': 2, 'manifests': [
+    {'digest': PLATFORM_DIGEST, 'platform': {'os': 'linux', 'architecture': 'amd64'}},
+]})
+INDEX_DIGEST = 'sha256:' + hashlib.sha256(INDEX_MANIFEST.encode()).hexdigest()
 MOCK = '''#!/usr/bin/env python3
 import hashlib,json,os,sys,pathlib
 name=pathlib.Path(sys.argv[0]).name
@@ -24,18 +30,33 @@ if name=='cosign':
  if os.environ.get('BAD_SIGNATURE'): sys.exit(1)
  print('[]')
 elif name=='skopeo':
+ if args[0]=='--override-os':
+  assert args[:4]==['--override-os','linux','--override-arch','amd64']
+  args=args[4:]
+  assert args[:2]==['copy','--preserve-digests'] and args[-1].startswith('oci-archive:')
  if args[0]=='list-tags': print('{"Tags": ["finite"]}')
  elif args[0]=='inspect':
   digest=os.environ['DIGEST']
   if os.environ.get('MOVED_CHANNEL') and args[-1].endswith(':finite'): digest='sha256:'+'b'*64
   if '--format' in args: print(digest)
-  else: print(json.dumps({'Digest':digest,'Labels':{'io.finite.profile':'finite-dev' if os.environ.get('MISMATCH_PROFILE') else os.environ['IMAGE_PROFILE']}}))
+  elif '--raw' in args:
+   sys.stdout.write(os.environ['PLATFORM_MANIFEST'] if args[-1].startswith('oci-archive:') else os.environ['INDEX_MANIFEST'])
+  else: print(json.dumps({'Digest':digest,'Labels':{'io.finite.profile':'finite-dev' if os.environ.get('MISMATCH_PROFILE') else os.environ['IMAGE_PROFILE'],'ostree.linux':'7.3.6-300.fc45.x86_64'}}))
 elif name=='sudo':
- assert args[0:2]==['bluebuild','generate-iso']
- assert args[args.index('--run-driver')+1]=='docker'
- assert args[args.index('--variant')+1]=='kinoite'
- assert args[-2]=='image' and ':i' in args[-1] and '@' not in args[-1]
- path=pathlib.Path(args[args.index('--output-dir')+1])/args[args.index('--iso-name')+1]
+ if args[:2]==['docker','run']:
+  assert 'IMAGE_SIGNED=true' in args and 'VERSION=45' in args
+  flags={a.split('=',1)[0]:a.split('=',1)[1] for a in args if '=' in a}
+  assert flags['IMAGE_SRC']=='oci-archive:/img_src/predecessor.tar:'+flags['IMAGE_TAG']
+  hook=next(a.split(':',1)[0] for a in args if 'lorax_templates/scripts/post/install_configure_upgrades' in a)
+  assert "bootc switch --mutate-in-place --enforce-container-sigpolicy --transport registry 'ghcr.io/closure-labs/finite@"+os.environ['DIGEST']+"'" in pathlib.Path(hook).read_text()
+  output=next(a.split(':',1)[0] for a in args if a.endswith(':/build-container-installer/build'))
+  path=pathlib.Path(output)/pathlib.Path(flags['ISO_NAME']).name
+ else:
+  assert args[0:2]==['bluebuild','generate-iso']
+  assert args[args.index('--run-driver')+1]=='docker'
+  assert args[args.index('--variant')+1]=='kinoite'
+  assert args[-2]=='image' and ':i' in args[-1] and '@' not in args[-1]
+  path=pathlib.Path(args[args.index('--output-dir')+1])/args[args.index('--iso-name')+1]
  path.write_bytes(b'fixture ISO')
 elif name=='docker':
  if args[0]=='build':
@@ -54,7 +75,7 @@ elif name=='docker':
 '''
 
 class IsoBoundary(unittest.TestCase):
-    def run_iso(self, channel='finite', **extra):
+    def run_iso(self, channel='finite', mode='registry', **extra):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
@@ -72,10 +93,16 @@ class IsoBoundary(unittest.TestCase):
                    GITHUB_ACTIONS='true', GITHUB_REPOSITORY='closure-labs/finite',
                    GITHUB_RUN_ID='123', GITHUB_RUN_ATTEMPT='2', GITHUB_SHA='d'*40)
         env.update(IMAGE_PROFILE='finite' if channel == 'latest' else channel)
+        if mode == 'pilot-archive':
+            ref = 'refs/heads/diagnostic'
+            env.update(PROFILE=channel, DIGEST=INDEX_DIGEST, FINITE_PREDECESSOR_DIGEST=INDEX_DIGEST,
+                GITHUB_RUN_ATTEMPT='1', GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_REF=ref,
+                GITHUB_WORKFLOW_REF='closure-labs/finite/.github/workflows/bootability-pilot.yml@' + ref,
+                INDEX_MANIFEST=INDEX_MANIFEST, PLATFORM_MANIFEST=PLATFORM_MANIFEST)
         env.update(extra)
-        result = subprocess.run(['bash',str(SCRIPT),channel,DIGEST],cwd=root,env=env,capture_output=True,text=True)
-        self.assertTrue((root/'calls.jsonl').exists(), result.stderr)
-        calls=[json.loads(l) for l in (root/'calls.jsonl').read_text().splitlines()]
+        result = subprocess.run(['bash',str(SCRIPT),channel,env['DIGEST'],mode],cwd=root,env=env,capture_output=True,text=True)
+        log = root / 'calls.jsonl'
+        calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
         return root,result,calls
 
     def test_verified_digest_uses_unique_tag_and_records_channel(self):
@@ -98,6 +125,26 @@ class IsoBoundary(unittest.TestCase):
         self.assertIn('--preserve-digests',copy)
         self.assertIn('--all',copy)
         self.assertTrue((root/'.bluebuild/iso/SHA256SUMS').is_file())
+
+    def test_pilot_is_read_only_and_binds_the_signed_predecessor_origin(self):
+        root, result, calls = self.run_iso('finite-dev', mode='pilot-archive')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        record = json.loads((root / '.bluebuild/iso/installation.json').read_text())
+        self.assertTrue(record['pilotOnly'])
+        self.assertEqual(record['image'], 'ghcr.io/closure-labs/finite@' + INDEX_DIGEST)
+        self.assertEqual(record['installationTag'], record['image'])
+        copy, = [call for call in calls if call[0] == 'skopeo' and 'copy' in call]
+        self.assertTrue(copy[-1].startswith('oci-archive:'))
+        self.assertFalse(any(call[:2] in (['skopeo', 'list-tags'], ['docker', 'push']) for call in calls))
+
+    def test_pilot_rejects_unbound_manifest_and_wrong_context(self):
+        for extra in ({'PLATFORM_MANIFEST': '{}'}, {'INDEX_MANIFEST': '{}'},
+                      {'BAD_SIGNATURE': '1'}, {'GITHUB_REF': 'refs/heads/main'},
+                      {'FINITE_PREDECESSOR_DIGEST': DIGEST}):
+            with self.subTest(extra=extra):
+                _, result, calls = self.run_iso(mode='pilot-archive', **extra)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(any(call[0] == 'sudo' for call in calls))
 
     def test_both_current_images_have_product_iso_names(self):
         for channel in ('finite', 'finite-dev', 'latest'):

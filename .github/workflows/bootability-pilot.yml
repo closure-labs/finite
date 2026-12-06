@@ -29,9 +29,12 @@ on:
   pull_request:
     paths:
       - 'scripts/bluebuild/*bootability*'
+      - 'scripts/bluebuild/iso.sh'
+      - 'scripts/bluebuild/pilot-iso.sh'
       - 'scripts/bluebuild/vm-acceptance.sh'
       - 'scripts/ci/functional-selection.py'
       - 'tests/bluebuild/bootability-pilot.py'
+      - 'tests/bluebuild/iso.py'
       - 'tests/ci/functional-selection.py'
       - '.github/workflows/bootability-pilot.yml'
   workflow_dispatch:
@@ -88,8 +91,11 @@ jobs:
       - name: Exercise bootability and selector rejection fixtures
         run: |
           python3 tests/bluebuild/bootability-pilot.py
+          python3 tests/bluebuild/iso.py
           python3 tests/ci/functional-selection.py
-          bash -n scripts/bluebuild/vm-acceptance.sh scripts/bluebuild/check-bootability-guest.sh scripts/bluebuild/run-bootability-pilot.sh
+          for script in vm-acceptance check-bootability-guest run-bootability-pilot iso pilot-iso; do
+            bash -n "scripts/bluebuild/$script.sh"
+          done
       - name: Record advisory functional selection
         env:
           BASE: ${{ inputs.selection_base || github.event.pull_request.base.sha }}
@@ -115,8 +121,7 @@ jobs:
     timeout-minutes: 120
     permissions:
       contents: read
-      # Only unique installer tags from iso.sh; no signing/promotion credentials.
-      packages: write
+      packages: read
     env:
       PROFILE: ${{ inputs.profile }}
       CANDIDATE_DIGEST: ${{ inputs.candidate }}
@@ -143,8 +148,6 @@ jobs:
           skip-if-available: '80G'
       - uses: $/.github/actions/setup-cosign
       - uses: $/.github/actions/setup-vm-tools
-      - name: Install pinned BlueBuild CLI
-        run: bash scripts/bluebuild/install-cli.sh
       - name: Fresh encrypted predecessor install and signed candidate boot
         env:
           REGISTRY_TOKEN: ${{ github.token }}
