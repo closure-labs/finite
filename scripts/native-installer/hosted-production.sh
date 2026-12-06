@@ -109,3 +109,7 @@ if [[ $PROFILE == finite-native ]]; then
     "$work/production-input.json" "$work/$PROFILE-native-seal.json" "$certificate" "$work/module.pem" \
     "$work/migration" "$evidence"
 fi
+# Older evidence and runners without a complete context remain ineligible for reuse.
+if ! python3 scripts/native-installer/production-context.py "$evidence" "$work/$PROFILE-publication.json" "$previous"; then
+  echo '::warning::Native qualification completed without a context for future reuse.'
+fi

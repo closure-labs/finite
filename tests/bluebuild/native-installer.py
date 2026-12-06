@@ -978,5 +978,79 @@ class Media(unittest.TestCase):
         self.assertIn('bash scripts/native-installer/build-iso.sh', text)
 
 
+class ProductionQualificationContext(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.evidence = Path(temporary.name)
+        self.context = runpy.run_path(str(ROOT / 'scripts/native-installer/production-context.py'))
+        self.repository = 'ghcr.io/closure-labs/finite'
+        self.profile = 'finite-native-dev'
+        self.previous = 'sha256:' + 'a' * 64
+        self.image = self.repository + '@sha256:' + 'b' * 64
+        self.source = 'c' * 40
+        self.iso = 'd' * 64
+        self.write_fixture()
+
+    def write(self, name, content):
+        path = self.evidence / name
+        path.write_text(json.dumps(content))
+        return path
+
+    def write_fixture(self):
+        self.publication = self.write('publication.json', {'profile': self.profile, 'publishedDigest': self.previous,
+                                                           'sourceRevision': self.source})
+        self.write('production-input.json', {'schema': 1, 'profile': self.profile, 'image': self.image,
+                                            'sourceRevision': self.source, 'bootCertificateDerSha256': 'e' * 64,
+                                            'producerRun': '42', 'producerAttempt': '1', 'artifact': 'image-42-1'})
+        self.write('production-acceptance.json', {'schema': 1, 'profile': self.profile, 'image': self.image,
+                    'sourceRevision': self.source, 'validationOnly': False, 'freshAccepted': True,
+                    'recoveryKeyUnlock': True, 'graphicalUnlockBoots': {'graphical': {}, 'details': {}},
+                    'isoSha256': self.iso})
+        installation = self.write('installation.json', {'schema': 1, 'payload': self.image,
+            'payloadTag': self.repository + ':' + self.profile, 'finiteRevision': self.source,
+            'validationOnly': False, 'installerImageId': 'f' * 64,
+            'imageBuilder': 'ghcr.io/osbuild/image-builder-cli@sha256:' + '0' * 64})
+        self.manifest = hashlib.sha256(installation.read_bytes()).hexdigest()
+        (self.evidence / 'SHA256SUMS').write_text(f'{self.iso}  finite-native-installer-{self.profile}.iso\n'
+                                                f'{self.manifest}  installation.json\n')
+        self.write('production-lifecycle.json', {'image': self.image, 'switchAccepted': True,
+            'rollbackAccepted': True, 'predecessor': {'image': self.repository + '@' + self.previous}})
+
+    def capture(self, predecessor=None):
+        capture = self.context['capture']
+        with patch.dict(capture.__globals__, {'source_inputs': lambda _: {'installer': 'reviewed'},
+                                              'runtime_inputs': lambda: {'firmware': 'verified'}}):
+            return capture(self.evidence, self.publication, self.previous if predecessor is None else predecessor)
+
+    def test_receipt_commits_to_installer_bytes_predecessor_and_runtime(self):
+        receipt = self.capture()
+        self.assertEqual(receipt['image'], self.image)
+        self.assertEqual(receipt['publishedPredecessor'], self.previous)
+        self.assertEqual(receipt['qualifiedPredecessor'], self.previous)
+        self.assertEqual(receipt['installer']['isoSha256'], self.iso)
+        self.assertEqual(receipt['producer'], {'run': '42', 'attempt': '1', 'artifact': 'image-42-1'})
+        self.assertEqual(receipt['installer']['installationSha256'], self.manifest)
+        self.assertEqual(receipt['receipts']['installation.json'], self.manifest)
+        self.assertEqual(receipt['runtimeInputs'], {'firmware': 'verified'})
+        self.assertEqual(receipt['sourceInputs'], {'installer': 'reviewed'})
+        with self.assertRaisesRegex(ValueError, 'exact qualified predecessor'):
+            self.capture('sha256:' + '8' * 64)
+        (self.evidence / 'installation.json').write_text((self.evidence / 'installation.json').read_text() + '\n')
+        with self.assertRaisesRegex(ValueError, 'differ from qualified checksums'):
+            self.capture()
+
+    def test_stable_context_binds_migration_to_the_same_installation(self):
+        self.profile = 'finite-native'
+        self.write_fixture()
+        migration = {'image': self.image, 'rescueIsoSha256': self.iso,
+                     'installationManifestSha256': self.manifest}
+        self.write('migration-acceptance.json', migration)
+        self.assertIn('migration-acceptance.json', self.capture()['receipts'])
+        self.write('migration-acceptance.json', {**migration, 'rescueIsoSha256': '9' * 64})
+        with self.assertRaisesRegex(ValueError, 'migration with the same qualified ISO'):
+            self.capture()
+
+
 if __name__ == '__main__':
     unittest.main()
