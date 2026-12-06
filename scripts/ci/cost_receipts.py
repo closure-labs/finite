@@ -388,6 +388,32 @@ def payload_receipt(run, artifact, value, seen):
     job['stages'].append({**value, 'nested': True})
 
 
+def payload_cache_receipt(run, artifact, value):
+    """Observe shared payload reuse without treating a producer as a second job."""
+    attempt = artifact['name'].rsplit('-', 1)[1]
+    if (run['workflow'] != '.github/workflows/build.yml' or not isinstance(value, dict)
+            or set(value) != {'drvPath', 'producer'}
+            or not isinstance(value['drvPath'], str)
+            or not re.fullmatch(r'/nix/store/[a-z0-9]{32}-[A-Za-z0-9+_.?=-]+\.drv', value['drvPath'])):
+        raise ValueError('Invalid shared payload cache observation')
+    producer = value['producer']
+    if producer is not None and (not isinstance(producer, dict)
+            or producer.get('repository') != run['repository'] or producer.get('drvPath') != value['drvPath']
+            or type(producer.get('artifactId')) is not int or producer['artifactId'] < 1
+            or not re.fullmatch(r'sha256:[a-f0-9]{64}', str(producer.get('artifactDigest', '')))):
+        raise ValueError('Invalid shared payload cache producer')
+    jobs = [job for job in run['jobs'] if job['role'] == 'payload'
+            and job['name'] == 'Stage shared image payload' and str(job['runAttempt']) == attempt]
+    if len(jobs) != 1:
+        run['receiptCoverage']['unmatched'] += 1
+        return
+    projection = {'derivation': value['drvPath'], 'reused': producer is not None}
+    job = jobs[0]
+    if 'payloadCache' in job and job['payloadCache'] != projection:
+        raise ValueError('Conflicting shared payload cache observations')
+    job['payloadCache'] = projection
+
+
 def select(run, artifacts):
     """Plan the same complete run set that the authenticated reader consumes."""
     return [a for a in artifacts if re.fullmatch(
@@ -422,10 +448,13 @@ def join(run, artifacts, reader=bounded_reader):
                     raise ValueError('Missing or unexpected compact cost member')
                 for name, entry in entries:
                     if artifact['name'].startswith('payload-observations-'):
-                        if name != 'ci-timings.jsonl':
+                        if name not in ('ci-timings.jsonl', 'payload-cache.json'):
                             continue
                         if entry.file_size > 65536:
                             raise ValueError('Oversized payload timing receipt')
+                        if name == 'payload-cache.json':
+                            payload_cache_receipt(run, artifact, decode_json(b''.join(chunks(zipped, entry))))
+                            continue
                         for line in b''.join(chunks(zipped, entry)).splitlines():
                             payload_receipt(run, artifact, decode_json(line), seen)
                         continue

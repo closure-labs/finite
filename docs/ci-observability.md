@@ -101,6 +101,15 @@ JSON adds `windowMode` and explicit window boundaries; its existing baseline and
 observation fields remain available. The rolling Markdown summary names the
 operational window rather than claiming an incomplete seven-day experiment.
 
+The delivery table reports runner occupancy and successful promotion jobs for
+each of the four Finite profiles. Shared jobs remain in the broader cost totals.
+Elapsed delivery time starts when GitHub creates the run and ends when its
+promotion job completes. It includes queue and retry time. A successful retry
+may confirm a tag that already moved, so promotion jobs are a count of observed
+operations. The nearest-rank p95 is available after 20 timed promotions per
+profile. The shared payload cache totals count the consumer job once. An
+unavailable receipt leaves reuse unknown.
+
 Receipt selection remains newest-first, with at most 40 reserved archives,
 16 matching archives per run and 8 MiB per archive. A complete run set that fits
 the remaining budget can now be read even when fewer than 16 slots remain. A
