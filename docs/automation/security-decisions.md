@@ -74,6 +74,20 @@ review timestamp leaves the deadline unknown. These are report-only signals.
 The existing admission gate and immutable decision history govern publication
 during the rollout.
 
+Add the owner and remediation link as the full body of the exact-head Approve
+review when accepting affected findings. A Comment review can place the same
+two lines directly below its `/decider approve` command.
+
+```text
+Exception owner: closure-labs/super-admins
+Remediation: https://github.com/closure-labs/finite/issues/123
+```
+
+Use a GitHub login or `organization/team` without an `@` prefix. The
+admission receipt records the fields from the selected live review alongside
+its renewal deadlines. Older approvals and reviews without the fields report
+`tracking: null` during the rollout.
+
 The controller must validate the proposal disposition before authorizing publication: an authenticated rejected or revoked proposal is an authentic human decision, not permission to publish. Community security tooling provides observations only and cannot approve decisions.
 
 ## Evidence retention and merge queue

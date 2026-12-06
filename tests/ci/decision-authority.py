@@ -405,6 +405,32 @@ class Authority(unittest.TestCase):
         self.assertEqual(receipt['status'], 'authorized')
         self.assertEqual(receipt['approvalMethod'], 'comment-review')
 
+    def test_exception_tracking_is_bound_to_the_selected_approval(self):
+        tracking = ('Exception owner: closure-labs/super-admins\n'
+                    'Remediation: https://github.com/closure-labs/finite/issues/123')
+        expected = {'owner': 'closure-labs/super-admins',
+                    'remediation': 'https://github.com/closure-labs/finite/issues/123'}
+        for state, body in (('APPROVED', tracking), ('COMMENTED', '/decider approve ' + HEAD + '\n' + tracking)):
+            with self.subTest(state=state):
+                api = GitHub()
+                api.reviews[0].update(state=state, body=body)
+                self.assertEqual(verify(api)['exceptionTracking'], expected)
+                api.reviews.append({**api.reviews[0], 'id': 11, 'state': 'APPROVED', 'body': None})
+                self.assertNotIn('exceptionTracking', verify(api))
+
+    def test_invalid_exception_tracking_cannot_extend_a_comment_approval(self):
+        for body in ('Exception owner: @maintainer\nRemediation: https://example.org/fix',
+                     'Exception owner: maintainer\nRemediation: http://example.org/fix',
+                     'Exception owner: maintainer\nRemediation: https://user@example.org/fix',
+                     'Exception owner: maintainer\nRemediation: https://example.org/fix\nunrelated text'):
+            with self.subTest(body=body):
+                api = GitHub()
+                api.reviews[0].update(state='COMMENTED', body='/decider approve ' + HEAD + '\n' + body)
+                with self.assertRaises(mod.HumanDecisionRequired):
+                    verify(api)
+                api.reviews[0].update(state='APPROVED', body=body)
+                self.assertNotIn('exceptionTracking', verify(api))
+
     def test_comment_approval_requires_explicit_current_head_and_super_admin(self):
         for body, commit in (('approve', HEAD), ('/decider approve ' + MERGE, HEAD),
                              ('/decider approve ' + HEAD, MERGE),

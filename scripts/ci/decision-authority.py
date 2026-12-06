@@ -12,13 +12,14 @@ import re
 import subprocess
 import sys
 from threading import RLock
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from github_api import GitHubReadError, get_json
 from security_decisions import TechnicalError, canonical_hash, load_json
 
 SHA = re.compile(r'[0-9a-f]{40}')
 REPOSITORY = re.compile(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+')
+EXCEPTION_OWNER = re.compile(r'[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:/[A-Za-z0-9][A-Za-z0-9-]{0,62})?')
 APPROVER_ORG = 'closure-labs'
 APPROVER_TEAM = 'super-admins'
 APPROVER_TEAM_ID = 20196962
@@ -283,6 +284,33 @@ def eligible(api, repository, user, members=None):
     return permission.get('role_name', permission.get('permission')) in ('maintain', 'admin')
 
 
+def exception_tracking(lines):
+    if len(lines) != 2:
+        return None
+    owner = lines[0].removeprefix('Exception owner: ')
+    remediation = lines[1].removeprefix('Remediation: ')
+    if (lines[0] == owner or lines[1] == remediation or not EXCEPTION_OWNER.fullmatch(owner)
+            or not re.fullmatch(r'https://[^\s\\<>\x00-\x1f\x7f]{1,2048}', remediation)):
+        return None
+    try:
+        url = urlsplit(remediation)
+        if not url.hostname or url.username is not None or url.password is not None:
+            return None
+    except ValueError:
+        return None
+    return {'owner': owner, 'remediation': remediation}
+
+
+def explicit_review_state(command, head):
+    if command == '/decider withdraw ' + head:
+        return 'DISMISSED'
+    lines = command.splitlines()
+    if lines and lines[0] == '/decider approve ' + head and (
+            len(lines) == 1 or exception_tracking(lines[1:]) is not None):
+        return 'APPROVED'
+    return None
+
+
 def approval(api, repository, number, head):
     members = approver_members(api)
     reviews = collection(api, f'repos/{repository}/pulls/{number}/reviews')
@@ -297,15 +325,12 @@ def approval(api, repository, number, head):
             body = review.get('body') or ''
             if not isinstance(body, str):
                 raise AuthorityError('Invalid authenticated review body')
-            command = body.strip()
             if review.get('commit_id') != head:
                 continue
-            if command == '/decider approve ' + head:
-                review = {**review, 'state': 'APPROVED', 'approvalMethod': 'comment-review'}
-            elif command == '/decider withdraw ' + head:
-                review = {**review, 'state': 'DISMISSED', 'approvalMethod': 'comment-review'}
-            else:
+            state = explicit_review_state(body.strip(), head)
+            if state is None:
                 continue
+            review = {**review, 'state': state, 'approvalMethod': 'comment-review'}
         if review.get('state') not in ('APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'):
             continue
         user = review['user']
@@ -400,7 +425,7 @@ def verify_proposal(proposal, pr, repository, expected_bot, require_merged=True,
         raise AuthorityError('Proposal submitter authority changed during authorization')
     if not eligible(api, repository, review['user']):
         raise HumanDecisionRequired('Super Admin approval was withdrawn during authorization')
-    return {'schema': 1, 'status': 'authorized', 'repository': repository,
+    receipt = {'schema': 1, 'status': 'authorized', 'repository': repository,
             'proposalHash': digest, 'path': path, 'pullRequest': number,
             'reviewId': review['id'], 'reviewer': review['user']['login'],
             'reviewSubmittedAt': review.get('submitted_at'),
@@ -408,6 +433,15 @@ def verify_proposal(proposal, pr, repository, expected_bot, require_merged=True,
             'reviewedHead': head, 'mergeCommit': merge if pull.get('merged') else None,
             'permissionPolicy': 'current-super-admins-and-maintain-or-admin',
             'approverTeam': {'organization': APPROVER_ORG, 'slug': APPROVER_TEAM, 'id': APPROVER_TEAM_ID}}
+    body = review.get('body')
+    if proposal['kind'] == 'security-findings' and proposal['payload'].get('disposition') == 'accepted' and isinstance(body, str):
+        lines = body.strip().splitlines()
+        if review.get('approvalMethod') == 'comment-review':
+            lines = lines[1:]
+        tracking = exception_tracking(lines)
+        if tracking is not None:
+            receipt['exceptionTracking'] = tracking
+    return receipt
 
 
 def find_origin_pr(proposal, repository, expected_bot, github=None):

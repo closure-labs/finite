@@ -619,6 +619,19 @@ class ApprovalRecovery(unittest.TestCase):
         self.assertEqual(mod.review_fingerprint(self.api, REPO, 7, HEAD), fingerprint)
         self.assertNotEqual(mod.review_fingerprint(self.api, REPO, 7, MERGE), fingerprint)
 
+    def test_review_snapshot_binds_the_exact_head_exception_tracking_comment(self):
+        before = mod.review_fingerprint(self.api, REPO, 7, HEAD)
+        review = {**self.api.reviews[0], 'id': 99, 'state': 'COMMENTED',
+                  'body': '/decider approve ' + HEAD + '\nException owner: maintainer\n'
+                          'Remediation: https://example.org/report'}
+        self.api.reviews.append(review)
+        approved = mod.review_fingerprint(self.api, REPO, 7, HEAD)
+        self.assertNotEqual(approved, before)
+        review['body'] = review['body'].replace('/report', '/other-report')
+        self.assertNotEqual(mod.review_fingerprint(self.api, REPO, 7, HEAD), approved)
+        review['body'] += '\nunsupported extra line'
+        self.assertEqual(mod.review_fingerprint(self.api, REPO, 7, HEAD), before)
+
     def test_manual_recovery_only_refreshes_check_not_test_jobs_or_publication(self):
         self.api.controller['event'] = 'workflow_dispatch'
         result = self.worker()

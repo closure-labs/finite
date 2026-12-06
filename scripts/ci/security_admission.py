@@ -307,6 +307,7 @@ def _verify(scan_result, profile, repository, bot_login,
     if disposition == 'accepted':
         renewal = renewal_report(result, accepted, receipts[identity].get('reviewSubmittedAt'))
         if renewal is not None:
+            renewal['tracking'] = receipts[identity].get('exceptionTracking')
             result['exceptionRenewal'] = renewal
     if disposition == 'rejected':
         result['status'] = 'rejected'

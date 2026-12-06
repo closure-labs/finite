@@ -418,12 +418,23 @@ class AdmissionTests(unittest.TestCase):
         result = self.verify()
         self.assertEqual(result['status'], 'covered')
         self.assertEqual(result['exceptionRenewal']['mode'], 'report-only')
+        self.assertIsNone(result['exceptionRenewal']['tracking'])
         self.assertEqual(result['exceptionRenewal']['deadlines'], [
             {'risk': 'routine', 'days': 30, 'findings': 1, 'renewBy': '2000-01-31T00:00:00Z', 'state': 'due'},
         ])
         self.allowed.remove(identity)
         with self.assertRaises(module.authority.AuthorityError):
             self.verify()
+
+    def test_renewal_carries_only_authenticated_tracking(self):
+        self.write(self.proposal())
+        tracking = {'owner': 'maintainer', 'remediation': 'https://github.com/closure-labs/finite/issues/123'}
+
+        def authorize(*args, **kwargs):
+            return {**self.authorize(*args, **kwargs), 'exceptionTracking': tracking}
+
+        with patch.object(module.authority, 'verify_proposal', side_effect=authorize):
+            self.assertEqual(self.verify()['exceptionRenewal']['tracking'], tracking)
 
 
 class AdmissionReadCounts(unittest.TestCase):
