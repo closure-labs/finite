@@ -96,7 +96,7 @@ jobs:
         run: nix shell --file lib/ci-tools.nix ci-trusted-update -c finite-trusted-update
 
   recover:
-    name: Reconcile approved public channels
+    name: Reconcile delivery by profile
     if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -110,13 +110,7 @@ jobs:
       - uses: $/.github/actions/setup-nix
         with:
           job-profile: controller
-      - name: Dispatch recovery when published channels lag approved digests
+      - name: Report drift and dispatch profile-specific recovery
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          for attempt in 1 2 3; do
-            nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py recover && break
-            [[ $attempt == 3 ]] && exit 1
-            echo "::warning::recover failed (attempt $attempt/3), retrying after backoff"
-            sleep $((attempt * 30))
-          done
+        run: nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py recover

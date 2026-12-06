@@ -20,10 +20,18 @@ identity_spec.loader.exec_module(identity_module)
 image_identity = identity_module.identity
 
 ROOT = Path(__file__).resolve().parents[2]
-REPOSITORY = 'ghcr.io/closure-labs/finite'
+PROJECT = 'closure-labs/finite'
+REPOSITORY = 'ghcr.io/' + PROJECT
 PROFILES = {name: recipe for name, recipe in identity_module.PRODUCTS.items()
             if name not in identity_module.NATIVE_PRODUCTS}
 NATIVE_PROFILES = {name: identity_module.PRODUCTS[name] for name in sorted(identity_module.NATIVE_PRODUCTS)}
+NATIVE_STABLE = 'finite-native'
+NATIVE_DEV = 'finite-native-dev'
+ACTIVE_STATUSES = ('in_progress', 'queued', 'requested', 'waiting', 'pending')
+BUILD_EVENTS = ('push', 'schedule', 'workflow_dispatch')
+REVISION = re.compile(r'[0-9a-f]{40}')
+TARGET_TITLE = re.compile(r'Build Finite \[target:(finite|finite-dev|finite-native|finite-native-dev)\]')
+LEGACY_JOB = re.compile(r'Publish \((finite|finite-dev)\) / ')
 DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
 CHANNELS = ('stable', 'latest')
 TRANSIENT = re.compile(r'too many requests|429|50[0-9]|timeout|timed out|connection reset|connection refused|temporary failure|no such host|server misbehaving|network is unreachable|unexpected EOF|TLS handshake', re.I)
@@ -131,6 +139,27 @@ def verify(root=ROOT, *, include_native=False):
     return {'verified': [authenticate(base, value, root) for base, value in sorted(bases.items())]}
 
 
+def stable_pilot(root=ROOT):
+    """Compare authentic Classic subjects without altering recipe pins or public tags."""
+    current = recipes(root, include_native=True)['finite']
+    base = current['base']
+    proposed = resolve(base, 'stable')
+    subjects = {}
+    for value in dict.fromkeys((current['digest'], proposed)):
+        verified = authenticate(base, value, root)
+        metadata = inspect(base + '@' + value)
+        if metadata['Architecture'] != 'amd64' or metadata['Os'] != 'linux':
+            raise ValueError('Classic pilot requires linux/amd64 subjects')
+        labels = metadata.get('Labels') or {}
+        subjects[value] = {'digest': value, 'publisher': verified,
+                           'version': labels.get('org.opencontainers.image.version'),
+                           'revision': labels.get('org.opencontainers.image.revision')}
+    return {'profiles': ['finite', 'finite-native'], 'repository': base,
+            'approved': {'channel': current['channel'], **subjects[current['digest']]},
+            'candidate': {'channel': 'stable', **subjects[proposed]},
+            'authorizesPublication': False}
+
+
 def update(root=ROOT, observed=None):
     approved = recipes(root, include_native=True)
     # Complete every registry read before changing any file. Failures cannot
@@ -172,9 +201,9 @@ def payload_derivation(root):
         cwd=root, text=True, timeout=300).strip()
 
 
-def reconcile(root=ROOT):
-    approved = recipes(root)
-    # Both profiles hash this generic payload. Keep recipe/file hashing and
+def drifted_profiles(root, *, include_native=False):
+    approved = recipes(root, include_native=include_native)
+    # All profiles hash this generic payload. Keep recipe/file hashing and
     # registry reads separate; share only this invocation's payload evaluation.
     payload = payload_derivation(root)
     pending = []
@@ -188,12 +217,17 @@ def reconcile(root=ROOT):
                 labels.get('org.opencontainers.image.base.digest') == recipe['digest'],
                 labels.get('io.finite.profile') == profile,
                 labels.get('io.finite.build-inputs') == expected_identity,
-                labels.get('org.opencontainers.image.source') == 'https://github.com/closure-labs/finite',
+                labels.get('org.opencontainers.image.source') == 'https://github.com/' + PROJECT,
+                labels.get('io.finite.boot-architecture') == ('native-composefs' if profile in NATIVE_PROFILES else None),
             ))
         # Also recover interrupted promotion of the generic/latest aliases.
-        if not valid or len({i['Digest'] for i in images if i}) != 1:
+        if not valid or len({digest(i['Digest']) for i in images if i}) != 1:
             pending.append(profile)
-    return {'checks': True, 'nix': False, 'profiles': sorted(pending)}
+    return sorted(pending)
+
+
+def reconcile(root=ROOT):
+    return {'checks': True, 'nix': False, 'profiles': drifted_profiles(root)}
 
 
 def merge_impact(reconciled, impact):
@@ -210,25 +244,89 @@ def merge_impact(reconciled, impact):
 
 
 def github(path):
-    spec = importlib.util.spec_from_file_location('http_get', ROOT / 'scripts/ci/http-get.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return json.loads(module.fetch('https://api.github.com/repos/' + os.environ['GITHUB_REPOSITORY'] + '/' + path, github=True))
+    from github_api import get_metadata
+    return get_metadata('repos/' + PROJECT + '/' + path)
+
+
+def complete_inventory(path, collection):
+    response = github(path)
+    items = response[collection]
+    if not isinstance(items, list) or type(response.get('total_count')) is not int or len(items) != response['total_count']:
+        raise ValueError(f'Incomplete {collection} inventory for Bluefin recovery')
+    return items
+
+
+def active_publication_profiles(revision, pending):
+    """Correlate work on this revision without blocking unrelated profiles."""
+    active, seen = set(), set()
+    # Individual status filters keep completed history out of the inventory.
+    for status in ACTIVE_STATUSES:
+        path = f'actions/workflows/build.yml/runs?branch=main&head_sha={revision}&status={status}&per_page=100'
+        for run in complete_inventory(path, 'workflow_runs'):
+            if (run.get('status') not in ACTIVE_STATUSES or run.get('event') not in BUILD_EVENTS
+                    or run.get('head_sha') != revision or run.get('head_branch') != 'main'
+                    or run.get('path') != '.github/workflows/build.yml'
+                    or run.get('head_repository', {}).get('full_name') != PROJECT):
+                continue
+            run_id, attempt = run['id'], run['run_attempt']
+            if type(run_id) is not int or run_id < 1 or type(attempt) is not int or attempt < 1:
+                raise ValueError('Invalid active Build Finite run identity')
+            if (run_id, attempt) in seen:
+                continue
+            seen.add((run_id, attempt))
+            target = TARGET_TITLE.fullmatch(run.get('display_title', ''))
+            if run['event'] == 'workflow_dispatch' and target:
+                active.add(target[1])
+                continue
+            jobs = f'actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100'
+            for job in complete_inventory(jobs, 'jobs'):
+                if job['status'] not in ACTIVE_STATUSES:
+                    continue
+                name = job['name']
+                if match := LEGACY_JOB.match(name):
+                    active.add(match[1])
+                elif name.startswith('Native production / ') and (
+                        run['event'] in ('push', 'schedule') or ' developer ' in name):
+                    # Push and schedule can select only Native Dev. An older
+                    # explicit dispatch or decision run may target stable.
+                    active.add(NATIVE_DEV)
+        if pending <= active:
+            break
+    return active
+
+
+def main_revision():
+    reference = github('git/ref/heads/main')
+    commit = reference.get('object', {})
+    if (reference.get('ref') != 'refs/heads/main' or commit.get('type') != 'commit'
+            or not REVISION.fullmatch(commit.get('sha', ''))):
+        raise ValueError('Invalid protected main reference for Bluefin recovery')
+    return commit['sha']
 
 
 def recover(root=ROOT):
-    plan = reconcile(root)
-    if not plan['profiles']:
-        return {**plan, 'dispatched': False, 'reason': 'All channels match approved bases'}
-    # Filter by status separately so a burst of completed runs cannot hide an
-    # older active publication. GitHub reports waiting/queued runs as requested.
-    for status in ('in_progress', 'queued', 'requested', 'waiting', 'pending'):
-        runs = github(f'actions/workflows/build.yml/runs?branch=main&status={status}&per_page=100')['workflow_runs']
-        if any(r['event'] in ('push', 'schedule', 'workflow_dispatch') for r in runs):
-            return {**plan, 'dispatched': False, 'reason': 'Publication is already active; retry next poll'}
-    subprocess.run(['gh', 'workflow', 'run', 'build.yml', '--repo', os.environ['GITHUB_REPOSITORY'],
-                    '--ref', 'main', '-f', 'reconcile=true'], check=True, timeout=90)
-    return {**plan, 'dispatched': True}
+    revision = os.environ.get('GITHUB_SHA', '')
+    if (os.environ.get('GITHUB_REPOSITORY') != PROJECT or os.environ.get('GITHUB_REF') != 'refs/heads/main'
+            or not REVISION.fullmatch(revision)):
+        raise ValueError('Bluefin recovery requires a protected main revision')
+    drift = set(drifted_profiles(root, include_native=True))
+    states = dict.fromkeys(sorted(identity_module.PRODUCTS), 'current')
+    pending = drift - {NATIVE_STABLE}
+    if NATIVE_STABLE in drift:
+        states[NATIVE_STABLE] = 'awaiting-attended-qualification'
+    if pending:
+        active = active_publication_profiles(revision, pending)
+        for profile in sorted(pending):
+            if profile in active:
+                states[profile] = 'publication-active'
+            elif main_revision() != revision:
+                states[profile] = 'superseded'
+            else:
+                subprocess.run(['gh', 'workflow', 'run', 'build.yml', '--repo', PROJECT, '--ref', 'main',
+                                '-f', f'target={profile}', '-f', f'recovery_revision={revision}'],
+                               check=True, timeout=90)
+                states[profile] = 'dispatched'
+    return {'sourceRevision': revision, 'channels': states}
 
 
 def freshness(now=None):
@@ -251,7 +349,7 @@ def freshness(now=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['update', 'apply', 'verify', 'reconcile', 'recover', 'freshness'])
+    parser.add_argument('command', choices=['update', 'apply', 'verify', 'stable-pilot', 'reconcile', 'recover', 'freshness'])
     parser.add_argument('--include-native', action='store_true', help='verify foundation pins across all four recipes')
     args = parser.parse_args()
     if args.include_native and args.command != 'verify':
@@ -260,6 +358,8 @@ def main():
         result = verify(include_native=True)
     elif args.command == 'apply':
         result = update(observed=json.loads(os.environ['OBSERVED_DIGESTS']))
+    elif args.command == 'stable-pilot':
+        result = stable_pilot()
     else:
         result = globals()[args.command]()
     if args.command == 'reconcile' and (impact := json.loads(os.environ.get('IMPACT', '{}'))):

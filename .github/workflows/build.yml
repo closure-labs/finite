@@ -1,5 +1,9 @@
 name: Build Finite
-run-name: Build Finite${{ inputs.decision_request && format(' [decision:{0}]', inputs.decision_request) || '' }}
+run-name: >-
+  Build Finite${{
+    inputs.decision_request && format(' [decision:{0}]', inputs.decision_request) ||
+    inputs.target && inputs.target != 'automatic' && format(' [target:{0}]', inputs.target) || ''
+  }}
 
 on:
   pull_request:
@@ -34,6 +38,10 @@ on:
         description: Rebuild only channels that differ from approved image inputs
         type: boolean
         default: false
+      recovery_revision:
+        description: Internal protected main revision selected for channel recovery
+        type: string
+        default: ""
       qualify:
         description: Bypass exact qualification reuse and force fresh Secure Boot tests
         type: boolean
@@ -133,6 +141,7 @@ jobs:
           FORCE_QUALIFY: ${{ inputs.qualify || false }}
           DECISION_REQUEST: ${{ inputs.decision_request }}
           RECONCILE: ${{ inputs.reconcile || false }}
+          RECOVERY_REVISION: ${{ inputs.recovery_revision || '' }}
           RESUME_RUN: ${{ inputs.resume_run || '' }}
           RESUME_DIGEST: ${{ inputs.resume_digest || '' }}
           DIAGNOSTIC_SECURITY: ${{ inputs.diagnostic_security || false }}
