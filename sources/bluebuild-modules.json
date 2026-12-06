@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "nushell": "default@sha256:fc550060fa2a248e3ea99f8b6bcce9c5bb04043e3c5846ff3320c497dad582c6",
+  "publisherKeys": {
+    "bluebuild-modules.pub": {
+      "sha256": "c8919953221abb2644941f11368c45defcf31f131077d110beeec65c8de1c894",
+      "source": "https://github.com/blue-build/modules/blob/15f6d5336bea9ad05404a23a3ffda81e67367d14/cosign.pub"
+    },
+    "bluebuild-nushell.pub": {
+      "sha256": "2a09689b8e6f6754eac1cdc23ba9d50256cc00c141e7a5d66d68776eece779c6",
+      "source": "https://github.com/blue-build/nushell-image/blob/c3b6fdf3e66ca106c007b7230eacb5775704f7e4/cosign.pub"
+    }
+  },
+  "modules": {
+    "dnf@v1": "sha256:411a59683bf0a8092b15e4d4e406533dc818e42a7b48b46736c6d76a23569c73",
+    "files@v1": "sha256:bf218419391bfd7dbd9e6b930e7a6e6f8de5c3a8a24528d69f0cde04f53a96a5",
+    "initramfs@v1": "sha256:77bcc8aa8776d7659dd4987a47115b8e4cfdb89a9acf2fda238b783c940b7600",
+    "os-release@v1": "sha256:b5d38ad1040c289daeceee1d5121c2d916d16257d9d5f4e5b0f07099243a9ce5",
+    "script@v1": "sha256:f9ae4f3bc4c67a49b4d92338652b9ee409ba14d6cc10ff9a5ee55a21c665d374",
+    "signing@v1": "sha256:2d5d3e8ab5411fc97a97a12e1beead74f7106f047ea87a58adf48c856b437108",
+    "systemd@v1": "sha256:333c96c7afadfeb163565b7f40cfc050d4cb50c19f2e51cb67dc54e4a99034fd"
+  }
+}
