@@ -57,6 +57,8 @@ jobs:
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
       - name: Verify and scan the published digest
+        env:
+          FINITE_REUSE_INVENTORY: 'false'
         run: nix develop --file lib/ci-tools.nix release --command bash scripts/bluebuild/audit-published.sh
       - name: Retain scan results including failures
         if: always()
