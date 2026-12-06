@@ -112,7 +112,7 @@ class DeveloperRuntime(unittest.TestCase):
 
     def test_candidate_boot_wiring_preserves_predecessor_and_rollback(self):
         source = (ROOT / 'scripts/bluebuild/vm-acceptance.sh').read_text()
-        self.assertIn('-smbios type=1,serial=' + dev_runtime.SERIAL, source)
+        self.assertIn(f"-smbios 'type=1,serial={dev_runtime.SERIAL}'", source)
         self.assertIn('if [[ -z $target ]]; then check_developer_runtime first-boot; fi', source)
         self.assertEqual(source.count('check_developer_runtime updated'), 1)
         self.assertNotIn('check_developer_runtime rollback', source)
