@@ -144,9 +144,15 @@
               }
             },
             {
-              "const": [
-                "finite-native-dev"
-              ]
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 1,
+              "items": {
+                "enum": [
+                  "finite-native",
+                  "finite-native-dev"
+                ]
+              }
             }
           ]
         },
@@ -180,7 +186,8 @@
                 "workflow": {
                   "enum": [
                     "build.yml",
-                    "image-security.yml"
+                    "image-security.yml",
+                    "native-production-validation.yml"
                   ]
                 },
                 "runId": {

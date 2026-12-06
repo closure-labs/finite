@@ -25,15 +25,24 @@ REPO = health.REPOSITORY
 class Health(unittest.TestCase):
     def setUp(self):
         self.runs = [self.run_record(100, 'success', 1)]
+        self.jobs = {}
         self.pulls = []
         self.files = {}
         self.issues = []
         self.writes = []
 
-    def run_record(self, run_id, conclusion, hours):
+    def run_record(self, run_id, conclusion, hours, attempt=1):
         return {'id': run_id, 'status': 'completed', 'conclusion': conclusion,
                 'head_branch': 'main', 'event': 'schedule', 'head_repository': {'full_name': REPO},
+                'head_sha': 'a' * 40, 'run_attempt': attempt,
                 'updated_at': (NOW - timedelta(hours=hours)).isoformat()}
+
+    def job(self, run, profile, *, conclusion=None, attempt=None, completed_at=None):
+        attempt = attempt or run['run_attempt']
+        return {'id': (100 * run['id'] + 10 * attempt + health.AUDIT_PROFILES.index(profile)),
+                'name': f'audit ({profile})', 'status': 'completed', 'conclusion': conclusion or run['conclusion'],
+                'run_id': run['id'], 'head_sha': run['head_sha'], 'run_attempt': attempt,
+                'completed_at': completed_at or run['updated_at']}
 
     def pull(self, pr=12, hours=73, bot=BOT):
         return {'number': pr, 'user': {'login': bot, 'type': 'Bot'}, 'base': {'ref': 'main'},
@@ -50,6 +59,11 @@ class Health(unittest.TestCase):
         path = endpoint.split('?')[0]
         if path.endswith('/actions/workflows/image-security.yml/runs'):
             return {'workflow_runs': deepcopy(self.runs)}
+        if path.endswith('/jobs'):
+            run_id = int(path.split('/')[-2])
+            run = next(run for run in self.runs if run['id'] == run_id)
+            default = [self.job(run, profile) for profile in health.AUDIT_PROFILES]
+            return {'jobs': deepcopy(self.jobs.get(run_id, default))}
         if path.endswith('/pulls'): return deepcopy(self.pulls)
         if path.endswith('/issues'): return deepcopy(self.issues)
         if '/pulls/' in path and path.endswith('/files'):
@@ -84,6 +98,46 @@ class Health(unittest.TestCase):
             with self.subTest(runs=runs):
                 self.runs = runs
                 self.assertFalse(self.inspect()[0]['healthy'])
+
+    def test_native_failure_does_not_obscure_successful_siblings(self):
+        latest = self.run_record(101, 'failure', 0)
+        self.runs.insert(0, latest)
+        self.jobs[101] = [self.job(latest, profile, conclusion='failure' if profile == 'finite-native' else 'success')
+                          for profile in health.AUDIT_PROFILES]
+        report, issues = self.inspect()
+        self.assertFalse(report['healthy'])
+        self.assertEqual(report['auditProfiles']['finite-native']['latestConclusion'], 'failure')
+        self.assertEqual(report['auditProfiles']['finite-native']['latestSuccessfulRun'], 100)
+        self.assertEqual(report['auditProfiles']['finite-native-dev']['latestSuccessfulRun'], 101)
+        self.assertEqual([problem for problem in report['problems'] if problem.startswith('finite')],
+                         ['finite-native audit in run #101 concluded failure.'])
+        health.reconcile(REPO, report, issues, self.api)
+        self.assertIn('/actions/runs/101/job/', self.writes[0][2]['body'])
+
+    def test_older_two_channel_success_cannot_satisfy_native_freshness(self):
+        self.jobs[100] = [self.job(self.runs[0], profile) for profile in ('finite', 'finite-dev')]
+        report, _ = self.inspect()
+        self.assertFalse(report['healthy'])
+        self.assertEqual(report['auditProfiles']['finite']['latestSuccessfulRun'], 100)
+        self.assertIsNone(report['auditProfiles']['finite-native']['latestSuccessfulRun'])
+
+    def test_rerun_keeps_earlier_job_health_without_resetting_freshness(self):
+        latest = self.run_record(101, 'success', 0, attempt=2)
+        self.runs = [latest]
+        original = (NOW - timedelta(hours=36)).isoformat()
+        self.jobs[101] = [self.job(latest, profile, attempt=1, completed_at=original) for profile in health.AUDIT_PROFILES]
+        self.jobs[101].append(self.job(latest, 'finite-native', attempt=2))
+        report, _ = self.inspect()
+        self.assertEqual(report['auditProfiles']['finite-native-dev']['lastSuccessfulAt'], original)
+        self.assertEqual(report['auditProfiles']['finite-native']['lastSuccessfulAt'], NOW.isoformat())
+        self.assertIn('finite-native-dev has a successful audit in run #101 that is at least 36 hours old.',
+                      report['problems'])
+
+    def test_audit_job_identity_mismatch_fails_without_issue_mutation(self):
+        self.jobs[100] = [{**self.job(self.runs[0], 'finite'), 'head_sha': 'b' * 40}]
+        with self.assertRaisesRegex(health.HealthError, 'Invalid or ambiguous published audit job'):
+            self.inspect()
+        self.assertEqual(self.writes, [])
 
     def test_foreign_or_untrusted_runs_do_not_satisfy_freshness(self):
         for changed in ({'head_branch': 'branch'}, {'event': 'pull_request'},
@@ -122,7 +176,7 @@ class Health(unittest.TestCase):
         self.assertTrue(all('/issues/' in endpoint for endpoint, _, _ in self.writes))
 
     def test_api_errors_never_produce_healthy_status_or_mutations(self):
-        for failing_suffix in ('/runs', '/pulls', '/issues', '/files'):
+        for failing_suffix in ('/runs', '/jobs', '/pulls', '/issues', '/files'):
             self.pulls = [self.pull()]
             def broken(endpoint, method='GET', payload=None):
                 if endpoint.split('?')[0].endswith(failing_suffix):

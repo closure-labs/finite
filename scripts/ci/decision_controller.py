@@ -19,8 +19,10 @@ REPOSITORY = 'closure-labs/finite'
 PROFILES = ('finite', 'finite-dev')
 NATIVE_PROFILES = ('finite-native', 'finite-native-dev')
 NATIVE_PRODUCTION = 'native-production-validation.yml'
+PUBLISHED_AUDIT = 'image-security.yml'
+AUDIT_PROFILES = PROFILES + NATIVE_PROFILES
 SCAN_PRODUCERS = {'build.yml': {'push', 'schedule', 'workflow_dispatch'},
-                  'image-security.yml': {'schedule', 'workflow_dispatch'},
+                  PUBLISHED_AUDIT: {'schedule', 'workflow_dispatch'},
                   NATIVE_PRODUCTION: {'schedule', 'workflow_dispatch'}}
 PRODUCERS = {**SCAN_PRODUCERS, 'release-set.yml': {'workflow_dispatch'}}
 
@@ -29,11 +31,39 @@ def scan_profiles(origin):
     if origin['workflow'] == NATIVE_PRODUCTION:
         return ('finite-native-dev',)
     artifacts = origin.get('artifacts', [])
-    if origin['workflow'] == 'build.yml' and len(artifacts) == 1:
+    if origin['workflow'] in ('build.yml', PUBLISHED_AUDIT) and len(artifacts) == 1:
+        prefix = 'published-security' if origin['workflow'] == PUBLISHED_AUDIT else 'security'
         for profile in NATIVE_PROFILES:
-            if artifacts[0].get('name') == f'security-{profile}-{origin["runId"]}-{origin["runAttempt"]}':
+            if artifacts[0].get('name') == f'{prefix}-{profile}-{origin["runId"]}-{origin["runAttempt"]}':
                 return (profile,)
     return PROFILES
+
+
+def audit_jobs(origin, jobs, *, include_previous=False):
+    """Return real jobs grouped by audited channel in the authenticated run."""
+    names = {f'audit ({profile})': profile for profile in AUDIT_PROFILES}
+    selected, seen = {}, set()
+    for job in jobs:
+        profile = names.get(job.get('name'))
+        if profile is None:
+            continue
+        attempt = job.get('run_attempt')
+        if (type(attempt) is not int or not 1 <= attempt <= origin['runAttempt']
+                or type(job.get('id')) is not int or job['id'] < 1
+                or job.get('run_id') != origin['runId'] or job.get('head_sha') != origin['headSha']
+                or job.get('status') != 'completed'
+                or not isinstance(job.get('conclusion'), str) or not re.fullmatch(r'[a-z_]+', job['conclusion'])
+                or (profile, attempt) in seen):
+            raise ValueError('Invalid or ambiguous published audit job for ' + profile)
+        seen.add((profile, attempt))
+        if include_previous or attempt == origin['runAttempt']:
+            selected.setdefault(profile, []).append(job)
+    return selected
+
+
+def exact_audit_jobs(origin):
+    endpoint = f'repos/{REPOSITORY}/actions/runs/{origin["runId"]}/attempts/{origin["runAttempt"]}/jobs'
+    return {profile: jobs[0] for profile, jobs in audit_jobs(origin, collection(endpoint, 'jobs')).items()}
 
 
 def module(name, path):
@@ -284,7 +314,7 @@ def artifacts_for(origin, artifacts, profiles=None):
     result = {}
     seen = set()
     for profile in profiles:
-        prefix = 'published-security' if origin['workflow'] == 'image-security.yml' else 'security'
+        prefix = 'published-security' if origin['workflow'] == PUBLISHED_AUDIT else 'security'
         name = f'{prefix}-{profile}-{origin["runId"]}-{origin["runAttempt"]}'
         selected = [a for a in artifacts if isinstance(a, dict) and a.get('name') == name]
         if len(selected) != 1:
@@ -318,12 +348,14 @@ def extract_artifact(artifact, target):
         reuse.extract(archive, artifact, target)
 
 
-def collect(run_id, directory, *, native=False):
+def collect(run_id, directory, *, native=False, origin=None):
     """Authenticate the same-attempt scan archives before proposing a scoped decision."""
-    origin = producer(run_id, SCAN_PRODUCERS)
-    artifacts = collection(f'repos/{REPOSITORY}/actions/runs/{run_id}/artifacts', 'artifacts')
+    origin = producer(run_id, SCAN_PRODUCERS) if origin is None else origin
     if native and origin['workflow'] != 'build.yml':
         raise NoImageWork(origin)
+    if origin['workflow'] == PUBLISHED_AUDIT:
+        raise ValueError('Published audits require collection by authenticated scope')
+    artifacts = collection(f'repos/{REPOSITORY}/actions/runs/{run_id}/artifacts', 'artifacts')
     native_names = {f'security-{profile}-{run_id}-{origin["runAttempt"]}': profile for profile in NATIVE_PROFILES}
     native_artifacts = [a for a in artifacts if isinstance(a, dict) and a.get('name') in native_names]
     if native:
@@ -347,8 +379,12 @@ def collect(run_id, directory, *, native=False):
         raise ConsolidationRequired(origin)
     if origin['workflow'] == NATIVE_PRODUCTION and len(missing) == len(profiles):
         raise NoImageWork(origin)
+    return collect_scope(origin, artifacts, directory, profiles, producer_window(origin))
+
+
+def collect_scope(origin, artifacts, directory, profiles, window):
     selected = artifacts_for(origin, artifacts, profiles)
-    window = producer_window(origin)
+    origin = {**origin, 'artifacts': []}
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=False)
     findings = []
@@ -356,6 +392,8 @@ def collect(run_id, directory, *, native=False):
         target = directory / profile
         extract_artifact(artifact, target)
         if has_reused_evidence(target):
+            if origin['workflow'] == PUBLISHED_AUDIT:
+                raise ValueError('Published audits require fresh vulnerability evidence')
             # Current health and live authority may cover reused bytes. They
             # cannot establish a new historical producer-time approval packet.
             result = native_result(target, profile=profile)
@@ -364,6 +402,17 @@ def collect(run_id, directory, *, native=False):
         findings.extend(normalize_findings(result, profile))
         origin['artifacts'].append({k: artifact[k] for k in ('id', 'name', 'digest')})
     return origin, findings
+
+
+def published_audit_scopes(origin):
+    jobs = exact_audit_jobs(origin)
+    states = {profile: jobs.get(profile, {}).get('conclusion', 'unavailable') for profile in AUDIT_PROFILES}
+    # Keep the established two-profile legacy decision. Native decisions are
+    # independently scoped, so an unhealthy channel cannot supply findings or
+    # prevent a healthy Native sibling from reaching review.
+    scopes = [PROFILES] if all(states[profile] == 'success' for profile in PROFILES) else []
+    scopes.extend((profile,) for profile in NATIVE_PROFILES if states[profile] == 'success')
+    return scopes, states
 
 
 def has_reused_evidence(directory):
@@ -559,6 +608,10 @@ def validate_proposal_packet(proposal):
     for key in ('repository', 'workflow', 'runId', 'runAttempt', 'headSha'):
         if live[key] != packet['producer'][key]:
             raise ValueError('Proposal producer identity changed')
+    if live['workflow'] == PUBLISHED_AUDIT:
+        scopes, _ = published_audit_scopes(live)
+        if profiles not in scopes:
+            raise ValueError('Published audit proposal requires successful same-attempt jobs for its scope')
     artifacts = collection(f'repos/{REPOSITORY}/actions/runs/{live["runId"]}/artifacts', 'artifacts')
     selected = artifacts_for(live, artifacts, profiles)
     window = producer_window(live)
@@ -575,6 +628,8 @@ def validate_proposal_packet(proposal):
         for profile, artifact in selected.items():
             original = Path(temporary) / ('authenticated-' + profile)
             extract_artifact(artifact, original)
+            if live['workflow'] == PUBLISHED_AUDIT and has_reused_evidence(original):
+                raise ValueError('Published audits require fresh vulnerability evidence')
             native = directory / profile
             if decision_packets.inventory(native) != decision_packets.inventory(original):
                 raise ValueError('Packet native bytes differ from authenticated Actions archive')

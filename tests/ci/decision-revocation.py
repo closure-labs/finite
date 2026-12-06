@@ -95,9 +95,11 @@ class Revocations(unittest.TestCase):
         cli = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cli)
         directory = self.root / 'fresh-packet'
+        origin = {'runId': 5, 'workflow': 'build.yml'}
         with patch.object(sys, 'argv', ['decision-controller.py', 'collect', '--run', '5', '--packet-directory', str(directory),
                                        '--disposition', 'rejected', '--rationale', 'Reject actual exposed risk']), \
-                patch.object(controller, 'trusted_context'), patch.object(controller, 'collect', return_value=({'runId': 5, 'workflow': 'build.yml'}, [])), \
+                patch.object(controller, 'trusted_context'), patch.object(controller, 'producer', return_value=origin), \
+                patch.object(controller, 'collect', return_value=(origin, [])), \
                 patch.object(controller, 'current_admission', side_effect=AssertionError('Covered cannot suppress rejection')), \
                 patch.object(controller, 'pending_proposal', side_effect=AssertionError('Pending acceptance cannot suppress rejection')), \
                 patch.object(controller, 'has_reused_evidence', return_value=False), \

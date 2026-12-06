@@ -7,7 +7,9 @@ import io
 import hashlib
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -24,6 +26,7 @@ RUN = {'id': 7, 'path': '.github/workflows/build.yml', 'event': 'push', 'head_br
        'head_sha': HEAD, 'run_attempt': 2, 'created_at': '2026-01-01T00:00:00Z', 'updated_at': '2026-01-01T02:00:00Z'}
 ORIGIN = {'repository': mod.REPOSITORY, 'workflow': 'build.yml', 'runId': 7,
           'runAttempt': 2, 'headSha': HEAD, 'artifacts': []}
+AUDIT_ORIGIN = {**ORIGIN, 'workflow': mod.PUBLISHED_AUDIT}
 
 
 def artifacts():
@@ -31,6 +34,18 @@ def artifacts():
              'workflow_run': {'id': 7, 'head_sha': HEAD}, 'digest': 'sha256:' + str(i) * 64,
              'size_in_bytes': 100, 'created_at': '2026-01-01T01:00:00Z'}
             for i, profile in enumerate(mod.PROFILES, 1)]
+
+
+def audit_artifacts():
+    sample = artifacts()[0]
+    return [{**sample, 'id': i, 'name': f'published-security-{profile}-7-2', 'digest': 'sha256:' + str(i) * 64}
+            for i, profile in enumerate(mod.AUDIT_PROFILES, 1)]
+
+
+def audit_jobs():
+    return [{'id': i, 'name': f'audit ({profile})', 'run_id': 7, 'run_attempt': 2,
+             'head_sha': HEAD, 'status': 'completed', 'conclusion': 'success'}
+            for i, profile in enumerate(mod.AUDIT_PROFILES, 1)]
 
 
 def rules(app_id=123, **queue):
@@ -287,25 +302,41 @@ class Controller(unittest.TestCase):
             with self.assertRaises(ValueError):
                 mod.native_result(directory, upload, start)
 
-    def packet_validation(self, forged=False, extra=False):
+    def packet_validation(self, forged=False, extra=False, published=None, audit_succeeds=True):
         document = proposal()
+        origin = ORIGIN
+        profiles = mod.PROFILES
+        archives = artifacts()
+        if published is not None:
+            origin = AUDIT_ORIGIN
+            profiles = published
+            archives = audit_artifacts()
+            document['payload']['profiles'] = list(profiles)
+            producer = document['payload']['packet']['producer']
+            producer['workflow'] = mod.PUBLISHED_AUDIT
+            producer['artifacts'] = [{key: artifact[key] for key in ('id', 'name', 'digest')}
+                                     for profile, artifact in zip(mod.AUDIT_PROFILES, archives) if profile in profiles]
         def extract(artifact, directory):
             directory.mkdir()
             (directory / 'native.json').write_text('authentic GitHub archive bytes')
         def fetch(reference, directory, expected):
             directory.mkdir()
-            for profile in mod.PROFILES:
+            for profile in profiles:
                 target = directory / profile
                 target.mkdir()
                 (target / 'native.json').write_text('forged bytes' if forged else 'authentic GitHub archive bytes')
-            files = {f'{p}/native.json': values for p in mod.PROFILES
+            files = {f'{p}/native.json': values for p in profiles
                      for _, values in mod.decision_packets.inventory(directory / p).items()}
             if extra:
                 (directory / 'injected.json').write_text('{}')
                 files['injected.json'] = {'size': 2, 'sha256': 'b' * 64}
             return {'producer': document['payload']['packet']['producer'], 'files': files}
         window = (datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2026, 1, 1, 2, tzinfo=timezone.utc))
-        with mock.patch.object(mod, 'producer', return_value=ORIGIN), mock.patch.object(mod, 'collection', return_value=artifacts()), \
+        jobs = audit_jobs()
+        if not audit_succeeds:
+            jobs[mod.AUDIT_PROFILES.index(profiles[0])]['conclusion'] = 'failure'
+        with mock.patch.object(mod, 'producer', return_value=origin), mock.patch.object(mod, 'collection', return_value=archives), \
+                mock.patch.object(mod, 'exact_audit_jobs', return_value={profile: job for profile, job in zip(mod.AUDIT_PROFILES, jobs)}), \
                 mock.patch.object(mod, 'producer_window', return_value=window), \
                 mock.patch.object(mod, 'extract_artifact', side_effect=extract), \
                 mock.patch.object(mod, 'native_result', return_value={'status': 'complete', 'scannerHealth': 'healthy', 'observations': []}), \
@@ -318,6 +349,111 @@ class Controller(unittest.TestCase):
             self.packet_validation(forged=True)
         with self.assertRaises(ValueError):
             self.packet_validation(extra=True)
+
+    def test_published_packets_keep_legacy_and_native_audit_scopes_separate(self):
+        for profiles in (mod.PROFILES, ('finite-native',), ('finite-native-dev',)):
+            with self.subTest(profiles=profiles):
+                self.packet_validation(published=profiles)
+                with self.assertRaisesRegex(ValueError, 'successful same-attempt jobs'):
+                    self.packet_validation(published=profiles, audit_succeeds=False)
+        with self.assertRaisesRegex(ValueError, 'Decision profiles must be explicit and unique'):
+            self.packet_validation(published=('finite-native', 'finite-native-dev'))
+
+    def test_published_scopes_disregard_failed_and_earlier_attempt_jobs(self):
+        jobs = audit_jobs()
+        jobs[2]['conclusion'] = 'failure'
+        jobs[1]['run_attempt'] = 1
+        with mock.patch.object(mod, 'collection', return_value=jobs) as read:
+            scopes, states = mod.published_audit_scopes(AUDIT_ORIGIN)
+        self.assertTrue(read.call_args.args[0].endswith('/attempts/2/jobs'))
+        self.assertEqual(scopes, [('finite-native-dev',)])
+        self.assertEqual(states, {'finite': 'success', 'finite-dev': 'unavailable',
+                                  'finite-native': 'failure', 'finite-native-dev': 'success'})
+        for invalid in ([jobs[0], jobs[0]], [{**jobs[0], 'head_sha': 'b' * 40}],
+                        [{**jobs[0], 'run_attempt': 3}]):
+            with self.subTest(jobs=invalid), self.assertRaisesRegex(ValueError, 'Invalid or ambiguous published audit job'):
+                mod.audit_jobs(AUDIT_ORIGIN, invalid)
+
+    def test_published_scan_collection_cannot_use_a_candidate_archive_or_reused_verdict(self):
+        profile = ('finite-native',)
+        window = (datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2026, 1, 1, 2, tzinfo=timezone.utc))
+        entry = audit_artifacts()[2]
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(mod, 'extract_artifact') as extract:
+            with self.assertRaisesRegex(ValueError, 'exact profile scan artifacts'):
+                mod.collect_scope(AUDIT_ORIGIN, [{**entry, 'name': 'security-finite-native-7-2'}],
+                                  Path(temporary) / 'candidate', profile, window)
+            extract.assert_not_called()
+            with mock.patch.object(mod, 'has_reused_evidence', return_value=True), \
+                    self.assertRaisesRegex(ValueError, 'fresh vulnerability evidence'):
+                mod.collect_scope(AUDIT_ORIGIN, [entry], Path(temporary) / 'published', profile, window)
+
+    def test_published_native_sibling_is_processed_after_collection_failure(self):
+        spec = importlib.util.spec_from_file_location('controller_cli_published', ROOT / 'scripts/ci/decision-controller.py')
+        cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli)
+        args = SimpleNamespace(packet_directory=Path('/unused'), disposition='accepted', audit_scope='automatic')
+        scopes = [(profile,) for profile in mod.NATIVE_PROFILES]
+        producer = {**AUDIT_ORIGIN, 'artifacts': [audit_artifacts()[3]]}
+        with mock.patch.object(mod, 'published_audit_scopes', return_value=(scopes, {})), \
+                mock.patch.object(mod, 'collection', return_value=audit_artifacts()), \
+                mock.patch.object(mod, 'producer_window'), \
+                mock.patch.object(mod, 'collect_scope', side_effect=[ValueError('unavailable'), (producer, [])]), \
+                mock.patch.object(cli, 'propose_findings', return_value={'status': 'covered'}) as propose_findings, \
+                contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()) as stdout, \
+                self.assertRaisesRegex(ValueError, 'could not be authenticated and collected'):
+            cli.collect_published(args, AUDIT_ORIGIN)
+        self.assertEqual(propose_findings.call_args.args[1], producer)
+        self.assertEqual(json.loads(stdout.getvalue())['results'], [
+            {'profiles': ['finite-native'], 'status': 'collection-failed'},
+            {'profiles': ['finite-native-dev'], 'status': 'covered'}])
+
+    def test_audit_script_scans_the_verified_profile_and_requires_current_tag(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            commands = directory / 'tools'
+            commands.mkdir()
+            scripts = directory / 'scripts/bluebuild'
+            scripts.mkdir(parents=True)
+            skopeo = commands / 'skopeo'
+            skopeo.write_text('''#!/usr/bin/env bash
+set -euo pipefail
+if [[ ${!#} == *@sha256:* ]]; then
+  printf '%s\\n' "$IMAGE_PROFILE"
+elif [[ -f scanned ]]; then
+  printf '%s\\n' "$FINAL_DIGEST"
+else
+  printf '%s\\n' "$INITIAL_DIGEST"
+fi
+''')
+            cosign = commands / 'cosign'
+            cosign.write_text('''#!/usr/bin/env bash
+set -euo pipefail
+[[ ${!#} == "ghcr.io/closure-labs/finite@$INITIAL_DIGEST" ]]
+[[ $SIGNATURE_VALID == true ]]
+touch signed
+''')
+            for command in (skopeo, cosign):
+                command.chmod(0o755)
+            (scripts / 'security-run.sh').write_text('''#!/usr/bin/env bash
+set -euo pipefail
+[[ -f signed && $1 == "ghcr.io/closure-labs/finite@$INITIAL_DIGEST" ]]
+[[ $2 == ".bluebuild/security-$CHANNEL" && $FINITE_REUSE_INVENTORY == false ]]
+touch scanned
+''')
+            digest = 'sha256:' + 'd' * 64
+            environment = {**os.environ, 'PATH': f'{commands}:{os.environ["PATH"]}', 'CHANNEL': 'finite-native',
+                           'IMAGE_PROFILE': 'finite-native', 'INITIAL_DIGEST': digest, 'FINAL_DIGEST': digest,
+                           'SIGNATURE_VALID': 'true', 'FINITE_REUSE_INVENTORY': 'true'}
+            script = ROOT / 'scripts/bluebuild/audit-published.sh'
+            for override, status, scanned in (({}, 0, True), ({'SIGNATURE_VALID': 'false'}, 1, False),
+                    ({'IMAGE_PROFILE': 'finite-native-dev'}, 2, False), ({'FINAL_DIGEST': 'sha256:' + 'e' * 64}, 2, True)):
+                with self.subTest(override=override):
+                    for marker in ('signed', 'scanned'):
+                        (directory / marker).unlink(missing_ok=True)
+                    result = subprocess.run(['bash', script], cwd=directory, env={**environment, **override},
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    self.assertEqual((directory / 'scanned').exists(), scanned)
 
     def test_single_profile_consolidation_dispatches_both_once(self):
         jobs = [{**{'run_id': 7, 'run_attempt': 2, 'head_sha': HEAD, 'status': 'completed', 'conclusion': 'success'},
@@ -476,6 +612,7 @@ class Controller(unittest.TestCase):
         spec.loader.exec_module(cli)
         with mock.patch.object(sys, 'argv', ['decision-controller.py', 'collect', '--run', '7']), \
                 mock.patch.object(mod, 'trusted_context'), \
+                mock.patch.object(mod, 'producer', return_value=ORIGIN), \
                 mock.patch.object(mod, 'collect', side_effect=mod.NoImageWork(ORIGIN)), \
                 mock.patch.object(mod, 'current_admission') as admission, \
                 mock.patch.object(mod, 'request_consolidation') as dispatch, \
@@ -563,6 +700,7 @@ class Controller(unittest.TestCase):
         for statuses, pending in (({'finite': {'status': 'covered'}, 'finite-dev': {'status': 'covered'}}, None),
                                   ({'finite': {'status': 'review-required'}, 'finite-dev': {'status': 'covered'}}, {'status': 'pending-review'})):
             with mock.patch.object(sys, 'argv', ['decision-controller.py', 'collect', '--run', '7', '--packet-directory', '/unused']), \
+                    mock.patch.object(mod, 'producer', return_value=ORIGIN), \
                     mock.patch.object(mod, 'trusted_context'), mock.patch.object(mod, 'collect', return_value=(ORIGIN, [])), \
                     mock.patch.object(mod, 'current_admission', return_value=statuses), mock.patch.object(mod, 'decision_ids', return_value=[]), \
                     mock.patch.object(mod, 'pending_proposal', return_value=pending), mock.patch.object(cli.decision_packets, 'push') as push, \
@@ -612,6 +750,7 @@ class Controller(unittest.TestCase):
         cli = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cli)
         with mock.patch.object(sys, 'argv', ['decision-controller.py', 'collect', '--run', '7', '--packet-directory', '/unused']), \
+                mock.patch.object(mod, 'producer', return_value=ORIGIN), \
                 mock.patch.object(mod, 'trusted_context'), mock.patch.object(mod, 'collect', return_value=(ORIGIN, [])), \
                 mock.patch.object(mod, 'current_admission', return_value={'finite': {'status': 'review-required'}, 'finite-dev': {'status': 'covered'}}), \
                 mock.patch.object(mod, 'has_reused_evidence', return_value=True), \
