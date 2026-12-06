@@ -359,7 +359,7 @@ qemu_args=(
   -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22" -device "virtio-net-pci,netdev=net0"
 )
 if [[ $qualification_profile == finite-dev && $pilot != true ]]; then
-  qemu_args+=(-smbios type=1,serial=finite-legacy-dev-qualification)
+  qemu_args+=(-smbios 'type=1,serial=finite-legacy-dev-qualification')
 fi
 if [[ -n $native_predecessor ]]; then
   qemu_args+=(-drive "if=ide,index=3,media=cdrom,format=raw,readonly=on,file=$state/native-predecessor.iso")
