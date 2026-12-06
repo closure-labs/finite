@@ -3,6 +3,8 @@ FROM $NATIVE_ROOT
 LABEL io.finite.validation-only="true" io.finite.production-eligible="false" \
       io.finite.qualification-scope="encrypted-nix-roundtrip"
 COPY roundtrip-guest.py serial_records.py probe.sh check-native-nix-nars.py /usr/libexec/finite/nix-roundtrip/
+COPY --chmod=0755 first-login-fixture.sh /usr/libexec/finite/nix-roundtrip/
+COPY first-login-profile.json /usr/libexec/finite/nix-roundtrip/
 COPY roundtrip-guest.service /usr/lib/systemd/system/
 RUN set -eu; case "$(cat /usr/share/finite/build-profile)" in \
       finite-native|finite-native-fedora-nix-pilot) ;; *) exit 1 ;; esac; \

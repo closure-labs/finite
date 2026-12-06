@@ -1,0 +1,9 @@
+{
+  "schema": 3,
+  "foundation": "finite",
+  "hardware": "generic-x86_64",
+  "packages": [],
+  "capabilities": [],
+  "roles": [],
+  "identity": {}
+}

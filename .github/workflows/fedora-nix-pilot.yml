@@ -26,7 +26,8 @@ jobs:
   preflight:
     if: >-
       github.repository == 'closure-labs/finite' &&
-      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/qualification/fedora-nix-pilot')
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/qualification/fedora-nix-pilot' ||
+       github.ref == 'refs/heads/qualification/fedora-nix-first-login')
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.roundtrip && 330 || 150 }}
     steps:
@@ -49,10 +50,10 @@ jobs:
           driver-opts: default-load=true
           use: false
       - name: Prepare pinned VM tools under the qualification cap
-        if: inputs.roundtrip && inputs.backport && github.ref == 'refs/heads/qualification/fedora-nix-pilot'
+        if: inputs.roundtrip && inputs.backport && github.ref != 'refs/heads/main'
         run: python3 scripts/native-installer/watch-memory.py python3 scripts/ci/vm_tools.py # zizmor: ignore[github-env]
       - name: Check KVM access on the ephemeral runner
-        if: inputs.roundtrip && inputs.backport && github.ref == 'refs/heads/qualification/fedora-nix-pilot'
+        if: inputs.roundtrip && inputs.backport && github.ref != 'refs/heads/main'
         run: |
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
           test -r /dev/kvm && test -w /dev/kvm

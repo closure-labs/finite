@@ -90,7 +90,8 @@ class Pilot(unittest.TestCase):
 
     def test_build_module_and_guest_probe_are_valid_bash(self):
         for path in (DIRECTORY / SCRIPT, DIRECTORY / BACKPORT_SCRIPT, DIRECTORY / 'probe.sh',
-                     DIRECTORY / 'hosted-preflight.sh', DIRECTORY / 'hosted-roundtrip.sh'):
+                     DIRECTORY / 'hosted-preflight.sh', DIRECTORY / 'hosted-roundtrip.sh',
+                     DIRECTORY / 'first-login-fixture.sh'):
             with self.subTest(path=path):
                 subprocess.run(['bash', '-n', path], check=True)
 
@@ -114,7 +115,8 @@ class Pilot(unittest.TestCase):
 
     def test_hosted_preflight_accepts_only_a_matching_workflow_and_checkout(self):
         revision = 'a' * 40
-        for ref in ('refs/heads/main', 'refs/heads/qualification/fedora-nix-pilot'):
+        for ref in ('refs/heads/main', 'refs/heads/qualification/fedora-nix-pilot',
+                    'refs/heads/qualification/fedora-nix-first-login'):
             with self.subTest(ref=ref), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 (root / 'bin').mkdir()
@@ -147,7 +149,8 @@ class Pilot(unittest.TestCase):
         job = workflow['jobs']['preflight']
         self.assertNotIn('permissions', job)
         self.assertNotIn('environment', job)
-        self.assertIn("github.ref == 'refs/heads/qualification/fedora-nix-pilot'", job['if'])
+        for branch in ('qualification/fedora-nix-pilot', 'qualification/fedora-nix-first-login'):
+            self.assertIn(f"github.ref == 'refs/heads/{branch}'", job['if'])
         self.assertEqual(job['steps'][0]['with'], {'ref': '${{ github.sha }}', 'persist-credentials': 'false'})
         upload = job['steps'][-1]
         self.assertEqual(upload['if'], 'always()')
@@ -155,7 +158,9 @@ class Pilot(unittest.TestCase):
 
     def test_roundtrip_requires_the_reviewed_pilot_branch_and_backport(self):
         revision = 'a' * 40
-        for ref, backport in (('refs/heads/main', 'true'), ('refs/heads/qualification/fedora-nix-pilot', 'false')):
+        for ref, backport in (('refs/heads/main', 'true'),
+                              ('refs/heads/qualification/fedora-nix-pilot', 'false'),
+                              ('refs/heads/qualification/fedora-nix-first-login', 'false')):
             with self.subTest(ref=ref, backport=backport), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 git = root / 'git'

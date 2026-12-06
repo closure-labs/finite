@@ -11,7 +11,7 @@ import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 HERE = Path(__file__).resolve().parent
@@ -110,6 +110,7 @@ class Roundtrip(unittest.TestCase):
             self.assertEqual({path.name for path in context.iterdir()}, {
                 'Roundtrip.Containerfile', 'roundtrip-guest.service', 'roundtrip-guest.py', 'probe.sh',
                 'serial_records.py', 'check-native-nix-nars.py',
+                'first-login-fixture.sh', 'first-login-profile.json',
             })
             unit = (context / 'roundtrip-guest.service').read_text().splitlines()
             ordering = next(line.split('=', 1)[1].split() for line in unit if line.startswith('After='))
@@ -142,6 +143,37 @@ class Roundtrip(unittest.TestCase):
                    BASE, PILOT)
         with self.assertRaisesRegex(ValueError, 'both exact deployments'):
             verify({**records, 'pilot': {**pilot, 'transition': PILOT}}, BASE, PILOT)
+
+    def test_first_login_receipt_binds_the_fedora_client_and_shared_store(self):
+        verify = DRIVER['verify_first_login']
+        record = boot('pilot', PILOT)
+        receipt = {'scope': 'offline-profile', 'client': '/usr/bin/nix', 'store': 'daemon',
+                   'registeredNarHash': record['store']['registeredNarHash']}
+        record.update(firstLoginExit=0, firstLogin=receipt)
+        self.assertTrue(verify(record))
+        self.assertFalse(verify({**record, 'firstLoginExit': 1}))
+        self.assertFalse(verify({**record, 'firstLoginExit': False}))
+        self.assertFalse(verify({**record, 'firstLogin': {**receipt, 'registeredNarHash': 'other'}}))
+        self.assertFalse(verify({**record, 'firstLogin': {**receipt, 'client': '/nix/bin/nix'}}))
+
+    def test_guest_starts_the_packaged_user_unit_without_replacing_its_client_policy(self):
+        first_login = GUEST['first_login']
+        result = {'scope': 'offline-profile'}
+        with patch.dict(first_login.__globals__, {'capture': Mock()}) as globals_, \
+                patch.object(Path, 'read_bytes', autospec=True, return_value=json.dumps(result).encode()) as read:
+            self.assertEqual(first_login(), {'firstLoginExit': 0, 'firstLogin': result})
+            commands = globals_['capture'].call_args_list
+        runtime = Path('/run/user') / str(GUEST['UID'])
+        read.assert_called_once_with(runtime / 'finite-first-login.json')
+        self.assertEqual(commands[0].args, ('systemctl', 'start', f'user@{GUEST["UID"]}.service'))
+        userctl = ('runuser', '-u', GUEST['USER'], '--', 'env', f'XDG_RUNTIME_DIR={runtime}',
+                   f'DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus', 'systemctl', '--user')
+        self.assertEqual(commands[1].args, (*userctl, 'set-environment',
+                         f'FINITE_HOME_INIT_COMMAND={HERE / "first-login-fixture.sh"}',
+                         f'FINITE_PROVISIONED_PROFILE_PATH={HERE / "first-login-profile.json"}',
+                         'PATH=/nix/var/nix/profiles/default/bin:/usr/bin:/usr/sbin',
+                         'NIX_CONFIG=fixture-environment-must-be-removed'))
+        self.assertEqual(commands[2].args, (*userctl, 'start', 'finite-home-first-login.service'))
 
     def test_guest_signed_nar_uses_the_fixture_account_and_returns_failure_for_rollback(self):
         result = subprocess.CompletedProcess([], 1, stdout='', stderr='signed-complete failed')
