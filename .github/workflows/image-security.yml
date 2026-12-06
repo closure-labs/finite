@@ -1,9 +1,8 @@
-name: Audit published image security
+name: Verify four published channels on the audit canary
 
 on:
-  schedule:
-    - cron: "41 8 * * *"
-  workflow_dispatch:
+  push:
+    branches: [qualification/published-audit-canary]
 
 # Bootstrap public options; setup-nix resolves them through SecretSpec.
 env:
@@ -15,13 +14,13 @@ permissions:
   actions: read
 
 concurrency:
-  group: finite-published-image-security
+  group: finite-published-image-security-canary
   cancel-in-progress: false
 
 jobs:
   audit:
     name: audit (${{ matrix.channel }})
-    if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main'
+    if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/qualification/published-audit-canary'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -54,7 +53,7 @@ jobs:
           restore-prefixes-first-match: grype-db-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock') }}-
           nix: false
           paths: ~/.cache/grype/db
-          save: ${{ matrix.channel == 'finite' }}
+          save: false
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
       - name: Verify and scan the published digest
@@ -66,4 +65,4 @@ jobs:
           name: published-security-${{ matrix.channel }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: .bluebuild/security-${{ matrix.channel }}/
           include-hidden-files: true
-          retention-days: 90
+          retention-days: 7
