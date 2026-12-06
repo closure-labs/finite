@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -414,9 +415,9 @@ class Controller(unittest.TestCase):
             commands.mkdir()
             scripts = directory / 'scripts/bluebuild'
             scripts.mkdir(parents=True)
+            interpreter = '#!' + shutil.which('bash') + '\n'
             skopeo = commands / 'skopeo'
-            skopeo.write_text('''#!/usr/bin/env bash
-set -euo pipefail
+            skopeo.write_text(interpreter + '''set -euo pipefail
 if [[ ${!#} == *@sha256:* ]]; then
   printf '%s\\n' "$IMAGE_PROFILE"
 elif [[ -f scanned ]]; then
@@ -426,16 +427,14 @@ else
 fi
 ''')
             cosign = commands / 'cosign'
-            cosign.write_text('''#!/usr/bin/env bash
-set -euo pipefail
+            cosign.write_text(interpreter + '''set -euo pipefail
 [[ ${!#} == "ghcr.io/closure-labs/finite@$INITIAL_DIGEST" ]]
 [[ $SIGNATURE_VALID == true ]]
 touch signed
 ''')
             for command in (skopeo, cosign):
                 command.chmod(0o755)
-            (scripts / 'security-run.sh').write_text('''#!/usr/bin/env bash
-set -euo pipefail
+            (scripts / 'security-run.sh').write_text('''set -euo pipefail
 [[ -f signed && $1 == "ghcr.io/closure-labs/finite@$INITIAL_DIGEST" ]]
 [[ $2 == ".bluebuild/security-$CHANNEL" && $FINITE_REUSE_INVENTORY == false ]]
 touch scanned
@@ -542,7 +541,8 @@ touch scanned
             jobs = self.no_image_jobs()
             mutation(jobs)
             with self.subTest(mutation=mutation), mock.patch.object(mod, 'producer', return_value=ORIGIN), \
-                    mock.patch.object(mod, 'collection', side_effect=[[], jobs]):
+                    mock.patch.object(mod, 'collection', side_effect=[[], jobs]), \
+                    mock.patch.object(mod, 'api', return_value=RUN):
                 try:
                     mod.collect(7, Path('/unused'))
                 except mod.NoImageWork:
@@ -596,6 +596,7 @@ touch scanned
         for values in ([{**artifacts()[0], 'name': 'security-finite-7-1'}], artifacts()[:1]):
             with self.subTest(values=values), mock.patch.object(mod, 'producer', return_value=ORIGIN), \
                     mock.patch.object(mod, 'collection', return_value=values), \
+                    mock.patch.object(mod, 'api', return_value=RUN), \
                     mock.patch.object(mod, 'skipped_image_work') as skipped, self.assertRaises(ValueError):
                 mod.collect(7, Path('/unused'))
             skipped.assert_not_called()
