@@ -1,9 +1,14 @@
-name: Propose a CI-qualified Foundation main update
+name: Propose a CI-qualified Foundation update
 
 on:
   schedule:
     - cron: "47 9 * * *"
   workflow_dispatch:
+    inputs:
+      version:
+        description: Exact published Foundation tag (vX.Y.Z). Leave empty to keep the configured update policy.
+        required: false
+        type: string
 
 concurrency:
   group: update-foundation
@@ -18,7 +23,7 @@ permissions:
 
 jobs:
   update:
-    name: Select the CI-qualified Foundation main commit
+    name: Select a CI-qualified Foundation source
     if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 270
@@ -33,14 +38,19 @@ jobs:
         with:
           job-profile: controller
 
-      - name: Resolve and qualify the Foundation main commit
+      - name: Resolve and qualify the Foundation source
         id: release
         timeout-minutes: 15
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >-
-          nix shell --file lib/ci-tools.nix ci-foundation-update
-          -c finite-update-foundation "${GITHUB_OUTPUT}"
+          FOUNDATION_VERSION: ${{ inputs.version }}
+        run: |
+          args=()
+          if [[ -n "$FOUNDATION_VERSION" ]]; then
+            args+=("--version=$FOUNDATION_VERSION")
+          fi
+          nix shell --file lib/ci-tools.nix ci-foundation-update \
+            -c finite-update-foundation "${args[@]}" "$GITHUB_OUTPUT"
 
       - name: Validate synchronized locks
         if: steps.release.outputs.changed == 'true'
@@ -100,15 +110,16 @@ jobs:
           author: ${{ steps.pr-identity.outputs.name }} <${{ steps.pr-identity.outputs.email }}>
           committer: ${{ steps.pr-identity.outputs.name }} <${{ steps.pr-identity.outputs.email }}>
           base: main
-          branch: automation/foundation-release
+          branch: ${{ steps.release.outputs.status == 'qualified-release' && 'automation/foundation-version' || 'automation/foundation-release' }}
           delete-branch: true
           commit-message: "inputs: update Foundation to ${{ steps.release.outputs.revision }}"
-          title: "inputs: update Foundation to ${{ steps.release.outputs.revision }}"
+          title: "inputs: update Foundation to ${{ steps.release.outputs.status == 'qualified-release' && format('v{0}', steps.release.outputs.release) || steps.release.outputs.revision }}"
           add-paths: |
+            .tack/pins.toml
             .tack/pins.lock.json
             sources/foundation.json
           body: |
-            Pin the CI-qualified Foundation main commit in the Tack lock.
+            Pin the CI-qualified Foundation source at `${{ steps.release.outputs.revision }}` in the Tack lock.
             The source metadata records the exact upstream CI run and attempt.
             Foundation owns the tested Home Manager dependency closure.
             Review this PR and require the normal image and bootstrap validation before merging.

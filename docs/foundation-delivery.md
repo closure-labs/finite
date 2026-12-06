@@ -1,14 +1,14 @@
-# Foundation delivery from main
+# Foundation delivery
 
-Finite discovers Foundation on `main` and builds from the exact revision and
-content hash in [its Tack lock](../.tack/pins.lock.json). The resolver evaluates
+Finite can track Foundation's `main` branch or select a published release tag.
+It builds from the exact revision and content hash in [its Tack lock](../.tack/pins.lock.json). The resolver evaluates
 Foundation with its own pinned Home Manager dependencies. Finite's `flake.lock`
 covers Finite's remaining Nix tools. A newer Foundation commit can have the same
 milestone version as the installed source.
 
 ## Finite's acceptance policy
 
-The scheduled Foundation updater proposes the current main commit only after
+When tracking `main`, the scheduled Foundation updater proposes the current main commit only after
 GitHub's canonical `.github/workflows/check.yml` workflow qualifies that exact
 commit in a successful `push` run on `main` in `closure-labs/foundation`.
 It checks the newest run and its current attempt, including a successful
@@ -16,34 +16,46 @@ It checks the newest run and its current attempt, including a successful
 older successful run, failed rerun or pending run cannot authorize a proposal.
 Incomplete or inconsistent evidence fails closed. Pending or failed main CI
 leaves the existing source in place; there is no fallback to a different commit.
-Foundation's canonical CI policy can use its documented path-aware checks;
-this is not a claim that every commit ran a full release build.
+Foundation's main CI can use its documented path-aware checks.
 
-The updater checks the immutable source, forward ancestry and a nondecreasing
-milestone version. It prepares the Tack lock entry from the exact qualified
-revision and revalidates main and its CI attempt before writing. A successful
-proposal changes `.tack/pins.lock.json` and `sources/foundation.json`. The latter
-records the revision, content hash, milestone version and upstream CI run and
-attempt. The hashed Foundation tree includes the lock that owns its Home
-Manager dependency graph.
+An explicit release selection requires a published, immutable stable release.
+The tag must point to a commit with the matching source version and a successful
+`Release validation / CI gate` in the latest attempt of Foundation's canonical
+`.github/workflows/release.yml` tag-push run for that exact revision. Drafts,
+prereleases, and manual workflow runs cannot qualify a selection.
 
-The daily workflow opens or refreshes a review proposal using the existing
-short-lived, scoped Decider identity only after public validation. The existing
-proposal branch name is retained to avoid parallel update PRs. No updater
-merges, bypasses owner approval or replaces Finite's image, bootstrap, security
-and queue checks. Upstream CI qualification is necessary, not sufficient, for
-production acceptance. The checked-in source remains unchanged until an
-explicitly reviewed update lands.
+The updater verifies the immutable source, forward ancestry and a nondecreasing
+version. It rechecks the selected ref and its CI attempt before writing.
+Both policies update `.tack/pins.lock.json` and `sources/foundation.json`.
+Selecting a release also writes its tag URL to `.tack/pins.toml` and records the
+published release ID and tag in the receipt. The hashed Foundation tree includes
+the lock for its Home Manager dependencies.
+
+The workflow opens or refreshes the proposal with the scoped Decider
+identity after upstream validation. Explicit version proposals use a separate
+branch from scheduled main updates. Finite requires maintainer approval and
+its own image, bootstrap, security and merge queue checks before adoption.
 
 ## Check and propose an update
 
-Use the same lightweight launcher as CI to check the candidate without changing
-the lock. Omit `--check` to write the local proposal, then run the normal Finite
-checks and review the two changed files.
+Use the same launcher as CI to preview the configured selection.
 
 ```bash
 nix shell --file lib/ci-tools.nix ci-foundation-update -c finite-update-foundation --check
 ```
+
+To switch to a published release or advance a release pin, pass the exact tag.
+Replace `vX.Y.Z` with the released version.
+
+```bash
+nix shell --file lib/ci-tools.nix ci-foundation-update -c finite-update-foundation --check --version vX.Y.Z
+gh workflow run update-foundation.yml -R closure-labs/finite --ref main -f version=vX.Y.Z
+```
+
+Omit `--check` when preparing the files in a local checkout. Once Finite merges
+a release pin, scheduled and manual runs without a version keep that release
+selected. When the latest published tag predates the currently selected commit,
+wait for a forward release that includes it.
 
 Tack's general `update` command discovers upstream pins. Use the qualified
 updater for this pin so the proposal carries the matching CI evidence. Nix's

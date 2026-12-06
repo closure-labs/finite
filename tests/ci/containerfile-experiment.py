@@ -98,11 +98,16 @@ class Contract(unittest.TestCase):
             source = json.loads((ROOT / 'sources/foundation.json').read_text())
             (root / 'sources/foundation.json').write_text(json.dumps(source))
             self.assertEqual(prepare.foundation_source(root), expected)
+            lock = json.loads(lock_path.read_text())
+            lock['$declared']['foundation'] = 'github:closure-labs/foundation/v0.6.0'
+            lock_path.write_text(json.dumps(lock))
+            source.update(version='0.6.0', releaseTag='v0.6.0')
+            (root / 'sources/foundation.json').write_text(json.dumps(source))
+            self.assertEqual(prepare.foundation_source(root), {**expected, 'version': '0.6.0'})
             source['rev'] = 'a' * 40
             (root / 'sources/foundation.json').write_text(json.dumps(source))
             with self.assertRaisesRegex(ValueError, 'differs from the lock'):
                 prepare.foundation_source(root)
-            lock = json.loads(lock_path.read_text())
             lock['$declared']['foundation'] = 'github:closure-labs/foundation/other'
             lock_path.write_text(json.dumps(lock))
             with self.assertRaisesRegex(ValueError, 'Unexpected Foundation lock source'):

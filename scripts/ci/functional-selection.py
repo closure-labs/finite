@@ -44,7 +44,8 @@ def snapshot(lock, tack=None):
     if tack is not None:
         foundation = tack['foundation']
         if ('foundation' in result
-                or tack['$declared']['foundation'] != 'github:closure-labs/foundation/main'
+                or not re.fullmatch(r'github:closure-labs/foundation/(?:main|v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))',
+                                    tack['$declared']['foundation'])
                 or (foundation.get('type'), foundation.get('owner'), foundation.get('repo'))
                 != ('github', 'closure-labs', 'foundation')
                 or not re.fullmatch(r'[0-9a-f]{40}', foundation.get('rev', ''))

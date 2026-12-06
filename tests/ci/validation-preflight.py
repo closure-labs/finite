@@ -112,7 +112,7 @@ class Preflight(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'exact single-PR'): self.check()
 
     def test_foundation_pin_and_receipt_keep_the_governed_tree_requirement(self):
-        for path in ('.tack/pins.lock.json', 'sources/foundation.json'):
+        for path in ('.tack/pins.toml', '.tack/pins.lock.json', 'sources/foundation.json'):
             self.files[0]['filename'] = self.reviewed[0]['path'] = self.target[0]['path'] = path
             self.target[0]['sha'] = 'd' * 40
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'governed content differs'):
