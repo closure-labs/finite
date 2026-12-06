@@ -96,11 +96,15 @@ python3 experiments/native-nix/preflight.py "$pilot/root.oci.tar" "$revision" \
   | tee "$pilot/nix-preflight.json"
 ```
 
-Require `status=pass` before proceeding to the VM. A local Fedora 45 Nix
-2.35.6 RPM test on December 5, 2026 reproduced the completed-download failure.
-It requested `bytes=262144-` and produced no store output when the fixture
-server returned HTTP 416. Recheck the exact candidate because its installed
-RPM may differ. [Upstream Nix fix](https://github.com/NixOS/nix/pull/16722)
+Require `status=pass` before proceeding to the VM. The December 5 hosted run
+verified the OCI manifest and configuration, then tested Fedora Nix
+`2.35.6-1.fc45` with libcurl `8.21.0-9.fc45` as UID 1000. Nix requested
+`bytes=262144-` and exited 1 after HTTP 416. The receipt records
+`status=blocked` at download resume, before the signed-NAR fixture and VM
+qualification. Rerun preflight against the exact image when its Fedora Nix
+RPM contains the upstream recovery fix.
+[Hosted receipt](https://github.com/closure-labs/finite/actions/runs/47563050804/artifacts/15952268278)
+[Upstream Nix fix](https://github.com/NixOS/nix/pull/16722)
 
 ## Seal for the disposable VM
 
