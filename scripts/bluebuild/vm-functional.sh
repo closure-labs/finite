@@ -78,6 +78,7 @@ guest_begin startup-checks
 export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 export FINITE_NIX_COMMAND=/nix/var/nix/profiles/default/bin/nix
+export PATH="${FINITE_NIX_COMMAND%/*}:$PATH"
 # Budget from the guest's CPUs/RAM, not the host runner. Preserve inherited config.
 export NIX_CONFIG="${NIX_CONFIG:-}
 $(python3 /var/lib/finite-vm/nix-resources.py --config)"
@@ -130,7 +131,7 @@ SELECTOR
     generation="${XDG_STATE_HOME:-$HOME/.local/state}/home-manager/gcroots/current-home"
     configuration="${XDG_CONFIG_HOME:-$HOME/.config}/home-manager"
     before=$(sha256sum -- "$configuration/profile.json" "$configuration/flake.lock")
-    PATH="${FINITE_NIX_COMMAND%/*}:$PATH" FOUNDATION_TIMINGS=0 \
+    FOUNDATION_TIMINGS=0 \
       "$generation/home-path/bin/foundation" home apply </dev/null
     [[ $(sha256sum -- "$configuration/profile.json" "$configuration/flake.lock") == "$before" ]]
   fi
