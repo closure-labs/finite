@@ -6,14 +6,119 @@ import os
 import shlex
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('upgrade', ROOT / 'scripts/bluebuild/vm-upgrade.py')
 upgrade = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(upgrade)
+dev_spec = importlib.util.spec_from_file_location('dev_runtime', ROOT / 'scripts/bluebuild/check-vm-dev.py')
+dev_runtime = importlib.util.module_from_spec(dev_spec)
+dev_spec.loader.exec_module(dev_runtime)
+
+
+class DeveloperRuntime(unittest.TestCase):
+    def test_opt_in_and_rootless_checks_fail_closed(self):
+        package = 'kiri-lite-0.3.0-1.x86_64'
+        states = 'ActiveState=inactive\nUnitFileState=disabled'
+        cases = ({}, {'profile': 'finite'}, {'serial': 'different guest'}, {'podmanMode': 'false'},
+                 {'serviceState': 'ActiveState=active\nUnitFileState=disabled'},
+                 {'unrelatedOwner': True}, {'newMember': ['finite-test']})
+        for case in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                profile = root / 'profile'
+                profile.write_text(case.get('profile', 'finite-dev'))
+
+                def capture(*args, stdin=None):
+                    if args[0] == 'systemd-detect-virt':
+                        return 'kvm'
+                    if args[:3] == ('sudo', '-n', 'cat'):
+                        return case.get('serial', dev_runtime.SERIAL)
+                    if args[0] == 'getenforce':
+                        return 'Enforcing'
+                    if args[0] == 'systemctl':
+                        return case.get('serviceState', states)
+                    if args[0] == dev_runtime.PODMAN[0]:
+                        return case.get('podmanMode', 'true')
+                    if args[-1] == dev_runtime.PODMAN[0]:
+                        return 'podman'
+                    if args[1] == '-qf' and case.get('unrelatedOwner'):
+                        return 'other-package'
+                    if args[0] == 'rpm':
+                        return package
+                    self.fail(f'Unexpected command {args}')
+
+                account = SimpleNamespace(pw_name='finite-test', pw_gid=1000)
+                group = SimpleNamespace(gr_mem=case.get('newMember', []), gr_gid=701)
+                with patch.multiple(dev_runtime, PROFILE=profile, HOST_ACCESS_POLICY=root / 'polkit',
+                                    KIRI_SOCKET=root / 'kiri.sock', DOCKER_SOCKET=root / 'docker.sock',
+                                    capture=capture), patch.object(dev_runtime, 'check_offline_container') as smoke, \
+                        patch.object(dev_runtime.os, 'geteuid', return_value=1000), \
+                        patch.object(dev_runtime.pwd, 'getpwuid', return_value=account), \
+                        patch.object(dev_runtime.pwd, 'getpwall', return_value=[account]), \
+                        patch.object(dev_runtime.grp, 'getgrnam', return_value=group):
+                    if case:
+                        with self.assertRaises(ValueError):
+                            dev_runtime.probe()
+                        smoke.assert_not_called()
+                    else:
+                        self.assertEqual(dev_runtime.probe(), {'schema': 1, 'kiriPackage': package,
+                            'kiriDisabled': True, 'rootlessPodman': True, 'offlineContainer': True})
+                        smoke.assert_called_once_with()
+
+    def test_local_fixture_uses_exact_image_with_no_pull_and_cleans_up(self):
+        image = 'a' * 64
+        for failure in (False, True):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temporary:
+                binary = Path(temporary) / 'kiri'
+                binary.write_bytes(b'fixture binary')
+                commands = []
+
+                def capture(*args, stdin=None):
+                    commands.append(args)
+                    if args[2] == 'import':
+                        with tarfile.open(fileobj=stdin) as archive:
+                            self.assertEqual(archive.getnames(), ['kiri'])
+                            self.assertEqual(archive.extractfile('kiri').read(), binary.read_bytes())
+                        return image
+                    if args[2:3] == ('run',) and failure:
+                        raise subprocess.CalledProcessError(1, args)
+                    return 'kiri 0.3.0'
+
+                def record_command(*args, stdin=None):
+                    if args[0] == binary:
+                        return 'kiri 0.3.0'
+                    return capture(*args, stdin=stdin)
+
+                with patch.multiple(dev_runtime, KIRI=binary, capture=record_command):
+                    if failure:
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            dev_runtime.check_offline_container()
+                    else:
+                        dev_runtime.check_offline_container()
+                self.assertEqual(commands, [
+                    (*dev_runtime.PODMAN, 'import', '--quiet', '--arch=amd64', '--os=linux', '-'),
+                    (*dev_runtime.PODMAN, 'run', '--rm', '--pull=never', '--network=none', '--read-only',
+                     '--user=65534:65534', '--cap-drop=ALL', '--security-opt=no-new-privileges',
+                     image, '/kiri', '--version'),
+                    (*dev_runtime.PODMAN, 'image', 'rm', image),
+                ])
+
+    def test_candidate_boot_wiring_preserves_predecessor_and_rollback(self):
+        source = (ROOT / 'scripts/bluebuild/vm-acceptance.sh').read_text()
+        self.assertIn('-smbios type=1,serial=' + dev_runtime.SERIAL, source)
+        self.assertIn('if [[ -z $target ]]; then check_developer_runtime first-boot; fi', source)
+        self.assertEqual(source.count('check_developer_runtime updated'), 1)
+        self.assertNotIn('check_developer_runtime rollback', source)
+        self.assertGreater(source.index('check_developer_runtime updated'),
+                           source.index('"$state/target-manifest.json" >/dev/null'))
+        self.assertIn('ssh "${ssh_args[@]}" python3 - <scripts/bluebuild/check-vm-dev.py', source)
 
 
 class Upgrade(unittest.TestCase):
