@@ -452,7 +452,9 @@ class Authority(unittest.TestCase):
         api = GitHub()
         api.roles['maintainer'] = 'admin'
         api.reviews[0]['submitted_at'] = '2000-01-01T00:00:00Z'
-        self.assertEqual(verify(api)['status'], 'authorized')
+        receipt = verify(api)
+        self.assertEqual(receipt['status'], 'authorized')
+        self.assertEqual(receipt['reviewSubmittedAt'], '2000-01-01T00:00:00Z')
 
     def test_repository_admin_outside_super_admins_cannot_approve(self):
         api = GitHub()

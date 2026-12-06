@@ -63,6 +63,17 @@ not alter live repository rules.
 
 Authority has no automatic expiry. Dismissing the qualifying review, a later unresolved changes-requested review, or removal from Super Admins or loss of maintain/admin permission invalidates it on the next check. The controller must additionally apply merged explicit revocations and prevent older decisions from overriding them. Every publication boundary rechecks authority; a cached or signed historical receipt cannot replace current API checks.
 
+The admission receipt reports proposed renewal deadlines for accepted findings
+that still apply. High, Critical and known-exploited findings are due seven
+days after the live exact-head review. Other accepted findings are due after
+30 days. The report also identifies carried findings for which a fix has become
+available since approval. An empty baseline and resolved findings require no
+renewal. The current ledger accepts whole finding snapshots, so it cannot
+identify an individual finding as reviewed and unaffected. An unavailable
+review timestamp leaves the deadline unknown. These are report-only signals.
+The existing admission gate and immutable decision history govern publication
+during the rollout.
+
 The controller must validate the proposal disposition before authorizing publication: an authenticated rejected or revoked proposal is an authentic human decision, not permission to publish. Community security tooling provides observations only and cannot approve decisions.
 
 ## Evidence retention and merge queue
