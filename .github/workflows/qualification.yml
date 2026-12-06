@@ -36,7 +36,7 @@ env:
 
 permissions:
   contents: read
-  packages: write
+  packages: read
   actions: read
 jobs:
   prepare:
@@ -96,6 +96,12 @@ jobs:
   phase:
     needs: prepare
     if: needs.prepare.outputs.reused != 'true'
+    # ISO generation creates a signed installation alias in GHCR. The prepare
+    # and aggregate jobs only read registry content and exchange run artifacts.
+    permissions:
+      contents: read
+      packages: write
+      actions: read
     strategy:
       fail-fast: false
       matrix:
