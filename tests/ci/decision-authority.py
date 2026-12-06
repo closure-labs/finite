@@ -91,6 +91,15 @@ def verify(api, **kwargs):
 
 
 class ImmutableDocuments(unittest.TestCase):
+    def test_expected_tree_sha_also_applies_to_cached_bytes(self):
+        api = GitHub()
+        path = mod.proposal_path(PROPOSAL)
+        with mod.immutable_documents():
+            self.assertEqual(mod.document_at(api, REPO, path, HEAD), PROPOSAL)
+            with self.assertRaisesRegex(mod.AuthorityError, 'blob SHA differs from the authenticated Git tree'):
+                mod.document_at(api, REPO, path, HEAD, expected_blob_sha='0' * 40)
+        self.assertEqual(sum('/contents/' in endpoint for endpoint in api.calls), 1)
+
     def concurrent_reads(self, same_binding, max_entries):
         barrier, lock = Barrier(4), Lock()
         calls = []

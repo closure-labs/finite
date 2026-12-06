@@ -70,12 +70,14 @@ def changed_paths(files, count):
     return paths
 
 
-def compare(api, repository, target, head, paths):
+def compare(api, repository, target, head, paths, *, queued=None):
     if not all(isinstance(sha, str) and SHA.fullmatch(sha) for sha in (target, head)):
         raise ValueError('Governed comparison requires immutable commit SHAs')
     sensitive = sorted(path for path in paths if governed(path))
     if target != head and sensitive:
-        queued, reviewed = tree(api, repository, target), tree(api, repository, head)
+        if queued is None:
+            queued = tree(api, repository, target)
+        reviewed = tree(api, repository, head)
         mismatches = [path for path in sensitive if queued.get(path) != reviewed.get(path)]
         if mismatches:
             raise ValueError('Merge-group governed content differs from approved PR head: '

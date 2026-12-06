@@ -7,6 +7,7 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -21,6 +22,34 @@ spec.loader.exec_module(fixtures)
 REPO, BOT, HEAD, MERGE = fixtures.REPO, fixtures.BOT, fixtures.HEAD, fixtures.MERGE
 
 
+def security_proposal(rationale, profiles=('finite',), supersedes=()):
+    return {'schema': 1, 'kind': 'security-findings',
+            'payload': {'profiles': list(profiles), 'findings': [], 'disposition': 'accepted',
+                        'supersedes': list(supersedes), 'rationale': rationale,
+                        'packet': {'reference': 'ghcr.io/closure-labs/finite-decisions@sha256:' + 'f' * 64,
+                                   'sha256': 'd' * 64, 'producer': {
+                                       'repository': REPO, 'workflow': 'build.yml', 'runId': 1, 'runAttempt': 1,
+                                       'headSha': HEAD, 'artifacts': [
+                                           {'id': 10, 'name': 'security-finite-1-1', 'digest': 'sha256:' + 'c' * 64}]}}}}
+
+
+PROPOSAL = security_proposal('Test decision')
+
+
+def proposal_bytes(proposal):
+    return json.dumps(proposal).encode()
+
+
+def blob_sha(raw):
+    return hashlib.sha1(b'blob ' + str(len(raw)).encode() + b'\0' + raw).hexdigest()
+
+
+def ledger_tree(*proposals):
+    return {'truncated': False, 'tree': [
+        {'path': mod.authority.proposal_path(proposal), 'type': 'blob', 'mode': '100644',
+         'sha': blob_sha(proposal_bytes(proposal))} for proposal in proposals]}
+
+
 class GitHub(fixtures.GitHub):
     def __init__(self):
         super().__init__()
@@ -31,10 +60,17 @@ class GitHub(fixtures.GitHub):
                           'status': 'completed', 'conclusion': 'success', 'event': 'pull_request_review',
                           'head_sha': HEAD, 'head_branch': 'feature', 'head_repository': {'full_name': REPO},
                           'pull_requests': [{'number': 7}]}
-        self.head_tree = {'truncated': False, 'tree': [{'path': self.files[0]['filename'],
-                          'type': 'blob', 'mode': '100644', 'sha': 'd' * 40}]}
-        self.queue_tree = self.head_tree
-        self.queue_sha = MERGE
+        self.queued_proposal(PROPOSAL)
+
+    def queued_proposal(self, proposal, prior=(), head=HEAD, target=MERGE):
+        self.proposal = proposal
+        self.pr['head']['sha'] = head
+        self.reviews[0]['commit_id'] = head
+        self.files = [{'filename': mod.authority.proposal_path(proposal), 'status': 'added'}]
+        self.head_tree = ledger_tree(proposal)
+        self.queue_tree = ledger_tree(*prior, proposal)
+        self.queue_sha = self.queue_tree_sha = target
+        self.queued_documents = {mod.authority.proposal_path(item): item for item in prior}
 
     def __call__(self, endpoint):
         if '/actions/runs/' in endpoint:
@@ -46,10 +82,16 @@ class GitHub(fixtures.GitHub):
             return self.queue_refs
         if '/git/ref/heads/gh-readonly-queue/' in endpoint:
             return {'object': {'sha': self.queue_sha}}
-        if endpoint == f'repos/{REPO}/git/trees/{HEAD}?recursive=1':
+        if endpoint == f'repos/{REPO}/git/trees/{self.pr["head"]["sha"]}?recursive=1':
             return self.head_tree
-        if endpoint == f'repos/{REPO}/git/trees/{MERGE}?recursive=1':
+        if endpoint == f'repos/{REPO}/git/trees/{self.queue_tree_sha}?recursive=1':
             return self.queue_tree
+        for path, document in self.queued_documents.items():
+            if endpoint == f'repos/{REPO}/contents/{path}?ref={self.queue_tree_sha}':
+                self.calls.append(endpoint)
+                raw = proposal_bytes(document)
+                return {'type': 'file', 'sha': blob_sha(raw), 'encoding': 'base64', 'size': len(raw),
+                        'content': base64.b64encode(raw).decode()}
         return super().__call__(endpoint)
 
 
@@ -124,7 +166,7 @@ class Checks(unittest.TestCase):
 
     def test_each_proposal_retains_independent_document_and_review_validation(self):
         api = GitHub()
-        second = {**fixtures.PROPOSAL, 'payload': {'profiles': {'finite-dev': []}, 'disposition': 'accepted'}}
+        second = security_proposal('Second profile', ('finite-dev',))
         path = mod.authority.proposal_path(second)
         api.files.append({'filename': path, 'status': 'added'})
         api.pr['changed_files'] = 2
@@ -143,7 +185,7 @@ class Checks(unittest.TestCase):
         self.packet_validator.side_effect = mod.authority.AuthorityError('Invalid immutable scan packet')
         with self.assertRaises(mod.authority.AuthorityError):
             mod.check_pr(REPO, 7, BOT, github=GitHub())
-        self.packet_validator.assert_called_once_with(fixtures.PROPOSAL)
+        self.packet_validator.assert_called_once_with(PROPOSAL)
 
     def test_renamed_governed_path_cannot_hide_review_requirement(self):
         api = GitHub()
@@ -164,6 +206,73 @@ class Checks(unittest.TestCase):
         api.queue_tree = {'truncated': True, 'tree': []}
         with self.assertRaises(mod.authority.AuthorityError):
             mod.check_pr(REPO, 7, BOT, MERGE, api)
+
+    def test_exact_approval_cannot_merge_a_second_sibling_and_both_leaves_can_be_superseded(self):
+        for profiles in (('finite-native-dev',), ('finite', 'finite-dev')):
+            with self.subTest(profiles=profiles):
+                ancestor = security_proposal('Original decision', profiles)
+                original = mod.canonical_hash(ancestor)
+                first = security_proposal('First sibling', profiles, [original])
+                second = security_proposal('Second sibling', profiles, [original])
+                first_id, second_id = (mod.canonical_hash(proposal) for proposal in (first, second))
+                combined = security_proposal('Explicit replacement', profiles, [first_id, second_id])
+                api = GitHub()
+                api.queued_proposal(first, (ancestor,))
+                self.assertEqual(mod.check_pr(REPO, 7, BOT, MERGE, api)['status'], 'authorized')
+                other_head, other_target = '3' * 40, '4' * 40
+                api.queued_proposal(second, (ancestor, first), other_head, other_target)
+                self.assertEqual(mod.check_pr(REPO, 7, BOT, github=api)['status'], 'authorized')
+                with self.assertRaisesRegex(mod.authority.AuthorityError, 'must explicitly supersede.*' + first_id):
+                    mod.check_pr(REPO, 7, BOT, other_target, api)
+                api.collector.update(event='merge_group', head_branch='gh-readonly-queue/main/pr-7-abcdef0',
+                                     head_sha=other_target)
+                def post(_, result):
+                    self.assertEqual((result['head_sha'], result['conclusion']), (other_target, 'failure'))
+                    return {'app': {'id': 123}}
+                result = mod.run_checks(REPO, 1, BOT, 123, api, post,
+                                        expected=(7, other_head, other_target))
+                self.assertEqual(result['checks'][0]['authorityState'], 'invalid')
+                self.assertFalse(any(call.endswith('/git/ref/heads/main') for call in api.calls))
+                replacement_head, replacement_target = '5' * 40, '6' * 40
+                api.queued_proposal(combined, (ancestor, first, second), replacement_head, replacement_target)
+                self.assertEqual(mod.check_pr(REPO, 7, BOT, replacement_target, api)['status'], 'authorized')
+
+    def test_queued_security_decision_ignores_conflicts_in_an_unaffected_profile(self):
+        api = GitHub()
+        first = security_proposal('First legacy sibling')
+        second = security_proposal('Second legacy sibling')
+        api.queued_proposal(security_proposal('Native Dev decision', ('finite-native-dev',)), (first, second))
+        self.assertEqual(mod.check_pr(REPO, 7, BOT, MERGE, api)['status'], 'authorized')
+
+    def test_queue_only_reuses_checkout_records_matching_the_authenticated_blob(self):
+        api = GitHub()
+        parent = security_proposal('Queued parent')
+        api.queued_proposal(security_proposal('Valid replacement', supersedes=[mod.canonical_hash(parent)]), (parent,))
+        path = mod.authority.proposal_path(parent)
+        endpoint = f'repos/{REPO}/contents/{path}?ref={MERGE}'
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(mod, 'ROOT', Path(directory)):
+            local = Path(directory) / path
+            local.parent.mkdir(parents=True)
+            local.write_bytes(proposal_bytes(parent))
+            self.assertEqual(mod.check_pr(REPO, 7, BOT, MERGE, api)['status'], 'authorized')
+            self.assertNotIn(endpoint, api.calls)
+            local.write_bytes(proposal_bytes(security_proposal('Spoofed local record')))
+            self.assertEqual(mod.check_pr(REPO, 7, BOT, MERGE, api)['status'], 'authorized')
+            self.assertEqual(api.calls.count(endpoint), 1)
+
+    def test_authenticated_contents_must_match_the_queued_blob_sha(self):
+        parent = security_proposal('Queued parent')
+        proposal = security_proposal('Valid replacement', supersedes=[mod.canonical_hash(parent)])
+        for current in (False, True):
+            with self.subTest(current=current):
+                api = GitHub()
+                api.queued_proposal(proposal, (parent,))
+                path = mod.authority.proposal_path(proposal if current else parent)
+                for entry in api.head_tree['tree'] + api.queue_tree['tree']:
+                    if entry['path'] == path:
+                        entry['sha'] = '0' * 40
+                with self.assertRaisesRegex(mod.authority.AuthorityError, 'blob SHA differs from the authenticated Git tree'):
+                    mod.check_pr(REPO, 7, BOT, MERGE, api)
 
     def test_collector_metadata_only_and_review_fallback(self):
         api = GitHub()

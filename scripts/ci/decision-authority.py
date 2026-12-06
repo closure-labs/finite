@@ -118,6 +118,10 @@ def _remember_document(binding, raw):
         return True
 
 
+def git_blob_sha(raw):
+    return hashlib.sha1(b'blob ' + str(len(raw)).encode('ascii') + b'\0' + raw).hexdigest()
+
+
 def seed_tree_document(repository, path, revision, entry, local_path):
     """Reuse local bytes only after a complete immutable Git tree authenticated them.
 
@@ -140,15 +144,17 @@ def seed_tree_document(repository, path, revision, entry, local_path):
         raise AuthorityError('Proposal cache requires a regular local source')
     with source.open('rb') as stream:
         raw = stream.read(8 * 1024 * 1024 + 1)
-    if len(raw) != entry['size'] or hashlib.sha1(b'blob ' + str(len(raw)).encode() + b'\0' + raw).hexdigest() != entry['sha']:
+    if len(raw) != entry['size'] or git_blob_sha(raw) != entry['sha']:
         raise AuthorityError('Local proposal differs from authenticated Git tree blob')
     decode_document(raw)
     return _remember_document((repository, path, revision), raw)
 
 
-def document_at(api, repository, path, revision):
+def document_at(api, repository, path, revision, *, expected_blob_sha=None):
     if not isinstance(revision, str) or not SHA.fullmatch(revision):
         raise AuthorityError('Content lookup requires immutable commit SHA')
+    if expected_blob_sha is not None and (not isinstance(expected_blob_sha, str) or not SHA.fullmatch(expected_blob_sha)):
+        raise AuthorityError('Content lookup requires an authenticated Git tree blob SHA')
     documents = _documents.get()
     binding = (repository, path, revision)
     cached = None
@@ -156,6 +162,8 @@ def document_at(api, repository, path, revision):
         with documents['lock']:
             cached = documents['values'].get(binding)
     if cached is not None:
+        if expected_blob_sha is not None and git_blob_sha(cached) != expected_blob_sha:
+            raise AuthorityError('Decision proposal blob SHA differs from the authenticated Git tree')
         # Parse fresh objects so a caller cannot mutate another check's input.
         return decode_document(cached)
     content = api(f'repos/{repository}/contents/{quote(path, safe="/")}?ref={revision}')
@@ -164,6 +172,8 @@ def document_at(api, repository, path, revision):
             or type(content.get('size')) is not int or not 0 < content['size'] <= 8 * 1024 * 1024
             or not isinstance(content.get('sha'), str) or not SHA.fullmatch(content['sha'])):
         raise AuthorityError('Decision proposal is not a bounded regular Git blob')
+    if expected_blob_sha is not None and content['sha'] != expected_blob_sha:
+        raise AuthorityError('Decision proposal blob SHA differs from the authenticated Git tree')
     blob = content
     if content['encoding'] == 'none':
         # Contents omits inline data above 1 MiB. Resolve only the exact blob
@@ -181,7 +191,7 @@ def document_at(api, repository, path, revision):
         raw = base64.b64decode(encoded, validate=True)
         if len(raw) != content['size']:
             raise ValueError('Blob size mismatch')
-        identity = hashlib.sha1(b'blob ' + str(len(raw)).encode('ascii') + b'\0' + raw).hexdigest()
+        identity = git_blob_sha(raw)
         if identity != content['sha']:
             raise ValueError('Git blob object SHA differs from authenticated metadata')
         document = decode_document(raw)

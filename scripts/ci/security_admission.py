@@ -57,6 +57,17 @@ def validate_packet(packet, repository):
     return packet
 
 
+def supersession_fields(payload):
+    profiles, parents = payload.get('profiles'), payload.get('supersedes')
+    if (not isinstance(profiles, list) or not profiles or any(p not in PROFILES for p in profiles)
+            or len(profiles) != len(set(profiles)) or (NATIVE_PROFILES.intersection(profiles) and len(profiles) != 1)):
+        raise TechnicalError('Decision profiles must be explicit and unique')
+    if (not isinstance(parents, list) or any(not isinstance(v, str) or not HEX.fullmatch(v) for v in parents)
+            or len(parents) != len(set(parents))):
+        raise TechnicalError('Invalid explicit supersession identities')
+    return profiles, parents
+
+
 def validate_proposal(proposal, repository):
     authority.proposal_path(proposal)
     if proposal['kind'] not in ('security-findings', 'security-revocation'):
@@ -64,10 +75,7 @@ def validate_proposal(proposal, repository):
     payload = proposal['payload']
     if set(payload) != {'profiles', 'findings', 'disposition', 'supersedes', 'packet', 'rationale'}:
         raise TechnicalError('Unsupported security decision payload fields')
-    profiles = payload['profiles']
-    if (not isinstance(profiles, list) or not profiles or any(p not in PROFILES for p in profiles)
-            or len(profiles) != len(set(profiles)) or (NATIVE_PROFILES.intersection(profiles) and len(profiles) != 1)):
-        raise TechnicalError('Decision profiles must be explicit and unique')
+    profiles, parents = supersession_fields(payload)
     findings = validate_normalized(payload['findings'])
     if any(finding['profile'] not in profiles for finding in findings):
         raise TechnicalError('Decision findings do not match declared profiles')
@@ -75,10 +83,6 @@ def validate_proposal(proposal, repository):
         raise TechnicalError('Decision requires an explicit human disposition')
     if (proposal['kind'] == 'security-revocation') != (payload['disposition'] == 'revoked'):
         raise TechnicalError('Revocation kind and disposition disagree')
-    parents = payload['supersedes']
-    if (not isinstance(parents, list) or any(not isinstance(v, str) or not HEX.fullmatch(v) for v in parents)
-            or len(parents) != len(set(parents))):
-        raise TechnicalError('Invalid explicit supersession identities')
     if payload['disposition'] == 'revoked' and not parents:
         raise TechnicalError('Revocation must explicitly identify accepted authority')
     if not isinstance(payload['rationale'], str) or not payload['rationale'].strip() or len(payload['rationale']) > 20000:

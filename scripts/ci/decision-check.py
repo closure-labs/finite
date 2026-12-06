@@ -26,6 +26,80 @@ from governed_tree import changed_paths, compare, governed, tree
 import dependency_update as dependency
 
 
+SECURITY_LEDGER = 'automation/decisions/security'
+MAX_LEDGER_RECORDS = 10000
+MAX_PROPOSAL_BYTES = 8 * 1024 * 1024
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def queued_security_records(api, repository, target, queued, checked_documents):
+    """Read the complete queued ledger, reusing only SHA-bound checkout blobs."""
+    from security_admission import supersession_fields
+    records = {}
+    paths = [path for path in queued if path.startswith(SECURITY_LEDGER + '/')]
+    if len(paths) > MAX_LEDGER_RECORDS:
+        raise authority.AuthorityError('Merge-group security ledger exceeds bounded record count')
+    for parent in ('automation', 'automation/decisions', SECURITY_LEDGER):
+        if parent in queued and queued[parent][:2] != ('tree', '040000'):
+            raise authority.AuthorityError('Merge-group security ledger parent must be a regular Git tree')
+    for path in paths:
+        match = PROPOSAL.fullmatch(path)
+        kind, mode, blob_sha = queued[path]
+        if not match or kind != 'blob' or mode != '100644':
+            raise authority.AuthorityError('Merge-group security ledger requires canonical, regular proposal files')
+        document = checked_documents.get(path)
+        if document is None:
+            local = ROOT / path
+            size = local.stat().st_size if not local.is_symlink() and local.is_file() else 0
+            # Keep the immutable cache bounded per record. When the queued
+            # blob differs from the trusted checkout, read its immutable ref.
+            with authority.immutable_documents():
+                if 0 < size <= MAX_PROPOSAL_BYTES:
+                    try:
+                        authority.seed_tree_document(repository, path, target,
+                            {'path': path, 'type': kind, 'mode': mode, 'size': size, 'sha': blob_sha}, local)
+                    except authority.AuthorityError:
+                        pass
+                document = authority.document_at(api, repository, path, target, expected_blob_sha=blob_sha)
+        if authority.proposal_path(document) != path:
+            raise authority.AuthorityError('Merge-group security record differs from its canonical proposal identity')
+        profiles, parents = supersession_fields(document['payload'])
+        records[match[2]] = (set(profiles), set(parents))
+    return records
+
+
+def security_leaves(records, profile):
+    relevant = {identity for identity, (profiles, _) in records.items() if profile in profiles}
+    superseded = {parent for identity in relevant for parent in records[identity][1]}
+    return relevant - superseded
+
+
+def check_security_supersession(api, repository, target, queued, checked_documents):
+    proposals = {Path(path).stem for path in checked_documents}
+    records = queued_security_records(api, repository, target, queued, checked_documents)
+    if not proposals <= records.keys():
+        raise authority.AuthorityError('Merge-group security ledger lacks a reviewed proposal')
+    prior = {identity: record for identity, record in records.items() if identity not in proposals}
+    affected = set()
+    for identity in sorted(proposals):
+        profiles, parents = records[identity]
+        unknown = parents - records.keys()
+        if unknown:
+            raise authority.AuthorityError('Security proposal names missing supersession records: ' + ', '.join(sorted(unknown)))
+        affected.update(profiles)
+        for profile in sorted(profiles):
+            missing = security_leaves(prior, profile) - parents
+            if missing:
+                raise authority.AuthorityError(
+                    f'Security proposal must explicitly supersede current {profile} decision leaves: '
+                    + ', '.join(sorted(missing)) + '. Regenerate the proposal and obtain approval of its new head.')
+    for profile in sorted(affected):
+        leaves = security_leaves(records, profile)
+        if len(leaves) != 1 or not leaves <= proposals:
+            raise authority.AuthorityError(f'Queued security proposals must leave one live {profile} decision. '
+                                           'Combine overlapping proposals and obtain approval of the new head.')
+
+
 def post_check(repository, sha, conclusion, summary, app_id, api_post=None, *, review_stamp=None):
     if not authority.SHA.fullmatch(sha):
         raise authority.AuthorityError('Check target must be an immutable SHA')
@@ -95,13 +169,23 @@ def check_pr(repository, number, expected_bot, target_sha=None, github=None):
         if any(path.startswith('automation/decisions/') and not PROPOSAL.fullmatch(path) for path in paths):
             raise authority.AuthorityError('Decision ledger permits only immutable canonical proposal paths')
     if target_sha != head:
+        security = {}
+        has_security = any(path.startswith(SECURITY_LEDGER + '/') for path in proposals)
         try:
-            compare(api, repository, target_sha, head, paths)
+            queued = tree(api, repository, target_sha) if has_security else None
+            compare(api, repository, target_sha, head, paths, queued=queued)
         except ValueError as error:
             raise authority.AuthorityError(str(error)) from error
         for path in proposals:
-            if canonical_hash(authority.document_at(api, repository, path, target_sha)) != canonical_hash(authority.document_at(api, repository, path, head)):
+            blob_sha = queued[path][2] if queued is not None else None
+            document = authority.document_at(api, repository, path, target_sha, expected_blob_sha=blob_sha)
+            reviewed = authority.document_at(api, repository, path, head, expected_blob_sha=blob_sha)
+            if canonical_hash(document) != canonical_hash(reviewed):
                 raise authority.AuthorityError('Merge-group proposal differs from exact approved PR head')
+            if path.startswith(SECURITY_LEDGER + '/'):
+                security[path] = document
+        if security:
+            check_security_supersession(api, repository, target_sha, queued, security)
     latest = api(endpoint)
     if (latest.get('head', {}).get('sha') != head or latest.get('state') != 'open'
             or latest.get('user') != pull.get('user')):
