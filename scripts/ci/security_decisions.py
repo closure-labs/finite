@@ -5,6 +5,7 @@ This module does not authenticate acceptance. Callers MUST obtain accepted findi
 from decision-authority.py; a JSON document or a passing scanner is not authority.
 """
 import argparse
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import math
@@ -232,6 +233,43 @@ def evaluate(scan_result, profile, accepted=None, revoked=False):
     status = 'revoked' if revoked else ('review-required' if accepted is None or comparison['new'] or comparison['worsened'] else 'covered')
     return {'schema': 1, 'status': status, 'profile': profile, 'findings': findings,
             'proposalHash': canonical_hash(findings), **comparison}
+
+
+def renewal_report(result, accepted, submitted_at, *, now=None):
+    """Report deadlines for carried findings without changing admission."""
+    carried = result['unchanged'] + result['improved']
+    if not carried:
+        return None
+
+    def identity(finding):
+        return finding['profile'], finding['component'], finding['advisory']
+
+    approved = {identity(finding): finding for finding in accepted}
+    bands = {'high': 0, 'routine': 0}
+    new_fixes = []
+    for finding in carried:
+        previous = approved[identity(finding)]
+        band = 'high' if previous['knownExploited'] or previous['severity'] in ('High', 'Critical') else 'routine'
+        bands[band] += 1
+        if not previous['fixVersions'] and finding['fixVersions']:
+            new_fixes.append(finding['key'])
+
+    now = now if now is not None else datetime.now(timezone.utc)
+    try:
+        submitted = datetime.fromisoformat(submitted_at) if isinstance(submitted_at, str) else None
+    except ValueError:
+        submitted = None
+    if submitted is not None and (submitted.utcoffset() is None or submitted > now):
+        submitted = None
+    deadlines = []
+    for band, days in (('high', 7), ('routine', 30)):
+        if not bands[band]:
+            continue
+        due = submitted.astimezone(timezone.utc) + timedelta(days=days) if submitted else None
+        deadlines.append({'risk': band, 'findings': bands[band], 'days': days,
+                          'renewBy': due.isoformat().replace('+00:00', 'Z') if due else None,
+                          'state': ('due' if now >= due else 'current') if due else 'unknown-review-time'})
+    return {'mode': 'report-only', 'deadlines': deadlines, 'newlyAvailableFixes': sorted(new_fixes)}
 
 
 def main():

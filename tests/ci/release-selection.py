@@ -155,6 +155,24 @@ class ReleaseSelection(unittest.TestCase):
             self.assertIn('Release selection failed:', result.stderr)
             self.assertEqual((output, summary), ('', ''))
 
+    def test_channel_recovery_is_bound_to_main_and_automatic_profiles(self):
+        trusted = {'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_REF': 'refs/heads/main',
+                   'GITHUB_SHA': 'a' * 40, 'RECOVERY_REVISION': 'a' * 40}
+        for target in ('finite', 'finite-dev', 'finite-native-dev'):
+            with self.subTest(target=target):
+                result, output, _ = self.invoke(**trusted, RELEASE_TARGET=target)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f'=["{target}"]\n', output)
+        for change in ({'RELEASE_TARGET': 'finite-native'}, {'RELEASE_TARGET': 'automatic'},
+                       {'GITHUB_SHA': 'b' * 40}, {'RECOVERY_REVISION': 'invalid'},
+                       {'GITHUB_REF': 'refs/heads/next'}, {'GITHUB_REPOSITORY': 'fork/finite'},
+                       {'GITHUB_EVENT_NAME': 'push'}, {'RECONCILE': 'true'}, {'DECISION_REQUEST': 'd' * 64},
+                       {'RESUME_RUN': '123', 'RESUME_DIGEST': 'sha256:' + 'a' * 64}):
+            with self.subTest(change=change):
+                result, output, summary = self.invoke(**(trusted | {'RELEASE_TARGET': 'finite-native-dev'} | change))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual((output, summary), ('', ''))
+
     def test_recovery_selects_only_the_approved_release_stage(self):
         trusted = {'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_REF': 'refs/heads/main'}
         for options in ({'PROPOSAL_HASH': 'a' * 64}, {'PREPARE_RUN': '19'}, {'PREPARE_RUN': '19/2'}):

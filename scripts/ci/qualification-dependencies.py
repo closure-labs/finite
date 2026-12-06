@@ -49,7 +49,8 @@ assign(('image', 'iso-generation', 'vm-acceptance', 'host-controller'), '''
 scripts/bluebuild/measure.py
 ''')
 assign(('image',), '''
-scripts/bluebuild/build.sh scripts/bluebuild/stage.sh
+scripts/bluebuild/build.sh scripts/bluebuild/build-inputs.py scripts/bluebuild/stage.sh
+sources/bluebuild-modules.json sources/bluebuild-modules.pub sources/bluebuild-nushell.pub
 ''')
 assign(('image', 'policy'), '''
 scripts/bluebuild/inspect-built.sh scripts/bluebuild/verify-image.sh

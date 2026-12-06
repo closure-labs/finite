@@ -10,7 +10,21 @@ import statistics
 from github_api import get_json
 
 REPOSITORY = 'closure-labs/finite'
-PROFILES = ('finite', 'finite-dev')
+PROFILES = ('finite', 'finite-dev', 'finite-native', 'finite-native-dev')
+NATIVE_WORKFLOWS = ('.github/workflows/build.yml', '.github/workflows/native-production-validation.yml')
+NATIVE_PREFIX = 'Native production / '
+NATIVE_ROLES = {
+    'root': 'build',
+    'Seal the exact native root in the protected environment': 'boot-signing',
+    'Verify exact production image and boot its ISO': 'qualification',
+    'Scan the exact sealed native stable image': 'security',
+    'Scan the exact sealed native developer image': 'security',
+    'attest': 'attest',
+    'Sign the qualified native stable digest for bootc': 'sign',
+    'Sign the qualified native developer digest for bootc': 'sign',
+    'Publish the verified native stable update channel': 'promote',
+    'Publish the verified native developer update channel': 'promote',
+}
 OBSERVATION_ENDPOINT = '2026-10-30T05:01:17Z'
 RECEIPT_ARCHIVE_LIMIT = 40
 # Above the retained 159-run census: unrelated callbacks must not consume a
@@ -77,6 +91,34 @@ def profile(name):
     return matches[0] if len(matches) == 1 else 'shared_or_unknown'
 
 
+def native_stage(name, workflow):
+    if workflow not in NATIVE_WORKFLOWS:
+        return None
+    if workflow == NATIVE_WORKFLOWS[0] and not name.startswith(NATIVE_PREFIX):
+        return None
+    stage = name.removeprefix(NATIVE_PREFIX)
+    return stage if stage in NATIVE_ROLES else None
+
+
+def attribute_native_jobs(workflow, jobs):
+    stages = [(job, native_stage(job['name'], workflow)) for job in jobs]
+    lanes = set()
+    for job, stage in stages:
+        if stage is None or job['conclusion'] == 'skipped':
+            continue
+        if ' native stable ' in stage:
+            job['profile'] = 'finite-native'
+            lanes.add(job['profile'])
+        elif ' native developer ' in stage:
+            job['profile'] = 'finite-native-dev'
+            lanes.add(job['profile'])
+    if len(lanes) == 1:
+        lane = lanes.pop()
+        for job, stage in stages:
+            if stage is not None and job['conclusion'] != 'skipped':
+                job['profile'] = lane
+
+
 def job_role(name, workflow=None):
     # Generic collector/discovery names need the native workflow binding.
     if workflow == '.github/workflows/decision-proposals.yml' and name == 'reconcile':
@@ -90,20 +132,9 @@ def job_role(name, workflow=None):
                             ('.github/workflows/build.yml', 'Review event')):
         return 'decision-event-collection'
     # Keep the native phase comparable on both sides of workflow consolidation.
-    native_prefix = 'Native production / '
-    if workflow == '.github/workflows/native-production-validation.yml' or (
-            workflow == '.github/workflows/build.yml' and name.startswith(native_prefix)):
-        native_roles = {'Seal the exact native root in the protected environment': 'boot-signing',
-                        'Verify exact production image and boot its ISO': 'qualification',
-                        'Scan the exact sealed native stable image': 'security',
-                        'Scan the exact sealed native developer image': 'security',
-                        'Sign the qualified native stable digest for bootc': 'sign',
-                        'Sign the qualified native developer digest for bootc': 'sign',
-                        'Publish the verified native stable update channel': 'promote',
-                        'Publish the verified native developer update channel': 'promote'}
-        stage = name.removeprefix(native_prefix)
-        if stage in native_roles:
-            return native_roles[stage]
+    stage = native_stage(name, workflow)
+    if stage is not None:
+        return NATIVE_ROLES[stage]
     # Resolve exact native display names before reusable job suffixes.
     source_roles = {'Nix and runtime contracts': 'checks', 'Documentation checks': 'docs',
                     'Select checks': 'selection', 'CI gate': 'gate',
@@ -227,6 +258,7 @@ def observe(run, api, now):
                              and s.get('conclusion') == 'success' for s in job.get('steps', [])) else None)})
             if key is not None:
                 executions.setdefault(key, []).append(jobs[-1])
+    attribute_native_jobs(run['path'], jobs)
     end = max((job['completed_at'] for job in values if job.get('completed_at')), default=None) if run['status'] == 'completed' else None
     elapsed = seconds(run['created_at'], end or (run.get('updated_at') if run['status'] == 'completed' else None) or now.isoformat())
     return {'repository': REPOSITORY, 'runId': run['id'], 'runAttempt': run['run_attempt'],
@@ -508,6 +540,38 @@ def source_repetition(runs):
                                                 -(row['runnerSeconds'] or 0), row['jobId']))}
 
 
+def delivery_observations(runs):
+    """Attribute release work and native promotion observations by product lane."""
+    jobs_by_profile = defaultdict(list)
+    for run in runs:
+        if (run['workflow'] != NATIVE_WORKFLOWS[0] or run.get('headBranch') != 'main'
+                or run['event'] not in ('push', 'schedule', 'workflow_dispatch')):
+            continue
+        for job in run['jobs']:
+            if job['profile'] in PROFILES and job['conclusion'] != 'skipped':
+                jobs_by_profile[job['profile']].append((run, job))
+    rows = []
+    for lane in PROFILES:
+        jobs = jobs_by_profile[lane]
+        promotion_jobs = [(run, job) for run, job in jobs
+                          if job['role'] == 'promote' and job['conclusion'] == 'success']
+        latency = []
+        for run, job in promotion_jobs:
+            if job['completedAt'] and not job['timingAnomalies']:
+                try:
+                    latency.append(seconds(run['createdAt'], job['completedAt']))
+                except ValueError:
+                    continue
+        latency.sort()
+        rows.append({'profile': lane, 'runnerSeconds': sum(job['runnerSeconds'] or 0 for _, job in jobs),
+                     'unknownRunnerDurations': sum(job['runnerSeconds'] is None for _, job in jobs),
+                     'successfulPromotionJobs': len(promotion_jobs), 'latencySamples': len(latency),
+                     'medianRunToPromotionSeconds': statistics.median(latency) if latency else None,
+                     'p95RunToPromotionSeconds': latency[math.ceil(0.95 * len(latency)) - 1]
+                     if len(latency) >= 20 else None})
+    return rows
+
+
 def collect(api=get_json, now=None, rollout=None, *, receipts=False):
     now = now or datetime.now(timezone.utc)
     anchor = rollout or now
@@ -581,6 +645,10 @@ def collect(api=get_json, now=None, rollout=None, *, receipts=False):
                 run['receiptCoverage']['unavailable'].append('transport-failure')
     baseline = [r for r in runs if timestamp(r['createdAt']) < anchor]
     observation = [r for r in runs if timestamp(r['createdAt']) >= anchor]
+    measured_runs = observation or baseline
+    payload_jobs = [job for run in measured_runs for job in run['jobs']
+                    if job['role'] == 'payload' and job['conclusion'] != 'skipped']
+    payload_observations = Counter(job.get('payloadCache', {}).get('reused') for job in payload_jobs)
     return {'schema': 1, 'kind': 'finite-workflow-costs', 'repository': REPOSITORY,
             'observedAt': now.isoformat(), 'originalObservationEndpoint': OBSERVATION_ENDPOINT,
             'windowMode': 'rollout' if rollout else 'rolling',
@@ -596,6 +664,10 @@ def collect(api=get_json, now=None, rollout=None, *, receipts=False):
             'rankedRecurringWork': sorted(aggregate(observation or baseline), key=lambda row: row['runnerSeconds'], reverse=True),
             'sourceRepetition': source_repetition(runs),
             'sourceProofRollout': source_proof_rollout(runs),
+            'deliveryByProfile': delivery_observations(measured_runs),
+            'sharedPayloadCache': {'reusedJobs': payload_observations[True],
+                                  'jobsWithNoReuseRecorded': payload_observations[False],
+                                  'unknownJobs': payload_observations[None]},
             'limitations': ['Runner seconds are elapsed occupancy, not billed cost; active work is right-censored.',
                            'Shared jobs are reported separately; skipped jobs count with zero runner time.',
                            'Native step times include setup and post-job handling; composite cache restore/save substeps are not exposed.',
@@ -604,7 +676,8 @@ def collect(api=get_json, now=None, rollout=None, *, receipts=False):
                            'Rollout revisions are exact producer source revisions; later changes are separate cohorts, with no causal savings attribution.',
                            'Exclusive runner seconds measure sole-job intervals as a lower bound on blocking time; final-job counts mark the workflow tail. Exact dependency DAG contribution remains unknown.',
                            'Source repetition matches recorded checkout, aggregate and tool inputs to an earlier successful queue job; it does not evaluate reuse eligibility, verify native runner image identity or establish savings. Missing receipts and unseen queue proofs are not cache misses.',
-                           'No percentile estimates; sample counts accompany medians. Reports grant no approval authority.']}
+                           'Promotion latency starts at workflow creation and includes queue and retry time. Successful promotion jobs may include idempotent retries, and the profile totals exclude shared work.',
+                           'Promotion p95 uses the nearest rank and requires 20 samples. Reports grant no approval authority.']}
 
 
 def markdown(report):
@@ -621,6 +694,21 @@ def markdown(report):
                   + report['window']['end'] + ' (end excluded).', '']
     else:
         lines += ['', 'Seven-day observation complete: ' + str(report['observation']['complete']).lower() + '.', '']
+    if report.get('deliveryByProfile'):
+        lines += ['Profile-specific publication jobs and runner occupancy', '',
+                  '| Profile | Runner seconds | Unknown durations | Successful promotion jobs | Timed promotions | Median run to promotion seconds | P95 run to promotion seconds |',
+                  '| --- | ---: | ---: | ---: | ---: | ---: | ---: |']
+        for row in report['deliveryByProfile']:
+            median = row['medianRunToPromotionSeconds']
+            p95 = row['p95RunToPromotionSeconds']
+            lines.append(f'| {row["profile"]} | {row["runnerSeconds"]:.1f} | {row["unknownRunnerDurations"]} | '
+                         f'{row["successfulPromotionJobs"]} | {row["latencySamples"]} | '
+                         f'{median if median is not None else "unknown"} | {p95 if p95 is not None else "unknown"} |')
+        lines += ['']
+    if cache := report.get('sharedPayloadCache'):
+        lines += [f'Shared payload cache across profiles. Reused by {cache["reusedJobs"]} jobs, '
+                  f'no reuse recorded for {cache["jobsWithNoReuseRecorded"]}, and '
+                  f'unknown for {cache["unknownJobs"]}.', '']
     lines += ['', 'Recurring work ranked by measured runner occupancy (frequency and final-job counts retained in JSON):', '']
     for row in report.get('rankedRecurringWork', [])[:20]:
         exclusive = 'unknown' if row['exclusiveRunnerSeconds'] is None else f"{row['exclusiveRunnerSeconds']:.1f}s"

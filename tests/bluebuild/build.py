@@ -14,6 +14,77 @@ from unittest.mock import patch
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+spec = importlib.util.spec_from_file_location('build_inputs', ROOT / 'scripts/bluebuild/build-inputs.py')
+build_inputs = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(build_inputs)
+
+
+class BuildInputs(unittest.TestCase):
+    def test_each_profile_keeps_its_order_and_locks_every_external_image(self):
+        for profile in build_inputs.PROFILES:
+            with self.subTest(profile=profile):
+                path = ROOT / 'recipes' / f'{profile}.yml'
+                original = yaml.safe_load(path.read_text())
+                expanded = list(build_inputs.expanded_modules(original, path.parent, {path}))
+                locked, expected = build_inputs.prepare(profile)
+                self.assertEqual(locked['labels'], original['labels'])
+                self.assertEqual(locked['alt-tags'], original['alt-tags'])
+                self.assertEqual(locked['blue-build-tag'], 'none')
+                self.assertEqual(locked['modules'][0]['type'], 'copy@v1')
+                self.assertIn(locked['modules'][0]['from'], expected)
+                for module, locked_module in zip(expanded, locked['modules'][1:], strict=True):
+                    self.assertEqual({k: v for k, v in locked_module.items() if k != 'source'}, module)
+                    self.assertIn(locked_module['source'], expected)
+                self.assertTrue(all(build_inputs.PIN.fullmatch(image) for image in expected))
+
+    def test_locked_overlay_preserves_the_candidate_identity_and_isolated_tag(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copytree(ROOT / 'recipes', root / 'recipes')
+            shutil.copytree(ROOT / 'sources', root / 'sources')
+            path = root / 'recipes/finite.yml'
+            publication_recipe = path.read_text().replace('labels:\n', 'labels:\n  io.finite.build-inputs: "v1:fixture"\n')
+            publication_recipe = publication_recipe.replace('alt-tags: [finite, latest]', 'alt-tags: [candidate-finite]')
+            path.write_text(publication_recipe)
+            locked, _ = build_inputs.prepare('finite', root)
+            loaded = yaml.safe_load(yaml.safe_dump(locked, sort_keys=False))
+            self.assertEqual(loaded['labels']['io.finite.build-inputs'], 'v1:fixture')
+            self.assertEqual(loaded['alt-tags'], ['candidate-finite'])
+
+    def test_generated_input_discovery_includes_from_copy_and_module_mounts(self):
+        text = '''ARG BASE_IMAGE="ghcr.io/ublue-os/bluefin@sha256:abc"
+FROM "${BASE_IMAGE}" AS finite
+FROM scratch AS stage-files
+FROM finite
+ARG BASE_IMAGE="ghcr.io/ublue-os/bluefin"
+COPY --from=ghcr.io/blue-build/cli@sha256:def /out/bluebuild /usr/bin/bluebuild
+RUN --mount=type=bind,from=stage-files,src=/files,dst=/tmp/files \\
+--mount=type=bind,from=ghcr.io/blue-build/modules/script:v1,src=/modules,dst=/tmp/modules true
+'''
+        self.assertEqual(build_inputs.external_inputs(text), {
+            'ghcr.io/ublue-os/bluefin@sha256:abc', 'ghcr.io/blue-build/cli@sha256:def',
+            'ghcr.io/blue-build/modules/script:v1',
+        })
+        with self.assertRaisesRegex(ValueError, 'frontend'):
+            build_inputs.external_inputs('# syntax=docker/dockerfile:latest\n' + text)
+
+    def test_signatures_use_the_publisher_key_and_immutable_subject(self):
+        _, expected = build_inputs.prepare('finite')
+        with patch.object(build_inputs.subprocess, 'run') as cosign:
+            verified = build_inputs.authenticate_modules(expected)
+        self.assertEqual(len(verified), 8)
+        self.assertEqual(cosign.call_count, len(verified))
+        self.assertTrue(all(call.kwargs['check'] for call in cosign.call_args_list))
+        for call in cosign.call_args_list:
+            command = call.args[0]
+            subject = command[-1]
+            key = command[-2]
+            if subject.startswith('ghcr.io/blue-build/nushell-image@'):
+                self.assertTrue(key.endswith('/bluebuild-nushell.pub'))
+            else:
+                self.assertTrue(subject.startswith('ghcr.io/blue-build/modules/'))
+                self.assertTrue(key.endswith('/bluebuild-modules.pub'))
+            self.assertRegex(subject.split('@')[1], '^sha256:[a-f0-9]{64}$')
 
 
 class BuildInvocation(unittest.TestCase):

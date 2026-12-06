@@ -216,6 +216,29 @@ The guest runs the signed NAR test as its unprivileged fixture account in a
 private scratch store. It still rolls back if the test fails and keeps that
 failure in the evidence.
 
+### Verified result on December 6, 2026
+
+The [encrypted qualification run](https://github.com/closure-labs/finite/actions/runs/47688910512)
+passed at reviewed revision `faf072af48f69044fac7772717e7960ed0f3ac80`.
+The [receipt](https://github.com/closure-labs/finite/actions/runs/47688910512/artifacts/16010301657)
+has SHA-256 `6bdbb31c3e327a1ee086c45542493bad44fc15bbcbe844fe90bff3dcc891ea17`.
+Preflight confirmed Fedora Nix `2.35.6-1.fc45.finite.1` resumed the interrupted
+transfer. It accepted both signed NAR controls and rejected the unsigned,
+wrong-key and bad-hash controls without changing persistent trust.
+
+The VM booted the Determinate baseline, switched to the sealed Fedora Nix
+pilot, then rolled back to the exact baseline image and verity root. Secure
+Boot, SELinux enforcing, encrypted root and strict composefs verity held on
+all three boots. The Nix database schema, registered NAR hash, default
+profile and store path, GC root and Home Manager fixture generation matched
+across the three boots. This receipt qualifies the disposable pilot VM.
+
+[The earlier run](https://github.com/closure-labs/finite/actions/runs/47620318734)
+passed preflight and stopped before boot when Skopeo tried to restore owners
+from the pilot OCI archive. The [round-trip fix](https://github.com/closure-labs/finite/pull/555)
+checks the archive identity and labels directly without extracting it and
+orders the guest observer after the Nix daemon socket.
+
 ## Qualify the provider and rollback
 
 Use a disposable, encrypted VM and a copy of its persistent store. Before

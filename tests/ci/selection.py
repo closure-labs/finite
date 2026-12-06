@@ -34,6 +34,14 @@ class Selection(unittest.TestCase):
         self.assertEqual(mixed['profiles'], sorted(impact.PROFILES))
         self.assertTrue(mixed['checks'])
 
+    def test_bluebuild_pins_and_overlay_select_all_image_profiles(self):
+        for path in ('scripts/bluebuild/build-inputs.py', 'sources/bluebuild-modules.json',
+                     'sources/bluebuild-modules.pub', 'sources/bluebuild-nushell.pub'):
+            with self.subTest(path=path):
+                self.assertEqual(impact.product_plan([path]), {
+                    'checks': True, 'nix': False, 'profiles': sorted(image_identity.PRODUCTS),
+                })
+
     def test_host_scanners_keep_source_checks_without_os_assembly(self):
         for path in impact.HOST_SCANNER_ONLY:
             with self.subTest(path=path):

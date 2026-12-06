@@ -281,7 +281,7 @@ def review_fingerprint(api, repository, number, head):
             if not isinstance(body, str):
                 raise authority.AuthorityError('Invalid review snapshot body')
             command = body.strip()
-            if command not in ('/decider approve ' + head, '/decider withdraw ' + head):
+            if authority.explicit_review_state(command, head) is None:
                 continue
         elif state not in ('APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'):
             continue

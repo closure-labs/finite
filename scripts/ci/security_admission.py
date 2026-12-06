@@ -10,7 +10,7 @@ from contextvars import copy_context
 from pathlib import Path
 import re
 
-from security_decisions import TechnicalError, canonical_hash, evaluate, load_json, validate_normalized
+from security_decisions import TechnicalError, canonical_hash, evaluate, load_json, renewal_report, validate_normalized
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('security_admission_authority', Path(__file__).with_name('decision-authority.py'))
@@ -304,6 +304,11 @@ def _verify(scan_result, profile, repository, bot_login,
     accepted = [finding for finding in payload['findings'] if finding['profile'] == profile]
     result = evaluate(scan_result, profile, accepted if disposition == 'accepted' else None,
                       revoked=disposition == 'revoked')
+    if disposition == 'accepted':
+        renewal = renewal_report(result, accepted, receipts[identity].get('reviewSubmittedAt'))
+        if renewal is not None:
+            renewal['tracking'] = receipts[identity].get('exceptionTracking')
+            result['exceptionRenewal'] = renewal
     if disposition == 'rejected':
         result['status'] = 'rejected'
     final_head = live_ledger(records, repository, github)
