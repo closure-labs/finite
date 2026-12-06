@@ -1,5 +1,5 @@
 """Offline regressions for CI-qualified, transactional Foundation proposals."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
 from io import StringIO
 import json
@@ -27,18 +27,23 @@ RUN = {'id': 42, 'run_number': 10, 'run_attempt': 2, 'workflow_id': 7,
        'head_repository': {'full_name': updater.REPOSITORY},
        'status': 'completed', 'conclusion': 'success'}
 GATE = {'name': 'CI gate', 'head_sha': REV, 'status': 'completed', 'conclusion': 'success'}
+TAG = 'v0.6.0'
+RELEASE = {'id': 81, 'tag_name': TAG, 'draft': False, 'prerelease': False,
+           'immutable': True, 'published_at': '2026-12-05T12:00:00Z', 'html_url': updater.release_url(TAG)}
+SELECTION = {'tag': TAG, 'rev': REV, 'id': RELEASE['id'], 'url': RELEASE['html_url']}
 
 
 class Qualification(unittest.TestCase):
-    def check(self, run=None, gates=None, runs=None):
+    def check(self, run=None, gates=None, runs=None, tag=None):
         inventory = [RUN] if runs is None else runs
-        responses = [{'id': 7, 'path': updater.WORKFLOW, 'state': 'active'},
+        workflow = updater.RELEASE_WORKFLOW if tag else updater.WORKFLOW
+        responses = [{'id': 7, 'path': workflow, 'state': 'active'},
                      {'total_count': len(inventory), 'workflow_runs': inventory},
                      run or RUN,
                      {'total_count': len(gates if gates is not None else [GATE]),
                       'jobs': gates if gates is not None else [GATE]}, run or RUN]
         with patch.object(updater, 'api', side_effect=responses) as api:
-            result = updater.qualification(REV)
+            result = updater.qualification(REV, tag=tag)
             return result, api
 
     def test_public_transport_requires_explicit_opt_in(self):
@@ -94,6 +99,41 @@ class Qualification(unittest.TestCase):
                                                      {'total_count': 101, 'workflow_runs': [RUN]}]), self.assertRaises(ValueError):
             updater.qualification(REV)
 
+    def test_release_requires_exact_tag_push_and_nested_full_gate(self):
+        release_run = {**RUN, 'path': updater.RELEASE_WORKFLOW, 'head_branch': TAG}
+        release_gate = {**GATE, 'name': 'Release validation / CI gate'}
+        result, api = self.check(run=release_run, gates=[release_gate], tag=TAG)
+        self.assertEqual(result['workflow'], updater.RELEASE_WORKFLOW)
+        self.assertEqual(api.call_args_list[1].args[0],
+                         f'actions/workflows/7/runs?branch={TAG}&event=push&head_sha={REV}&per_page=100')
+        for invalid in ({**release_run, 'event': 'workflow_dispatch'}, {**release_run, 'head_branch': 'main'}):
+            with self.subTest(run=invalid), self.assertRaisesRegex(ValueError, 'canonical push'):
+                self.check(run=invalid, gates=[release_gate], tag=TAG)
+        with self.assertRaisesRegex(ValueError, 'CI gate did not qualify'):
+            self.check(run=release_run, gates=[GATE], tag=TAG)
+
+    def test_release_ref_can_be_lightweight_or_annotated(self):
+        ref = {'ref': f'refs/tags/{TAG}', 'object': {'type': 'commit', 'sha': REV}}
+        with patch.object(updater, 'api', side_effect=[RELEASE, ref]) as api:
+            self.assertEqual(updater.release_selection(TAG), SELECTION)
+            self.assertEqual([c.args[0] for c in api.call_args_list], [f'releases/tags/{TAG}', f'git/ref/tags/{TAG}'])
+        annotated_ref = {**ref, 'object': {'type': 'tag', 'sha': OLD}}
+        annotated = {'tag': TAG, 'sha': OLD, 'object': ref['object']}
+        with patch.object(updater, 'api', side_effect=[RELEASE, annotated_ref, annotated]) as api:
+            self.assertEqual(updater.release_selection(TAG), SELECTION)
+            self.assertEqual(api.call_args.args[0], f'git/tags/{OLD}')
+        with patch.object(updater, 'api', side_effect=[RELEASE, annotated_ref, {**annotated, 'tag': 'wrong'}]), \
+                self.assertRaisesRegex(ValueError, 'annotated tag'):
+            updater.release_selection(TAG)
+
+    def test_unpublished_prerelease_or_mutable_release_is_rejected_before_resolving_tag(self):
+        for change in [{'draft': True}, {'prerelease': True}, {'immutable': False}, {'published_at': None},
+                       {'tag_name': 'v0.5.1'}, {'id': True}, {'html_url': 'https://example.com'}]:
+            with self.subTest(change=change), patch.object(updater, 'api', return_value={**RELEASE, **change}) as api, \
+                    self.assertRaisesRegex(ValueError, 'published immutable stable release'):
+                updater.release_selection(TAG)
+            api.assert_called_once()
+
 
 class Transaction(unittest.TestCase):
     def setUp(self):
@@ -102,7 +142,7 @@ class Transaction(unittest.TestCase):
         self.root = Path(self.temp.name)
         (self.root / 'sources').mkdir()
         (self.root / '.tack').mkdir()
-        (self.root / updater.PINS).write_text(f'[inputs.foundation]\nurl = "{updater.MAIN}"\n')
+        (self.root / updater.PINS).write_text(f'# Select through the updater.\n[inputs.foundation]\nurl = "{updater.MAIN}"\n')
         (self.root / 'flake.nix').write_text('{ inputs = {}; }\n')
         (self.root / 'flake.lock').write_text('{"version": 7}\n')
         self.lock = {'$declared': {'foundation': updater.MAIN, 'other': 'github:example/other'},
@@ -139,6 +179,18 @@ class Transaction(unittest.TestCase):
         for path, before in self.before.items():
             self.assertEqual(path.read_bytes(), before, str(path))
 
+    def release_proposal(self, *, selection=SELECTION, source=None, evidence=None, comparison=None, check=False):
+        evidence = evidence or {**self.evidence, 'workflow': updater.RELEASE_WORKFLOW}
+        comparison = comparison or {'status': 'ahead', 'base_commit': {'sha': OLD}, 'merge_base_commit': {'sha': OLD}}
+        with patch.object(updater, 'exact_source', return_value=(LOCKED, source or {**METADATA, 'version': TAG[1:]})), \
+                patch.object(updater, 'api', return_value=comparison), \
+                patch.object(updater, 'release_selection', return_value=selection), \
+                patch.object(updater, 'qualification', return_value=evidence), \
+                patch.object(updater, 'main_revision') as main:
+            result = updater.update(self.root, REV, evidence, check=check, release=SELECTION)
+            main.assert_not_called()
+            return result
+
     def test_same_version_new_revision_with_provenance(self):
         self.execute()
         lock = json.loads((self.root / updater.LOCK).read_text())
@@ -174,7 +226,7 @@ class Transaction(unittest.TestCase):
             self.execute()
         self.assertEqual(json.loads((self.root / updater.LOCK).read_text()), lock)
         (self.root / updater.PINS).write_text(f'[inputs.foundation]\nurl = "{updater.MAIN}"\nflake = false\n')
-        with self.assertRaisesRegex(ValueError, 'Foundation main flake pin'):
+        with self.assertRaisesRegex(ValueError, 'Foundation flake pin'):
             self.execute()
 
     def test_unsupported_or_inconsistent_metadata_no_mutation(self):
@@ -234,6 +286,67 @@ class Transaction(unittest.TestCase):
             self.assertEqual(github_output.read_text(),
                              f'changed=true\nrelease=0.5.1\nrevision={REV}\nstatus=qualified-main\n')
             update.assert_called_with(self.root, REV, self.evidence, check=False)
+
+    def test_release_proposal_keeps_exact_tack_declaration_pin_and_evidence(self):
+        self.assertEqual(self.release_proposal(check=True)['releaseTag'], TAG)
+        self.assert_unchanged()
+        metadata = self.release_proposal()
+        url = updater.REFERENCE + TAG
+        self.assertEqual((self.root / updater.PINS).read_bytes(),
+                         self.before[self.root / updater.PINS].replace(updater.MAIN.encode(), url.encode()))
+        _, lock, receipt = updater.snapshot(self.root)
+        self.assertEqual(lock, {**self.lock, '$declared': {**self.lock['$declared'], 'foundation': url}, 'foundation': LOCKED})
+        self.assertEqual(receipt, {**metadata, 'upstreamCI': {**self.evidence, 'workflow': updater.RELEASE_WORKFLOW}})
+        self.assertEqual(receipt['upstreamRelease'], {'id': RELEASE['id'], 'url': RELEASE['html_url']})
+        self.assertEqual((self.root / 'flake.lock').read_bytes(), self.before[self.root / 'flake.lock'])
+
+    def test_release_version_ancestry_and_live_revalidation_guards(self):
+        for options in [{'source': METADATA}, {'source': {**METADATA, 'version': '0.5.0'}},
+                        {'comparison': {'status': 'behind'}}, {'comparison': {'status': 'diverged'}},
+                        {'selection': {**SELECTION, 'rev': OLD}}, {'selection': {**SELECTION, 'id': 82}}]:
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                self.release_proposal(**options)
+            self.assert_unchanged()
+
+    def test_release_receipt_write_failure_restores_manifest_and_lock(self):
+        replace = updater.replace
+
+        def fail_receipt(path, content):
+            if path == self.root / updater.RECEIPT:
+                raise OSError('receipt write failed')
+            replace(path, content)
+
+        with patch.object(updater, 'replace', side_effect=fail_receipt), self.assertRaises(OSError):
+            self.release_proposal()
+        self.assert_unchanged()
+
+    def test_release_selection_stays_selected_without_explicit_version(self):
+        self.release_proposal()
+        with (patch.dict(os.environ, {'FINITE_SOURCE_ROOT': str(self.root)}),
+              patch.object(updater, 'release_selection') as release,
+              patch.object(updater, 'main_revision') as main,
+              redirect_stdout(StringIO()) as output):
+            updater.main([])
+        self.assertEqual(output.getvalue(), f'changed=false\nrelease=0.6.0\nrevision={REV}\nstatus=current\n')
+        release.assert_not_called()
+        main.assert_not_called()
+
+    def test_cli_release_uses_qualified_exact_version_and_rejects_malformed_tag(self):
+        evidence = {**self.evidence, 'workflow': updater.RELEASE_WORKFLOW}
+        with (patch.dict(os.environ, {'FINITE_SOURCE_ROOT': str(self.root)}),
+              patch.object(updater, 'release_selection', return_value=SELECTION) as selection,
+              patch.object(updater, 'qualification', return_value=evidence) as qualify,
+              patch.object(updater, 'update', return_value={**METADATA, 'version': TAG[1:]}) as update):
+            for bad in ['main', 'latest', 'v0.6.0-rc1', '0.6.0', 'v00.6.0', '../v0.6.0']:
+                with self.subTest(tag=bad), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                    updater.main(['--version', bad])
+            selection.assert_not_called()
+            with redirect_stdout(StringIO()) as output:
+                updater.main(['--version', TAG])
+            selection.assert_called_once_with(TAG)
+            qualify.assert_called_once_with(REV, tag=TAG)
+            update.assert_called_once_with(self.root, REV, evidence, check=False, release=SELECTION)
+            self.assertIn('status=qualified-release\n', output.getvalue())
 
 
 if __name__ == '__main__':

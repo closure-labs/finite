@@ -93,7 +93,12 @@ def foundation_source(root=ROOT):
     lock = json.loads((root / '.tack/pins.lock.json').read_text())
     node = lock['foundation']
     source = json.loads((root / 'sources/foundation.json').read_text())
-    if (lock['$declared'].get('foundation') != 'github:closure-labs/foundation/main'
+    tag = source.get('releaseTag')
+    if tag is not None and (not isinstance(tag, str)
+                            or not re.fullmatch(r'v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)', tag)
+                            or tag[1:] != source.get('version')):
+        raise ValueError('Unexpected Foundation release version')
+    if (lock['$declared'].get('foundation') != 'github:closure-labs/foundation/' + (tag or 'main')
             or (node.get('type'), node.get('owner'), node.get('repo')) != ('github', 'closure-labs', 'foundation')):
         raise ValueError('Unexpected Foundation lock source')
     if (not re.fullmatch('[a-f0-9]{40}', node.get('rev', ''))

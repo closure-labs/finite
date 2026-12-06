@@ -621,7 +621,11 @@ class Gate(unittest.TestCase):
         self.assertEqual(create['with']['token'], '${{ steps.foundation-pr-token.outputs.token }}')
         self.assertEqual(create['with']['author'], '${{ steps.pr-identity.outputs.name }} <${{ steps.pr-identity.outputs.email }}>')
         self.assertEqual(create['with']['committer'], create['with']['author'])
-        self.assertEqual(create['with']['add-paths'].splitlines(), ['.tack/pins.lock.json', 'sources/foundation.json'])
+        self.assertEqual(create['with']['add-paths'].splitlines(), ['.tack/pins.toml', '.tack/pins.lock.json', 'sources/foundation.json'])
+        self.assertIn("'automation/foundation-version' || 'automation/foundation-release'", create['with']['branch'])
+        resolve = next(step for step in steps if step.get('id') == 'release')
+        self.assertEqual(resolve['env']['FOUNDATION_VERSION'], '${{ inputs.version }}')
+        self.assertIn('args+=("--version=$FOUNDATION_VERSION")', resolve['run'])
         self.assertNotIn('MERGE_QUEUE', json.dumps(workflow))
         names = [step.get('name') for step in steps]
         self.assertLess(names.index('Validate generated text'), names.index('Create short-lived Decider PR token'))

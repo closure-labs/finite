@@ -33,12 +33,30 @@ pkgs.writeShellApplication {
     import tomllib
     from pathlib import Path
 
-    url = "github:closure-labs/foundation/main"
+    source = json.loads(Path("sources/foundation.json").read_text())
+    tag = source.get("releaseTag")
+    ref = "main"
+    if tag is not None:
+        release = source.get("upstreamRelease")
+        ci = source.get("upstreamCI")
+
+        def positive_int(value):
+            return type(value) is int and value > 0
+
+        if (not isinstance(tag, str) or not re.fullmatch(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", tag)
+                or tag[1:] != source.get("version")
+                or not isinstance(release, dict) or not positive_int(release.get("id"))
+                or release.get("url") != f"https://github.com/closure-labs/foundation/releases/tag/{tag}"
+                or not isinstance(ci, dict) or ci.get("workflow") != ".github/workflows/release.yml"
+                or not positive_int(ci.get("runId")) or not positive_int(ci.get("runAttempt"))
+                or ci.get("url") != f"https://github.com/closure-labs/foundation/actions/runs/{ci.get('runId')}"):
+            raise SystemExit("Unexpected Foundation release receipt")
+        ref = tag
+    url = "github:closure-labs/foundation/" + ref
     declarations = tomllib.loads(Path(".tack/pins.toml").read_text())
     if declarations != {"inputs": {"foundation": {"url": url}}}:
         raise SystemExit("Unexpected Foundation Tack declaration")
     lock = json.loads(Path(".tack/pins.lock.json").read_text())
-    source = json.loads(Path("sources/foundation.json").read_text())
     pin = lock["foundation"]
     if (set(lock) != {"$declared", "foundation"} or lock["$declared"] != {"foundation": url}
             or set(pin) != {"type", "owner", "repo", "rev", "narHash", "lastModified"}
