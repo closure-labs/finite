@@ -12,10 +12,23 @@ if [[ ${GITHUB_ACTIONS:-} != true || ${GITHUB_REPOSITORY:-} != closure-labs/fini
   exit 2
 fi
 
+roundtrip=${FINITE_FEDORA_NIX_ROUNDTRIP:-false}
+case $roundtrip in
+  true)
+    if [[ $ref != refs/heads/qualification/fedora-nix-pilot || ${FINITE_FEDORA_NIX_BACKPORT:-false} != true ]]; then
+      printf 'Encrypted round trip requires the backport on the dedicated Fedora Nix qualification branch.\n' >&2
+      exit 2
+    fi
+    source experiments/native-nix/hosted-roundtrip.sh
+    ;;
+  false) ;;
+  *) printf 'Expected a Boolean Fedora Nix round-trip selection.\n' >&2; exit 2 ;;
+esac
+
 revision=$GITHUB_SHA
 evidence=${RUNNER_TEMP:?}/fedora-nix-pilot-evidence
 mkdir -- "$evidence"
-work=$(mktemp -d "$RUNNER_TEMP/fedora-nix-pilot.XXXXXXXX")
+work=$(mktemp -d "$RUNNER_TEMP/native-iso.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 printf '%s\n' "$revision" >"$evidence/source-revision.txt"
 
@@ -53,7 +66,12 @@ image_id=$(docker --context default image ls --filter "label=io.finite.profile=$
 image="localhost/finite-validation/$profile:local-validation"
 docker --context default tag "$image_id" "$image"
 archive=$work/root.oci.tar
-skopeo copy "docker-daemon:$image" "oci-archive:$archive"
+if [[ $roundtrip == true ]]; then
+  python3 experiments/native-nix/qualify-roundtrip.py context "$work/observer"
+  export_roundtrip_root "$work" "$image" "$archive" pilot
+else
+  skopeo copy "docker-daemon:$image" "oci-archive:$archive"
+fi
 sha256sum -- "$archive" | cut -d' ' -f1 >"$evidence/root-archive.sha256"
 docker --context default image rm --force "$image_id"
 docker --context default buildx prune --builder bluebuild --all --force
@@ -61,3 +79,7 @@ docker --context default builder prune --all --force
 
 python3 experiments/native-nix/preflight.py "$archive" "$revision" \
   --rootful --rpm-evidence "$evidence/pilot-rpms.txt" "${preflight_options[@]}" | tee "$evidence/nix-preflight.json"
+
+if [[ $roundtrip == true ]]; then
+  qualify_hosted_roundtrip "$work" "$evidence" "$revision" "$archive"
+fi

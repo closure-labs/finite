@@ -50,10 +50,16 @@ if [[ $validation_archive == --production-candidate ]]; then
     .archiveSha256 == $sha and .producerRun == $run and .producerAttempt == $attempt
   ' "$validation_receipt/production-input.json" >/dev/null
 elif [[ -n $validation_archive || -n $validation_receipt ]]; then
-  [[ (${GITHUB_REF:-} == refs/heads/qualification/native-iso ||
-       ${GITHUB_REF:-} == refs/heads/qualification/native-graphical-unlock ||
-       ${GITHUB_REF:-} == refs/heads/qualification/native-lifecycle ||
-       ${GITHUB_REF:-} == refs/heads/qualification/native-migration) && $# == 5 ]]
+  [[ $# == 5 ]]
+  case ${GITHUB_REF:-} in
+    refs/heads/qualification/native-iso|refs/heads/qualification/native-graphical-unlock|\
+    refs/heads/qualification/native-lifecycle|refs/heads/qualification/native-migration) ;;
+    refs/heads/qualification/fedora-nix-pilot)
+      [[ ${GITHUB_WORKFLOW_REF:-} == closure-labs/finite/.github/workflows/fedora-nix-pilot.yml@refs/heads/qualification/fedora-nix-pilot &&
+         ${GITHUB_EVENT_NAME:-} == workflow_dispatch && ${GITHUB_WORKFLOW_SHA:-} == "$revision" && $tag == finite-native ]]
+      ;;
+    *) exit 2 ;;
+  esac
   # The hosted validator transfers ownership of its fresh temporary archive.
   [[ $validation_archive == "${RUNNER_TEMP:?}"/native-iso.????????/sealed.oci.tar ]]
   [[ -f $validation_archive && $(realpath -- "$validation_archive") == "$validation_archive" ]]

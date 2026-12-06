@@ -7,6 +7,10 @@ on:
         description: Rebuild Fedora Nix with Finite's completed-download fix
         type: boolean
         default: false
+      roundtrip:
+        description: After preflight, qualify switch and rollback on an encrypted VM
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -24,7 +28,7 @@ jobs:
       github.repository == 'closure-labs/finite' &&
       (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/qualification/fedora-nix-pilot')
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: ${{ inputs.roundtrip && 330 || 150 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,14 +48,23 @@ jobs:
           driver: docker-container
           driver-opts: default-load=true
           use: false
+      - name: Prepare pinned VM tools under the qualification cap
+        if: inputs.roundtrip && inputs.backport && github.ref == 'refs/heads/qualification/fedora-nix-pilot'
+        run: python3 scripts/native-installer/watch-memory.py python3 scripts/ci/vm_tools.py # zizmor: ignore[github-env]
+      - name: Check KVM access on the ephemeral runner
+        if: inputs.roundtrip && inputs.backport && github.ref == 'refs/heads/qualification/fedora-nix-pilot'
+        run: |
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
       - name: Build and check the exact Fedora Nix image
         env:
           FINITE_FEDORA_NIX_BACKPORT: ${{ inputs.backport }}
+          FINITE_FEDORA_NIX_ROUNDTRIP: ${{ inputs.roundtrip }}
         run: >-
           python3 scripts/native-installer/watch-memory.py
           nix shell --file lib/ci-tools.nix image-tools --command
           bash experiments/native-nix/hosted-preflight.sh
-      - name: Retain the image identity and transfer receipts
+      - name: Retain the image identity and qualification receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
