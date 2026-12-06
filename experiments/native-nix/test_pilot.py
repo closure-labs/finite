@@ -229,6 +229,20 @@ class Pilot(unittest.TestCase):
         self.assertIn('"$units/multi-user.target.wants/determinate-nixd.socket"', script)
         self.assertNotIn('provision-determinate-nix', script)
 
+    def test_pilot_first_login_uses_the_fedora_client_and_daemon_policy(self):
+        script = (DIRECTORY / SCRIPT).read_text()
+        drop_in = script.split('cat >/usr/lib/systemd/user/finite-home-first-login.service.d/'
+                               "90-fedora-nix-pilot.conf <<'EOF'\n", 1)[1].split('\nEOF', 1)[0]
+        self.assertEqual(drop_in.splitlines(), [
+            '[Service]',
+            'Environment=FINITE_NIX_PROVIDER=fedora',
+            'Environment=PATH=/usr/bin:/usr/sbin',
+            'Environment=NIX_CONF_DIR=/usr/lib/finite/fedora-nix-pilot',
+            'Environment=NIX_USER_CONF_FILES=',
+            'Environment=NIX_REMOTE=daemon',
+            'UnsetEnvironment=NIX_CONFIG',
+        ])
+
 
 class Preflight(unittest.TestCase):
     image = 'sha256:' + 'a' * 64

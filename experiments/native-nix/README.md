@@ -5,8 +5,9 @@ This local pilot derives its BlueBuild recipe from the digest-pinned
 `local-validation` tag. It uses the same `nix.mount`, numeric build identities,
 SELinux provisioning and persistent store format. The daemon and its trust
 configuration live under `/usr` in the candidate. The former default profile
-and seed remain available to the rollback fixture. Automatic first-login
-profile initialization is paused during the pilot.
+and seed remain available to the rollback fixture. The first-login service
+uses the Fedora client and daemon policy to initialize the normal Finite
+Home Manager profile.
 
 ## Check the exact image on GitHub Actions
 

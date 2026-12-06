@@ -5,7 +5,6 @@ profile="${FINITE_HOME_PROFILE_PATH:-${XDG_CONFIG_HOME:-$HOME/.config}/finite/pr
 home_flake="${FINITE_HOME_FLAKE_PATH:-${XDG_CONFIG_HOME:-$HOME/.config}/home-manager}"
 running="${FINITE_RUNNING_PROFILE_PATH:-/usr/share/finite/profile.json}"
 seed="${FINITE_PROVISIONED_PROFILE_PATH:-/etc/finite/home-profiles/$(id -un).yaml}"
-nix="${FINITE_NIX_COMMAND:-/nix/var/nix/profiles/default/bin/nix}"
 nix_wait_seconds="${FINITE_NIX_WAIT_SECONDS:-120}"
 home_init="${FINITE_HOME_INIT_COMMAND:-/usr/libexec/finite/home-init}"
 catalog="${FINITE_FOUNDATION_CATALOG:-/usr/share/finite/home-profile-catalog.json}"
@@ -36,10 +35,20 @@ if [[ -e "$home_flake" || -L "$home_flake" ]]; then
 	false
 fi
 
+nix_provider=${FINITE_NIX_PROVIDER:-determinate}
+case "$nix_provider" in
+	determinate) nix="${FINITE_NIX_COMMAND:-/nix/var/nix/profiles/default/bin/nix}" ;;
+	fedora) nix="${FINITE_NIX_COMMAND:-/usr/bin/nix}" ;;
+	*)
+		echo "Unsupported Finite Nix provider: $nix_provider" >&2
+		false
+		;;
+esac
+
 nix_deadline=$((SECONDS + nix_wait_seconds))
 until [[ -x "$nix" ]] &&
 	systemctl is-active --quiet nix-daemon.socket &&
-	systemctl is-active --quiet determinate-nixd.socket; do
+	{ [[ $nix_provider == fedora ]] || systemctl is-active --quiet determinate-nixd.socket; }; do
 	if ((SECONDS >= nix_deadline)); then
 		echo "Finite Nix did not become ready within ${nix_wait_seconds}s: $nix" >&2
 		false
@@ -96,7 +105,8 @@ image_profile=$(jq -r '.profile // ""' "$running")
 # The home preset and the image's upstream lineage are separate identities.
 # Older bundled Foundation catalogs still need the compatible lineage value.
 case "$image_profile:$foundation" in
-	finite:bluefin|finite-dev:bluefin-dx|finite-native:bluefin|finite-native-dev:bluefin-dx)
+	finite:bluefin|finite-dev:bluefin-dx|finite-native:bluefin|finite-native-dev:bluefin-dx|\
+	finite-native-fedora-nix-pilot:bluefin)
 		if jq -e '.foundations | has("finite")' "$catalog" >/dev/null; then
 			foundation=finite
 		fi
