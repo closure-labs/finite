@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Boundary tests for human acceptance carryover; no network or registry is used."""
 import copy
+from datetime import datetime, timezone
 import importlib.util
 from pathlib import Path
 import unittest
@@ -68,6 +69,42 @@ class Decisions(unittest.TestCase):
         self.assertEqual(result['status'], 'covered')
         self.assertEqual(len(result['resolved']), 1)
         self.assertEqual(mod.evaluate(scan(), 'finite', old, revoked=True)['status'], 'revoked')
+
+    def test_renewal_reports_deadlines_for_carried_risk_and_new_fix(self):
+        previous = scan(severity='High')
+        previous['observations'].extend(scan(advisory='CVE-2026-30001', aliases=[])['observations'])
+        accepted = mod.normalize_findings(previous, 'finite')
+        current = copy.deepcopy(previous)
+        current['observations'][0].update(severity='Medium', fixVersions=['4.1'])
+        admission = mod.evaluate(current, 'finite', accepted)
+        report = mod.renewal_report(admission, accepted, '2026-12-01T08:00:00-06:00',
+                                    now=datetime(2026, 12, 8, 14, tzinfo=timezone.utc))
+        self.assertEqual(report, {'mode': 'report-only', 'deadlines': [
+            {'risk': 'high', 'findings': 1, 'days': 7, 'renewBy': '2026-12-08T14:00:00Z', 'state': 'due'},
+            {'risk': 'routine', 'findings': 1, 'days': 30, 'renewBy': '2026-12-31T14:00:00Z', 'state': 'current'},
+        ], 'newlyAvailableFixes': [admission['improved'][0]['key']]})
+        self.assertEqual(admission['status'], 'covered')
+
+    def test_renewal_only_tracks_still_applicable_accepted_findings(self):
+        accepted = mod.normalize_findings(scan(), 'finite')
+        for current, previous in (({'status': 'pass', 'observations': []}, accepted),
+                                  ({'status': 'pass', 'observations': []}, []),
+                                  (scan(severity='High'), accepted), (scan(), [])):
+            with self.subTest(current=current, previous=previous):
+                result = mod.evaluate(current, 'finite', previous)
+                self.assertIsNone(mod.renewal_report(result, previous, '2026-12-01T00:00:00Z'))
+
+    def test_renewal_keeps_unavailable_review_time_unknown(self):
+        current = scan(severity='Low', knownExploited=True, fixVersions=['4.0'])
+        accepted = mod.normalize_findings(current, 'finite')
+        result = mod.evaluate(current, 'finite', accepted)
+        now = datetime(2026, 12, 8, tzinfo=timezone.utc)
+        for submitted_at in (None, 'broken', '2026-12-06', '2026-12-09T00:00:00Z'):
+            with self.subTest(submitted_at=submitted_at):
+                report = mod.renewal_report(result, accepted, submitted_at, now=now)
+                self.assertEqual(report['deadlines'], [{'risk': 'high', 'days': 7, 'findings': 1,
+                                                        'renewBy': None, 'state': 'unknown-review-time'}])
+                self.assertEqual(report['newlyAvailableFixes'], [])
 
     def test_profiles_and_components_do_not_share_acceptance(self):
         old = mod.normalize_findings(scan(), 'finite')

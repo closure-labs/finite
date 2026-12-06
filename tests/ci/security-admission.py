@@ -71,7 +71,7 @@ class AdmissionTests(unittest.TestCase):
         if identity not in self.allowed:
             raise module.authority.AuthorityError('No current maintain/admin exact-head review')
         return {'schema': 1, 'status': 'authorized', 'proposalHash': identity, 'pullRequest': pr,
-                'reviewer': 'maintainer', 'mergeCommit': 'b' * 40}
+                'reviewer': 'maintainer', 'mergeCommit': 'b' * 40, 'reviewSubmittedAt': '2000-01-01T00:00:00Z'}
 
     def historical(self, proposal, number, repository, bot_login, github=None):
         identity = canonical_hash(proposal)
@@ -415,10 +415,26 @@ class AdmissionTests(unittest.TestCase):
 
     def test_old_decision_no_ttl_but_current_role_rechecked(self):
         identity = self.write(self.proposal())
-        self.assertEqual(self.verify()['status'], 'covered')
+        result = self.verify()
+        self.assertEqual(result['status'], 'covered')
+        self.assertEqual(result['exceptionRenewal']['mode'], 'report-only')
+        self.assertIsNone(result['exceptionRenewal']['tracking'])
+        self.assertEqual(result['exceptionRenewal']['deadlines'], [
+            {'risk': 'routine', 'days': 30, 'findings': 1, 'renewBy': '2000-01-31T00:00:00Z', 'state': 'due'},
+        ])
         self.allowed.remove(identity)
         with self.assertRaises(module.authority.AuthorityError):
             self.verify()
+
+    def test_renewal_carries_only_authenticated_tracking(self):
+        self.write(self.proposal())
+        tracking = {'owner': 'maintainer', 'remediation': 'https://github.com/closure-labs/finite/issues/123'}
+
+        def authorize(*args, **kwargs):
+            return {**self.authorize(*args, **kwargs), 'exceptionTracking': tracking}
+
+        with patch.object(module.authority, 'verify_proposal', side_effect=authorize):
+            self.assertEqual(self.verify()['exceptionRenewal']['tracking'], tracking)
 
 
 class AdmissionReadCounts(unittest.TestCase):
