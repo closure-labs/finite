@@ -157,7 +157,7 @@ fi
 test -r "$firmware"
 test -r "$variables"
 test -e /dev/kvm
-sudo chmod a+rw /dev/kvm
+if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then sudo chmod a+rw /dev/kvm; fi
 # Keep key material and the kickstart outside all artifact upload globs.
 secrets="$state/secrets"
 mkdir -m 0700 "$secrets"

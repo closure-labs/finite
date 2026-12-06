@@ -64,7 +64,7 @@ env:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ github.event_name == 'pull_request' && inputs.vm_validation && !inputs.publish && inputs.profile == 'finite' && 150 || 120 }}
+    timeout-minutes: ${{ inputs.vm_validation && !inputs.publish && 150 || 120 }}
     outputs:
       digest: ${{ steps.resume.outputs.digest || steps.inspect.outputs.digest }}
       previous: ${{ steps.resume.outputs.previous || steps.prepare.outputs.previous }}
@@ -101,6 +101,15 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Verify KVM before assembling the local candidate
+        if: inputs.vm_validation && !inputs.publish
+        env:
+          PHASE: fresh
+        run: |
+          if [[ -c /dev/kvm && ( ! -r /dev/kvm || ! -w /dev/kvm ) ]]; then
+            sudo -n chmod a+rw /dev/kvm || true
+          fi
+          timeout 20s python3 scripts/ci/vm-host.py --output ".bluebuild/$PROFILE-fresh-vm-host.json"
       - name: Recheck governed validation tree before image setup
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         env:

@@ -35,7 +35,7 @@ on:
         type: boolean
         default: false
       qualify:
-        description: Bypass exact qualification reuse and force fresh Secure Boot tests
+        description: Force fresh Secure Boot tests on main, or boot one unpublished channel in a branch VM
         type: boolean
         default: false
       decision_request:
@@ -65,7 +65,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.event_name == 'pull_request_review' && format('finite-review-{0}', github.run_id) || github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && format('finite-main-{0}-{1}-{2}', github.sha, github.event_name, inputs.proposal_hash || inputs.prepare_run || inputs.target || 'automatic') || format('finite-validation-{0}-{1}', github.ref, github.event_name == 'workflow_dispatch' && inputs.diagnostic_security && inputs.target || 'all') }}
+  group: ${{ github.event_name == 'pull_request_review' && format('finite-review-{0}', github.run_id) || github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && format('finite-main-{0}-{1}-{2}', github.sha, github.event_name, inputs.proposal_hash || inputs.prepare_run || inputs.target || 'automatic') || format('finite-validation-{0}-{1}', github.ref, github.event_name == 'workflow_dispatch' && (inputs.diagnostic_security || inputs.qualify) && inputs.target || 'all') }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
 jobs:
@@ -322,6 +322,8 @@ jobs:
       profile: ${{ matrix.profile }}
       channel: ${{ matrix.channel }}
       publish: false
+      vm_validation: ${{ github.repository == 'closure-labs/finite' && startsWith(github.ref, 'refs/heads/') && inputs.qualify && inputs.target == matrix.channel }}
+      force_qualification: ${{ inputs.qualify || false }}
       diagnostic_security: ${{ inputs.diagnostic_security || false }}
       payload_artifact_id: ${{ needs.payload.outputs.artifact_id }}
       payload_sha256: ${{ needs.payload.outputs.sha256 }}

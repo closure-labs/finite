@@ -27,7 +27,11 @@ if [[ $operation == updated || ($operation == initialize && $phase_name != upgra
 fi
 case "$operation" in
 initialize)
-ssh "${ssh_args[@]}" bash -s -- "$profile" "$phase_name" <<'GUEST' 2>&1 | python3 scripts/bluebuild/guest-timings.py "$state/guest-timings.json" --log "$state/home-init.log.gz" --secret "$secrets/luks-key"
+selection=base
+if [[ $phase_name != upgrade && $profile == finite-dev ]]; then
+  selection=developer
+fi
+ssh "${ssh_args[@]}" bash -s -- "$profile" "$phase_name" "$selection" <<'GUEST' 2>&1 | python3 scripts/bluebuild/guest-timings.py "$state/guest-timings.json" --log "$state/home-init.log.gz" --secret "$secrets/luks-key"
 set -euo pipefail
 guest_now() {
   local uptime unused
@@ -71,8 +75,6 @@ trap guest_exit EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 guest_begin startup-checks
-jq -n --arg foundation "$(jq -r .foundation /usr/share/finite/profile.json)" \
-  '{schema:3,foundation:$foundation,hardware:"generic-x86_64",packages:[],roles:[],capabilities:[],identity:{}}' >"$HOME/profile.json"
 export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 export FINITE_NIX_COMMAND=/nix/var/nix/profiles/default/bin/nix
@@ -88,12 +90,51 @@ stat -c '%u:%g %a %n' /home/linuxbrew/.linuxbrew /home/linuxbrew/.linuxbrew/Home
 [[ -w /home/linuxbrew/.linuxbrew/Homebrew && -w /home/linuxbrew/.linuxbrew/Cellar ]]
 guest_begin predecessor-preparation
 if [[ $2 == upgrade ]]; then
+  jq -n --arg foundation "$(jq -er .foundation /usr/share/finite/profile.json)" \
+    '{schema:3,foundation:$foundation,hardware:"generic-x86_64",packages:[],roles:[],capabilities:[],identity:{}}' >"$HOME/profile.json"
   bash /var/lib/finite-vm/prepare-predecessor-home
 fi
 guest_begin home-init
 guest_disk_snapshot before-initialize
-echo 'Building and activating the base Home Manager environment'
-FOUNDATION_TIMINGS=1 /usr/libexec/finite/home-init --profile "$HOME/profile.json" </dev/null 2>&1
+if [[ $2 == upgrade ]]; then
+  echo 'Building and activating the predecessor Home Manager environment'
+  FOUNDATION_TIMINGS=1 /usr/libexec/finite/home-init --profile "$HOME/profile.json" </dev/null 2>&1
+else
+  # The guest is headless. Supply only the graphical selector's response and
+  # run the bundled adapter, catalog, Nix socket checks and initializer.
+  (
+    selector=$(mktemp -d)
+    trap 'rm -f -- "$selector/zenity" "$selector/used"; rmdir -- "$selector"' EXIT
+    cat >"$selector/zenity" <<'SELECTOR'
+#!/usr/bin/env bash
+set -eu
+case "${1:-}" in
+  --list)
+    case "$FINITE_VM_SELECTION" in
+      base) ;;
+      developer) printf '%s\n' developer ;;
+      *) exit 2 ;;
+    esac
+    touch "${FINITE_VM_SELECTOR_RECEIPT:?}"
+    ;;
+  --error) exit 0 ;;
+  *) exit 2 ;;
+esac
+SELECTOR
+    chmod 700 "$selector/zenity"
+    PATH="$selector:$PATH" FINITE_VM_SELECTION="$3" FINITE_VM_SELECTOR_RECEIPT="$selector/used" FOUNDATION_TIMINGS=1 \
+      /usr/libexec/finite/home-first-login </dev/null
+    [[ -f "$selector/used" ]] || { echo 'Fresh first login did not reach the role selector' >&2; exit 1; }
+  )
+  if [[ $3 == developer ]] && jq -e '.foundations | has("finite")' /usr/share/finite/home-profile-catalog.json >/dev/null; then
+    generation="${XDG_STATE_HOME:-$HOME/.local/state}/home-manager/gcroots/current-home"
+    configuration="${XDG_CONFIG_HOME:-$HOME/.config}/home-manager"
+    before=$(sha256sum -- "$configuration/profile.json" "$configuration/flake.lock")
+    PATH="${FINITE_NIX_COMMAND%/*}:$PATH" FOUNDATION_TIMINGS=0 \
+      "$generation/home-path/bin/foundation" home apply </dev/null
+    [[ $(sha256sum -- "$configuration/profile.json" "$configuration/flake.lock") == "$before" ]]
+  fi
+fi
 GUEST
 # A diagnostic storage failure is distinct from the guest process exit. The
 # pipeline above preserves a nonzero SSH status; only successful guests reach
@@ -109,25 +150,74 @@ CAPTURE
 # Initializers and their children must not consume commands from bash -s stdin.
 # Establish the fixture over a separate SSH request, then prove it exists before
 # changing deployments so an uncreated marker cannot masquerade as data loss.
-ssh "${ssh_args[@]}" python3 - >"$state/initialized-home.json" <<'HOME_INITIALIZED'
+ssh "${ssh_args[@]}" python3 - "$phase_name" "$selection" >"$state/initialized-home.json" <<'HOME_INITIALIZED'
 import hashlib
 import json
+import os
 from pathlib import Path
+import re
+import subprocess
+import sys
 
-configuration = Path.home() / '.config/home-manager'
+phase, selection = sys.argv[1:]
+config_home = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
+configuration = config_home / 'home-manager'
 customization = configuration / 'customize.nix'
 for name in ('flake.nix', 'flake.lock', 'profile.json', 'customize.nix'):
     if not (configuration / name).is_file():
         raise ValueError('Home initialization did not produce the required configuration file: ' + name)
 if Path('/var/home/nix/finite-acceptance').read_text().rstrip('\n') != 'persistent-nix-state':
     raise ValueError('Nix persistence fixture was not initialized')
+
+checks = {'nixState': True, 'homeCustomization': True}
+evidence = {'schema': 1, 'status': 'pass', 'checks': checks}
+if phase != 'upgrade':
+    image = Path('/usr/share/finite')
+    image_profile = json.loads((image / 'profile.json').read_text())
+    catalog = json.loads((image / 'home-profile-catalog.json').read_text())
+    installed = json.loads((configuration / 'profile.json').read_text())
+    expected_preset = 'finite' if 'finite' in catalog['foundations'] else image_profile['foundation']
+    expected_roles = ['developer'] if selection == 'developer' else []
+    if (installed.get('foundation'), installed.get('roles')) != (expected_preset, expected_roles):
+        raise ValueError('First login did not select the expected preset and roles')
+    checks['firstLogin'] = True
+
+    source = json.loads((image / 'foundation-source.json').read_text())
+    lock = json.loads((configuration / 'flake.lock').read_text())
+    foundation_node = lock['nodes'][lock['root']]['inputs']['foundation']
+    locked = lock['nodes'][foundation_node]['locked']
+    if not all(source.get(key) and source[key] == locked.get(key) for key in ('rev', 'narHash')):
+        raise ValueError('Personal Foundation lock does not match the image source')
+    evidence['foundation'] = {'preset': expected_preset, 'roles': expected_roles,
+                              'rev': source['rev'], 'narHash': source['narHash']}
+
+    if selection == 'developer':
+        ghostty = config_home / 'ghostty/config.ghostty'
+        commands = re.findall(r'^command\s*=\s*(\S+)\s*$', ghostty.read_text(), re.MULTILINE)
+        if len(commands) != 1 or not re.fullmatch(r'/nix/store/[a-z0-9]{32}-[^/]+/bin/zsh', commands[0]):
+            raise ValueError('Ghostty does not select the managed Zsh')
+        zsh = commands[0]
+        shell_check = '''
+          [[ $SHELL == "$1" && $ZDOTDIR == "$2" && -r $ZDOTDIR/.zshrc ]] || exit 1
+          [[ $STARSHIP_CONFIG == "$ZDOTDIR/starship.toml" && -s $STARSHIP_CONFIG ]] || exit 2
+          (( $+widgets[fzf-history-widget] && $+widgets[_fzf_file_no_hidden] )) || exit 3
+          zvm_after_init || exit 4
+          [[ $(bindkey '^R') == *fzf-history-widget ]] || exit 5
+        '''
+        subprocess.run([zsh, '-lic', shell_check, 'finite-vm', zsh, str(config_home / 'zsh')],
+                       env={**os.environ, 'TERM': 'xterm-256color'}, stdin=subprocess.DEVNULL,
+                       stdout=sys.stderr, check=True, timeout=30)
+        checks['developerShell'] = True
+        if expected_preset == 'finite':
+            checks['developerReapply'] = True
+
 with customization.open('a') as output:
     output.write('\n# VM acceptance customization\n')
 content = customization.read_bytes()
 if b'VM acceptance customization' not in content:
     raise ValueError('Home customization fixture was not initialized')
-print(json.dumps({'schema': 1, 'status': 'pass', 'checks': {'nixState': True, 'homeCustomization': True},
-                  'customizationSha256': hashlib.sha256(content).hexdigest()}))
+evidence['customizationSha256'] = hashlib.sha256(content).hexdigest()
+print(json.dumps(evidence))
 HOME_INITIALIZED
 
 ;;
