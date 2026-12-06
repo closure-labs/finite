@@ -59,3 +59,43 @@ it against the same sealed digest before another promotion attempt. If main
 changes any release inputs, qualify a new candidate and obtain new attended
 evidence. Retain the successful promotion receipt with the preceding digest
 for recovery. [Release pipeline](ci-and-releases.md)
+
+## First stable publication
+
+On 2026-12-06 UTC, the protected workflow published `finite-native` at
+`sha256:159b6970ceee28e1f28868cdf5df78df84f16e2a6b693b738c7150823153009e`.
+The public tag resolved to that digest and Cosign verified it against the
+Finite key. The protected VM qualified rollback using the signed bootstrap digest
+`sha256:325aa3b355aef4c2a58402e0b09352ff2137f04589626372851dd2b06964d7b1`.
+[Protected run](https://github.com/closure-labs/finite/actions/runs/47573174725)
+[Promotion receipt](https://github.com/closure-labs/finite/actions/runs/47573174725/artifacts/15964055170)
+
+Attempt 1 qualified the sealed image from
+`7150ff3f05404335addd345db4a1245522318cba` and its ISO, with SHA-256
+`74c1f43c84038009e212a475f17e3f24c8a766298b833f25d5ab11fdbfe3270b`. The Btrfs
+rehearsal read 116,104 staged composefs objects, completed all 24 stress
+rounds at 256 MiB per file with zero new fs-verity corruption messages, and
+recovered the legacy boot after three simulated interruptions. The Dell XPS
+review recorded Secure Boot, both unlock paths, native upgrade and rollback,
+and the return to the legacy boot. Attempt 2 reran only promotion after the
+hardware receipt merged and used the evidence retained by attempt 1.
+[VM and migration evidence](https://github.com/closure-labs/finite/actions/runs/47573174725/artifacts/15960878558)
+[Exact ISO](https://github.com/closure-labs/finite/actions/runs/47573174725/artifacts/15961550348)
+[Attended acceptance](https://github.com/closure-labs/finite/pull/543)
+
+GitHub Actions recorded these elapsed times in the first protected run.
+
+| Interval | Elapsed |
+| --- | ---: |
+| Source merge to VM qualification complete | 2 h 38 min 39 s |
+| Source merge to OCI signing complete | 2 h 40 min 14 s |
+| Exact-media job including setup, verification and uploads | 1 h 39 min 50 s |
+| Independent seal verification and exact-ISO qualification step | 1 h 35 min 38 s |
+| Production candidate and VM evidence upload | 2 s |
+| Qualified ISO upload | 63 s |
+| Attended approval to completed public tag readback | 8 min 14 s |
+| Promotion-only retry job | 1 min 44 s |
+
+[Source merge](https://github.com/closure-labs/finite/pull/540)
+[Exact-media job](https://github.com/closure-labs/finite/actions/runs/47573174725/job/145857851961)
+[Promotion retry](https://github.com/closure-labs/finite/actions/runs/47573174725/job/145903357790)
