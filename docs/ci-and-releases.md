@@ -5,6 +5,11 @@ as `image-version: latest@sha256:…`. The OSTree and native recipes for each
 base share its channel and digest. The updater follows the channel recorded
 in the recipes. Each profile publishes independently to `ghcr.io/closure-labs/finite`.
 
+`finite-dev` and `finite-native-dev` follow Bluefin DX. Legacy `finite-dev`
+is the primary Dell XPS workstation channel and gets its own regular Dev
+updates. The standard profiles share the Bluefin Classic base. All four
+can reuse the same trusted Foundation payload when its derivation matches.
+
 For human findings decisions, start with [security review](security-review.md).
 [Implementation status](ci-maintainer-decisions.md#bootstrap-and-cutover) tracks
 the one-time policy activation and release transition.
@@ -261,8 +266,8 @@ arrive together through authenticated upstream image updates. See the
 
 [Update Bluefin upstream](https://github.com/closure-labs/finite/actions/workflows/update-bluefin.yml)
 polls GHCR every four hours at minute 43 and supports manual dispatch. It resolves
-both `stable` references to immutable Linux amd64 manifests, validates their
-platforms, and compares them with the committed recipe digests. For an OCI index,
+the configured Classic and DX references to immutable Linux amd64 manifests,
+validates their platforms, and compares them with the committed recipe digests. For an OCI index,
 it selects the unique Linux amd64 child so unrelated architecture updates do not
 trigger builds. Both lookups must succeed before any recipe is changed.
 
@@ -273,16 +278,15 @@ protected merge-queue integration. A successful short resolution job records the
 observed digests and check time in its summary and a 14-day evidence artifact,
 independently of the longer PR validation job.
 
-A separate job reconciles all three public channel tags against the approved digests on
-main, even if upstream resolution or PR validation fails. Missing tags, a wrong
-base or profile, stale or missing image-input identity, and divergent
-`finite`/`latest` aliases require recovery.
-If a main publication is already active, recovery waits for the next poll;
-otherwise it dispatches Build Finite with `reconcile=true`. That run recomputes
-the affected profiles before building. Observing an upstream update never marks
-it as published, so failed post-merge publication is retried on later polls.
-This comparison covers approved base updates; ordinary code changes and floating
-dependencies retain the daily full-build safety net.
+A separate job checks all four profiles against the approved image inputs on
+main after upstream resolution and PR validation, including failed runs. It
+reports missing or mismatched tags and divergent `finite`/`latest` aliases.
+It dispatches per-profile recovery for `finite`, `finite-dev`, and
+`finite-native-dev` when that profile has no matching active publication.
+Each dispatch records the main revision it observed. Native stable drift is
+reported as awaiting attended qualification. Failed post-merge publication can
+be retried on the next poll. Ordinary code changes and floating dependencies
+retain the daily full-build safety net.
 
 Registry reads use four attempts at most, each bounded to 30 seconds, with 2, 4
 and 8-second retry delays for transient errors. Authentication failures, invalid
@@ -303,10 +307,10 @@ To inspect state locally without publishing or dispatching workflows:
 nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py reconcile
 ```
 
-To recover approved channels manually:
+To run the same per-profile recovery pass on GitHub:
 
 ```bash
-gh workflow run build.yml --ref main -f reconcile=true
+gh workflow run update-bluefin.yml --ref main
 ```
 
 ## Image signing

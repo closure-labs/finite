@@ -32,6 +32,8 @@ NEW = 'sha256:' + 'a' * 64
 IMAGE = 'sha256:' + 'b' * 64
 IDENTITY = 'v1:' + 'c' * 64
 PAYLOAD = '/nix/store/fixture.drv'
+REVISION = 'f' * 40
+RECOVERY_ENV = {'GITHUB_SHA': REVISION, 'GITHUB_REPOSITORY': upstream.PROJECT, 'GITHUB_REF': 'refs/heads/main'}
 
 
 class BluefinTests(unittest.TestCase):
@@ -55,6 +57,7 @@ class BluefinTests(unittest.TestCase):
         current_main.start()
         self.addCleanup(current_main.stop)
         self.approved = upstream.recipes(self.root)
+        self.all_profiles = upstream.recipes(self.root, include_native=True)
         self.observed = {r['base']: r['digest'] for r in self.approved.values()}
         verification = patch.object(upstream, 'authenticate', return_value={'verified': True})
         verification.start()
@@ -72,15 +75,16 @@ class BluefinTests(unittest.TestCase):
 
     def published(self, reference, **_kwargs):
         tag = reference.rsplit(':', 1)[1]
-        profile, recipe = next((p, r) for p, r in self.approved.items() if tag in r['tags'])
+        profile, recipe = next((p, r) for p, r in self.all_profiles.items() if tag in r['tags'])
         return {'Digest': IMAGE, 'Labels': {
             'org.opencontainers.image.base.digest': recipe['digest'],
             'io.finite.profile': profile,
             'io.finite.build-inputs': IDENTITY,
+            'io.finite.boot-architecture': 'native-composefs' if profile in upstream.NATIVE_PROFILES else None,
             'org.opencontainers.image.source': 'https://github.com/closure-labs/finite',
         }}
 
-    def test_native_recipes_are_supported_without_joining_automatic_channels(self):
+    def test_native_recipes_are_supported_without_changing_legacy_selection(self):
         self.assertEqual(set(upstream.recipes(self.root)), {'finite', 'finite-dev'})
         native = upstream.recipe('finite-native-dev', self.root)
         self.assertEqual(native['base'], 'ghcr.io/ublue-os/bluefin-dx')
@@ -280,14 +284,85 @@ class BluefinTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 upstream.reconcile(self.root)
 
-    def test_recovery_defers_to_active_publication_then_retries(self):
-        plan = {'checks': True, 'nix': False, 'profiles': ['finite-dev']}
-        with patch.object(upstream, 'reconcile', return_value=plan), patch.object(upstream, 'github', return_value={'workflow_runs': [{'event': 'push'}]}), patch.object(upstream.subprocess, 'run') as run:
-            self.assertFalse(upstream.recover(self.root)['dispatched'])
+    def test_recovery_reports_stable_native_drift_without_dispatch(self):
+        def only_stable_drift(reference, **kwargs):
+            if reference.endswith(':finite-native'):
+                return None
+            return self.published(reference, **kwargs)
+
+        with patch.dict(os.environ, RECOVERY_ENV), patch.object(upstream, 'inspect', side_effect=only_stable_drift), \
+                patch.object(upstream, 'github') as github, patch.object(upstream.subprocess, 'run') as run:
+            self.assertEqual(upstream.recover(self.root), {'sourceRevision': REVISION, 'channels': {
+                'finite': 'current', 'finite-dev': 'current', 'finite-native': 'awaiting-attended-qualification',
+                'finite-native-dev': 'current',
+            }})
+            github.assert_not_called()
             run.assert_not_called()
-        with patch.dict(os.environ, GITHUB_REPOSITORY='closure-labs/finite'), patch.object(upstream, 'reconcile', return_value=plan), patch.object(upstream, 'github', return_value={'workflow_runs': []}), patch.object(upstream.subprocess, 'run') as run:
-            self.assertTrue(upstream.recover(self.root)['dispatched'])
-            self.assertIn('reconcile=true', run.call_args.args[0])
+
+    def test_recovery_dispatches_only_the_profile_without_active_publication(self):
+        def inspect(reference, **kwargs):
+            image = self.published(reference, **kwargs)
+            if reference.endswith((':finite-dev', ':finite-native-dev')):
+                image['Labels']['io.finite.build-inputs'] = 'v1:' + 'd' * 64
+            return image
+
+        active = {'id': 23, 'run_attempt': 2, 'event': 'push', 'status': 'in_progress', 'head_sha': REVISION,
+                  'head_branch': 'main', 'path': '.github/workflows/build.yml',
+                  'head_repository': {'full_name': upstream.PROJECT}, 'display_title': 'Build Finite'}
+
+        def github(path):
+            if path.startswith('actions/workflows/'):
+                runs = [active] if '&status=in_progress&' in path else []
+                return {'total_count': len(runs), 'workflow_runs': runs}
+            if path == 'actions/runs/23/attempts/2/jobs?per_page=100':
+                return {'total_count': 3, 'jobs': [
+                    {'name': 'Publish (finite-dev) / qualification / phase (fresh)', 'status': 'in_progress'},
+                    {'name': 'Native production / Verify exact production image and boot its ISO', 'status': 'completed'},
+                    {'name': 'Publish release / publish', 'status': 'in_progress'},
+                ]}
+            if path == 'git/ref/heads/main':
+                return {'ref': 'refs/heads/main', 'object': {'type': 'commit', 'sha': REVISION}}
+            self.fail(f'Unexpected request: {path}')
+
+        with patch.dict(os.environ, RECOVERY_ENV), patch.object(upstream, 'inspect', side_effect=inspect), \
+                patch.object(upstream, 'github', side_effect=github), patch.object(upstream.subprocess, 'run') as run:
+            states = upstream.recover(self.root)['channels']
+            self.assertEqual(states['finite-dev'], 'publication-active')
+            self.assertEqual(states['finite-native-dev'], 'dispatched')
+            run.assert_called_once_with(['gh', 'workflow', 'run', 'build.yml', '--repo', upstream.PROJECT,
+                                         '--ref', 'main', '-f', 'target=finite-native-dev',
+                                         '-f', 'recovery_revision=' + REVISION], check=True, timeout=90)
+
+    def test_explicit_queued_recovery_is_correlated_by_title_before_jobs_exist(self):
+        active = {'id': 24, 'run_attempt': 1, 'event': 'workflow_dispatch', 'status': 'queued',
+                  'head_sha': REVISION, 'head_branch': 'main', 'path': '.github/workflows/build.yml',
+                  'head_repository': {'full_name': upstream.PROJECT},
+                  'display_title': 'Build Finite [target:finite-native-dev]'}
+
+        def github(path):
+            self.assertIn('actions/workflows/build.yml/runs?', path)
+            self.assertIn(f'head_sha={REVISION}', path)
+            runs = [active] if '&status=queued&' in path else []
+            return {'total_count': len(runs), 'workflow_runs': runs}
+
+        with patch.object(upstream, 'github', side_effect=github):
+            self.assertEqual(upstream.active_publication_profiles(REVISION, {'finite-native-dev'}), {'finite-native-dev'})
+
+        workflow = yaml.safe_load((ROOT / '.github/workflows/build.yml').read_text())
+        self.assertIn("format(' [target:{0}]', inputs.target)", workflow['run-name'])
+        self.assertIn("format(' [decision:{0}]', inputs.decision_request)", workflow['run-name'])
+
+    def test_recovery_fails_closed_on_incomplete_run_inventory(self):
+        with patch.object(upstream, 'github', return_value={'total_count': 12, 'workflow_runs': []}):
+            with self.assertRaisesRegex(ValueError, 'Incomplete workflow_runs inventory'):
+                upstream.active_publication_profiles(REVISION, {'finite-native-dev'})
+
+    def test_advanced_main_prevents_stale_recovery_dispatch(self):
+        with patch.dict(os.environ, RECOVERY_ENV), patch.object(upstream, 'drifted_profiles', return_value=['finite-native-dev']), \
+                patch.object(upstream, 'active_publication_profiles', return_value=set()), \
+                patch.object(upstream, 'main_revision', return_value='e' * 40), patch.object(upstream.subprocess, 'run') as run:
+            self.assertEqual(upstream.recover(self.root)['channels']['finite-native-dev'], 'superseded')
+            run.assert_not_called()
 
     def test_freshness_uses_successful_check_job_even_if_parent_failed(self):
         now = datetime(2026, 9, 7, 12, tzinfo=timezone.utc)
