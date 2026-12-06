@@ -23,6 +23,13 @@ BOOT_FLAGS = ('secureBoot', 'encryptedRoot', 'selinuxEnforcing', 'efiUpdaterSucc
 BOOT_ID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 HASH = re.compile(r'[0-9a-f]{64}')
 XPS_CHECKS = ('secureBoot', 'recoveryKeyUnlock', 'graphicalUnlock', 'legacyBoot', 'nativeUpgrade', 'nativeRollback')
+# The first stable receipt predated the predecessor field. Its protected
+# qualification and reviewed hardware receipt remain valid as published.
+FIRST_STABLE_LIFECYCLE = (
+    'sha256:159b6970ceee28e1f28868cdf5df78df84f16e2a6b693b738c7150823153009e',
+    'sha256:325aa3b355aef4c2a58402e0b09352ff2137f04589626372851dd2b06964d7b1',
+    '47573174725', '1',
+)
 
 
 def read(path, binary=False):
@@ -94,7 +101,7 @@ def validate_vm(directory, record, image, run, attempt, seal, sealed_artifact, *
             raise ValueError('Native image lacks exact update and rollback evidence for the selected predecessor')
     if profile == STABLE:
         validate_stable_migration(directory, proof, seal, acceptance)
-    return proof, acceptance
+    return proof, acceptance, previous
 
 
 def validate_stable_migration(directory, proof, seal, acceptance):
@@ -117,21 +124,24 @@ def validate_stable_migration(directory, proof, seal, acceptance):
     verify(report, proof)
 
 
-def validate_hardware(proposal, proof, acceptance, digest):
+def validate_hardware(proposal, proof, acceptance, digest, predecessor):
     expected = {key: proof[key] for key in ('profile', 'sourceRevision', 'producerRun', 'producerAttempt',
                                             'bootableRootDigest', 'bootCertificateDerSha256')}
     expected.update(digest=digest, isoSha256=acceptance['isoSha256'], machine='Dell XPS')
     body = proposal.get('payload', {})
+    lifecycle = (digest, predecessor, proof['producerRun'], proof['producerAttempt'])
+    if lifecycle != FIRST_STABLE_LIFECYCLE or 'predecessorDigest' in body:
+        expected['predecessorDigest'] = predecessor
     checks = body.get('checks', {})
     if (proposal.get('schema') != 1 or proposal.get('kind') != 'native-xps-acceptance'
             or set(body) != {*expected, 'checks', 'installedUkiSha256'}
             or any(body.get(key) != value for key, value in expected.items())
             or body.get('installedUkiSha256') not in {uki['sha256'] for uki in proof['ukis']}
             or set(checks) != set(XPS_CHECKS) or any(checks[key] is not True for key in XPS_CHECKS)):
-        raise ValueError('XPS acceptance does not bind all attended checks to this stable candidate')
+        raise ValueError('XPS acceptance does not bind all attended checks to this stable candidate and predecessor')
 
 
-def authorize_hardware(vm, digest):
+def authorize_hardware(proof, acceptance, digest, predecessor):
     # The workflow's original attempt remains the immutable artifact source.
     # The live GitHub read resolves an independently reviewed hardware receipt.
     sys.path.insert(0, str(ROOT / 'scripts/ci'))
@@ -148,12 +158,12 @@ def authorize_hardware(vm, digest):
     proposal = authority.document_at(api, publication.REPOSITORY, path, current)
     if authority.proposal_path(proposal) != path:
         raise ValueError('XPS acceptance filename does not match the exact candidate')
-    validate_hardware(proposal, read(vm / 'production-input.json'), read(vm / 'production-acceptance.json'), digest)
+    validate_hardware(proposal, proof, acceptance, digest, predecessor)
     number = authority.find_origin_pr(proposal, publication.REPOSITORY, bot)
     receipt = authority.verify_proposal(proposal, number, publication.REPOSITORY, bot)
     if api(endpoint) != main:
         raise ValueError('Main changed while hardware acceptance was authenticated')
-    return {**receipt, 'mainRevision': current}
+    return {**receipt, 'mainRevision': current, 'predecessorDigest': predecessor}
 
 
 def prepare(evidence, vm, revision, run, attempt, sealed_artifact, root, profile=PROFILE):
@@ -175,9 +185,10 @@ def prepare(evidence, vm, revision, run, attempt, sealed_artifact, root, profile
         raise ValueError('Native publication does not match its captured public predecessor')
     receipt = read(evidence / f'{profile}-native-seal.json', binary=True)
     publication.validate_boot_seal(record, receipt, digest, revision, root)
-    validate_vm(vm, record, image, run, attempt, json.loads(receipt), sealed_artifact, profile=profile, root=root)
+    proof, acceptance, predecessor = validate_vm(vm, record, image, run, attempt, json.loads(receipt), sealed_artifact,
+                                                 profile=profile, root=root)
     publication.security.verify(evidence / f'security-{profile}', image)
-    return record, image, digest
+    return record, image, digest, proof, acceptance, predecessor
 
 
 def main():
@@ -191,12 +202,13 @@ def main():
     if (env.get('GITHUB_ACTIONS') != 'true' or env.get('GITHUB_WORKFLOW_REF') != WORKFLOW
             or env.get('GITHUB_REPOSITORY') != publication.REPOSITORY or env.get('GITHUB_REF') != 'refs/heads/main'):
         parser.error('Native publication requires the protected workflow on Finite main')
-    record, image, digest = prepare(args.evidence, args.vm, env['GITHUB_SHA'],
-                                    env['GITHUB_RUN_ID'], env['VM_ATTEMPT'], env['SEALED_EVIDENCE'], ROOT, args.profile)
+    record, image, digest, proof, acceptance, predecessor = prepare(
+        args.evidence, args.vm, env['GITHUB_SHA'], env['GITHUB_RUN_ID'], env['VM_ATTEMPT'],
+        env['SEALED_EVIDENCE'], ROOT, args.profile)
     if args.operation == 'promote':
         subprocess.run(['cosign', 'verify', '--new-bundle-format=false', '--key', str(ROOT / 'cosign.pub'), image],
                        check=True, stdout=subprocess.DEVNULL, timeout=150)
-        hardware = authorize_hardware(args.vm, digest) if args.profile == STABLE and not record['publishedDigest'] else None
+        hardware = authorize_hardware(proof, acceptance, digest, predecessor) if args.profile == STABLE else None
         accepted_main = hardware['mainRevision'] if hardware else None
         target = REPOSITORY + ':' + args.profile
         observed = publication.upstream.inspect(target, allow_missing=True)

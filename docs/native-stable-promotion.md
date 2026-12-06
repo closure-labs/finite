@@ -18,22 +18,27 @@ digest. Review new stable scan findings in their own maintainer proposal.
 After an accepted security decision changes main, dispatch from that revised
 protected source for fresh stable evidence before testing on real hardware.
 
-## First stable hardware acceptance
+## Attended hardware acceptance for each stable promotion
 
 The protected run signs the candidate in GHCR by digest. The operator can use
 that signed digest and the verified production ISO before the public tag moves.
 Get the image reference from `production-input.json` and the ISO checksum from
-`production-acceptance.json` in the same run. Verify the registry signature
-with Finite's reviewed public key and check the ISO against `SHA256SUMS`.
+`production-acceptance.json` in the same run. Read the exact predecessor image
+from `predecessor.image` in `production-lifecycle.json`. Verify the registry
+signature with Finite's reviewed public key and check the ISO against
+`SHA256SUMS`.
 
-On an XPS already running native, set `image` to the verified digest reference
-and stage it with `sudo bootc switch --enforce-container-sigpolicy "$image"`.
-Compare the staged image digest and composefs root in `sudo bootc status --json`
-with the production evidence before rebooting. At the XPS, verify the enrolled
-boot certificate, measure the booted UKI, and test the recovery and graphical
-unlock. Use `sudo bootc rollback` and reboot to confirm the previous native
-deployment boots. Check the legacy boot separately. For an XPS running OSTree,
-use the parallel installation in the [workstation runbook](workstation-native-migration-runbook.md).
+On an XPS already running native, check that the booted image in
+`sudo bootc status --json` matches the exact qualified predecessor. If needed,
+install or switch to that signed predecessor, reboot, and confirm its digest
+before staging the candidate. Set `image` to the verified candidate digest
+reference and stage it with `sudo bootc switch --enforce-container-sigpolicy
+"$image"`. Compare the staged image digest and composefs root with the
+production evidence before rebooting. Verify the enrolled boot certificate,
+measure the booted UKI, and test the recovery and graphical unlock. Use
+`sudo bootc rollback` and reboot to confirm the exact predecessor boots again.
+Check the legacy boot separately. For an XPS running OSTree, use the parallel
+installation in the [workstation runbook](workstation-native-migration-runbook.md).
 
 When the attended checks pass, review and merge a one-file PR targeting main
 with `docs/native-acceptance/<candidate digest hex>.json`. Its JSON envelope
@@ -44,6 +49,7 @@ has `schema` equal to `1`, `kind` equal to `native-xps-acceptance`, and a
 | --- | --- |
 | `profile`, `machine` | `finite-native` and `Dell XPS` |
 | `digest` | Candidate OCI digest, including `sha256:` |
+| `predecessorDigest` | OCI digest from `predecessor.image` in `production-lifecycle.json`, including `sha256:` |
 | `sourceRevision`, `producerRun`, `producerAttempt`, `bootableRootDigest`, `bootCertificateDerSha256` | Exact strings from `production-input.json` |
 | `isoSha256` | Exact checksum from `production-acceptance.json` |
 | `installedUkiSha256` | UKI measured on the XPS, present in the same production proof |
@@ -53,12 +59,15 @@ Retry the stable promotion job on the original Build Finite run after the
 receipt merges. Promotion verifies the exact current Decider approval and
 document provenance through GitHub, then requires that same authenticated main
 revision immediately before moving the public tag. A change during the check
-stops the attempt. The retry reauthenticates the receipt and the expected tag
-predecessor. If scan evidence expires, refresh
-it against the same sealed digest before another promotion attempt. If main
-changes any release inputs, qualify a new candidate and obtain new attended
-evidence. Retain the successful promotion receipt with the preceding digest
-for recovery. [Release pipeline](ci-and-releases.md)
+stops the attempt. Every retry repeats hardware authorization against the
+original qualified predecessor. When the tag already points to the candidate,
+promotion verifies that state and records the result. If the live tag points
+to a different digest than either the candidate or the captured public
+predecessor, requalify against the current tag. If scan evidence expires,
+refresh it against the same sealed digest before another promotion attempt.
+If main changes any release inputs, qualify a new candidate and obtain new
+attended evidence. Retain the successful promotion receipt for recovery.
+[Release pipeline](ci-and-releases.md)
 
 ## First stable publication
 
@@ -67,6 +76,9 @@ On 2026-12-06 UTC, the protected workflow published `finite-native` at
 The public tag resolved to that digest and Cosign verified it against the
 Finite key. The protected VM qualified rollback using the signed bootstrap digest
 `sha256:325aa3b355aef4c2a58402e0b09352ff2137f04589626372851dd2b06964d7b1`.
+The original attended receipt predates `predecessorDigest`. Its existing
+approval remains valid for this exact published candidate and bootstrap
+predecessor pair.
 [Protected run](https://github.com/closure-labs/finite/actions/runs/47573174725)
 [Promotion receipt](https://github.com/closure-labs/finite/actions/runs/47573174725/artifacts/15964055170)
 
