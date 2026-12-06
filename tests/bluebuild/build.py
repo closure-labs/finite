@@ -31,6 +31,7 @@ class BuildInputs(unittest.TestCase):
                 self.assertEqual(locked['alt-tags'], original['alt-tags'])
                 self.assertEqual(locked['blue-build-tag'], 'none')
                 self.assertEqual(locked['modules'][0]['type'], 'copy@v1')
+                self.assertEqual(locked['modules'][0]['src'], '/out/bluebuild')
                 self.assertIn(locked['modules'][0]['from'], expected)
                 for module, locked_module in zip(expanded, locked['modules'][1:], strict=True):
                     self.assertEqual({k: v for k, v in locked_module.items() if k != 'source'}, module)
@@ -50,6 +51,25 @@ class BuildInputs(unittest.TestCase):
             loaded = yaml.safe_load(yaml.safe_dump(locked, sort_keys=False))
             self.assertEqual(loaded['labels']['io.finite.build-inputs'], 'v1:fixture')
             self.assertEqual(loaded['alt-tags'], ['candidate-finite'])
+
+    def test_cli_copy_uses_the_binary_path_from_the_candidate_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copytree(ROOT / 'recipes', root / 'recipes')
+            shutil.copytree(ROOT / 'sources', root / 'sources')
+            lock = root / 'sources/bluebuild-cli.json'
+            candidate = json.loads((ROOT / 'experiments/bluebuild-cli/v0.9.42.json').read_text())
+            recipe = root / 'recipes/finite.yml'
+            previous = json.loads(lock.read_text())['version']
+            recipe.write_text(recipe.read_text().replace(f'blue-build-tag: {previous}',
+                                                         f'blue-build-tag: {candidate["version"]}'))
+            lock.write_text(json.dumps(candidate))
+            locked, expected = build_inputs.prepare('finite', root)
+            self.assertEqual(locked['modules'][0]['src'], '/usr/bin/bluebuild')
+            self.assertIn(candidate['image'] + '@' + candidate['digest'], expected)
+            lock.write_text(json.dumps({**candidate, 'binary': '/usr/bin/not-bluebuild'}))
+            with self.assertRaisesRegex(ValueError, 'Invalid binary path'):
+                build_inputs.prepare('finite', root)
 
     def test_generated_input_discovery_includes_from_copy_and_module_mounts(self):
         text = '''ARG BASE_IMAGE="ghcr.io/ublue-os/bluefin@sha256:abc"

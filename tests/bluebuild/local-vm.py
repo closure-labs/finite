@@ -10,6 +10,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+CANARY_REF = 'refs/heads/qualification/bluebuild-cli-canary'
+CANARY_WORKFLOW = 'closure-labs/finite/.github/workflows/bluebuild-cli-canary.yml@' + CANARY_REF
 MOCK = '''#!PYTHON
 import hashlib, io, json, os, pathlib, sys, tarfile
 name = pathlib.Path(sys.argv[0]).name
@@ -69,6 +71,21 @@ class LocalVM(unittest.TestCase):
             with self.subTest(event=event_name):
                 self.exercise(event_name)
         self.exercise('merge_group', profile='finite-dev')
+        self.exercise('push')
+
+    def test_canary_accepts_only_its_exact_push_context(self):
+        preamble = (ROOT / 'scripts/bluebuild/local-vm.sh').read_text().split('work=$(mktemp', 1)[0]
+        env = {**os.environ, 'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': 'closure-labs/finite',
+               'GITHUB_SHA': 'a' * 40, 'GITHUB_EVENT_NAME': 'push', 'GITHUB_REF': CANARY_REF,
+               'GITHUB_WORKFLOW_REF': CANARY_WORKFLOW}
+        for changes, profile, expected in (({}, 'finite', True), ({}, 'finite-dev', False),
+                                           ({'GITHUB_WORKFLOW_REF': 'other'}, 'finite', False),
+                                           ({'GITHUB_REF': 'refs/heads/main'}, 'finite', False),
+                                           ({'GITHUB_EVENT_NAME': 'workflow_dispatch'}, 'finite', False)):
+            with self.subTest(changes=changes, profile=profile):
+                result = subprocess.run(['bash', '-c', preamble, 'fixture', profile],
+                                        env={**env, **changes}, capture_output=True)
+                self.assertEqual(result.returncode == 0, expected)
 
     def test_premerge_context_remains_required(self):
         preamble = (ROOT / 'scripts/bluebuild/local-vm.sh').read_text().split('work=$(mktemp', 1)[0]
@@ -123,6 +140,8 @@ fi
                    'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': 'closure-labs/finite',
                    'GITHUB_EVENT_NAME': event_name, 'GITHUB_REF': 'refs/pull/5/merge' if event_name == 'pull_request' else 'refs/heads/gh-readonly-queue/main/pr-5-aaaaaaa',
                    'GITHUB_SHA': 'a' * 40, 'GITHUB_RUN_ID': '5', 'GITHUB_RUN_ATTEMPT': '1'}
+            if event_name == 'push':
+                env.update(GITHUB_REF=CANARY_REF, GITHUB_WORKFLOW_REF=CANARY_WORKFLOW)
             result = subprocess.run(['bash', 'scripts/bluebuild/local-vm.sh', profile], cwd=root,
                                     env=env, capture_output=True, text=True, timeout=15)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -131,6 +150,11 @@ fi
             self.assertTrue(document['image'].startswith('local-image@sha256:'))
             self.assertEqual(document['sourceRevision'], 'a' * 40)
             self.assertFalse(list((root / '.bluebuild').glob('*.iso')))
+            if event_name == 'push':
+                canary = root / '.bluebuild/cli-canary'
+                self.assertEqual(sorted(path.name for path in canary.iterdir()),
+                                 ['SHA256SUMS', 'installation.json', 'source-manifest.json'])
+                self.assertEqual(json.loads((canary / 'installation.json').read_text()), document)
             timings = [json.loads(line) for line in (root / f'.bluebuild/{profile}-timings.jsonl').read_text().splitlines()]
             expected = ['local-vm-oci-export', 'local-vm-installer-prepare', 'local-vm-iso-build', 'local-vm-acceptance']
             persistent = event_name == 'pull_request' and profile == 'finite'

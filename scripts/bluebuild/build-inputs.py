@@ -48,6 +48,9 @@ def prepare(profile, root=ROOT):
 
     base = recipe['base-image'] + '@' + recipe['image-version'].split('@', 1)[1]
     cli_image = cli['image'] + '@' + cli['digest']
+    cli_binary = cli.get('binary', '/out/bluebuild')
+    if cli_binary not in ('/out/bluebuild', '/usr/bin/bluebuild'):
+        raise ValueError('Invalid binary path in the BlueBuild CLI lock')
     cosign_tag = 'v' + cosign['version'] + '@' + cosign['indexDigest']
     if recipe['cosign-version'] != cosign_tag.removeprefix('v'):
         raise ValueError('Recipe Cosign image differs from its approved lock')
@@ -70,7 +73,7 @@ def prepare(profile, root=ROOT):
     recipe['blue-build-tag'] = 'none'
     recipe['nushell-version'] = lock['nushell']
     recipe['modules'] = [{'type': 'copy@v1', 'from': cli_image,
-                          'src': '/out/bluebuild', 'dest': '/usr/bin/bluebuild'}, *modules]
+                          'src': cli_binary, 'dest': '/usr/bin/bluebuild'}, *modules]
     return recipe, inputs
 
 

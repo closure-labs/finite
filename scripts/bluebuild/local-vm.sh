@@ -1,13 +1,21 @@
 #!/usr/bin/env bash
-# Build a disposable installer from the exact local PR image, with no registry push.
+# Build a disposable installer from an exact local image without a registry push.
 set -euo pipefail
 profile=${1:?profile required}
 [[ $profile =~ ^finite(-dev)?$ ]]
 export PROFILE="$profile"
 unset CANDIDATE_DIGEST
 [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REPOSITORY:-} == closure-labs/finite ]]
-[[ ${GITHUB_EVENT_NAME:-} == pull_request || ${GITHUB_EVENT_NAME:-} == merge_group ]]
 [[ ${GITHUB_REF:-} != refs/heads/main ]]
+cli_canary=false
+case ${GITHUB_EVENT_NAME:-} in
+  pull_request|merge_group) ;;
+  push)
+    [[ $profile == finite && ${GITHUB_REF:-} == refs/heads/qualification/bluebuild-cli-canary &&
+       ${GITHUB_WORKFLOW_REF:-} == closure-labs/finite/.github/workflows/bluebuild-cli-canary.yml@refs/heads/qualification/bluebuild-cli-canary ]]
+    cli_canary=true ;;
+  *) exit 2 ;;
+esac
 [[ ${GITHUB_SHA:-} =~ ^[0-9a-f]{40}$ ]]
 work=$(mktemp -d /tmp/finite-local-vm.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
@@ -51,6 +59,10 @@ jq -n --arg image "local-image@$digest" --arg tag "$local_ref" \
     updateChannel:$channel,profile:$profile,installer:$installer[0]}' >"$ISO_OUTPUT_DIR/installation.json"
 cp "$work/source-manifest.json" "$ISO_OUTPUT_DIR/source-manifest.json"
 (cd "$ISO_OUTPUT_DIR" && sha256sum -- *.iso installation.json source-manifest.json >SHA256SUMS)
+if [[ $cli_canary == true ]]; then
+  mkdir -p .bluebuild/cli-canary
+  cp "$ISO_OUTPUT_DIR"/{installation.json,source-manifest.json,SHA256SUMS} .bluebuild/cli-canary/
+fi
 # The completed ISO owns the installer data; release only this temporary export.
 rm -f -- "$work/candidate.tar"
 FINITE_LOCAL_VM_VALIDATION=true FINITE_SECURE_BOOT=true \

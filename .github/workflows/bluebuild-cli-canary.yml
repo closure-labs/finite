@@ -1,0 +1,57 @@
+name: Qualify the BlueBuild CLI canary
+
+on:
+  push:
+    branches: [qualification/bluebuild-cli-canary]
+
+permissions:
+  contents: read
+  actions: read
+  packages: read
+
+concurrency:
+  group: finite-bluebuild-cli-canary
+  cancel-in-progress: false
+
+env:
+  FINITE_CI_VARS: ${{ toJSON(vars) }}
+
+jobs:
+  payload:
+    name: Stage the locked Foundation payload
+    if: >-
+      github.repository == 'closure-labs/finite' &&
+      github.ref == 'refs/heads/qualification/bluebuild-cli-canary'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      artifact_id: ${{ steps.materialize.outputs.artifact-id }}
+      sha256: ${{ steps.materialize.outputs.sha256 }}
+      revision: ${{ steps.materialize.outputs.revision }}
+      run: ${{ steps.materialize.outputs.run }}
+      attempt: ${{ steps.materialize.outputs.attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: image
+      - name: Materialize the payload for this run
+        id: materialize
+        uses: $/.github/actions/materialize-image-payload
+
+  image-and-iso:
+    name: Build and boot the legacy Finite ISO
+    needs: payload
+    uses: $/.github/workflows/image.yml
+    with:
+      profile: finite
+      channel: finite
+      publish: false
+      vm_validation: true
+      payload_artifact_id: ${{ needs.payload.outputs.artifact_id }}
+      payload_sha256: ${{ needs.payload.outputs.sha256 }}
+      payload_revision: ${{ needs.payload.outputs.revision }}
+      payload_run: ${{ needs.payload.outputs.run }}
+      payload_attempt: ${{ needs.payload.outputs.attempt }}

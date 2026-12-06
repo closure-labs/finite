@@ -154,6 +154,31 @@ class Premerge(unittest.TestCase):
         self.assertNotIn('env', vm)
         self.assertLess(steps.index(vm), next(i for i, step in enumerate(steps) if step.get('name') == 'Save build evidence'))
 
+    def test_bluebuild_canary_is_read_only_and_binds_the_local_receipt(self):
+        canary = workflow('bluebuild-cli-canary')
+        branch = 'qualification/bluebuild-cli-canary'
+        ref = 'refs/heads/' + branch
+        self.assertEqual(canary[True], {'push': {'branches': [branch]}})
+        self.assertEqual(canary['permissions'], {'contents': 'read', 'actions': 'read', 'packages': 'read'})
+        job = canary['jobs']['image-and-iso']
+        self.assertEqual(job['uses'], '$/.github/workflows/image.yml')
+        self.assertNotIn('secrets', job)
+        self.assertTrue(job['with']['vm_validation'])
+        self.assertFalse(job['with']['publish'])
+        env = {'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': 'closure-labs/finite',
+               'GITHUB_EVENT_NAME': 'push', 'GITHUB_REF': ref, 'GITHUB_SHA': 'a' * 40,
+               'GITHUB_WORKFLOW_REF': 'closure-labs/finite/.github/workflows/bluebuild-cli-canary.yml@' + ref,
+               'FINITE_LOCAL_VM_VALIDATION': 'true'}
+        receipt = {'localValidation': True, 'sourceRevision': 'a' * 40, 'profile': 'finite',
+                   'image': 'local-image@sha256:' + 'b' * 64, 'installationTag': 'localhost/finite-validation:v1-1'}
+        self.assertEqual(validate_context(receipt, env), receipt)
+        for changes in ({'GITHUB_REF': 'refs/heads/main'}, {'GITHUB_WORKFLOW_REF': 'other'},
+                        {'GITHUB_REPOSITORY': 'fork/finite'}, {'GITHUB_EVENT_NAME': 'workflow_dispatch'}):
+            with self.assertRaises(ValueError):
+                validate_context(receipt, {**env, **changes})
+        with self.assertRaises(ValueError):
+            validate_context({**receipt, 'profile': 'finite-dev'}, env)
+
     def test_release_and_health_keep_human_boundaries(self):
         prep = workflow('build')['jobs']['prepare-release']['steps']
         readiness = next(i for i, step in enumerate(prep) if step.get('id') == 'readiness')

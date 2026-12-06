@@ -101,6 +101,35 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Select the BlueBuild CLI canary in this disposable checkout
+        if: >-
+          github.workflow_ref ==
+          'closure-labs/finite/.github/workflows/bluebuild-cli-canary.yml@refs/heads/qualification/bluebuild-cli-canary'
+        env:
+          PUBLISH: ${{ inputs.publish }}
+          VM_VALIDATION: ${{ inputs.vm_validation }}
+          RESUME_RUN: ${{ inputs.resume_run }}
+          RESUME_DIGEST: ${{ inputs.resume_digest }}
+        run: |
+          [[ $GITHUB_REF == refs/heads/qualification/bluebuild-cli-canary && $GITHUB_EVENT_NAME == push ]]
+          [[ $PROFILE == finite && $PUBLISH == false && $VM_VALIDATION == true ]]
+          [[ -z $RESUME_RUN && -z $RESUME_DIGEST ]]
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          lock = Path('sources/bluebuild-cli.json')
+          current = json.loads(lock.read_text())['version']
+          candidate = Path('experiments/bluebuild-cli/v0.9.42.json').read_text()
+          version = json.loads(candidate)['version']
+          recipe = Path('recipes/finite.yml')
+          lines = recipe.read_text().splitlines(keepends=True)
+          prior = f'blue-build-tag: {current}\n'
+          if lines.count(prior) != 1:
+              raise ValueError('The legacy recipe does not match the active BlueBuild lock')
+          lines[lines.index(prior)] = f'blue-build-tag: {version}\n'
+          recipe.write_text(''.join(lines))
+          lock.write_text(candidate)
+          PY
       - name: Recheck governed validation tree before image setup
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         env:
