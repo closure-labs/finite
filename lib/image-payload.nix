@@ -6,6 +6,7 @@
   version,
   foundation,
   inputs,
+  releaseInfo,
 }: let
   determinate = builtins.fromJSON (builtins.readFile ../sources/determinate-nix.json);
   # sources/determinate-nix.json owns the switch: an object keeps the patched
@@ -51,7 +52,7 @@
     cp -R ${homeScaffold}/. "$out/home-manager-template/"
     cp ${homeCatalog} "$out/home-profile-catalog.json"
     cp -R ${foundation}/. "$out/foundation/"
-    cp ${pkgs.writeText "foundation-source.json" (builtins.toJSON foundation.lib.sourceInfo)} "$out/foundation-source.json"
+    cp ${pkgs.writeText "foundation-source.json" (builtins.toJSON releaseInfo)} "$out/foundation-source.json"
     cp ${../VERSION} "$out/version"
     cp ${../sources/determinate-nix.json} "$out/determinate-nix.json"
     cp ${fetch determinate.installer} "$out/determinate-nix-installer"

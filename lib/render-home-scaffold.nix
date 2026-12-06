@@ -1,5 +1,6 @@
 {
   pkgs,
   foundation,
+  releaseInfo,
 }:
-foundation.lib.mkConsumerTemplate {inherit pkgs;}
+foundation.lib.mkConsumerTemplate {inherit pkgs releaseInfo;}
