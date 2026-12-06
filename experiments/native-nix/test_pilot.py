@@ -1,10 +1,12 @@
 """Local recipe and image configuration contracts for the Fedora Nix pilot."""
 from contextlib import nullcontext
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -88,7 +90,7 @@ class Pilot(unittest.TestCase):
 
     def test_build_module_and_guest_probe_are_valid_bash(self):
         for path in (DIRECTORY / SCRIPT, DIRECTORY / BACKPORT_SCRIPT, DIRECTORY / 'probe.sh',
-                     DIRECTORY / 'hosted-preflight.sh'):
+                     DIRECTORY / 'hosted-preflight.sh', DIRECTORY / 'hosted-roundtrip.sh'):
             with self.subTest(path=path):
                 subprocess.run(['bash', '-n', path], check=True)
 
@@ -140,6 +142,7 @@ class Pilot(unittest.TestCase):
         workflow = yaml.load((ROOT / '.github/workflows/fedora-nix-pilot.yml').read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(set(workflow['on']), {'workflow_dispatch'})
         self.assertEqual(workflow['on']['workflow_dispatch']['inputs']['backport']['default'], 'false')
+        self.assertEqual(workflow['on']['workflow_dispatch']['inputs']['roundtrip']['default'], 'false')
         self.assertEqual(workflow['permissions'], {'contents': 'read'})
         job = workflow['jobs']['preflight']
         self.assertNotIn('permissions', job)
@@ -150,13 +153,69 @@ class Pilot(unittest.TestCase):
         self.assertEqual(upload['if'], 'always()')
         self.assertEqual(upload['with']['path'], '${{ runner.temp }}/fedora-nix-pilot-evidence/')
 
+    def test_roundtrip_requires_the_reviewed_pilot_branch_and_backport(self):
+        revision = 'a' * 40
+        for ref, backport in (('refs/heads/main', 'true'), ('refs/heads/qualification/fedora-nix-pilot', 'false')):
+            with self.subTest(ref=ref, backport=backport), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                git = root / 'git'
+                git.write_text(f'#!/bin/sh\nprintf "%s\\n" "{revision}"\n')
+                git.chmod(0o755)
+                env = {**os.environ, 'PATH': f'{directory}:{os.environ["PATH"]}', 'RUNNER_TEMP': directory,
+                       'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': 'closure-labs/finite',
+                       'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_REF': ref,
+                       'GITHUB_WORKFLOW_REF': f'closure-labs/finite/.github/workflows/fedora-nix-pilot.yml@{ref}',
+                       'GITHUB_SHA': revision, 'GITHUB_WORKFLOW_SHA': revision,
+                       'FINITE_FEDORA_NIX_BACKPORT': backport, 'FINITE_FEDORA_NIX_ROUNDTRIP': 'true'}
+                result = subprocess.run(['bash', DIRECTORY / 'hosted-preflight.sh'], cwd=directory,
+                                        env=env, capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn('Encrypted round trip requires the backport', result.stderr)
+                self.assertEqual(list(root.iterdir()), [git])
+
     def test_hosted_preflight_reclaims_docker_storage_after_export(self):
         script = (DIRECTORY / 'hosted-preflight.sh').read_text()
-        milestones = ('root-archive.sha256', 'image rm --force "$image_id"',
+        milestones = ('export_roundtrip_root "$work" "$image" "$archive" pilot',
+                      'root-archive.sha256', 'image rm --force "$image_id"',
                       'buildx prune --builder bluebuild --all --force', 'builder prune --all --force',
-                      'preflight.py "$archive" "$revision"')
+                      'preflight.py "$archive" "$revision"', 'qualify_hosted_roundtrip "$work" "$evidence" "$revision" "$archive"')
         positions = [script.index(milestone) for milestone in milestones]
         self.assertEqual(positions, sorted(positions))
+
+    def test_roundtrip_rechecks_archive_and_both_preflight_results_before_preparing_media(self):
+        revision = 'a' * 40
+        manifest = 'sha256:' + 'c' * 64
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = root / 'root.oci.tar'
+            index = json.dumps({'manifests': [{'digest': manifest}]}).encode()
+            member = tarfile.TarInfo('index.json')
+            member.size = len(index)
+            with tarfile.open(archive, 'w') as content:
+                content.addfile(member, io.BytesIO(index))
+            nix = root / 'nix'
+            nix.write_text('#!/bin/sh\necho "preparing VM" >&2\nexit 91\n')
+            nix.chmod(0o755)
+            command = ['bash', '-c', 'source "$1"; shift; qualify_hosted_roundtrip "$@"',
+                       'roundtrip', DIRECTORY / 'hosted-roundtrip.sh', directory, directory, revision, archive]
+            env = {**os.environ, 'PATH': f'{directory}:{os.environ["PATH"]}'}
+            sha = hashlib.sha256(archive.read_bytes()).hexdigest()
+            receipt = {'sourceRevision': revision, 'status': 'pass', 'manifestDigest': manifest,
+                       'fedoraNixBackport': BACKPORT, 'downloadResume': {'status': 'pass', 'delivered': True},
+                       'signedNar': {'status': 'pass', 'requireSignatures': True, 'persistentTrustChanged': False}}
+            for digest, result, expected in (
+                    ('b' * 64, receipt, 1),
+                    (sha, {**receipt, 'manifestDigest': 'sha256:' + 'd' * 64}, 1),
+                    (sha, {**receipt, 'fedoraNixBackport': ''}, 1),
+                    (sha, {**receipt, 'downloadResume': {'status': 'pass', 'delivered': False}}, 1),
+                    (sha, {**receipt, 'signedNar': {**receipt['signedNar'], 'status': 'fail'}}, 1),
+                    (sha, receipt, 91)):
+                with self.subTest(digest=digest, result=result):
+                    (root / 'root-archive.sha256').write_text(digest + '\n')
+                    (root / 'nix-preflight.json').write_text(json.dumps(result))
+                    call = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True, timeout=10)
+                    self.assertEqual(call.returncode, expected, call.stderr)
+                    self.assertEqual('preparing VM' in call.stderr, expected == 91)
 
     def test_daemon_uses_immutable_policy_and_preserves_the_store_mount(self):
         script = (DIRECTORY / SCRIPT).read_text()

@@ -162,9 +162,23 @@ workflows admit the production profiles only.
 
 ## Run the encrypted disposable round trip
 
+On the independently reviewed qualification branch, dispatch both inputs to
+run the encrypted test on GitHub Actions.
+
+```bash
+gh workflow run fedora-nix-pilot.yml --ref qualification/fedora-nix-pilot \
+  -f backport=true -f roundtrip=true
+```
+
+The workflow adds the guest observer before transfer and signed-NAR
+preflight, then seals the same checked archive with a disposable Secure Boot
+key. It builds the Determinate baseline from the same revision and retains
+both seal receipts, the installer manifest, and the VM logs and report.
+
 Use the [round-trip driver](qualify-roundtrip.py) to exercise the provider
 switch and rollback on a fresh 64 GiB virtual disk. The commands below run on
-the disposable validation runner. Set `baseline_image` and `pilot_image` to
+the disposable validation runner when assembling the fixtures manually. Set
+`baseline_image` and `pilot_image` to
 two local unsigned roots from the same reviewed source revision. Build both
 observer overlays before sealing. The tags below belong to the local runner.
 

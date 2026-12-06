@@ -28,6 +28,7 @@ QUALIFICATION_ONLY = {
     'experiments/native-nix/backport.Containerfile',
     'experiments/native-nix/fedora-nix-2.35.6-completed-resume.patch',
     'experiments/native-nix/hosted-preflight.sh',
+    'experiments/native-nix/hosted-roundtrip.sh',
     'experiments/native-nix/install-backport.sh',
     'experiments/native-nix/preflight.py',
     'experiments/native-nix/prepare.py',
