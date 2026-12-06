@@ -1,0 +1,24 @@
+{
+  "kind": "native-xps-acceptance",
+  "payload": {
+    "bootCertificateDerSha256": "e545db8651b876da5a0b21782bf47a0f5365652354435e7b2398b00ac0b67db2",
+    "bootableRootDigest": "59011ef599c43805a3916743bd9780eafe31c81ab8cfa361e6c51867f36b6ce98ecafc2b48153ba1a02f7d5bebc436cbc27b974a410177a15b9f3135f24df4c0",
+    "checks": {
+      "graphicalUnlock": true,
+      "legacyBoot": true,
+      "nativeRollback": true,
+      "nativeUpgrade": true,
+      "recoveryKeyUnlock": true,
+      "secureBoot": true
+    },
+    "digest": "sha256:159b6970ceee28e1f28868cdf5df78df84f16e2a6b693b738c7150823153009e",
+    "installedUkiSha256": "97935203b5ba0476eacbcb53c9125babd7aa4bd5b9397aaab7387aa6289ff7b6",
+    "isoSha256": "74c1f43c84038009e212a475f17e3f24c8a766298b833f25d5ab11fdbfe3270b",
+    "machine": "Dell XPS",
+    "producerAttempt": "1",
+    "producerRun": "47573174725",
+    "profile": "finite-native",
+    "sourceRevision": "7150ff3f05404335addd345db4a1245522318cba"
+  },
+  "schema": 1
+}
