@@ -87,6 +87,7 @@ class IsoBoundary(unittest.TestCase):
         self.assertLessEqual(len('finite-x86_64-'+record['installationTag'].split(':')[-1]),32)
         self.assertEqual(record['updateChannel'],'ghcr.io/closure-labs/finite:finite')
         self.assertEqual(record['installer']['version'],'v1.5.0')
+        self.assertEqual(record['installer']['cliAlias'], 'ghcr.io/jasonn3/build-container-installer:v1.5.0')
         self.assertIn('@sha256:',record['installer']['resolvedImage'])
         build=next(c for c in calls if c[:2]==['docker','build'])
         self.assertEqual(build[build.index('--build-arg')+1],'INSTALLER='+record['installer']['resolvedImage'])

@@ -65,12 +65,12 @@ def prepare(profile, root=ROOT):
     if not all(PIN.fullmatch(image) for image in inputs):
         raise ValueError('A BlueBuild OCI input has no valid digest pin')
 
-    # BlueBuild v0.9.37 appends -installer to blue-build-tag. An explicit copy
-    # uses the exact byte source that install-cli.sh already authenticates.
+    # BlueBuild appends -installer to blue-build-tag. An explicit copy uses
+    # the exact image from which install-cli.sh extracts the verified binary.
     recipe['blue-build-tag'] = 'none'
     recipe['nushell-version'] = lock['nushell']
     recipe['modules'] = [{'type': 'copy@v1', 'from': cli_image,
-                          'src': '/out/bluebuild', 'dest': '/usr/bin/bluebuild'}, *modules]
+                          'src': '/usr/bin/bluebuild', 'dest': '/usr/bin/bluebuild'}, *modules]
     return recipe, inputs
 
 

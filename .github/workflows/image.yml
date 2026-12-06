@@ -234,7 +234,7 @@ jobs:
               --run "$PAYLOAD_RUN" --attempt "$PAYLOAD_ATTEMPT" | tee .bluebuild/shared-payload.json
       - name: Set up the BlueBuild builder
         if: inputs.resume_run == '' && inputs.resume_digest == ''
-        # CLI v0.9.37 omits --load in Actions. Its named builder can opt in;
+        # The CLI omits --load in Actions. Its named builder can opt in;
         # publication's explicit registry output still takes precedence.
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:

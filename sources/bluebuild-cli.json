@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": "v0.9.37",
+  "version": "v0.9.42",
   "image": "ghcr.io/blue-build/cli",
-  "digest": "sha256:281d3152c1a4e30e75e777f78b07a8c5c1e5130cb44092f4b4b507402556ec0a"
+  "digest": "sha256:5fbd7abe6f381e99a93853af0ede869cd0d7422df2f4782692727da89ee06e35"
 }

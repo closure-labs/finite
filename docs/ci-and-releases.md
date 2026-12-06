@@ -209,7 +209,7 @@ use the queue's base and proposed merge revisions.
 | Trusted main build | Write | Unsigned candidate only |
 | Isolated main signer | Write | Environment-scoped `COSIGN_PRIVATE_KEY`, after security gate |
 
-Both paths use the same Docker builder and BlueBuild CLI v0.9.37, installed
+Both paths use the same Docker builder and BlueBuild CLI v0.9.42, installed
 from the digest in `sources/bluebuild-cli.json` after signature verification.
 The Nix CI shell supplies the supporting tools. Invoking the verified CLI
 directly avoids duplicate cosign, SLSA verifier and CLI downloads during each

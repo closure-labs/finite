@@ -25,7 +25,7 @@ ARG DESCRIPTION
 ARG URL
 COPY --from=cosign /ko-app/cosign /usr/bin/cosign
 # Retain the installed CLI for user-visible parity; it does not build this image.
-COPY --from=bluebuild /out/bluebuild /usr/bin/bluebuild
+COPY --from=bluebuild /usr/bin/bluebuild /usr/bin/bluebuild
 RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
     /bin/bash /ctx/experiment/build.sh
 LABEL org.opencontainers.image.title="Finite Containerfile experiment" \

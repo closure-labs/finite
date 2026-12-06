@@ -7,7 +7,7 @@
       "name": "finite",
       "description": "Finite bluefin with Home Manager and generic-x86_64",
       "base-image": "ghcr.io/ublue-os/bluefin",
-      "blue-build-tag": "v0.9.37",
+      "blue-build-tag": "v0.9.42",
       "alt-tags": [
         "finite",
         "latest"
@@ -57,7 +57,7 @@
       "name": "finite",
       "description": "Finite bluefin-dx with Home Manager and generic-x86_64",
       "base-image": "ghcr.io/ublue-os/bluefin-dx",
-      "blue-build-tag": "v0.9.37",
+      "blue-build-tag": "v0.9.42",
       "alt-tags": [
         "finite-dev"
       ],
