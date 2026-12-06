@@ -23,7 +23,20 @@ unset DOCKER_HOST DOCKER_CONTEXT
 bash scripts/bluebuild/install-cli.sh
 python3 scripts/ci/bluefin-upstream.py verify --include-native
 python3 scripts/ci/cosign-runtime.py --output "$evidence/cosign-runtime.json"
-recipe=$(python3 experiments/native-nix/prepare.py "$PWD")
+prepare_options=()
+preflight_options=()
+case ${FINITE_FEDORA_NIX_BACKPORT:-false} in
+  true)
+    packages="$evidence/fedora-nix-backport"
+    docker --context default buildx build --builder bluebuild --platform linux/amd64 \
+      --file experiments/native-nix/backport.Containerfile --output "type=local,dest=$packages" experiments/native-nix
+    prepare_options=(--backport-rpms "$packages")
+    preflight_options=(--backport)
+    ;;
+  false) ;;
+  *) printf 'Expected a Boolean Fedora Nix backport selection.\n' >&2; exit 2 ;;
+esac
+recipe=$(python3 experiments/native-nix/prepare.py "$PWD" "${prepare_options[@]}")
 bluebuild validate "$recipe"
 bash scripts/bluebuild/stage.sh finite-native
 cp -- files/bootc-runtime/receipt.json "$evidence/bootc-runtime.json"
@@ -47,4 +60,4 @@ docker --context default buildx prune --builder bluebuild --all --force
 docker --context default builder prune --all --force
 
 python3 experiments/native-nix/preflight.py "$archive" "$revision" \
-  --rootful --rpm-evidence "$evidence/pilot-rpms.txt" | tee "$evidence/nix-preflight.json"
+  --rootful --rpm-evidence "$evidence/pilot-rpms.txt" "${preflight_options[@]}" | tee "$evidence/nix-preflight.json"

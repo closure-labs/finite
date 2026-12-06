@@ -101,10 +101,38 @@ verified the OCI manifest and configuration, then tested Fedora Nix
 `2.35.6-1.fc45` with libcurl `8.21.0-9.fc45` as UID 1000. Nix requested
 `bytes=262144-` and exited 1 after HTTP 416. The receipt records
 `status=blocked` at download resume, before the signed-NAR fixture and VM
-qualification. Rerun preflight against the exact image when its Fedora Nix
+qualification. Rerun stock preflight against the exact image when its Fedora Nix
 RPM contains the upstream recovery fix.
 [Hosted receipt](https://github.com/closure-labs/finite/actions/runs/47563050804/artifacts/15952268278)
 [Upstream Nix fix](https://github.com/NixOS/nix/pull/16722)
+
+### Qualify the rebuilt Fedora RPMs
+
+The optional backport rebuilds Fedora's signed `nix-2.35.6-1.fc45` source
+RPM with the completed-download fix. The seven runtime RPMs upgrade together
+before BlueBuild installs Finite's Nix units and policy. The hosted receipt
+includes the RPMs, their checksums, the builder's dependency versions, and the
+hash and package identity of the installed `libnixstore`.
+
+```bash
+gh workflow run fedora-nix-pilot.yml --ref main -f backport=true
+```
+
+For a local build, export the rebuilt RPMs with Docker Buildx and pass the
+directory to `prepare.py --backport-rpms` when generating the recipe.
+
+```bash
+packages="$pilot/fedora-nix-backport"
+docker buildx build --platform linux/amd64 \
+  --file experiments/native-nix/backport.Containerfile \
+  --output "type=local,dest=$packages" experiments/native-nix
+recipe=$(python3 experiments/native-nix/prepare.py "$PWD" --backport-rpms "$packages")
+```
+
+Pass `--backport` to `preflight.py` for the rebuilt image. It verifies the
+backport label and installed RPM release before running the same transfer and
+signed-NAR fixtures. For the encrypted round trip, use the exact rebuilt image
+that passed preflight.
 
 ## Seal for the disposable VM
 

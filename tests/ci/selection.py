@@ -231,6 +231,12 @@ class Selection(unittest.TestCase):
                 expected = ['finite'] if payload.startswith('recipes/') else sorted(impact.PROFILES)
                 self.assertEqual(impact.classify([*paths, payload])['profiles'], expected)
 
+    def test_fedora_nix_backport_runs_contracts_without_selecting_public_images(self):
+        paths = ['.github/workflows/fedora-nix-pilot.yml', 'experiments/native-nix/backport.Containerfile',
+                 'experiments/native-nix/fedora-nix-2.35.6-completed-resume.patch',
+                 'experiments/native-nix/install-backport.sh', 'experiments/native-nix/prepare.py']
+        self.assertEqual(impact.product_plan(paths), {'checks': True, 'nix': False, 'profiles': []})
+
     def test_nix_inputs_use_dependency_comparison(self):
         for path in ['VERSION', 'flake.lock', '.github/actions/setup-nix/action.yml',
                      '.tack/pins.toml', '.tack/pins.lock.json', '.tack/default.nix',

@@ -22,6 +22,16 @@ QUALIFICATION_ONLY = {
     'experiments/containerfile/signing-policy.json',
     '.github/workflows/containerfile-experiment.yml',
     'tests/ci/containerfile-experiment.py',
+    # The Fedora Nix pilot produces a separate local-validation image.
+    '.github/workflows/fedora-nix-pilot.yml',
+    'experiments/native-nix/README.md',
+    'experiments/native-nix/backport.Containerfile',
+    'experiments/native-nix/fedora-nix-2.35.6-completed-resume.patch',
+    'experiments/native-nix/hosted-preflight.sh',
+    'experiments/native-nix/install-backport.sh',
+    'experiments/native-nix/preflight.py',
+    'experiments/native-nix/prepare.py',
+    'experiments/native-nix/test_pilot.py',
     # Static analysis scheduling does not change or qualify OS image inputs.
     '.github/workflows/codeql.yml',
     'scripts/ci/lint-workflows.py',
