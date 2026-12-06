@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check stock Nix transfers in the exact local Fedora pilot image, before sealing."""
+"""Check Nix transfers in the exact local Fedora pilot image, before sealing."""
 import argparse
 from contextlib import contextmanager
 import hashlib
@@ -11,7 +11,7 @@ import subprocess
 import sys
 import uuid
 
-from prepare import PROFILE
+from prepare import BACKPORT, PROFILE
 
 ROOT = Path(__file__).resolve().parents[2]
 PODMAN = ['podman', '--remote=false']
@@ -19,7 +19,7 @@ POLICY = '/usr/lib/finite/fedora-nix-pilot'
 
 
 @contextmanager
-def candidate(archive, revision, rootful):
+def candidate(archive, revision, rootful, *, backport=False):
     if not re.fullmatch(r'[0-9a-f]{40}', revision):
         raise ValueError('Expected a full reviewed source revision')
     raw = subprocess.check_output(['skopeo', 'inspect', '--raw', f'oci-archive:{archive}'], timeout=30)
@@ -37,6 +37,7 @@ def candidate(archive, revision, rootful):
         [info] = json.loads(subprocess.check_output([*podman, 'image', 'inspect', tag], timeout=30))
         labels = info['Labels']
         if (info['Id'].removeprefix('sha256:') != image.removeprefix('sha256:') or info['Digest'] != manifest
+                or labels.get('io.finite.fedora-nix-backport') != (BACKPORT if backport else None)
                 or any(labels.get(key) != value for key, value in {
                     'io.finite.profile': PROFILE,
                     'io.finite.boot-architecture': 'native-composefs',
@@ -68,19 +69,30 @@ def fixture(podman, image, path, *arguments):
     return result.returncode, json.loads(result.stdout)
 
 
-def preflight(archive, revision, *, rpm_evidence=None, rootful=False):
-    with candidate(archive, revision, rootful) as (podman, image, manifest):
-        if rpm_evidence is not None:
+def preflight(archive, revision, *, rpm_evidence=None, rootful=False, backport=False):
+    with candidate(archive, revision, rootful, backport=backport) as (podman, image, manifest):
+        if rpm_evidence is not None or backport:
             inventory = subprocess.check_output(container(podman, image, '/bin/bash', '-euo', 'pipefail', '-c', r'''
+                readarray -t libraries < <(rpm -ql nix-libs | grep -E '^/usr/lib64/libnixstore\.so\.[0-9.]+$')
+                (( ${#libraries[@]} == 1 ))
+                binaries=(/usr/bin/nix /usr/bin/nix-daemon /usr/bin/nix-prefetch-url "${libraries[0]}")
+                if [[ -n $1 ]]; then
+                    for path in "${binaries[@]}"; do
+                        [[ $(rpm -qf --qf '%{VERSION}-%{RELEASE}' "$path") == "$1" ]]
+                    done
+                fi
                 package_format="%{NAME} %{EPOCHNUM}:%{VERSION}-%{RELEASE} %{ARCH} %{SOURCERPM}\n"
-                rpm -qf --qf "$package_format" /usr/bin/nix /usr/bin/nix-daemon /usr/bin/nix-prefetch-url
+                rpm -qf --qf "$package_format" "${binaries[@]}"
                 rpm -q --whatprovides --qf "$package_format" "libcurl.so.4()(64bit)"
-                sha256sum -- /usr/bin/nix /usr/bin/nix-daemon /usr/bin/nix-prefetch-url
-            '''), text=True, timeout=60)
-            rpm_evidence.write_text(inventory)
+                sha256sum -- "${binaries[@]}"
+            ''', 'inventory', BACKPORT if backport else ''), text=True, timeout=60)
+            if rpm_evidence is not None:
+                rpm_evidence.write_text(inventory)
         transfer_status, transfer = fixture(podman, image, 'tests/nix/completed-resume-416.py', '/usr/bin')
         report = {'schema': 1, 'sourceRevision': revision, 'manifestDigest': manifest, 'configDigest': image,
                   'status': 'blocked', 'downloadResume': transfer, 'signedNar': None}
+        if backport:
+            report['fedoraNixBackport'] = BACKPORT
         if transfer_status != 0 or transfer.get('status') != 'pass':
             return report
         signed_status, signed = fixture(podman, image, 'scripts/bluebuild/check-native-nix-nars.py',
@@ -97,10 +109,11 @@ def main():
     parser.add_argument('revision', help='full reviewed revision used to build the archive')
     parser.add_argument('--rpm-evidence', type=Path, help='write the exact image RPM inventory to this file')
     parser.add_argument('--rootful', action='store_true', help='use the disposable runner’s Podman system store')
+    parser.add_argument('--backport', action='store_true', help='require the rebuilt Fedora Nix RPMs')
     args = parser.parse_args()
     try:
         result = preflight(args.archive.resolve(strict=True), args.revision, rpm_evidence=args.rpm_evidence,
-                           rootful=args.rootful)
+                           rootful=args.rootful, backport=args.backport)
     except (KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(2, f'Fedora Nix preflight stopped. {error}\n')
     print(json.dumps(result, indent=2))

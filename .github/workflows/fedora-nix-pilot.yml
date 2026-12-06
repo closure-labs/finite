@@ -2,6 +2,11 @@ name: Preflight the Fedora Nix pilot
 
 on:
   workflow_dispatch:
+    inputs:
+      backport:
+        description: Rebuild Fedora Nix with Finite's completed-download fix
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -40,6 +45,8 @@ jobs:
           driver-opts: default-load=true
           use: false
       - name: Build and check the exact Fedora Nix image
+        env:
+          FINITE_FEDORA_NIX_BACKPORT: ${{ inputs.backport }}
         run: >-
           python3 scripts/native-installer/watch-memory.py
           nix shell --file lib/ci-tools.nix image-tools --command

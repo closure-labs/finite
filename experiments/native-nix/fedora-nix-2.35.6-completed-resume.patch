@@ -1,0 +1,85 @@
+--- a/src/libstore/filetransfer.cc
++++ b/src/libstore/filetransfer.cc
+@@ -47,6 +47,7 @@
+     ProxyAuthRequired = 407,
+     RequestTimeout = 408,
+     Gone = 410,
++    RangeNotSatisfiable = 416,
+     TooManyRequests = 429,
+     NotImplemented = 501,
+     ServiceUnavailable = 503,
+@@ -217,6 +218,13 @@
+          */
+         std::optional<uint32_t> retryAfterMs;
+
++        /** Complete resource length from one well-formed unsatisfied Content-Range. */
++        std::optional<curl_off_t> unsatisfiedRangeLength;
++        bool contentRangeSeen = false;
++
++        /** Offset sent to curl at the start of this attempt. */
++        curl_off_t resumeOffset = 0;
++
+         /**
+          * When dataCallback is specified, this tracks the amount of bytes funneled to it.
+          */
+@@ -424,6 +432,8 @@
+                 acceptRanges = false;
+                 hasContentEncoding = false;
+                 retryAfterMs = std::nullopt;
++                unsatisfiedRangeLength = std::nullopt;
++                contentRangeSeen = false;
+                 appendCurrentUrl();
+             } else {
+
+@@ -454,6 +464,22 @@
+                     else if (name == "accept-ranges" && toLower(trim(line.substr(i + 1))) == "bytes")
+                         acceptRanges = true;
+
++                    else if (name == "content-range") {
++                        // Content-Range is a singleton; reject ambiguous responses.
++                        if (std::exchange(contentRangeSeen, true)) {
++                            unsatisfiedRangeLength = std::nullopt;
++                        } else {
++                            auto value = toLower(trim(line.substr(i + 1)));
++                            std::string_view length = value;
++                            constexpr std::string_view prefix = "bytes */";
++                            if (length.starts_with(prefix)) {
++                                length.remove_prefix(prefix.size());
++                                if (!length.empty() && length.find_first_not_of("0123456789") == length.npos)
++                                    unsatisfiedRangeLength = string2Int<curl_off_t>(length);
++                            }
++                        }
++                    }
++
+                     else if (name == "link" || name == "x-amz-meta-link") {
+                         auto value = trim(line.substr(i + 1));
+                         static std::regex linkRegex(
+@@ -725,8 +751,9 @@
+             curl_easy_setopt(req, CURLOPT_NETRC_FILE, fileTransfer.settings.netrcFile.get().string().c_str());
+             curl_easy_setopt(req, CURLOPT_NETRC, CURL_NETRC_OPTIONAL);
+
+-            if (writtenToSink)
+-                curl_easy_setopt(req, CURLOPT_RESUME_FROM_LARGE, writtenToSink);
++            resumeOffset = writtenToSink;
++            if (resumeOffset)
++                curl_easy_setopt(req, CURLOPT_RESUME_FROM_LARGE, resumeOffset);
+
+             /* Note that the underlying strings get copied by libcurl, so the path -> string conversion is ok:
+                > The application does not have to keep the string around after setting this option.
+@@ -813,6 +840,16 @@
+                 done = true;
+                 callback(std::move(result));
+             }
++
++            else if (
++                code == CURLE_OK && httpStatus == HttpStatus::RangeNotSatisfiable && request.method == HttpMethod::Get
++                && resumeOffset > 0 && writtenToSink == resumeOffset && unsatisfiedRangeLength == resumeOffset) {
++                // The complete header length matches the earlier bytes already delivered.
++                // The current error response body never enters the data callback.
++                act().progress(writtenToSink, writtenToSink);
++                done = true;
++                callback(std::move(result));
++            }
+
+             else {
+                 // We treat most errors as transient, but won't retry when hopeless

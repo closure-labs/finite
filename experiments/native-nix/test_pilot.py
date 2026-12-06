@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import yaml
 
-from prepare import PROFILE, SCRIPT, pilot_recipe, prepare
+from prepare import BACKPORT, BACKPORT_BASE, BACKPORT_FILES, BACKPORT_SCRIPT, PROFILE, SCRIPT, pilot_recipe, prepare
 import preflight
 
 DIRECTORY = Path(__file__).resolve().parent
@@ -20,6 +20,41 @@ SOURCE = ROOT / 'recipes/finite-native.yml'
 
 
 class Pilot(unittest.TestCase):
+    def test_backport_replaces_only_the_pilot_base_and_runs_before_finite_configuration(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'recipes/shared').mkdir(parents=True)
+            (root / 'files/scripts').mkdir(parents=True)
+            (root / 'recipes/finite-native.yml').write_text(SOURCE.read_text())
+            stock_path = root / 'recipes/shared/base.yml'
+            stock = (ROOT / 'recipes/shared/base.yml').read_text()
+            stock_path.write_text(stock)
+            rpms = root / 'rpms'
+            rpms.mkdir()
+            checksums = []
+            for name in sorted(BACKPORT_FILES):
+                content = name.encode()
+                (rpms / name).write_bytes(content)
+                checksums.append(f'{hashlib.sha256(content).hexdigest()}  {name}\n')
+            (rpms / 'SHA256SUMS').write_text(''.join(checksums))
+
+            changed = rpms / sorted(BACKPORT_FILES)[0]
+            changed.write_text('wrong RPM')
+            with self.assertRaisesRegex(ValueError, 'checksum differs'):
+                prepare(root, rpms)
+            self.assertFalse((root / 'recipes' / BACKPORT_BASE).exists())
+            changed.write_text(changed.name)
+            recipe = yaml.safe_load(prepare(root, rpms).read_text())
+            self.assertEqual(recipe['labels']['io.finite.fedora-nix-backport'], BACKPORT)
+            self.assertIn({'from-file': BACKPORT_BASE}, recipe['modules'])
+            self.assertEqual(stock_path.read_text(), stock)
+            modules = yaml.safe_load((root / 'recipes' / BACKPORT_BASE).read_text())['modules']
+            index = modules.index({'type': 'script@v1', 'scripts': [BACKPORT_SCRIPT]})
+            self.assertEqual(modules[index - 1]['type'], 'dnf@v1')
+            self.assertEqual(modules[:index] + modules[index + 1:], yaml.safe_load(stock)['modules'])
+            self.assertEqual({path.name for path in (root / 'files/fedora-nix-pilot-rpms').iterdir()},
+                             BACKPORT_FILES | {'SHA256SUMS'})
+
     def test_uses_the_exact_native_pin_and_a_validation_only_identity(self):
         native = yaml.safe_load(SOURCE.read_text())
         pilot = pilot_recipe(SOURCE.read_text())
@@ -52,7 +87,8 @@ class Pilot(unittest.TestCase):
             self.assertEqual(baseline.read_text(), source)
 
     def test_build_module_and_guest_probe_are_valid_bash(self):
-        for path in (DIRECTORY / SCRIPT, DIRECTORY / 'probe.sh', DIRECTORY / 'hosted-preflight.sh'):
+        for path in (DIRECTORY / SCRIPT, DIRECTORY / BACKPORT_SCRIPT, DIRECTORY / 'probe.sh',
+                     DIRECTORY / 'hosted-preflight.sh'):
             with self.subTest(path=path):
                 subprocess.run(['bash', '-n', path], check=True)
 
@@ -103,6 +139,7 @@ class Pilot(unittest.TestCase):
     def test_hosted_preflight_is_manual_and_keeps_only_runner_evidence(self):
         workflow = yaml.load((ROOT / '.github/workflows/fedora-nix-pilot.yml').read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(set(workflow['on']), {'workflow_dispatch'})
+        self.assertEqual(workflow['on']['workflow_dispatch']['inputs']['backport']['default'], 'false')
         self.assertEqual(workflow['permissions'], {'contents': 'read'})
         job = workflow['jobs']['preflight']
         self.assertNotIn('permissions', job)
@@ -158,6 +195,11 @@ class Preflight(unittest.TestCase):
         self.assertEqual(copy[4:], ['copy', '--preserve-digests', 'oci-archive:root.oci.tar',
                                     f'containers-storage:{tag}'])
         self.assertEqual(clean, ['sudo', '-n', '--', *self.podman, 'image', 'rm', '--ignore', tag])
+        with patch.object(preflight.subprocess, 'check_output', side_effect=[manifest, json.dumps([info])]), \
+                patch.object(preflight.subprocess, 'run'):
+            with self.assertRaisesRegex(ValueError, 'reviewed pilot archive'):
+                with preflight.candidate(Path('root.oci.tar'), self.revision, rootful=True, backport=True):
+                    self.fail('Stock image entered the backport preflight')
         for mismatch in ({'Id': 'd' * 64}, {'Digest': self.manifest}, {'Labels': {}}):
             wrong = json.dumps([{**info, **mismatch}])
             with self.subTest(mismatch=mismatch), patch.object(preflight.subprocess, 'run'), \
@@ -200,9 +242,21 @@ class Preflight(unittest.TestCase):
             preflight.preflight(Path('root.oci.tar'), self.revision, rpm_evidence=evidence)
             self.assertEqual(evidence.read_text(), 'rpm receipt\n')
         command = inventory.call_args.args[0]
-        self.assertEqual(command[-5], self.image.removeprefix('sha256:'))
+        self.assertEqual(command[command.index('--entrypoint') + 2], self.image.removeprefix('sha256:'))
         self.assertEqual(command[command.index('--user') + 1], '65534:65534')
         self.assertEqual(fixture.call_args.args[:2], (self.podman, self.image))
+
+    def test_backport_checks_installed_rpm_even_without_a_receipt_destination(self):
+        archive = Path('root.oci.tar')
+        with patch.object(preflight, 'candidate', return_value=nullcontext(
+                (self.podman, self.image, self.manifest))) as candidate, \
+                patch.object(preflight.subprocess, 'check_output', side_effect=subprocess.CalledProcessError(
+                    1, 'rpm inventory')) as inventory, patch.object(preflight, 'fixture') as fixture:
+            with self.assertRaises(subprocess.CalledProcessError):
+                preflight.preflight(archive, self.revision, backport=True)
+        candidate.assert_called_once_with(archive, self.revision, False, backport=True)
+        self.assertEqual(inventory.call_args.args[0][-1], BACKPORT)
+        fixture.assert_not_called()
 
     def test_pass_requires_both_transfer_and_signed_nar_success(self):
         for code, status, expected in ((0, 'pass', 'pass'), (1, 'fail', 'blocked'), (1, 'pass', 'blocked')):
