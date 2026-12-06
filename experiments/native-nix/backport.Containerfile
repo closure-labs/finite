@@ -13,8 +13,6 @@ RUN set -eu; \
     test "$(rpm -qp --qf '%{NAME} %{VERSION} %{RELEASE} %{SOURCEPACKAGE}' /tmp/fedora-nix.src.rpm)" = 'nix 2.35.6 1.fc45 1'; \
     chmod 0644 /tmp/fedora-nix.src.rpm; \
     dnf -y install 'dnf5-command(builddep)' rpm-build redhat-rpm-config file findutils patch; \
-    dnf -y builddep /tmp/fedora-nix.src.rpm; \
-    dnf clean all; \
     install -d -o nobody -g nobody /tmp/rpmbuild /out
 
 ENV HOME=/tmp/rpmbuild
@@ -24,7 +22,15 @@ RUN --network=none rpm -i --define '_topdir /tmp/rpmbuild' /tmp/fedora-nix.src.r
     cp /tmp/fedora-nix-2.35.6-completed-resume.patch SOURCES/ && \
     sed -i '/^Release:/c\Release:        1.fc45.finite.1' SPECS/nix.spec && \
     sed -i '/^Patch9:/a\Patch10:        fedora-nix-2.35.6-completed-resume.patch' SPECS/nix.spec && \
-    grep -Fx 'Patch10:        fedora-nix-2.35.6-completed-resume.patch' SPECS/nix.spec && \
+    grep -Fx 'Patch10:        fedora-nix-2.35.6-completed-resume.patch' SPECS/nix.spec
+
+# Resolve the spec for this x86-64 builder. The source RPM's recorded
+# dependencies omit busybox and libcpuid-devel for this architecture.
+USER root
+RUN dnf -y builddep /tmp/rpmbuild/SPECS/nix.spec && dnf clean all
+
+USER nobody:nobody
+RUN --network=none cd /tmp/rpmbuild && \
     rpmbuild -bb --define '_topdir /tmp/rpmbuild' --define '_smp_ncpus_max 2' SPECS/nix.spec && \
     cp RPMS/x86_64/{nix,nix-core,nix-libs}-2.35.6-1.fc45.finite.1.x86_64.rpm \
        RPMS/noarch/{nix-daemon,nix-filesystem,nix-legacy,nix-system}-2.35.6-1.fc45.finite.1.noarch.rpm /out/ && \
