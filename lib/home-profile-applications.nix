@@ -2,8 +2,9 @@
   homeCatalog,
   pkgs,
   foundation,
+  releaseInfo,
 }: let
-  applications = foundation.lib.mkApplications {inherit pkgs;};
+  applications = foundation.lib.mkApplications {inherit pkgs releaseInfo;};
   cloudInit = assert foundation.lib.profileCapabilities.writeSchema == 3;
     import ./cloud-init-v3.nix {inherit pkgs foundation homeCatalog;};
 in {

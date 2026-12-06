@@ -225,7 +225,15 @@ in {
       applications.fixNixHashes
       applications.trustedUpdate
       applications.sourceUpdate
-      applications.updateLocks
+      # The fixture supplies a devenv function. Keep testing the packaged
+      # wrapper without evaluating the production devenv toolchain here.
+      (import ./ci-applications/update-locks.nix {
+        inherit pkgs;
+        devenv = pkgs.writeShellScriptBin "devenv" ''
+          echo 'The lock update fixture must provide devenv' >&2
+          exit 127
+        '';
+      })
     ]) ''
       bash tests/automation/fix-nix-hashes.sh
       bash tests/automation/trusted-update.sh

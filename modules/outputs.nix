@@ -46,12 +46,13 @@
   home = config.finite.home;
   inherit (project) cache;
   version = lib.removeSuffix "\n" (builtins.readFile ../VERSION);
+  releaseInfo = import ../lib/foundation-release-info.nix {inherit (outputDependencies) foundation;};
   homeScaffold = import ../lib/render-home-scaffold.nix {
-    inherit pkgs;
+    inherit pkgs releaseInfo;
     inherit (outputDependencies) foundation;
   };
   imagePayload = import ../lib/image-payload.nix {
-    inherit pkgs lib catalog homeScaffold version inputs;
+    inherit pkgs lib catalog homeScaffold version inputs releaseInfo;
     inherit (outputDependencies) foundation;
   };
   baseApplications = import ../lib/flake-applications.nix {
@@ -60,7 +61,7 @@
     secretspec = finiteSecretspec;
   };
   homeApplications = import ../lib/home-profile-applications.nix {
-    inherit pkgs;
+    inherit pkgs releaseInfo;
     inherit (outputDependencies) foundation;
     inherit (imagePayload) homeCatalog;
   };
@@ -164,7 +165,8 @@
         pkgs.runCommand "finite-flake-input-boundary-proof" {} ''
           touch "$out"
         '';
-      payload-entry = assert lib.assertMsg (
+      payload-entry = assert import ../tests/home/foundation-release-info.nix;
+      assert lib.assertMsg (
         (import ../lib/ci-payload.nix {inherit inputs;}).payload.drvPath == imagePayload.payload.drvPath
       ) "The lightweight payload must match the public image-payload derivation exactly";
         pkgs.runCommand "finite-payload-entry-proof" {} ''

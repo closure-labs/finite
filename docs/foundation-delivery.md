@@ -78,6 +78,14 @@ by Foundation. Its generated consumer and status, update and rollback commands
 use the personal `flake.lock`. A future personal Tack migration needs support
 across those commands and compatibility with existing user configurations.
 
+For a selected release, the image and the exported initializer and scaffold pass
+the release tag and qualification receipt to Foundation. With a release-aware
+Foundation, a new personal configuration declares that tag and locks its exact
+commit and content hash. Older published versions, including `v0.5.1`, already
+contain their original initializer and update behavior. Finite can still select
+those versions for its image, and first-login tag pinning requires a Foundation
+release with support for release metadata.
+
 The Tack migration preserved Finite's reviewed Foundation revision
 `53f279bc4d6d62515035718a657e91b67ca92f09`, hash and existing upstream CI evidence.
 [Foundation qualification](https://github.com/closure-labs/foundation/actions/runs/47199914416)
