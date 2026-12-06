@@ -32,7 +32,10 @@ QUALIFICATION_ONLY = {
     'experiments/native-nix/install-backport.sh',
     'experiments/native-nix/preflight.py',
     'experiments/native-nix/prepare.py',
+    'experiments/native-nix/qualify-roundtrip.py',
+    'experiments/native-nix/roundtrip-guest.service',
     'experiments/native-nix/test_pilot.py',
+    'experiments/native-nix/test_roundtrip.py',
     # Static analysis scheduling does not change or qualify OS image inputs.
     '.github/workflows/codeql.yml',
     'scripts/ci/lint-workflows.py',

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Qualify the Fedora Nix pilot and rollback on one disposable encrypted guest."""
 import argparse
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -29,6 +30,9 @@ STORE_CHECKS = {'databaseSchema', 'defaultLink', 'defaultStorePath', 'gcRoot',
 NAR_EXPECTED = {'signed': True, 'signed-complete': True, 'unsigned': False, 'wrong-key': False, 'bad-hash': False}
 
 sys.path.insert(0, str(NATIVE))
+sys.path.insert(0, str(ROOT / 'scripts/bluebuild'))
+import native_oci as oci
+
 ISO = runpy.run_path(str(NATIVE / 'qualify-iso.py'))
 
 
@@ -83,11 +87,11 @@ def inputs(args):
             'Expected an exact disposable Finite Native baseline ISO')
     require(pilot['archiveSha256'] == ISO['file_sha256'](args.pilot_archive),
             'Pilot archive differs from the validation seal')
-    info = json.loads(subprocess.check_output(
-        ['skopeo', 'inspect', '--no-tags', f'oci-archive:{args.pilot_archive}'], timeout=120))
-    labels = info['Labels']
-    pilot_digest = info['Digest']
-    require(info['Architecture'] == 'amd64' and info['Os'] == 'linux' and DIGEST.fullmatch(pilot_digest)
+    with closing(oci.Image(args.pilot_archive)) as image:
+        config = image.config
+        pilot_digest = image.index['manifests'][0]['digest']
+    labels = config['config']['Labels']
+    require(config['architecture'] == 'amd64' and config['os'] == 'linux' and DIGEST.fullmatch(pilot_digest)
             and pilot_digest != base_digest and labels['io.finite.profile'] == PILOT
             and labels['io.finite.boot-architecture'] == 'native-composefs'
             and labels['io.finite.validation-only'] == 'true' and labels['io.finite.production-eligible'] == 'false'

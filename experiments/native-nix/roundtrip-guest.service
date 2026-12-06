@@ -1,7 +1,7 @@
 [Unit]
 Description=Observe the disposable encrypted Nix provider round trip
-After=local-fs.target finite-efi-update.service nix.mount
-Requires=nix.mount
+After=local-fs.target finite-efi-update.service nix.mount nix-daemon.socket determinate-nixd.socket
+Requires=nix.mount nix-daemon.socket
 ConditionVirtualization=vm
 ConditionKernelCommandLine=composefs.digest
 
