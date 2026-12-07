@@ -11,6 +11,7 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts/ci'))
 import native_iso_reconciliation as worker
+import native_iso_recovery as recovery
 
 
 BOT = 'ci-decider[bot]'
@@ -156,6 +157,114 @@ class NativeIsoReconciliation(unittest.TestCase):
                 'status': 'ahead', 'files': [{'filename': path, 'status': 'modified'}]}),
               self.assertRaisesRegex(ValueError, 'must add exactly one')):
             worker.push_proposal(event, SOURCE, BOT)
+
+
+class NativeIsoFallback(unittest.TestCase):
+    def setUp(self):
+        self.payload = {**PAYLOAD, 'promotionAttempt': 1}
+        self.intent = {key: self.payload[key] for key in (*recovery.IDENTITY_FIELDS, 'schema', 'promotionAttempt')}
+        self.intent.update(kind='native-stable-iso-intent', installationSha256='6' * 64, ciphertextArtifactId=16,
+                           ciphertextArtifactDigest='sha256:' + '5' * 64, previousDigest='', recipient='age1' + 'q' * 58)
+        self.repo = {'id': recovery.transport.REPOSITORY_ID, 'full_name': REPOSITORY}
+        self.run = {**RUN, 'run_attempt': 1, 'repository': self.repo, 'head_repository': self.repo}
+        origin = {**ARTIFACT['workflow_run'], 'repository_id': self.repo['id'], 'head_repository_id': self.repo['id']}
+        self.intent_archive = {**ARTIFACT, 'id': 22, 'name': 'native-stable-iso-intent-42-1', 'workflow_run': origin}
+        self.exact_media = {**ARTIFACT, 'created_at': '2026-12-07T12:02:01Z', 'workflow_run': origin}
+        self.record_archive = {**RECEIPT, 'created_at': '2026-12-07T12:13:01Z', 'workflow_run': origin}
+        self.original = [self.step(recovery.INTENT_STEP, 0), self.step(worker.TAG_STEP, 1),
+                         self.step(recovery.UPLOAD_STEP, 2)]
+        self.recording = [self.step(worker.TAG_STEP, 10), self.step(worker.RECORD_STEP, 12),
+                          self.step(worker.RECEIPT_STEP, 13)]
+        self.archives = {self.intent_archive['name']: [self.intent_archive], ARTIFACT['name']: [self.exact_media]}
+        for attribute, target, method, kwargs in (
+            ('api', worker.decisions, 'api', {'side_effect': self.run_api}),
+            ('collection', worker.decisions, 'collection', {'side_effect': self.collection_api}),
+            ('load_intent', recovery, 'load_intent', {'return_value': self.intent}),
+            ('verify_archive', recovery, 'verify_archive', {}),
+            ('media', worker, 'media_metadata', {'return_value': self.exact_media}),
+            ('receipt', worker, 'read_receipt', {'return_value': self.payload}),
+        ):
+            handle = patch.object(target, method, **kwargs)
+            setattr(self, attribute, handle.start())
+            self.addCleanup(handle.stop)
+
+    def step(self, name, minute, conclusion='success'):
+        return {'name': name, 'status': 'completed', 'conclusion': conclusion,
+                'started_at': f'2026-12-07T12:{minute:02}:00Z',
+                'completed_at': f'2026-12-07T12:{minute:02}:02Z'}
+
+    def run_api(self, endpoint):
+        if endpoint.endswith('/attempts/1'):
+            return self.run
+        return {**self.run, 'run_attempt': 2}
+
+    def collection_api(self, endpoint, key):
+        if key == 'jobs':
+            attempt = int(endpoint.split('/')[-2])
+            return [{**JOB, 'run_attempt': attempt, 'steps': self.original if attempt == 1 else self.recording}]
+        return self.archives.get(endpoint.split('?name=')[1], [])
+
+    def test_discovery_checks_provenance_then_proposal_hashes_the_original_iso(self):
+        self.assertEqual(worker.publication_or_recovery(42, 1, verify_media=False), (self.payload, self.run))
+        self.verify_archive.assert_not_called()
+        self.assertEqual(worker.publication_or_recovery(42, 1), (self.payload, self.run))
+        self.verify_archive.assert_called_once_with(self.exact_media, self.intent)
+
+    def test_no_readiness_before_successful_tag_and_actual_plaintext_upload(self):
+        for position, replacements in ((1, ('failure', 'cancelled')), (2, ('skipped',))):
+            original = self.original[position]
+            for result in replacements:
+                with self.subTest(result=result):
+                    self.original[position] = {**original, 'conclusion': result}
+                    self.assertIsNone(worker.publication_or_recovery(42, 1))
+            self.original[position] = original
+        self.archives.pop(ARTIFACT['name'])
+        self.assertIsNone(worker.publication_or_recovery(42, 1))
+        self.verify_archive.assert_not_called()
+
+    def test_lost_upload_output_recovers_live_exact_bytes_but_never_mismatched_bytes(self):
+        self.original[2] = {**self.original[2], 'conclusion': 'failure'}
+        self.assertEqual(worker.publication_or_recovery(42, 1), (self.payload, self.run))
+        self.verify_archive.side_effect = ValueError('ISO bytes differ')
+        with self.assertRaisesRegex(ValueError, 'ISO bytes differ'):
+            worker.publication_or_recovery(42, 1)
+
+    def test_rejects_wrong_intent_time_and_wrong_raw_upload_time(self):
+        name = self.intent_archive['name']
+        self.archives[name] = [{**self.intent_archive, 'created_at': '2026-12-07T12:01:01Z'}]
+        with self.assertRaisesRegex(ValueError, 'do not follow protected order'):
+            worker.publication_or_recovery(42, 1)
+        self.archives[name] = [self.intent_archive]
+        other = {**self.exact_media, 'created_at': '2026-12-07T12:05:01Z'}
+        self.archives[ARTIFACT['name']] = [other]
+        self.media.return_value = other
+        with self.assertRaisesRegex(ValueError, 'differs from its original protected upload'):
+            worker.publication_or_recovery(42, 1)
+        self.verify_archive.assert_not_called()
+
+    def test_deleted_fallback_media_can_only_report_an_authenticated_exact_response_unavailable(self):
+        self.archives.pop(ARTIFACT['name'])
+        self.media.return_value = None
+        self.assertIsNone(worker.publication_or_recovery(42, 1))
+        self.assertEqual(worker.publication_or_recovery(42, 1, approved_withdrawal=self.payload),
+                         (self.payload, self.run))
+        other = {**self.payload, 'isoSha256': 'a' * 64}
+        with self.assertRaisesRegex(ValueError, 'differs from the approved withdrawal'):
+            worker.publication_or_recovery(42, 1, approved_withdrawal=other)
+        self.verify_archive.assert_not_called()
+
+    def test_later_final_receipt_keeps_original_attempt_after_the_iso_disappears(self):
+        self.archives[self.record_archive['name']] = [self.record_archive]
+        self.archives.pop(ARTIFACT['name'])
+        self.media.return_value = None
+        self.original[2] = {**self.original[2], 'conclusion': 'failure'}
+        final = (self.payload, {**self.run, 'run_attempt': 2})
+        self.assertEqual(worker.publication_for(42, 2), final)
+        self.assertEqual(worker.publication_or_recovery(42, 1, approved_withdrawal=self.payload), final)
+        self.original[1] = {**self.original[1], 'conclusion': 'failure'}
+        with self.assertRaisesRegex(ValueError, 'lacks its original protected upload'):
+            worker.publication_for(42, 2)
+        self.verify_archive.assert_not_called()
 
 
 if __name__ == '__main__':

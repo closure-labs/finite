@@ -19,6 +19,8 @@ REPOSITORY = decisions.REPOSITORY
 PROFILE = 'finite-native'
 WORKFLOW = '.github/workflows/native-iso-reconciliation.yml'
 PUBLISH_JOB = 'Native production / Publish the verified native stable update channel'
+TAG_STEP = 'Recheck evidence and update the public tag'
+RECORD_STEP = 'Record the exact official Native stable ISO'
 RECEIPT_STEP = 'Retain native stable ISO publication evidence'
 RECEIPT_FILE = 'native-iso-publication.json'
 PREFIX = 'automation/decision-native-iso-'
@@ -113,9 +115,149 @@ def publication_for(run_id, attempt):
             <= timestamp(uploads[0]['completed_at'])):
         raise ValueError('ISO publication archive does not match the protected publication upload')
     payload = read_receipt(artifact)
-    if (payload['producerRun'] != run_id or payload['promotionAttempt'] != attempt
+    if (payload['producerRun'] != run_id or payload['promotionAttempt'] > attempt
             or payload['sourceRevision'] != run['head_sha']):
         raise ValueError('ISO publication receipt belongs to a different producer')
+    if payload['promotionAttempt'] < attempt:
+        verify_recovered_receipt(payload, attempt, publisher, uploads[0])
+    return payload, run
+
+
+def original_upload(run_id, attempt):
+    """Authenticate the original protected intent, tag write and upload window."""
+    # The producer recovery helper imports this module's normal receipt reader.
+    # Keep that reader separate so the two fallback paths cannot recurse.
+    import native_iso_recovery as recovery
+
+    base = f'repos/{REPOSITORY}/actions/runs/{run_id}'
+    name = f'{recovery.transport.INTENT_NAME}-{run_id}-{attempt}'
+    candidates = decisions.collection(base + '/artifacts?name=' + name, 'artifacts')
+    if not candidates:
+        return None
+    if len(candidates) != 1:
+        raise ValueError('Ambiguous original Native stable ISO intent')
+    candidate, = candidates
+    source = (candidate.get('workflow_run') or {}).get('head_sha')
+    if candidate.get('name') != name or candidate.get('expired') is not False or not matches(SHA, source):
+        raise ValueError('Invalid original Native stable ISO intent artifact')
+    run, job = recovery.protected_publisher(base, {'producerRun': run_id, 'sourceRevision': source}, attempt)
+    retained = recovery.completed_step(job, recovery.INTENT_STEP)
+    tagged = recovery.completed_step(job, TAG_STEP)
+    upload = recovery.completed_step(job, recovery.UPLOAD_STEP)
+    if (not retained or retained.get('conclusion') != 'success'
+            or not tagged or tagged.get('conclusion') != 'success'
+            or not upload or upload.get('conclusion') not in ('success', 'failure', 'cancelled')):
+        return None
+    if (not recovery.in_upload_window(candidate, run, retained)
+            or not timestamp(retained['completed_at']) <= timestamp(tagged['started_at'])
+            <= timestamp(tagged['completed_at']) <= timestamp(upload['started_at'])):
+        raise ValueError('Native stable ISO intent, tag update and media upload do not follow protected order')
+
+    intent = recovery.load_intent(candidate)
+    recovery.validate_intent(intent, attempt)
+    if (intent['producerRun'] != run_id or intent['promotionAttempt'] != attempt
+            or intent['sourceRevision'] != run['head_sha']):
+        raise ValueError('Native stable ISO recovery intent belongs to another producer')
+    return intent, run, upload
+
+
+def intent_fields(intent):
+    import native_iso_recovery as recovery
+
+    return {key: intent[key] for key in (*recovery.IDENTITY_FIELDS, 'schema', 'promotionAttempt')}
+
+
+def verify_recovered_receipt(payload, recording_attempt, publisher, receipt_step):
+    import native_iso_recovery as recovery
+
+    original_attempt = payload['promotionAttempt']
+    tagged = recovery.completed_step(publisher, TAG_STEP)
+    recorded = recovery.completed_step(publisher, RECORD_STEP)
+    if (recording_attempt - original_attempt >= recovery.MAX_ATTEMPTS or not tagged or not recorded
+            or tagged.get('conclusion') != 'success' or recorded.get('conclusion') != 'success'
+            or not timestamp(tagged['completed_at']) <= timestamp(recorded['started_at'])
+            <= timestamp(recorded['completed_at']) <= timestamp(receipt_step['started_at'])):
+        raise ValueError('Native stable ISO recovery receipt lacks its protected recording steps')
+    original = original_upload(payload['producerRun'], original_attempt)
+    if original is None:
+        raise ValueError('Native stable ISO recovery receipt lacks its original protected upload')
+    intent, run, upload = original
+    if any(payload[key] != value for key, value in intent_fields(intent).items()):
+        raise ValueError('Native stable ISO recovery receipt differs from the original intent')
+    artifact = media_metadata(GitHubClient(REPOSITORY), payload, run)
+    if (artifact is not None and (not recovery.in_upload_window(artifact, run, upload)
+                                 or artifact['size_in_bytes'] > recovery.transport.LIMIT)):
+        raise ValueError('Native stable ISO recovery receipt refers to a different upload')
+
+
+def later_receipt(run, payload):
+    """Find a terminal later record for an already approved original withdrawal."""
+    import native_iso_recovery as recovery
+
+    original_attempt = payload['promotionAttempt']
+    latest = decisions.api(f'repos/{REPOSITORY}/actions/runs/{run["id"]}')
+    if (latest.get('id') != run['id'] or latest.get('head_sha') != run['head_sha']
+            or not positive(latest.get('run_attempt')) or latest['run_attempt'] < original_attempt):
+        raise ValueError('Latest Native stable ISO attempt differs from the original run')
+    for attempt in range(original_attempt + 1, min(latest['run_attempt'] + 1,
+                                                   original_attempt + recovery.MAX_ATTEMPTS)):
+        publication = publication_for(run['id'], attempt)
+        if publication and publication[0]['promotionAttempt'] == original_attempt:
+            if publication[0] != payload:
+                raise ValueError('Later Native stable ISO receipt conflicts with the approved withdrawal')
+            return publication
+    return None
+
+
+def publication_or_recovery(run_id, attempt, *, verify_media=True, approved_withdrawal=None):
+    """Recover a completed original publication that lost its small final receipt."""
+    publication = publication_for(run_id, attempt)
+    if publication is not None:
+        return publication
+    original = original_upload(run_id, attempt)
+    if original is None:
+        return None
+    intent, run, upload = original
+
+    import native_iso_recovery as recovery
+
+    base = f'repos/{REPOSITORY}/actions/runs/{run_id}'
+    payload = intent_fields(intent)
+    listed = decisions.collection(base + '/artifacts?name=' + intent['artifactName'], 'artifacts')
+    if len(listed) > 1:
+        raise ValueError('Ambiguous original Native stable ISO media')
+    client = GitHubClient(REPOSITORY)
+    if not listed:
+        if approved_withdrawal is None:
+            return None
+        # GitHub no longer serves the deleted artifact's metadata. The exact
+        # merged response identifies it, and this branch can only report absence.
+        approved_withdrawal = validate_publication(approved_withdrawal)
+        if later := later_receipt(run, approved_withdrawal):
+            return later
+        if upload['conclusion'] != 'success':
+            return None
+        if any(approved_withdrawal[key] != value for key, value in payload.items()):
+            raise ValueError('Unavailable Native stable ISO differs from the approved withdrawal')
+        media = media_metadata(client, approved_withdrawal, run)
+        if media is not None and (not media['expired'] or not recovery.in_upload_window(media, run, upload)):
+            raise ValueError('Native stable ISO metadata changed during unavailable-media verification')
+        return approved_withdrawal, run
+
+    listed_media, = listed
+    payload = validate_publication({**payload, 'artifactId': listed_media['id'],
+                                    'artifactDigest': listed_media['digest']})
+    media = media_metadata(client, payload, run)
+    if (media is None or any(media.get(key) != listed_media.get(key) for key in recovery.ARTIFACT_FIELDS)
+            or not 0 < media['size_in_bytes'] <= recovery.transport.LIMIT
+            or not recovery.in_upload_window(media, run, upload)):
+        raise ValueError('Recovered Native stable ISO differs from its original protected upload')
+    if media['expired']:
+        return (payload, run) if approved_withdrawal == payload else None
+    if verify_media:
+        recovery.verify_archive(media, intent)
+        if media_metadata(client, payload, run) != media:
+            raise ValueError('Recovered Native stable ISO changed during archive verification')
     return payload, run
 
 
@@ -196,6 +338,13 @@ def propose(payload, run, bot):
     return {'status': 'proposal-' + pull['state'], 'pullRequest': pull['html_url'], 'artifactId': payload['artifactId']}
 
 
+def revocation_authority(proposal, number, bot, head):
+    authority = decisions.authority.verify_proposal(proposal, number, REPOSITORY, bot)
+    if authority['reviewedHead'] != head or authority['approvalMethod'] != 'iso-revocation-comment-review':
+        raise ValueError('ISO revocation requires the exact live revocation response')
+    return authority
+
+
 def revoke(number, bot, delete_client):
     if not positive(number):
         raise ValueError('Expected the exact merged ISO revocation PR number')
@@ -212,15 +361,22 @@ def revoke(number, bot, delete_client):
             or canonical_hash(proposal) != identity):
         raise ValueError('Unexpected exact Native ISO revocation proposal')
     payload = validate_publication(proposal['payload'])
-    publication = publication_for(payload['producerRun'], payload['promotionAttempt'])
+    run_id, attempt = payload['producerRun'], payload['promotionAttempt']
+    publication = publication_or_recovery(run_id, attempt)
+    previously_unavailable = publication is None
+    if previously_unavailable:
+        # Only an authenticated, merged response can supply the ID of media
+        # that has become unavailable since fallback proposal creation.
+        revocation_authority(proposal, number, bot, head)
+        publication = publication_or_recovery(run_id, attempt, approved_withdrawal=payload)
     if publication is None or publication[0] != payload:
         raise ValueError('ISO revocation lacks its exact protected publication receipt')
     artifact = media_metadata(GitHubClient(REPOSITORY), payload, publication[1])
-    authority = decisions.authority.verify_proposal(proposal, number, REPOSITORY, bot)
-    if authority['reviewedHead'] != head or authority['approvalMethod'] != 'iso-revocation-comment-review':
-        raise ValueError('ISO revocation requires the exact live revocation response')
+    authority = revocation_authority(proposal, number, bot, head)
     status = 'already-unavailable'
     if artifact is not None and not artifact['expired']:
+        if previously_unavailable:
+            raise ValueError('Native stable ISO availability changed during withdrawal; reauthenticate its bytes')
         target = f'actions/artifacts/{payload["artifactId"]}'
         try:
             delete_client.api(target, 'DELETE')
@@ -278,7 +434,7 @@ def main():
                 number = push_proposal(json.load(source), os.environ['GITHUB_SHA'], bot)
         result = revoke(number, bot, GitHubClient(REPOSITORY, token=token))
     else:
-        publication = publication_for(args.run, args.attempt)
+        publication = publication_or_recovery(args.run, args.attempt, verify_media=args.operation != 'discover')
         if args.operation == 'discover':
             with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
                 output.write('published=' + str(publication is not None).lower() + '\n')

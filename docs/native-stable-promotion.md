@@ -1,5 +1,20 @@
 # Stable native promotion
 
+## Configure the stable ISO transport
+
+Before enabling stable publication, a repository administrator provisions the
+`native-iso-publication` GitHub environment. Restrict deployments to the `main`
+branch and disable administrator bypass. Native Dev keeps its existing workflow.
+
+Generate a dedicated classic X25519 `age` identity in a directory accessible only
+to its custodian. With `age` 1.4 or newer, run `age-keygen -pq=false -o identity`
+and derive the public recipient with `age-keygen -y identity`. Set the repository
+Actions variable `FINITE_NATIVE_ISO_AGE_RECIPIENT` to the `age1…` recipient. Set
+the environment secret `FINITE_NATIVE_ISO_AGE_IDENTITY` to the single
+`AGE-SECRET-KEY-1…` line. Keep a secure recovery copy. Retain the old identity
+until any pending publication or withdrawal drill finishes before rotating the
+pair. Use separate identities for ISO transport and signing.
+
 Dispatch Build Finite on protected main with target `finite-native`. The run
 binds the signed UKI, registry image digest, independently imported composefs
 root, kernel, and ISO checksum to the same source revision and producer.
@@ -19,11 +34,20 @@ protected source so the next run uses the current decisions.
 
 The protected run signs the exact digest after VM, migration and security
 qualification. Promotion verifies its signature and rechecks the current source,
-ISO artifact and public predecessor before moving the tag. If a retry finds the
-tag already on the candidate, it verifies the live digest and records the result.
-If the tag has moved to another digest, requalify against that predecessor.
-If scan evidence expires, refresh it against the same sealed digest before
-another promotion attempt. Qualify a new candidate if release inputs change.
+ISO and public predecessor before moving the tag. Qualification uploads
+only encrypted stable media. The publication runner decrypts it locally after
+admission, checks the qualified ISO and installation manifest, and records a
+durable publication intent. It uploads the official plaintext archive after
+verifying the public tag by digest.
+
+If the tag write succeeded and the publication job failed afterward, retry the
+failed job on the original run while the exact digest and source remain eligible.
+An already uploaded archive is checked against the original intent and reused.
+If the tag has moved or the source inputs have changed, prepare and qualify a new
+candidate. If security evidence expires, refresh it against the same sealed
+digest before another promotion attempt. A withdrawn or expired download stays
+unavailable on retry. If an earlier upload stopped after it started and the
+artifact is missing, the original run cannot publish that media again.
 [Release pipeline](ci-and-releases.md)
 
 ## Download the published stable ISO
@@ -39,6 +63,7 @@ attempt of the same run.
 Sign in to GitHub to download the linked Actions artifact. Stable ISOs are
 retained for 30 days from upload. Check the extracted ISO against `SHA256SUMS`
 and compare its SHA-256 with the publication receipt before writing the media.
+The encrypted transfer expires separately after seven days.
 
 ## Optional post-publication XPS checks
 
@@ -81,6 +106,12 @@ To recover a missed event, dispatch **Reconcile native stable ISO** on `main`.
 | --- | --- |
 | Open the proposal for a successful publication | `operation=propose`, `producer_run` set to the Build Finite run ID, and `promotion_attempt` set to the attempt that produced `native-iso-publication.json` |
 | Retry an approved withdrawal | `operation=revoke` and `pull_request` set to the exact merged withdrawal PR number |
+
+If the official archive was uploaded and its final receipt was lost, use the
+original archive upload attempt for `promotion_attempt`. The reconciler reads
+the original protected intent and verifies the uploaded bytes before proposing
+withdrawal. If the failure happened before the archive upload, retry the
+original protected publication while its source and digest remain eligible.
 
 Deletion permanently removes the hosted download. Copies already saved can
 still be used offline with their original signatures. Installed systems keep

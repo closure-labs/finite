@@ -301,108 +301,114 @@ class NativePromotion(unittest.TestCase):
                 self.save('migration-acceptance', {**report, key: value})
                 validate(self.directory, self.proof, self.seal, self.acceptance)
 
-    def iso_metadata(self):
-        repo = self.module['REPOSITORY_ID']
-        artifact = {'id': 25, 'name': 'native-production-iso-finite-native-10-2',
-                    'digest': 'sha256:' + '2' * 64, 'size_in_bytes': 9 * 1024**3,
-                    'expired': False, 'created_at': '2026-12-08T08:36:00Z',
-                    'workflow_run': {'id': 10, 'head_sha': self.revision, 'head_branch': 'main',
-                                     'repository_id': repo, 'head_repository_id': repo}}
-        upload = {'name': self.module['NATIVE_ISO_UPLOAD'], 'status': 'completed', 'conclusion': 'success',
-                  'started_at': '2026-12-08T08:34:00Z', 'completed_at': '2026-12-08T08:37:00Z'}
-        job = {'name': self.module['NATIVE_VM_JOB'], 'run_id': 10, 'run_attempt': 2, 'head_sha': self.revision,
-               'status': 'completed', 'conclusion': 'success', 'steps': [upload]}
-        env = {'GITHUB_RUN_ATTEMPT': '3', 'NATIVE_ISO_ARTIFACT_ID': '25',
-               'NATIVE_ISO_ARTIFACT_DIGEST': '2' * 64}
-        return job, artifact, env
+    def iso_intent(self):
+        return self.module['stable_iso_intent'](
+            {**self.record, 'publishedDigest': self.previous}, {**self.proof, 'profile': 'finite-native'},
+            {'isoSha256': '1' * 64}, self.directory,
+            {'GITHUB_RUN_ATTEMPT': '3', 'NATIVE_ISO_ARTIFACT_ID': '25', 'NATIVE_ISO_ARTIFACT_DIGEST': '2' * 64,
+             'FINITE_NATIVE_ISO_AGE_RECIPIENT': 'age1' + 'q' * 58})
 
-    def iso_publication(self, job, artifact, env):
-        check = self.module['stable_iso_publication']
-        metadata = Mock(side_effect=[[{'jobs': [job]}], artifact])
-        with patch.dict(check.__globals__, get_metadata=metadata):
-            return check({**self.proof, 'profile': 'finite-native'}, {'isoSha256': '1' * 64}, env)
+    def iso_metadata(self, intent, name=None):
+        repo = self.module['transport'].REPOSITORY_ID
+        return {'id': 25, 'name': name or intent['artifactName'],
+                'digest': 'sha256:' + '2' * 64, 'size_in_bytes': 9 * 1024**3,
+                'expired': False, 'created_at': '2026-12-08T08:36:00Z',
+                'workflow_run': {'id': 10, 'head_sha': self.revision, 'head_branch': 'main',
+                                 'repository_id': repo, 'head_repository_id': repo}}
 
-    def test_stable_iso_receipt_binds_exact_media_and_original_attempt_on_rerun(self):
-        job, artifact, env = self.iso_metadata()
-        self.assertEqual(self.iso_publication(job, artifact, env), {
+    def test_stable_iso_receipt_binds_exact_public_media_and_qualification_attempt(self):
+        intent = self.iso_intent()
+        artifact = self.iso_metadata(intent)
+        self.assertEqual(self.module['stable_iso_publication'](intent, artifact), {
             'schema': 1, 'profile': 'finite-native', 'image': self.image, 'sourceRevision': self.revision,
             'producerRun': 10, 'qualificationAttempt': 2, 'promotionAttempt': 3, 'isoSha256': '1' * 64,
             'artifactId': 25, 'artifactName': artifact['name'], 'artifactDigest': artifact['digest'],
         })
 
-    def test_stable_iso_rejects_wrong_artifact_or_original_upload(self):
-        job, artifact, env = self.iso_metadata()
-        for change in ({'id': 27}, {'expired': True}, {'digest': 'sha256:' + '9' * 64},
-                       {'created_at': '2026-12-08T08:40:00Z'}, {'name': artifact['name'].replace('-2', '-3')},
-                       {'workflow_run': {**artifact['workflow_run'], 'head_sha': 'c' * 40}}):
-            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'differs from its protected run'):
-                self.iso_publication(job, {**artifact, **change}, env)
-        for change in ({'run_attempt': 3}, {'conclusion': 'failure'}, {'steps': []}):
-            with self.subTest(change=change), self.assertRaises(ValueError):
-                self.iso_publication({**job, **change}, artifact, env)
+    def test_stable_iso_rejects_ciphertext_copied_to_wrong_attempt(self):
+        intent = self.iso_intent()
+        transport = self.module['transport']
+        artifact = self.iso_metadata(intent, transport.ciphertext_name(10, 2))
+        for updated, original_job in [(artifact, True), (artifact, False),
+                                      ({**artifact, 'name': transport.ciphertext_name(10, 3)}, True)]:
+            with self.subTest(updated=updated, original_job=original_job), \
+                    patch.object(transport, 'artifact_metadata', return_value=updated), \
+                    patch.object(transport, 'step_uploaded', return_value=original_job):
+                if original_job and updated == artifact:
+                    self.assertEqual(transport.stage_artifact(intent), artifact)
+                else:
+                    with self.assertRaisesRegex(ValueError, 'exact qualification upload'):
+                        transport.stage_artifact(intent)
 
     @contextmanager
-    def promotion(self, *, record, iso, observed, profile='finite-native'):
+    def promotion(self, *, record, observed, profile='finite-native', operation='promote',
+                  durable=None, recovery=None):
         main = self.module['main']
         digest = self.image.split('@')[1]
         publication = self.module['publication']
+        transport = self.module['transport']
+        intent = self.iso_intent()
         prepared = (record, self.image, digest, self.proof, self.acceptance)
         env = {'GITHUB_ACTIONS': 'true', 'GITHUB_WORKFLOW_REF': self.module['WORKFLOW'],
                'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_REF': 'refs/heads/main',
                'GITHUB_SHA': self.revision, 'GITHUB_RUN_ID': '10', 'VM_ATTEMPT': '2',
-               'SEALED_EVIDENCE': self.proof['artifact']}
-        args = ['native-publication.py', 'promote', '--profile', profile,
+               'GITHUB_RUN_ATTEMPT': '3', 'SEALED_EVIDENCE': self.proof['artifact'],
+               'NATIVE_ISO_INTENT_ID': '37', 'NATIVE_ISO_INTENT_DIGEST': 'b' * 64,
+               'RUNNER_TEMP': str(self.directory), 'GITHUB_OUTPUT': str(self.directory / 'outputs')}
+        args = ['native-publication.py', operation, '--profile', profile,
                 '--vm', str(self.directory), '--evidence', str(self.directory)]
-        with patch.dict(main.__globals__, prepare=Mock(return_value=prepared), stable_iso_publication=iso), \
+        (self.directory / transport.INTENT_FILE).write_text(json.dumps(intent))
+        payload = recovery if recovery is not None else {'status': 'absent', 'prior_intent': False}
+        (self.directory / 'native-iso-recovery.json').write_text(json.dumps(payload))
+        with patch.dict(main.__globals__, prepare=Mock(return_value=prepared), stable_iso_intent=Mock(return_value=intent)), \
                 patch.dict('os.environ', env), patch('sys.argv', args), \
                 patch('subprocess.run') as command, patch.object(publication, 'promotion_state') as state, \
                 patch.object(publication.upstream, 'inspect', side_effect=observed) as inspect, \
-                patch('builtins.print'):
-            yield main, command, state, inspect
+                patch.object(transport, 'verify_durable_intent', side_effect=durable) as verified, \
+                patch.object(transport, 'verify_plaintext'), patch('builtins.print'):
+            yield main, command, state, inspect, verified
 
-    def test_stable_tag_write_and_retry_require_the_verified_iso(self):
-        digest = self.image.split('@')[1]
-        cases = [('', None), (self.previous, {'Digest': self.previous}), (self.previous, {'Digest': digest})]
-        for published, observed in cases:
-            record = {**self.record, 'publishedDigest': published}
-            denied = Mock(side_effect=ValueError('ISO metadata changed'))
-            with self.subTest(published=published, observed=observed), \
-                    self.promotion(record=record, iso=denied, observed=[observed]) as (main, command, state, inspect):
-                with self.assertRaisesRegex(ValueError, 'ISO metadata changed'):
-                    main()
-                denied.assert_called_once()
-                command.assert_not_called()
-                state.assert_not_called()
-                inspect.assert_not_called()
-                self.assertFalse((self.directory / 'finite-native-promoted.json').exists())
-                self.assertFalse((self.directory / 'native-iso-publication.json').exists())
+    def test_stable_tag_write_and_retry_require_the_durable_verified_intent(self):
+        with self.promotion(record=self.record, observed=[None], durable=ValueError('ISO intent changed')) as (main, command, state, _, verified):
+            with self.assertRaisesRegex(ValueError, 'ISO intent changed'):
+                main()
+            verified.assert_called_once()
+            self.assertEqual([item.args[0][0] for item in command.call_args_list], ['cosign'])
+            state.assert_not_called()
+            self.assertFalse((self.directory / 'finite-native-promoted.json').exists())
 
     def test_stable_promotion_rechecks_predecessor_and_retry_avoids_duplicate_write(self):
         digest = self.image.split('@')[1]
-        receipt = {'artifactId': 25, 'artifactDigest': 'sha256:' + '2' * 64}
         record = {**self.record, 'publishedDigest': self.previous}
         for current in (self.previous, digest):
-            iso = Mock(return_value=receipt)
-            with self.subTest(current=current), self.promotion(record=record, iso=iso,
-                    observed=[{'Digest': current}, {'Digest': digest}]) as (main, command, state, _):
+            with self.subTest(current=current), self.promotion(record=record,
+                    observed=[{'Digest': current}, {'Digest': digest}]) as (main, command, state, _, verified):
                 main()
-                iso.assert_called_once()
+                verified.assert_called_once()
                 state.assert_called_once_with({**record, 'publishedDigest': current}, recheck_main=True)
-                skopeo = [call for call in command.call_args_list if call.args[0][0] == 'skopeo']
-                self.assertEqual(len(skopeo), int(current != digest))
-                if skopeo:
-                    self.assertEqual(skopeo[0].args[0][-2:], ['docker://' + self.image,
-                                     'docker://ghcr.io/closure-labs/finite:finite-native'])
-                evidence = json.loads((self.directory / 'native-iso-publication.json').read_text())
-                self.assertEqual(evidence, receipt)
+                writes = [call.args[0] for call in command.call_args_list if call.args[0][0] == 'skopeo']
+                self.assertEqual(len(writes), int(current != digest))
+                if writes:
+                    self.assertEqual(writes[0][-2:], ['docker://' + self.image,
+                                                      'docker://ghcr.io/closure-labs/finite:finite-native'])
+                self.assertFalse((self.directory / 'native-iso-publication.json').exists())
+
+    def test_stable_promotion_never_retags_after_an_earlier_intent(self):
+        digest = self.image.split('@')[1]
+        record = {**self.record, 'publishedDigest': self.previous}
+        with self.promotion(record=record, observed=[{'Digest': self.previous}, {'Digest': digest}],
+                recovery={'status': 'absent', 'prior_intent': True}) as (main, command, state, _, _):
+            with self.assertRaisesRegex(ValueError, 'previously recorded intent'):
+                main()
+            self.assertEqual([item.args[0][0] for item in command.call_args_list], ['cosign'])
+            state.assert_not_called()
 
     def test_native_developer_promotion_has_no_stable_iso_receipt(self):
         digest = self.image.split('@')[1]
-        iso = Mock()
-        with self.promotion(record=self.record, iso=iso, profile='finite-native-dev',
-                            observed=[None, {'Digest': digest}]) as (main, command, state, _):
+        with self.promotion(record=self.record, profile='finite-native-dev',
+                            observed=[None, {'Digest': digest}]) as (main, command, state, _, verified):
             main()
-            iso.assert_not_called()
+            verified.assert_not_called()
             state.assert_called_once_with(self.record, recheck_main=False)
             self.assertEqual(command.call_count, 2)
             self.assertFalse((self.directory / 'native-iso-publication.json').exists())

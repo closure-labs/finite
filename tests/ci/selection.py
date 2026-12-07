@@ -233,6 +233,7 @@ class Selection(unittest.TestCase):
                  'scripts/ci/release_artifact.py', 'scripts/ci/decision_packets.py',
                  'scripts/ci/archive_read.py', 'scripts/ci/publisher_health.py',
                  'scripts/ci/devenv_cache.py', 'scripts/ci/native_iso_reconciliation.py',
+                 'scripts/ci/native_iso_recovery.py', 'scripts/ci/native_iso_transport.py', 'lib/native-iso-age.nix',
                  '.github/workflows/native-iso-reconciliation.yml',
                  'automation/decisions/native-iso/' + 'a' * 64 + '.json']
         self.assertEqual(impact.classify(paths), {'checks': True, 'nix': False, 'profiles': []})

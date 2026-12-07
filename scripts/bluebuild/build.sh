@@ -19,6 +19,7 @@ unset SOURCE_DATE_EPOCH
 # Use the CLI installed from sources/bluebuild-cli.json and the flake's cosign.
 # Explicit flags avoid clap's surprising treatment of false boolean env values.
 unset COSIGN_PRIVATE_KEY FINITE_BOOT_SIGNING_KEY BB_BUILD_PUSH BB_BUILD_NO_SIGN BB_SQUASH BB_BUILD_CHUNKAH BB_BUILD_CHUNKED_OCI BB_BUILD_RECHUNK
+unset BB_BUILD_DIGESTFILE
 args=(build -v --build-driver docker --run-driver docker --signing-driver cosign
   --registry ghcr.io --registry-namespace closure-labs --cache-layers --no-sign)
 if [[ $publish == true ]]; then
@@ -26,6 +27,13 @@ if [[ $publish == true ]]; then
   # Build and push an unsigned candidate. The isolated signing job runs only
   # after independent security checks; this job never receives its key.
   trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
-  args+=(--push --retry-push --retry-count 3)
+  digest_file=".bluebuild/$profile-build-digests.json"
+  mkdir -p .bluebuild
+  rm -f -- "$digest_file"
+  args+=(--push --retry-push --retry-count 3 --digestfile "$digest_file")
 fi
 bluebuild "${args[@]}" "recipes/$profile.yml"
+if [[ $publish == true && ! -s $digest_file ]]; then
+  echo "BlueBuild did not record the pushed image digest" >&2
+  exit 1
+fi
