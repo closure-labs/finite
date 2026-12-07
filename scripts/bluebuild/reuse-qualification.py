@@ -388,6 +388,9 @@ def main():
         print(str(error))
         return 3
     except (GitHubReadError, ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
+        if not args.verify_reused and isinstance(error, GitHubReadError) and error.transient:
+            print('Qualification reuse metadata temporarily unavailable; run fresh qualification: ' + str(error))
+            return 3
         print('Qualification reuse rejected: ' + str(error))
         return 2
 

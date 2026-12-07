@@ -946,6 +946,37 @@ class LazyReuse(unittest.TestCase):
         self.assertEqual(len(self.calls), 1)
         self.assertFalse(self.output.exists())
 
+    def test_cli_falls_back_to_fresh_only_for_transient_reuse_metadata_failure(self):
+        import github_api
+        argv = ['reuse-qualification.py', '--profile', 'finite', '--output', str(self.output), '--prepare-context']
+        cases = (
+            (r.GitHubReadError('HTTP 502; retry budget exhausted', transient=True), 3, 'temporarily unavailable'),
+            (r.GitHubReadError('HTTP 403; not retrying'), 2, 'reuse rejected'),
+            ({'total_count': 2, 'jobs': [self.job]}, 2, 'listing is incomplete'),
+            ({'total_count': 1, 'jobs': [{**self.job, 'run_attempt': 2}]}, 2, 'exact source and attempt'),
+            ({'total_count': 0, 'jobs': []}, 3, 'No fresh exact qualification'),
+        )
+        for response, status, diagnostic in cases:
+            def read(endpoint, **kwargs):
+                if '/workflows/build.yml/runs?' in endpoint:
+                    return {'workflow_runs': [self.run]}
+                if endpoint.endswith(f'/runs/{self.run["id"]}/artifacts?per_page=100&page=1'):
+                    return {'total_count': 1, 'artifacts': [self.artifact]}
+                self.assertTrue(endpoint.endswith(f'/runs/{self.run["id"]}/attempts/1/jobs?per_page=100&page=1'))
+                if isinstance(response, Exception):
+                    raise response
+                return response
+
+            with self.subTest(diagnostic=diagnostic), patch.dict(os.environ, self.env), \
+                    patch.object(sys, 'argv', argv), patch.object(github_api, 'get_json', side_effect=read), \
+                    patch.object(r.subprocess, 'run') as download, patch.object(r, 'prepare_context') as prepare, \
+                    patch('builtins.print') as diagnostic_output:
+                self.assertEqual(r.main(), status)
+                self.assertIn(diagnostic, diagnostic_output.call_args.args[0])
+                download.assert_not_called()
+                prepare.assert_not_called()
+                self.assertFalse(self.output.exists())
+
     def test_static_misses_skip_tools_without_extra_metadata_queries(self):
         original = copy.deepcopy(self.acceptance)
         for field, value in (('candidate', 'different'), ('previousDigest', 'different'),
