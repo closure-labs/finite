@@ -125,13 +125,19 @@ class Premerge(unittest.TestCase):
                                              '.github/workflows/qualification.yml']))
         self.assertTrue(selection.required(['.github/workflows/image.yml', 'scripts/bluebuild/vm-functional.sh']))
 
-    def test_local_receipts_require_premerge_context_and_exact_checkout(self):
+    def test_local_receipts_require_validation_context_and_exact_checkout(self):
         env = {'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': 'closure-labs/finite',
                'GITHUB_EVENT_NAME': 'pull_request', 'GITHUB_REF': 'refs/pull/5/merge',
                'GITHUB_SHA': 'a' * 40, 'FINITE_LOCAL_VM_VALIDATION': 'true'}
         receipt = {'localValidation': True, 'sourceRevision': 'a' * 40, 'profile': 'finite',
                    'image': 'local-image@sha256:' + 'b' * 64, 'installationTag': 'localhost/finite-validation:v1-1'}
         self.assertEqual(validate_context(receipt, env), receipt)
+        manual = {**env, 'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_REF': 'refs/heads/qualification/foundation',
+                  'FORCE_QUALIFICATION': 'true'}
+        self.assertEqual(validate_context(receipt, manual), receipt)
+        for changes in ({'FORCE_QUALIFICATION': 'false'}, {'GITHUB_REF': 'refs/heads/main'},
+                        {'GITHUB_REF': 'refs/tags/validation'}, {'GITHUB_REPOSITORY': 'fork/finite'}):
+            with self.assertRaises(ValueError): validate_context(receipt, {**manual, **changes})
         for changes in ({'GITHUB_REF': 'refs/heads/main'}, {'GITHUB_EVENT_NAME': 'push'},
                         {'FINITE_LOCAL_VM_VALIDATION': 'false'}, {'GITHUB_REPOSITORY': 'fork/finite'}):
             with self.assertRaises(ValueError): validate_context(receipt, {**env, **changes})
@@ -144,12 +150,19 @@ class Premerge(unittest.TestCase):
         images = build['jobs']['images']
         self.assertIn("github.event_name == 'workflow_dispatch'", images['if'])
         self.assertIn("github.ref != 'refs/heads/main'", images['if'])
-        self.assertNotIn('vm_validation', images['with'])
+        self.assertIn('inputs.qualify', images['with']['vm_validation'])
+        self.assertIn("github.repository == 'closure-labs/finite'", images['with']['vm_validation'])
+        self.assertIn("startsWith(github.ref, 'refs/heads/')", images['with']['vm_validation'])
+        self.assertIn('inputs.target == matrix.channel', images['with']['vm_validation'])
         self.assertFalse(images['with']['publish'])
         self.assertNotIn('secrets', images)
         self.assertEqual(images['permissions'], {'contents': 'read', 'pull-requests': 'read', 'packages': 'read', 'actions': 'read'})
         steps = workflow('image')['jobs']['build']['steps']
+        kvm = next(step for step in steps if step.get('name', '').startswith('Verify KVM'))
         vm = next(step for step in steps if step.get('name', '').startswith('Boot the exact local'))
+        self.assertEqual(kvm['if'], 'inputs.vm_validation && !inputs.publish')
+        self.assertIn('timeout 20s python3 scripts/ci/vm-host.py', kvm['run'])
+        self.assertLess(steps.index(kvm), next(i for i, step in enumerate(steps) if step.get('name') == 'Build with BlueBuild'))
         self.assertEqual(vm['if'], 'inputs.vm_validation && !inputs.publish')
         self.assertNotIn('env', vm)
         self.assertLess(steps.index(vm), next(i for i, step in enumerate(steps) if step.get('name') == 'Save build evidence'))

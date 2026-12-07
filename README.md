@@ -18,7 +18,7 @@ At first login, choose app bundles for the work you do and add any optional
 packages. Run `finite-configure` to change those choices later.
 
 Add your own packages and settings in `~/.config/home-manager/customize.nix`
-and apply them with `nh home switch`. The shared Home Manager modules live in
+and apply them with `foundation home apply`. The shared Home Manager modules live in
 [Foundation](https://github.com/closure-labs/foundation).
 
 ## Updates and help

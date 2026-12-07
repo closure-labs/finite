@@ -64,6 +64,22 @@ class ReleaseSelection(unittest.TestCase):
                 self.assertEqual(selected, [profile])
                 self.assertIsNone(evidence)
 
+    def test_manual_branch_vm_requires_an_explicit_unpublished_channel(self):
+        env = {'FORCE_QUALIFY': 'true', 'GITHUB_EVENT_NAME': 'workflow_dispatch',
+               'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_REF': 'refs/heads/qualification/foundation'}
+        for profile in ('finite', 'finite-dev'):
+            result, output, _ = self.invoke(**env, RELEASE_TARGET=profile)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f'profiles=["{profile}"]', output)
+        for target in ('automatic', 'finite-native'):
+            result, output, _ = self.invoke(**env, RELEASE_TARGET=target)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(output, '')
+        for change in ({'GITHUB_REF': 'refs/tags/validation'}, {'GITHUB_REPOSITORY': 'fork/finite'}):
+            result, output, _ = self.invoke(**{**env, **change}, RELEASE_TARGET='finite')
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(output, '')
+
     def test_automatic_never_overrides_existing_event_selection(self):
         for event in ('push', 'pull_request', 'merge_group', 'schedule', 'workflow_dispatch'):
             for reconcile in (False, True):

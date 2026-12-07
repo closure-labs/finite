@@ -28,16 +28,28 @@ def action_allowed(action, selected):
 
 def image_timeout(value, event, profile, vm_validation, publish):
     """Interpret only the reviewed bounded profile expression, never eval YAML."""
-    if event not in ('pull_request', 'merge_group', 'push') or profile not in ('finite', 'finite-dev') or type(vm_validation) is not bool or type(publish) is not bool:
+    if (event not in ('pull_request', 'merge_group', 'push', 'schedule', 'workflow_dispatch')
+            or profile not in ('finite', 'finite-dev', 'finite-native', 'finite-native-dev')
+            or type(vm_validation) is not bool or type(publish) is not bool):
         raise ValueError('Unknown image execution context')
     if type(value) is int and value > 0:
         return value
     if not isinstance(value, str):
         raise ValueError('Invalid image deadline')
-    match = re.fullmatch(r"\$\{\{ github\.event_name == 'pull_request' && inputs\.vm_validation && !inputs\.publish && inputs\.profile == 'finite' && ([1-9][0-9]*) \|\| ([1-9][0-9]*) \}\}", value)
+    match = re.fullmatch(
+        r"\$\{\{ inputs\.vm_validation && !inputs\.publish && "
+        r"\(\(github\.event_name == 'pull_request' && inputs\.profile == 'finite'\) \|\| "
+        r"\(github\.event_name == 'workflow_dispatch' && \(inputs\.profile == 'finite' \|\| "
+        r"inputs\.profile == 'finite-dev'\)\)\) && ([1-9][0-9]*) \|\| ([1-9][0-9]*) \}\}",
+        ' '.join(value.split()),
+    )
     if not match:
         raise ValueError('Unreviewed image deadline expression')
-    return int(match[1] if event == 'pull_request' and vm_validation and not publish and profile == 'finite' else match[2])
+    longer = vm_validation and not publish and (
+        (event == 'pull_request' and profile == 'finite')
+        or (event == 'workflow_dispatch' and profile in ('finite', 'finite-dev'))
+    )
+    return int(match[1] if longer else match[2])
 
 
 class DeliveryPolicy(unittest.TestCase):
@@ -115,16 +127,21 @@ class DeliveryPolicy(unittest.TestCase):
 
     def test_profile_deadlines_preserve_approved_caps(self):
         limit = workflow('image')['jobs']['build']['timeout-minutes']
-        for event in ('pull_request', 'merge_group', 'push'):
-            for profile in ('finite', 'finite-dev'):
+        for event in ('pull_request', 'merge_group', 'push', 'schedule', 'workflow_dispatch'):
+            for profile in ('finite', 'finite-dev', 'finite-native', 'finite-native-dev'):
                 for vm in (False, True):
                     for publish in (False, True):
                         with self.subTest(event=event, profile=profile, vm=vm, publish=publish):
-                            expected = 150 if event == 'pull_request' and profile == 'finite' and vm and not publish else 120
+                            extended = (event, profile) in {
+                                ('pull_request', 'finite'),
+                                ('workflow_dispatch', 'finite'),
+                                ('workflow_dispatch', 'finite-dev'),
+                            }
+                            expected = 150 if extended and vm and not publish else 120
                             self.assertEqual(image_timeout(limit, event, profile, vm, publish), expected)
 
     def test_unknown_deadlines_fail_closed(self):
-        for value in (True, 0, -1, '150', '${{ 150 || 0 }}', '${{ inputs.other && 150 || 120 }}'):
+        for value in (True, 0, -1, '150', '${{ 150 || 0 }}', '${{ inputs.vm_validation && !inputs.publish && 150 || 120 }}'):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 image_timeout(value, 'merge_group', 'finite', True, False)
 

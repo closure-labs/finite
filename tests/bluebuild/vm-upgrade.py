@@ -74,8 +74,8 @@ class DeveloperRuntime(unittest.TestCase):
 
     def test_local_fixture_uses_exact_image_with_no_pull_and_cleans_up(self):
         image = 'a' * 64
-        for failure in (False, True):
-            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temporary:
+        for prefix, failure in (('', False), ('sha256:', False), ('sha256:', True)):
+            with self.subTest(prefix=prefix, failure=failure), tempfile.TemporaryDirectory() as temporary:
                 binary = Path(temporary) / 'kiri'
                 binary.write_bytes(b'fixture binary')
                 commands = []
@@ -86,7 +86,7 @@ class DeveloperRuntime(unittest.TestCase):
                         with tarfile.open(fileobj=stdin) as archive:
                             self.assertEqual(archive.getnames(), ['kiri'])
                             self.assertEqual(archive.extractfile('kiri').read(), binary.read_bytes())
-                        return image
+                        return prefix + image
                     if args[2:3] == ('run',) and failure:
                         raise subprocess.CalledProcessError(1, args)
                     return 'kiri 0.3.0'
@@ -110,6 +110,17 @@ class DeveloperRuntime(unittest.TestCase):
                     (*dev_runtime.PODMAN, 'image', 'rm', image),
                 ])
 
+    def test_local_fixture_rejects_tags_and_incomplete_image_ids(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            binary = Path(temporary) / 'kiri'
+            binary.write_bytes(b'fixture binary')
+            for identity in ('localhost/fixture:latest', 'sha256:abc', 'sha512:' + 'a' * 64):
+                with self.subTest(identity=identity), patch.multiple(dev_runtime, KIRI=binary), \
+                        patch.object(dev_runtime, 'capture', return_value=identity) as command:
+                    with self.assertRaisesRegex(ValueError, 'Unexpected fixture image identity'):
+                        dev_runtime.check_offline_container()
+                    command.assert_called_once()
+
     def test_candidate_boot_wiring_preserves_predecessor_and_rollback(self):
         source = (ROOT / 'scripts/bluebuild/vm-acceptance.sh').read_text()
         self.assertIn(f"-smbios 'type=1,serial={dev_runtime.SERIAL}'", source)
@@ -124,17 +135,34 @@ class DeveloperRuntime(unittest.TestCase):
 class Upgrade(unittest.TestCase):
     def test_home_initializer_cannot_consume_following_remote_script_commands(self):
         source = (ROOT / 'scripts/bluebuild/vm-functional.sh').read_text()
-        command = next(line for line in source.splitlines() if '/usr/libexec/finite/home-init --profile' in line)
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)
             initializer = home / 'initializer.py'
             initializer.write_text('import pathlib,sys\npathlib.Path.home().joinpath("initializer-input").write_text(sys.stdin.read())\n')
-            command = command.replace('/usr/libexec/finite/home-init', shlex.join([sys.executable, str(initializer)]))
-            script = command + '\nprintf "created\\n" >"$HOME/following-command"\n'
-            subprocess.run(['bash', '-s'], input=script, text=True, check=True, env={**os.environ, 'HOME': str(home)})
-            self.assertEqual((home / 'initializer-input').read_text(), '')
-            self.assertEqual((home / 'following-command').read_text(), 'created\n')
-        self.assertIn('FOUNDATION_TIMINGS=1 ', command)
+            for entry in ('home-init', 'home-first-login'):
+                with self.subTest(entry=entry):
+                    program = '/usr/libexec/finite/' + entry
+                    command = next(line for line in source.splitlines() if program in line)
+                    command = command.replace(program, shlex.join([sys.executable, str(initializer)]))
+                    script = command + '\nprintf "created\\n" >"$HOME/following-command"\n'
+                    subprocess.run(['bash', '-s'], input=script, text=True, check=True,
+                                   env={**os.environ, 'HOME': str(home)})
+                    self.assertEqual((home / 'initializer-input').read_text(), '')
+                    self.assertEqual((home / 'following-command').read_text(), 'created\n')
+
+    def test_guest_first_login_selector_returns_only_the_fixture_selection(self):
+        source = (ROOT / 'scripts/bluebuild/vm-functional.sh').read_text()
+        selector = source.split("<<'SELECTOR'\n", 1)[1].split('\nSELECTOR', 1)[0]
+        for selection, mode, expected in (('base', '--list', ''), ('developer', '--list', 'developer\n'),
+                                          ('developer', '--error', '')):
+            with self.subTest(selection=selection, mode=mode), tempfile.TemporaryDirectory() as temporary:
+                receipt = Path(temporary) / 'used'
+                result = subprocess.run(['bash', '-c', selector, 'zenity', mode], text=True,
+                                        capture_output=True, check=True,
+                                        env={**os.environ, 'FINITE_VM_SELECTION': selection,
+                                             'FINITE_VM_SELECTOR_RECEIPT': str(receipt)})
+                self.assertEqual(result.stdout, expected)
+                self.assertEqual(receipt.exists(), mode == '--list')
 
     def test_foundation_timings_are_optional_bounded_and_preserve_partial_failure(self):
         import io
@@ -206,7 +234,7 @@ class Upgrade(unittest.TestCase):
             for name in ('flake.nix', 'flake.lock', 'profile.json', 'customize.nix'):
                 (configuration / name).write_text('existing user fixture\n')
             probe = probe.replace("Path('/var/home/nix/finite-acceptance')", f'Path({str(sentinel)!r})')
-            result = subprocess.run([sys.executable, '-c', probe], env={**os.environ, 'HOME': str(home)},
+            result = subprocess.run([sys.executable, '-c', probe, 'upgrade', 'base'], env={**os.environ, 'HOME': str(home)},
                                     text=True, capture_output=True, check=True)
             receipt = json.loads(result.stdout)
             self.assertEqual(receipt['status'], 'pass')
@@ -216,11 +244,56 @@ class Upgrade(unittest.TestCase):
             customization = configuration / 'customize.nix'
             self.assertTrue(customization.read_text().startswith('existing user fixture\n'))
             customization.unlink()
-            result = subprocess.run([sys.executable, '-c', probe], env={**os.environ, 'HOME': str(home)},
+            result = subprocess.run([sys.executable, '-c', probe, 'upgrade', 'base'], env={**os.environ, 'HOME': str(home)},
                                     text=True, capture_output=True, check=False)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('required configuration file: customize.nix', result.stderr)
             self.assertFalse(customization.exists())
+
+    def test_fresh_first_login_receipt_binds_preset_roles_and_bundled_source(self):
+        source = (ROOT / 'scripts/bluebuild/vm-functional.sh').read_text()
+        probe = source.split("<<'HOME_INITIALIZED'\n", 1)[1].split('\nHOME_INITIALIZED', 1)[0]
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            sentinel = home / 'nix-marker'
+            sentinel.write_text('persistent-nix-state\n')
+            configuration = home / '.config/home-manager'
+            configuration.mkdir(parents=True)
+            image = home / 'image'
+            image.mkdir()
+            probe = probe.replace("Path('/var/home/nix/finite-acceptance')", f'Path({str(sentinel)!r})')
+            probe = probe.replace("Path('/usr/share/finite')", f'Path({str(image)!r})')
+            (configuration / 'flake.nix').touch()
+            customization = configuration / 'customize.nix'
+            (image / 'profile.json').write_text(json.dumps({'foundation': 'bluefin'}))
+            foundation = {'rev': 'a' * 40, 'narHash': 'sha256-fixture'}
+            (image / 'foundation-source.json').write_text(json.dumps(foundation))
+
+            for preset, roles, locked, expected in (
+                ('finite', [], foundation, None),
+                ('bluefin', [], foundation, 'expected preset and roles'),
+                ('finite', ['developer'], foundation, 'expected preset and roles'),
+                ('finite', [], {**foundation, 'rev': 'b' * 40}, 'does not match the image source'),
+            ):
+                with self.subTest(preset=preset, roles=roles, expected=expected):
+                    customization.write_text('fixture\n')
+                    (image / 'home-profile-catalog.json').write_text(json.dumps({'foundations': {'finite': {}}}))
+                    (configuration / 'profile.json').write_text(json.dumps({'foundation': preset, 'roles': roles}))
+                    lock = {'root': 'root', 'nodes': {'root': {'inputs': {'foundation': 'locked-foundation'}},
+                                                      'locked-foundation': {'locked': locked}}}
+                    (configuration / 'flake.lock').write_text(json.dumps(lock))
+                    result = subprocess.run([sys.executable, '-c', probe, 'fresh', 'base'],
+                                            env={**os.environ, 'HOME': str(home), 'XDG_CONFIG_HOME': str(home / '.config')},
+                                            text=True, capture_output=True)
+                    if expected:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn(expected, result.stderr)
+                        self.assertEqual(customization.read_text(), 'fixture\n')
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        receipt = json.loads(result.stdout)
+                        self.assertTrue(receipt['checks']['firstLogin'])
+                        self.assertEqual(receipt['foundation'], {**foundation, 'preset': 'finite', 'roles': []})
 
     def test_post_upgrade_persistence_receipt_identifies_failures(self):
         source = (ROOT / 'scripts/bluebuild/vm-functional.sh').read_text()

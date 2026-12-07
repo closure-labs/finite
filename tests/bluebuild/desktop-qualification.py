@@ -238,6 +238,42 @@ class Desktop(unittest.TestCase):
         self.assertEqual(observed['schema'], 2)
         m.validate_observations(observed, 'finite')
 
+    def collect_process_samples(self, *samples):
+        common = ('system_u:system_r:init_t:s0 1 S 6 systemd\n'
+                  'system_u:system_r:sshd_t:s0 22 S 1 sshd\n')
+        first, *subsequent = [common + sample for sample in samples]
+        values = ['Enforcing', '', first, 'tcp LISTEN 0 128 *:22 *:* owners', *subsequent]
+        output = io.StringIO()
+        with patch.object(m.guest, 'command', side_effect=values) as command, \
+                patch.object(m.guest.Path, 'read_text', side_effect=['1', 'finite']), \
+                patch.object(m.guest.time, 'sleep') as sleep, \
+                contextlib.redirect_stdout(output):
+            status = m.guest.main()
+        samples_read = sum(call.args[0][0] == 'ps' for call in command.call_args_list)
+        return status, json.loads(output.getvalue()), samples_read, sleep.call_count
+
+    def test_transient_missing_label_requires_another_complete_snapshot(self):
+        for following in ('', 'system_u:system_r:worker_t:s0 4457 S 1 bwrap'):
+            with self.subTest(following=following):
+                status, result, samples, waits = self.collect_process_samples('- 4457 R 1 bwrap', following)
+                self.assertEqual((status, samples, waits), (0, 2, 1))
+                expected_pids = [1, 22, 4457] if following else [1, 22]
+                self.assertEqual([row['pid'] for row in result['processes']], expected_pids)
+                m.validate_observations(result, 'finite')
+
+    def test_sustained_live_missing_label_fails_after_bounded_resampling(self):
+        row = '- 4457 R 1 bwrap'
+        status, result, samples, waits = self.collect_process_samples(*([row] * m.guest.PROCESS_ATTEMPTS))
+        self.assertEqual((status, samples, waits), (1, m.guest.PROCESS_ATTEMPTS, m.guest.PROCESS_ATTEMPTS - 1))
+        self.assertEqual(result['details']['row'], row)
+
+    def test_resampling_does_not_hide_malformed_rows_or_unlabelled_ssh(self):
+        for bad in ('malformed-row', '- 23 S 1 sshd', '- 1 R 1 systemd', '? 4700 Z 2 worker'):
+            with self.subTest(bad=bad):
+                status, result, samples, waits = self.collect_process_samples('- 4457 R 1 bwrap\n' + bad, '')
+                self.assertEqual((status, samples, waits), (1, 1, 0))
+                self.assertEqual(result['details']['row'], bad)
+
     def test_new_format_keeps_all_rows_and_inventory_bounds(self):
         labelled = self.state_observation('system_u:system_r:worker_t:s0 2482 Z 8 worker')
         self.assertEqual(labelled['processes'][-1]['nlwp'], 8)

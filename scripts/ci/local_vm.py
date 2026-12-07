@@ -1,15 +1,19 @@
-"""PR VM receipts are validation-only and never authorize production promotion."""
+"""Local candidate VM receipts are validation-only."""
 import os
 import re
 
 
 def validate_context(document, env=None):
     env = os.environ if env is None else env
+    event = env.get('GITHUB_EVENT_NAME')
+    ref = env.get('GITHUB_REF', '')
+    manual = (event == 'workflow_dispatch' and env.get('FORCE_QUALIFICATION') == 'true'
+              and ref.startswith('refs/heads/') and len(ref) > len('refs/heads/'))
     if (env.get('GITHUB_ACTIONS') != 'true' or env.get('GITHUB_REPOSITORY') != 'closure-labs/finite'
-            or env.get('GITHUB_EVENT_NAME') not in ('pull_request', 'merge_group')
-            or env.get('GITHUB_REF') == 'refs/heads/main'
+            or (event not in ('pull_request', 'merge_group') and not manual)
+            or ref == 'refs/heads/main'
             or env.get('FINITE_LOCAL_VM_VALIDATION') != 'true'):
-        raise ValueError('Local VM validation requires an isolated premerge runner')
+        raise ValueError('Local VM validation requires a premerge runner or an explicit validation branch dispatch')
     if (document.get('localValidation') is not True
             or document.get('profile') not in ('finite', 'finite-dev')
             or document.get('sourceRevision') != env.get('GITHUB_SHA')

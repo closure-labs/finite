@@ -125,6 +125,21 @@ the pinned Foundation API.
 
 ## Validate an ISO
 
+For unpublished Finite or Finite Dev changes, dispatch **Build Finite** against
+the exact validation branch with one channel and `qualify=true`.
+
+```bash
+gh workflow run build.yml --ref qualification/foundation -f target=finite-dev -f qualify=true
+```
+
+The hosted runner builds the selected branch image, installs it in a disposable
+Secure Boot VM, and retains the boot and Home Manager receipts in the `image-*`
+artifact for that run. Finite Dev exercises the Developer shell setup. Check
+`vm-local-fresh/initialized-home.json` for the Foundation revision and content
+hash actually installed in the guest. These branch receipts cover fresh
+installation and the configured headless checks. They carry validation-only
+provenance and leave public image tags and release evidence untouched.
+
 Dispatch [Test ISO in UEFI VM](https://github.com/closure-labs/finite/actions/workflows/vm-acceptance.yml)
 with a successful ISO run ID. The hosted test verifies the artifact and
 signature, installs in a disposable UEFI VM, activates Home Manager, tests

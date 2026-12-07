@@ -3,11 +3,11 @@
     "foundation": "github:closure-labs/foundation/main"
   },
   "foundation": {
-    "lastModified": 1796504739,
-    "narHash": "sha256-5M92RumRN5L4DhRm6LJ10V5Mfh5Fnavz3KqbuPCYaI8=",
+    "lastModified": 1796616781,
+    "narHash": "sha256-u3lsFwYD0zVQ5GbnIuPAou+CNt1qOrcuBwa+mCp12AM=",
     "owner": "closure-labs",
     "repo": "foundation",
-    "rev": "106c1af4015b42a9b491826d836ca29fcfd37f68",
+    "rev": "95a96e4cddcae05ac58dc1cba6cf2eaf120b2fcb",
     "type": "github"
   }
 }

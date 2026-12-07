@@ -14,7 +14,16 @@ Nix-state persistence and OS rollback assertions retain their existing order and
 profile conditions. The Home Manager customization probe still runs before the
 signed update and after its reboot. No Home Manager rollback test is added.
 
-`vm-functional.sh` holds the original initialization and persistence probes.
+`vm-functional.sh` holds the initialization and persistence probes. On a fresh
+guest, it runs the bundled first-login adapter with a deterministic role
+selection. The fresh Finite Dev case selects Developer and checks the deployed
+Zsh configuration, Fzf widgets, Starship config, and Ghostty shell command over
+SSH. With a bundled catalog that supports the `finite` preset, it also reapplies
+the generation and verifies the profile and lock are identical. The
+initialized-home receipt records the Foundation revision and hash from the
+generated consumer lock. These checks exercise the installed configuration in a
+headless guest. Graphical launch and portal interaction use a desktop session.
+Upgrade predecessors still initialize from their original image lineage.
 A separate Bash process preserves `errexit`/`pipefail` while its caller records
 failure; an `if` around an inline shell function would silently disable errexit
 inside that function. Log-capture failure is a functional failure too.

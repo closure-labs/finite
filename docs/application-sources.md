@@ -1,7 +1,7 @@
 # Application sources
 
-Home Manager manages profiles and user settings. Shared command-line tools
-come from Bluefin's Homebrew installation. Other curated apps use Nix or Flatpak.
+Foundation manages Home Manager profiles and user settings. Curated apps use
+Nix, Flatpak, or tools supplied by the image, depending on the selection.
 
 ## Choose where to add an app
 
@@ -15,30 +15,22 @@ come from Bluefin's Homebrew installation. Other curated apps use Nix or Flatpak
 Finite prefers pinned chilled Nixpkgs and uses the weekly set for selected
 packages. [Personal configuration](configuration.md#your-personal-configuration)
 
-## Shared CLI tools use Homebrew
+## Bluefin command-line tools
 
-The common profile uses Homebrew for these tools on every foundation and role:
+Bluefin owns its Homebrew installation and default provisioning. Foundation's
+staged initializer and apply command build one Home Manager generation, wait for
+the image's Brew setup, and use Bluefin's default preinstall service on images
+that ship it. `foundation home check` builds the generation without activating
+it or running host preparation.
 
-`atuin`, `bash-preexec`, `bat`, `bbrew`, `chezmoi`, `direnv`, `dysk`, `eza`, `fd`,
-`gh`, `mise`, `podman-tui`, `ripgrep`, `starship`, `tealdeer`, `trash-cli`,
-`ugrep`, `uutils-coreutils`, `yq` and `zoxide`.
-
-Home Manager generates `~/.config/finite/Brewfile` from Foundation's list.
-`fzf`, `jj`, `uv`, Neovim, Marp and the shared `nh` use Nix providers. Finite's
-scripts and build tools use their pinned Nix dependencies.
-[Foundation package list](https://github.com/closure-labs/foundation/blob/main/modules/aspects/base/brew-packages.json)
-
-`finite-home-init` and `finite-home-apply` build the requested generation first,
-then install any missing shared Brew tools before changing the Home Manager
-configuration. Their `--check` mode builds without installing. Bluefin's
-`brew-setup.service` must have initialized Homebrew. The installer uses
-`brew bundle install --no-upgrade` and keeps existing Brew packages.
-
-If direct Home Manager activation stops because shared Brew tools are missing,
-run its suggested command and retry. For an existing profile, use this command.
+Bluefin's shared CLI bundle is optional. Use `ujust bluefin-cli` to opt in to
+tools such as `bat`, `eza`, `fd`, and `ripgrep`. You can also declare your own
+packages through Home Manager or your own Brewfile.
+[Bluefin user environment ownership](https://github.com/closure-labs/foundation/blob/main/docs/bluefin-user-environment.md)
 
 ```bash
-brew bundle install --no-upgrade --file="${XDG_CONFIG_HOME:-$HOME/.config}/finite/Brewfile"
+foundation home check
+foundation home apply
 ```
 
 ## Identify the active command
@@ -48,22 +40,14 @@ Check which providers the current shell uses.
 ```bash
 command -v git
 command -v jq
-finite-brew-migration-status
-finite-brew-migration-status --check
+command -v fzf
+command -v starship
 ```
 
-The report flags missing formulas and shadowed commands. `--check` requires
-every shared tool to resolve to Homebrew on `PATH`. `--check-installed` checks
-the Brew installations directly. After applying a profile, run the active
-provider check in a fresh login shell.
-
-Home Manager configures Zsh, its plugins and Fzf. Interactive Zsh puts
-Homebrew's uutils and executable directories first on `PATH`. Bluefin sources
-Homebrew's `bash-preexec` directly.
-
-Apply the Home Manager configuration to remove duplicates from the active
-profile. Keep `home-manager-path` and the Brew alternatives. Older generations
-retain their store paths for rollback until you expire them.
+Run these checks in a fresh shell after applying a profile. Foundation manages
+the Zsh configuration and developer prompt. Finite uses Bluefin's system Fzf
+when present, with Bluefin's Homebrew Fzf as the fallback. Shell lookup follows
+the image's command precedence and your personal settings.
 
 ## Keep applications current
 
@@ -86,7 +70,7 @@ The export contains only `profile.yaml`. Transfer it to the target machine and
 import it from the account named in the profile.
 
 ```bash
-finite-home-init --profile ./family-profile/profile.yaml
+foundation home init --profile ./family-profile/profile.yaml
 ```
 
 `--hardware` is shorthand. Schema 3 also accepts `--system`,
@@ -104,8 +88,8 @@ Foundation supplies the shared Home Manager modules and dependency pins.
 Your personal flake persists across OS updates. Check Foundation availability.
 
 ```bash
-finite-app-status
-finite-app-status --json
+foundation home status
+foundation home status --json
 finite-home-update --check
 ```
 
