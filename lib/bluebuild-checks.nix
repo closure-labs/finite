@@ -84,7 +84,7 @@ in {
     bash tests/nix/nix-selinux.sh
     bash tests/bluebuild/vm-predecessor-home.sh
   '';
-  bluebuild = check "bluebuild-contracts" [pkgs.gawk pkgs.git pkgs.glib pkgs.jq pkgs.openssl pkgs.sqlite applications.ciSecretsRun (import ./secretspec.nix {inherit pkgs;}) pkgs.yq-go (pkgs.python3.withPackages (p: [p.pyyaml]))] ''
+  bluebuild = check "bluebuild-contracts" [pkgs.age pkgs.gawk pkgs.git pkgs.glib pkgs.jq pkgs.openssl pkgs.sqlite applications.ciSecretsRun (import ./secretspec.nix {inherit pkgs;}) pkgs.yq-go (pkgs.python3.withPackages (p: [p.pyyaml]))] ''
     export PYTHONDONTWRITEBYTECODE=1
     python3 tests/automation/bluefin-upstream.py
     python3 tests/ci/containerfile-experiment.py
@@ -114,6 +114,9 @@ in {
     python3 tests/ci/dependency-execution-source.py
     python3 tests/ci/ci-run-admission.py
     python3 tests/ci/decision-revocation.py
+    python3 tests/ci/native-iso-reconciliation.py
+    python3 tests/ci/native-iso-recovery.py
+    python3 tests/ci/native-iso-transport.py
     python3 tests/ci/validation-preflight.py
     python3 tests/ci/foundation-diagnostics.py
     python3 tests/ci/workflow-costs.py

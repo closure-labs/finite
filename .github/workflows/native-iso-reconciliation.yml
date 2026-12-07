@@ -1,0 +1,136 @@
+name: Reconcile native stable ISO
+
+on:
+  workflow_run: # zizmor: ignore[dangerous-triggers] Trusted main only, publication metadata and a bounded receipt.
+    workflows: [Build Finite]
+    branches: [main]
+    types: [completed]
+  push:
+    branches: [main]
+    paths: ['automation/decisions/native-iso/**']
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Recover a post-publication proposal or retry an approved withdrawal
+        type: choice
+        options: [propose, revoke]
+        required: true
+      producer_run:
+        description: Protected producer run ID for proposal recovery
+        type: string
+      promotion_attempt:
+        description: Exact attempt that published the ISO for proposal recovery
+        type: string
+      pull_request:
+        description: Exact merged withdrawal PR number for revocation recovery
+        type: string
+
+permissions: {}
+
+jobs:
+  propose:
+    name: Open an exact ISO withdrawal proposal
+    if: >-
+      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_run' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event.workflow_run.event)) ||
+       (github.event_name == 'workflow_dispatch' && inputs.operation == 'propose'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    concurrency:
+      group: native-stable-iso-proposal-${{ github.event.workflow_run.id || inputs.producer_run }}-${{ github.event.workflow_run.run_attempt || inputs.promotion_attempt }}
+      cancel-in-progress: false
+    env:
+      PRODUCER: ${{ github.event.workflow_run.id || inputs.producer_run }}
+      PROMOTION_ATTEMPT: ${{ github.event.workflow_run.run_attempt || inputs.promotion_attempt }}
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Authenticate protected native stable publication
+        id: publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python3 scripts/ci/native_iso_reconciliation.py discover --run "$PRODUCER" --attempt "$PROMOTION_ATTEMPT"
+          if [[ $EVENT_NAME == workflow_dispatch ]]; then
+            grep -qx 'published=true' "$GITHUB_OUTPUT"
+          fi
+      - name: Generate proposal-only Decider token
+        if: steps.publication.outputs.published == 'true'
+        id: review-token
+        uses: $/.github/actions/review-app-token
+        with:
+          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
+          private-key: ${{ secrets.DECIDER_KEY }}
+          reason: Propose exact native stable ISO withdrawal
+          permissions: |
+            contents: write
+            pull-requests: write
+            actions: read
+            administration: read
+      - name: Open the post-publication withdrawal PR
+        if: steps.publication.outputs.published == 'true'
+        env:
+          GH_TOKEN: ${{ steps.review-token.outputs.token }}
+          FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
+          FINITE_REVIEW_APP_ID: ${{ vars.FINITE_REVIEW_APP_ID }}
+        run: python3 scripts/ci/native_iso_reconciliation.py propose --run "$PRODUCER" --attempt "$PROMOTION_ATTEMPT"
+
+  revoke:
+    name: Withdraw only the approved exact ISO artifact
+    if: >-
+      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' ||
+       (github.event_name == 'workflow_dispatch' && inputs.operation == 'revoke'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: write
+    concurrency:
+      group: native-stable-iso-revoke-${{ github.event.after || inputs.pull_request }}
+      cancel-in-progress: false
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Generate read-only Decider authority token
+        id: review-token
+        uses: $/.github/actions/review-app-token
+        with:
+          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
+          private-key: ${{ secrets.DECIDER_KEY }}
+          reason: Recheck the exact approved native ISO withdrawal
+          permissions: |
+            contents: read
+            pull-requests: read
+            actions: read
+            administration: read
+            members: read
+      - name: Reauthenticate the merged response and remove its exact artifact
+        env:
+          GH_TOKEN: ${{ steps.review-token.outputs.token }}
+          ARTIFACT_DELETE_TOKEN: ${{ github.token }}
+          FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
+          PROPOSAL_PR: ${{ inputs.pull_request }}
+        run: |
+          if [[ $GITHUB_EVENT_NAME == push ]]; then
+            python3 scripts/ci/native_iso_reconciliation.py revoke
+          else
+            python3 scripts/ci/native_iso_reconciliation.py revoke --pr "$PROPOSAL_PR"
+          fi

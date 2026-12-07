@@ -3,11 +3,11 @@ on:
   workflow_dispatch:
     inputs:
       channel:
-        description: Native image channel
+        description: Developer image channel for unqualified media
         type: choice
         required: true
-        default: finite-native
-        options: [finite-native, finite-native-dev]
+        default: finite-native-dev
+        options: [finite-native-dev]
       digest:
         description: Verified native image digest (sha256 followed by 64 hex digits)
         type: string
@@ -40,6 +40,7 @@ jobs:
           REGISTRY_TOKEN: ${{ github.token }}
           REGISTRY_USER: ${{ github.actor }}
         run: |
+          [[ $CHANNEL == finite-native-dev ]]
           printf '%s' "$REGISTRY_TOKEN" | sudo podman login --username "$REGISTRY_USER" --password-stdin ghcr.io
           bash scripts/native-installer/build-iso.sh ghcr.io/closure-labs/finite "$CHANNEL" "$DIGEST"
       - name: Upload unqualified native installer ISO

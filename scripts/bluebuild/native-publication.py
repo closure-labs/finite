@@ -3,7 +3,6 @@
 
 import argparse
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -13,6 +12,8 @@ import subprocess
 import sys
 
 import publication
+import native_iso_recovery
+import native_iso_transport as transport
 
 ROOT = publication.upstream.ROOT
 PROFILE = 'finite-native-dev'
@@ -22,14 +23,6 @@ WORKFLOW = 'closure-labs/finite/.github/workflows/build.yml@refs/heads/main'
 BOOT_FLAGS = ('secureBoot', 'encryptedRoot', 'selinuxEnforcing', 'efiUpdaterSucceeded')
 BOOT_ID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 HASH = re.compile(r'[0-9a-f]{64}')
-XPS_CHECKS = ('secureBoot', 'recoveryKeyUnlock', 'graphicalUnlock', 'legacyBoot', 'nativeUpgrade', 'nativeRollback')
-# The first stable receipt predated the predecessor field. Its protected
-# qualification and reviewed hardware receipt remain valid as published.
-FIRST_STABLE_LIFECYCLE = (
-    'sha256:159b6970ceee28e1f28868cdf5df78df84f16e2a6b693b738c7150823153009e',
-    'sha256:325aa3b355aef4c2a58402e0b09352ff2137f04589626372851dd2b06964d7b1',
-    '47573174725', '1',
-)
 
 
 def read(path, binary=False):
@@ -124,46 +117,30 @@ def validate_stable_migration(directory, proof, seal, acceptance):
     verify(report, proof)
 
 
-def validate_hardware(proposal, proof, acceptance, digest, predecessor):
-    expected = {key: proof[key] for key in ('profile', 'sourceRevision', 'producerRun', 'producerAttempt',
-                                            'bootableRootDigest', 'bootCertificateDerSha256')}
-    expected.update(digest=digest, isoSha256=acceptance['isoSha256'], machine='Dell XPS')
-    body = proposal.get('payload', {})
-    lifecycle = (digest, predecessor, proof['producerRun'], proof['producerAttempt'])
-    if lifecycle != FIRST_STABLE_LIFECYCLE or 'predecessorDigest' in body:
-        expected['predecessorDigest'] = predecessor
-    checks = body.get('checks', {})
-    if (proposal.get('schema') != 1 or proposal.get('kind') != 'native-xps-acceptance'
-            or set(body) != {*expected, 'checks', 'installedUkiSha256'}
-            or any(body.get(key) != value for key, value in expected.items())
-            or body.get('installedUkiSha256') not in {uki['sha256'] for uki in proof['ukis']}
-            or set(checks) != set(XPS_CHECKS) or any(checks[key] is not True for key in XPS_CHECKS)):
-        raise ValueError('XPS acceptance does not bind all attended checks to this stable candidate and predecessor')
+def stable_iso_intent(record, proof, acceptance, vm, env):
+    values = (proof.get('producerRun'), proof.get('producerAttempt'), env.get('GITHUB_RUN_ATTEMPT'),
+              env.get('NATIVE_ISO_ARTIFACT_ID'))
+    if any(not isinstance(value, str) or not re.fullmatch(r'[1-9][0-9]{0,19}', value) for value in values):
+        raise ValueError('Stable Native ISO requires an exact run, attempt and encrypted artifact ID')
+    run, qualification, promotion, artifact_id = map(int, values)
+    ciphertext_digest = 'sha256:' + env.get('NATIVE_ISO_ARTIFACT_DIGEST', '').removeprefix('sha256:')
+    return transport.validate_intent({
+        'schema': 1, 'kind': 'native-stable-iso-intent', 'profile': STABLE, 'image': proof['image'],
+        'sourceRevision': proof['sourceRevision'], 'producerRun': run, 'qualificationAttempt': qualification,
+        'promotionAttempt': promotion, 'isoSha256': acceptance['isoSha256'],
+        'installationSha256': transport.file_hash(vm / 'installation.json', 1024**2),
+        'artifactName': transport.official_name(run, qualification), 'ciphertextArtifactId': artifact_id,
+        'ciphertextArtifactDigest': ciphertext_digest, 'previousDigest': record['publishedDigest'],
+        'recipient': env.get('FINITE_NATIVE_ISO_AGE_RECIPIENT'),
+    })
 
 
-def authorize_hardware(proof, acceptance, digest, predecessor):
-    # The workflow's original attempt remains the immutable artifact source.
-    # The live GitHub read resolves an independently reviewed hardware receipt.
-    sys.path.insert(0, str(ROOT / 'scripts/ci'))
-    spec = importlib.util.spec_from_file_location('stable_hardware_authority', ROOT / 'scripts/ci/decision-authority.py')
-    authority = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(authority)
-    api = authority.github_api
-    bot = os.environ.get('FINITE_REVIEW_BOT_LOGIN')
-    authority.validate_context(publication.REPOSITORY, bot)
-    endpoint = f'repos/{publication.REPOSITORY}/git/ref/heads/main'
-    main = api(endpoint)
-    current = main['object']['sha']
-    path = 'docs/native-acceptance/' + digest.removeprefix('sha256:') + '.json'
-    proposal = authority.document_at(api, publication.REPOSITORY, path, current)
-    if authority.proposal_path(proposal) != path:
-        raise ValueError('XPS acceptance filename does not match the exact candidate')
-    validate_hardware(proposal, proof, acceptance, digest, predecessor)
-    number = authority.find_origin_pr(proposal, publication.REPOSITORY, bot)
-    receipt = authority.verify_proposal(proposal, number, publication.REPOSITORY, bot)
-    if api(endpoint) != main:
-        raise ValueError('Main changed while hardware acceptance was authenticated')
-    return {**receipt, 'mainRevision': current, 'predecessorDigest': predecessor}
+def stable_iso_publication(intent, artifact):
+    if not transport.origin(artifact, intent, name=intent['artifactName']):
+        raise ValueError('Official Native stable ISO upload differs from the protected publication intent')
+    fields = ('schema', 'profile', 'image', 'sourceRevision', 'producerRun', 'qualificationAttempt',
+              'promotionAttempt', 'isoSha256', 'artifactName')
+    return {key: intent[key] for key in fields} | {'artifactId': artifact['id'], 'artifactDigest': artifact['digest']}
 
 
 def prepare(evidence, vm, revision, run, attempt, sealed_artifact, root, profile=PROFILE):
@@ -185,15 +162,15 @@ def prepare(evidence, vm, revision, run, attempt, sealed_artifact, root, profile
         raise ValueError('Native publication does not match its captured public predecessor')
     receipt = read(evidence / f'{profile}-native-seal.json', binary=True)
     publication.validate_boot_seal(record, receipt, digest, revision, root)
-    proof, acceptance, predecessor = validate_vm(vm, record, image, run, attempt, json.loads(receipt), sealed_artifact,
-                                                 profile=profile, root=root)
+    proof, acceptance, _ = validate_vm(vm, record, image, run, attempt, json.loads(receipt), sealed_artifact,
+                                       profile=profile, root=root)
     publication.security.verify(evidence / f'security-{profile}', image)
-    return record, image, digest, proof, acceptance, predecessor
+    return record, image, digest, proof, acceptance
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=('verify', 'promote'))
+    parser.add_argument('operation', choices=('verify', 'prepare-iso', 'promote', 'record-iso'))
     parser.add_argument('--profile', choices=(PROFILE, STABLE), default=PROFILE)
     parser.add_argument('--evidence', type=Path, default=ROOT / '.bluebuild')
     parser.add_argument('--vm', type=Path, required=True)
@@ -202,31 +179,82 @@ def main():
     if (env.get('GITHUB_ACTIONS') != 'true' or env.get('GITHUB_WORKFLOW_REF') != WORKFLOW
             or env.get('GITHUB_REPOSITORY') != publication.REPOSITORY or env.get('GITHUB_REF') != 'refs/heads/main'):
         parser.error('Native publication requires the protected workflow on Finite main')
-    record, image, digest, proof, acceptance, predecessor = prepare(
+    record, image, digest, proof, acceptance = prepare(
         args.evidence, args.vm, env['GITHUB_SHA'], env['GITHUB_RUN_ID'], env['VM_ATTEMPT'],
         env['SEALED_EVIDENCE'], ROOT, args.profile)
-    if args.operation == 'promote':
+    if args.operation != 'verify':
         subprocess.run(['cosign', 'verify', '--new-bundle-format=false', '--key', str(ROOT / 'cosign.pub'), image],
                        check=True, stdout=subprocess.DEVNULL, timeout=150)
-        hardware = authorize_hardware(proof, acceptance, digest, predecessor) if args.profile == STABLE else None
-        accepted_main = hardware['mainRevision'] if hardware else None
-        target = REPOSITORY + ':' + args.profile
-        observed = publication.upstream.inspect(target, allow_missing=True)
-        if observed and observed['Digest'] == digest:
-            # A previous attempt can finish the registry write before retaining
-            # its receipt. Recheck the source and current tag before recording it.
-            publication.promotion_state({**record, 'publishedDigest': digest}, expected_main=accepted_main)
-        else:
-            publication.promotion_state(record, expected_main=accepted_main)
-            subprocess.run(['skopeo', '--command-timeout', '90s', 'copy', '--retry-times', '3', '--all',
-                            '--preserve-digests', 'docker://' + image, 'docker://' + target], check=True, timeout=150)
-        if publication.upstream.inspect(target)['Digest'] != digest:
-            raise ValueError('Promoted native tag does not match the tested digest')
-        verification = {**record, 'image': image, 'accepted': True}
-        if hardware:
-            verification['hardwareAuthority'] = hardware
-        (args.evidence / f'{args.profile}-promoted.json').write_text(json.dumps(verification, indent=2) + '\n')
+        promote(args, record, image, digest, proof, acceptance, env)
     print(image)
+
+
+def promote(args, record, image, digest, proof, acceptance, env):
+    target = REPOSITORY + ':' + args.profile
+    observed = publication.upstream.inspect(target, allow_missing=True)
+    already_promoted = observed is not None and observed['Digest'] == digest
+    state = {**record, 'publishedDigest': digest} if already_promoted else record
+    intent_path = args.evidence / transport.INTENT_FILE
+    recovery_path = args.evidence / 'native-iso-recovery.json'
+    if args.profile == STABLE:
+        intent = stable_iso_intent(record, proof, acceptance, args.vm, env)
+        if args.operation == 'prepare-iso':
+            transport.require_main_only_environment()
+            publication.promotion_state(state, recheck_main=True)
+            recovery = native_iso_recovery.find_official(intent, current_attempt=int(env['GITHUB_RUN_ATTEMPT']))
+            if recovery['status'] == 'unavailable':
+                raise ValueError('The previously published Native stable ISO is no longer available')
+            if (recovery['status'] != 'absent' or recovery.get('prior_intent')) and not already_promoted:
+                raise ValueError('An earlier Native stable ISO intent exists but the tag no longer points to its candidate')
+            if recovery['status'] == 'absent':
+                transport.stage_artifact(intent)
+            intent_path.write_text(json.dumps(intent, indent=2) + '\n')
+            recovery_path.write_text(json.dumps(recovery, indent=2) + '\n')
+            with open(env['GITHUB_OUTPUT'], 'a') as output:
+                print('status=' + recovery['status'], 'name=' + intent['artifactName'], sep='\n', file=output)
+            return
+        if transport.read_intent(intent_path) != intent:
+            raise ValueError('Native stable ISO intent differs from the qualification')
+        recovery = read(recovery_path)
+        if recovery['status'] == 'recorded':
+            if not already_promoted:
+                raise ValueError('The Native stable tag advanced after the recorded publication')
+            return
+        transport.verify_durable_intent(intent, int(env['NATIVE_ISO_INTENT_ID']),
+                                        'sha256:' + env['NATIVE_ISO_INTENT_DIGEST'].removeprefix('sha256:'))
+        if args.operation == 'record-iso':
+            if not already_promoted:
+                raise ValueError('Promoted native tag does not match the tested digest')
+            if recovery['status'] == 'uploaded':
+                artifact = recovery['artifact']
+                intent = {**intent, 'promotionAttempt': recovery['artifactAttempt']}
+            else:
+                artifact_id = int(env['NATIVE_ISO_PUBLIC_ID'])
+                artifact = transport.artifact_metadata(artifact_id)
+                if (artifact['id'] != artifact_id or artifact['digest'] !=
+                        'sha256:' + env['NATIVE_ISO_PUBLIC_DIGEST'].removeprefix('sha256:')):
+                    raise ValueError('Official Native stable ISO differs from its completed upload')
+            final = stable_iso_publication(intent, artifact)
+            (args.evidence / 'native-iso-publication.json').write_text(json.dumps(final, indent=2) + '\n')
+            return
+        if recovery['status'] == 'absent':
+            transport.verify_plaintext(Path(env['RUNNER_TEMP']) / 'native-stable-public-iso',
+                                       intent['isoSha256'], intent['installationSha256'])
+        elif not already_promoted:
+            raise ValueError('Recovered official ISO requires its original promoted digest')
+        if recovery.get('prior_intent') and not already_promoted:
+            raise ValueError('Native stable tag changed after the previously recorded intent')
+    elif args.operation != 'promote':
+        raise ValueError('Native ISO publication is only supported for the stable profile')
+
+    publication.promotion_state(state, recheck_main=args.profile == STABLE)
+    if not already_promoted:
+        subprocess.run(['skopeo', '--command-timeout', '90s', 'copy', '--retry-times', '3', '--all',
+                        '--preserve-digests', 'docker://' + image, 'docker://' + target], check=True, timeout=150)
+    if publication.upstream.inspect(target)['Digest'] != digest:
+        raise ValueError('Promoted native tag does not match the tested digest')
+    verification = {**record, 'image': image, 'accepted': True}
+    (args.evidence / f'{args.profile}-promoted.json').write_text(json.dumps(verification, indent=2) + '\n')
 
 
 if __name__ == '__main__':

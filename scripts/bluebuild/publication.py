@@ -369,7 +369,7 @@ def public_digest(tag):
     return upstream.digest(image['Digest']) if image is not None else ''
 
 
-def promotion_state(record, *, expected_main=None, candidate_digest=None):
+def promotion_state(record, *, expected_main=None, candidate_digest=None, recheck_main=False):
     """Reject stale qualification before the first public tag mutation."""
     revision = record['revision']
     if not isinstance(revision, str) or not SHA.fullmatch(revision):
@@ -399,7 +399,7 @@ def promotion_state(record, *, expected_main=None, candidate_digest=None):
     observed = public_digest(record['tags'][0])
     if observed not in allowed:
         raise ValueError('Public channel changed after qualification was prepared')
-    if expected_main is not None and github('git/ref/heads/main') != current:
+    if (expected_main is not None or recheck_main) and github('git/ref/heads/main') != current:
         raise ValueError('Main changed during stable promotion preflight')
     return observed, current
 

@@ -363,7 +363,7 @@ class BluefinTests(unittest.TestCase):
                 patch.object(upstream, 'signed_publication', return_value=True) as signature, \
                 patch.object(upstream, 'github') as github, patch.object(upstream.subprocess, 'run') as run:
             self.assertEqual(upstream.recover(self.root), {'sourceRevision': REVISION, 'channels': {
-                'finite': 'signed-current', 'finite-dev': 'signed-current', 'finite-native': 'awaiting-attended-qualification',
+                'finite': 'signed-current', 'finite-dev': 'signed-current', 'finite-native': 'awaiting-protected-qualification',
                 'finite-native-dev': 'signed-current',
             }})
             signature.assert_called_once_with(IMAGE, self.root)
@@ -379,7 +379,7 @@ class BluefinTests(unittest.TestCase):
             states = upstream.recover(self.root)['channels']
         self.assertEqual(states['finite'], 'signed-current')
         self.assertEqual(states['finite-dev'], 'signature-unverified')
-        self.assertEqual(states['finite-native'], 'awaiting-attended-qualification')
+        self.assertEqual(states['finite-native'], 'awaiting-protected-qualification')
         github.assert_not_called()
         run.assert_not_called()
 

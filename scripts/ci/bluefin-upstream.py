@@ -375,7 +375,7 @@ def recover(root=ROOT):
                 print(f'::warning::Cannot authenticate observed public {profile} at {published}', file=sys.stderr)
     pending = drift - {NATIVE_STABLE}
     if NATIVE_STABLE in drift:
-        states[NATIVE_STABLE] = 'awaiting-attended-qualification'
+        states[NATIVE_STABLE] = 'awaiting-protected-qualification'
     if pending:
         active, selecting = active_publication_profiles(revision, pending)
         for profile in sorted(pending):

@@ -906,6 +906,7 @@ class Media(unittest.TestCase):
             ('seal', 'Seal native archive with scoped production key', 'FINITE_BOOT_SIGNING_KEY'),
             ('registry-sign', 'Sign only the independently accepted immutable digest', 'COSIGN_PRIVATE_KEY'),
             ('registry-sign', 'Sign only the independently accepted immutable digest', 'COSIGN_PASSWORD'),
+            ('stable-promote', 'Decrypt and verify the authorized exact ISO locally', 'FINITE_NATIVE_ISO_AGE_IDENTITY'),
         ])
         triggers = document.get('on', document.get(True))
         self.assertIn('schedule', triggers)
@@ -970,7 +971,7 @@ class Media(unittest.TestCase):
         triggers = workflow.get('on', workflow.get(True))
         self.assertEqual(set(triggers), {'workflow_dispatch'})
         self.assertEqual(triggers['workflow_dispatch']['inputs']['channel']['options'],
-                         ['finite-native', 'finite-native-dev'])
+                         ['finite-native-dev'])
         job = workflow['jobs']['iso']
         self.assertIn("github.ref == 'refs/heads/main'", job['if'])
         self.assertEqual(job['permissions'], {'contents': 'read', 'packages': 'read'})

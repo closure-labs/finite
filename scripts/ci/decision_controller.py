@@ -626,11 +626,16 @@ def request_consolidation(origin):
 
 
 def validate_proposal_packet(proposal):
-    """New security proposals bind complete observations to live producer provenance."""
+    """Validate a proposal's payload independently of its human authority."""
     if proposal.get('kind') == 'release-set':
         # Release core identity is independently validated; evidence refresh is separate.
         import release_set
         release_set.validate_payload(proposal['payload'])
+        return
+    if proposal.get('kind') == authority.NATIVE_ISO_REVOCATION:
+        from native_iso_reconciliation import validate_publication
+        authority.proposal_path(proposal)
+        validate_publication(proposal['payload'])
         return
     import security_admission
     security_admission.validate_proposal(proposal, REPOSITORY)
