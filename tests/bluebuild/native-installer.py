@@ -8,8 +8,10 @@ import importlib.util
 from io import BytesIO, StringIO
 import json
 import dataclasses
+import os
 from pathlib import Path
 import runpy
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -1025,6 +1027,8 @@ class ProductionQualificationContext(unittest.TestCase):
 
     def test_receipt_commits_to_installer_bytes_predecessor_and_runtime(self):
         receipt = self.capture()
+        self.assertEqual(receipt['schema'], 2)
+        self.assertFalse(receipt['authorizesReuse'])
         self.assertEqual(receipt['image'], self.image)
         self.assertEqual(receipt['publishedPredecessor'], self.previous)
         self.assertEqual(receipt['qualifiedPredecessor'], self.previous)
@@ -1039,6 +1043,35 @@ class ProductionQualificationContext(unittest.TestCase):
         (self.evidence / 'installation.json').write_text((self.evidence / 'installation.json').read_text() + '\n')
         with self.assertRaisesRegex(ValueError, 'differ from qualified checksums'):
             self.capture()
+
+    def test_runtime_uses_sudo_paths_for_privileged_tools_and_records_the_media_formatter(self):
+        root = self.evidence
+        globals_ = self.context['runtime_inputs'].__globals__
+        executable = root / 'tool'
+        executable.write_bytes(b'runner tool')
+        executable.chmod(0o755)
+        podman = root / 'root-podman'
+        podman.write_bytes(b'privileged podman')
+        podman.chmod(0o755)
+        for name in globals_['FIRMWARE']:
+            (root / name).write_bytes(b'firmware')
+        with (patch.dict(os.environ, {'FINITE_VM_FIRMWARE_DIR': str(root)}),
+              patch.object(globals_['vm_tools'], 'identity', return_value={'provider': 'nix'}),
+              patch.object(globals_['shutil'], 'which', return_value=str(executable)) as unprivileged,
+              patch.dict(globals_, {'host_context': lambda: {'kvm': {'usable': True}}}),
+              patch.object(subprocess, 'check_output', return_value=str(podman) + '\n') as sudo):
+            receipt = self.context['runtime_inputs']()
+        self.assertIn('mkfs.ext4', receipt['hostExecutables'])
+        self.assertTrue(receipt['host']['kvm']['usable'])
+        self.assertNotIn('podman', [call.args[0] for call in unprivileged.call_args_list])
+        self.assertEqual([call.args[0][-1] for call in sudo.call_args_list], ['podman', 'skopeo'])
+        self.assertEqual(receipt['privilegedExecutables']['podman'],
+                         {'path': str(podman), 'sha256': hashlib.sha256(podman.read_bytes()).hexdigest()})
+
+    def test_executable_identity_rejects_paths_that_cannot_identify_a_single_executable(self):
+        for path in (None, 'relative', '/usr/bin/skopeo\n/usr/bin/other'):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'ambiguous'):
+                self.context['executable_identity']('skopeo', path)
 
     def test_stable_context_binds_migration_to_the_same_installation(self):
         self.profile = 'finite-native'
