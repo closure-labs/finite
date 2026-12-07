@@ -163,6 +163,36 @@ class Controller(unittest.TestCase):
         upload = next(step for step in steps if step.get('name', '').startswith('Retain bounded reconciliation'))
         self.assertEqual(upload['if'], 'always()')
 
+    def test_audit_replay_is_scheduled_under_the_same_eligible_job_lock(self):
+        import yaml
+        workflow = yaml.safe_load((ROOT / '.github/workflows/decision-proposals.yml').read_text())
+        self.assertEqual(workflow[True]['workflow_run']['branches'], ['main'])
+        self.assertNotIn('concurrency', workflow)
+        job = workflow['jobs']['reconcile']
+        self.assertEqual(job['concurrency'], {'group': 'finite-decision-reconciliation', 'cancel-in-progress': False})
+        self.assertIn('github.event.workflow_run.head_repository.full_name == github.repository', job['if'])
+        controller = next(step['run'] for step in job['steps'] if step.get('name') == 'Propose findings or reconcile approved decisions')
+        self.assertIn('elif [[ $GITHUB_EVENT_NAME == schedule ]]; then\n    python3 scripts/ci/decision-controller.py replay-audits', controller)
+
+    def test_audit_replay_discovery_is_bounded_recent_and_trusted(self):
+        now = datetime(2026, 1, 2, 1, tzinfo=timezone.utc)
+        valid = {**RUN, 'path': '.github/workflows/image-security.yml', 'event': 'schedule', 'created_at': '2026-01-02T00:00:00Z'}
+        newer = {**valid, 'id': 8, 'created_at': '2026-01-02T00:59:00Z'}
+        stale = {**valid, 'id': 9, 'created_at': '2026-01-01T00:59:59Z'}
+        foreign = {**newer, 'id': 10, 'head_repository': {'full_name': 'fork/finite'}}
+        other_head = {**newer, 'id': 11, 'head_branch': 'not-main'}
+        untrusted_event = {**newer, 'id': 12, 'event': 'push'}
+        with mock.patch.object(mod, 'api', return_value={'workflow_runs': [valid, stale, foreign, other_head, untrusted_event, newer]}) as api:
+            self.assertEqual([origin['runId'] for origin in mod.recent_published_audits(now)], [8, 7])
+            endpoint = api.call_args.args[0]
+            self.assertIn('branch=main&status=completed', endpoint)
+            self.assertIn('created=%3E%3D2026-01-01T01:00:00Z&per_page=10', endpoint)
+            self.assertEqual(api.call_count, 1)
+        for records in ([valid] * 11, [valid, valid], [{**valid, 'created_at': '2026-01-02T01:01:00Z'}]):
+            with self.subTest(records=records), mock.patch.object(mod, 'api', return_value={'workflow_runs': records}), \
+                    self.assertRaises(ValueError):
+                mod.recent_published_audits(now)
+
     def test_security_summary_exposes_both_profiles_and_prioritizes_review_risks(self):
         from security_decisions import normalize_findings
         def observation(advisory, severity, known=False):
@@ -771,6 +801,103 @@ touch scanned
         self.assertNotIn('\n/approve', text)
         self.assertNotIn('@maintainer', text)
         self.assertNotIn('[link]', text)
+
+
+class AuditReplay(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location('controller_cli_replay', ROOT / 'scripts/ci/decision-controller.py')
+        self.cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.cli)
+        self.args = SimpleNamespace(packet_directory=Path('/unused'), disposition='accepted', audit_scope='automatic')
+        self.records = {}
+        self.journal = mock.Mock()
+        self.journal.read_journal.side_effect = lambda key: self.records.get(key, (None, None))
+        self.journal.write_journal.side_effect = self.write_receipt
+
+    def write_receipt(self, key, document, expected):
+        self.assertIsNone(expected)
+        self.assertNotIn(key, self.records)
+        self.records[key] = (document, 'a' * 40)
+
+    def test_successful_scope_is_journaled_and_failed_scope_retries_independently(self):
+        scopes = [(profile,) for profile in mod.NATIVE_PROFILES]
+        stable, dev = [mod.audit_collection_receipt(AUDIT_ORIGIN, scope)[0] for scope in scopes]
+        covered = {'status': 'covered'}
+        with mock.patch.object(mod, 'collection', return_value=audit_artifacts()) as inventory, \
+                mock.patch.object(mod, 'producer_window'), \
+                mock.patch.object(mod, 'collect_scope', return_value=(AUDIT_ORIGIN, [])) as collect, \
+                mock.patch.object(self.cli, 'propose_findings', side_effect=[ValueError('scan unavailable'), covered, covered]), \
+                contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()) as output:
+            with self.assertRaises(self.cli.AuditCollectionFailed):
+                self.cli.collect_published(self.args, AUDIT_ORIGIN, audit=(scopes, {}), journal=self.journal)
+            self.assertEqual(set(self.records), {dev})
+            self.cli.collect_published(self.args, AUDIT_ORIGIN, audit=(scopes, {}), journal=self.journal)
+            self.assertEqual(set(self.records), {stable, dev})
+            self.cli.collect_published(self.args, AUDIT_ORIGIN, audit=(scopes, {}), journal=self.journal)
+        self.assertEqual([call.args[3] for call in collect.call_args_list], [scopes[0], scopes[1], scopes[0]])
+        self.assertEqual(inventory.call_count, 2)
+        self.assertEqual([item['status'] for item in json.loads(output.getvalue().splitlines()[-1])['results']],
+                         ['already-collected', 'already-collected'])
+        self.assertFalse(self.records[stable][0]['authorizesPublication'])
+
+    def test_receipts_bind_the_producer_attempt_source_and_scope(self):
+        profile = ('finite-native',)
+        original, document = mod.audit_collection_receipt(AUDIT_ORIGIN, profile)
+        for change in ({'runId': 8}, {'runAttempt': 3}, {'headSha': 'b' * 40}):
+            self.assertNotEqual(original, mod.audit_collection_receipt({**AUDIT_ORIGIN, **change}, profile)[0])
+        self.assertNotEqual(original, mod.audit_collection_receipt(AUDIT_ORIGIN, ('finite-native-dev',))[0])
+        self.records[original] = ({**document, 'headSha': 'b' * 40}, 'a' * 40)
+        with mock.patch.object(mod, 'collection') as inventory, contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(self.cli.AuditCollectionFailed):
+            self.cli.collect_published(self.args, AUDIT_ORIGIN, audit=([profile], {}), journal=self.journal)
+        inventory.assert_not_called()
+        self.journal.write_journal.assert_not_called()
+
+    def test_replay_uses_newest_available_scope_without_reprocessing_siblings(self):
+        newest = {**AUDIT_ORIGIN, 'runId': 9}
+        older = {**AUDIT_ORIGIN, 'runId': 8}
+        stable, dev = [(profile,) for profile in mod.NATIVE_PROFILES]
+        with mock.patch.object(mod, 'recent_published_audits', return_value=[newest, older, AUDIT_ORIGIN]), \
+                mock.patch.object(mod, 'producer', side_effect=[newest, older]) as producer, \
+                mock.patch.object(mod, 'published_audit_scopes', side_effect=[([dev], {}), (list(mod.AUDIT_REVIEW_SCOPES), {})]), \
+                mock.patch.object(self.cli, 'collect_published') as collect, contextlib.redirect_stdout(io.StringIO()):
+            self.cli.replay_audits(self.args, self.journal)
+        self.assertEqual([call.args[0] for call in producer.call_args_list], [9, 8])
+        self.assertEqual([(call.args[1]['runId'], call.kwargs['audit'][0]) for call in collect.call_args_list],
+                         [(9, [dev]), (8, [mod.PROFILES, stable])])
+        self.assertTrue(all(call.kwargs['journal'] is self.journal for call in collect.call_args_list))
+
+    def test_replay_rejects_a_changed_attempt_and_manual_collection_bypasses_receipts(self):
+        with mock.patch.object(mod, 'recent_published_audits', return_value=[AUDIT_ORIGIN]), \
+                mock.patch.object(mod, 'producer', return_value={**AUDIT_ORIGIN, 'runAttempt': 3}), \
+                mock.patch.object(self.cli, 'collect_published') as collect, \
+                self.assertRaisesRegex(ValueError, 'changed during replay discovery'):
+            self.cli.replay_audits(self.args, self.journal)
+        collect.assert_not_called()
+        with mock.patch.object(sys, 'argv', ['decision-controller.py', 'collect', '--run', '7']), \
+                mock.patch.dict(os.environ, {'GITHUB_EVENT_NAME': 'workflow_dispatch'}), \
+                mock.patch.object(mod, 'trusted_context'), mock.patch.object(mod, 'producer', return_value=AUDIT_ORIGIN), \
+                mock.patch.object(self.cli, 'collect_published') as collect:
+            self.cli.main()
+        self.assertIsNone(collect.call_args.kwargs['journal'])
+
+    def test_automatic_audit_callback_and_scheduled_replay_use_the_same_journal(self):
+        environments = {'GITHUB_WORKFLOW_REF': self.cli.AUDIT_WORKFLOW_REF, 'GITHUB_EVENT_NAME': 'workflow_run'}
+        with mock.patch.dict(os.environ, environments), mock.patch.object(mod, 'trusted_context'), \
+                mock.patch.object(mod, 'producer', return_value=AUDIT_ORIGIN), \
+                mock.patch.object(self.cli, 'GitHubClient', return_value=self.journal) as client, \
+                mock.patch.object(self.cli, 'collect_published') as collect, \
+                mock.patch.object(self.cli, 'replay_audits') as replay:
+            with mock.patch.object(sys, 'argv', ['decision-controller.py', 'collect', '--run', '7']):
+                self.cli.main()
+            with mock.patch.object(sys, 'argv', ['decision-controller.py', 'replay-audits']):
+                with self.assertRaisesRegex(ValueError, 'requires a scheduled reconciliation'):
+                    self.cli.main()
+                with mock.patch.dict(os.environ, {'GITHUB_EVENT_NAME': 'schedule'}):
+                    self.cli.main()
+        self.assertIs(collect.call_args.kwargs['journal'], self.journal)
+        self.assertIs(replay.call_args.args[1], self.journal)
+        self.assertEqual(client.call_args_list, [mock.call(mod.REPOSITORY, 'automation/decision-journal')] * 2)
 
 
 class BootstrapNativeObservations(unittest.TestCase):
