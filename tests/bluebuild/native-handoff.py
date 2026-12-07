@@ -2,6 +2,7 @@
 """Protect raw-to-sealed provenance and reject disposable signing evidence."""
 import argparse
 import copy
+from contextlib import contextmanager
 import hashlib
 import importlib.util
 import json
@@ -200,6 +201,16 @@ class NativePromotion(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'exact production encrypted Secure Boot receipt'):
                 self.validate()
 
+    def test_retained_vm_receipt_requires_the_original_producer_run_and_revision(self):
+        self.validate()
+        validate = self.module['validate_vm']
+        for revision, run in ((self.revision, '11'), ('9' * 40, '10')):
+            with self.subTest(revision=revision, run=run):
+                record = {**self.record, 'revision': revision}
+                with self.assertRaisesRegex(ValueError, 'exact production encrypted Secure Boot receipt'):
+                    validate(self.directory, record, self.image, run, self.proof['producerAttempt'],
+                             self.seal, self.proof['artifact'])
+
     def test_channel_update_requires_exact_previous_image_update_and_rollback(self):
         self.record['publishedDigest'] = self.previous
         with self.assertRaises(ValueError):
@@ -255,12 +266,16 @@ class NativePromotion(unittest.TestCase):
             for boot in boots.values():
                 boot['persistence']['/nix/.finite-validation-persistence'] = True
             self.save('production-lifecycle', lifecycle)
-            validate(*arguments, profile='finite-native')
+            self.assertEqual(validate(*arguments, profile='finite-native'), (self.proof, self.acceptance, baseline))
             scope['validate_stable_migration'].assert_called_once_with(
                 self.directory, self.proof, self.seal, self.acceptance)
             self.record['publishedDigest'] = self.previous
             with self.assertRaisesRegex(ValueError, 'exact update and rollback evidence'):
                 validate(*arguments, profile='finite-native')
+            predecessor['image'] = 'ghcr.io/closure-labs/finite@' + self.previous
+            self.save('production-lifecycle', lifecycle)
+            self.assertEqual(validate(*arguments, profile='finite-native'),
+                             (self.proof, self.acceptance, self.previous))
             self.record['publishedDigest'] = self.image.split('@')[1]
             with self.assertRaisesRegex(ValueError, 'distinct exact predecessor'):
                 validate(*arguments, profile='finite-native')
@@ -286,38 +301,111 @@ class NativePromotion(unittest.TestCase):
                 self.save('migration-acceptance', {**report, key: value})
                 validate(self.directory, self.proof, self.seal, self.acceptance)
 
-    def test_hardware_acceptance_binds_the_attended_checks_before_the_first_stable_tag(self):
+    def test_hardware_acceptance_binds_the_attended_checks_and_previous_digest(self):
         self.proof['profile'] = 'finite-native'
         self.acceptance['isoSha256'] = '1' * 64
         digest = self.image.split('@')[1]
         payload = {key: self.proof[key] for key in ('profile', 'sourceRevision', 'producerRun', 'producerAttempt',
                                                     'bootableRootDigest', 'bootCertificateDerSha256')}
-        payload.update(digest=digest, isoSha256=self.acceptance['isoSha256'], machine='Dell XPS',
+        payload.update(digest=digest, predecessorDigest=self.previous,
+                       isoSha256=self.acceptance['isoSha256'], machine='Dell XPS',
                        installedUkiSha256=self.proof['ukis'][0]['sha256'],
                        checks=dict.fromkeys(self.module['XPS_CHECKS'], True))
         document = {'schema': 1, 'kind': 'native-xps-acceptance', 'payload': payload}
         validate = self.module['validate_hardware']
-        validate(document, self.proof, self.acceptance, digest)
+        validate(document, self.proof, self.acceptance, digest, self.previous)
         for key, value in [('digest', self.previous), ('producerRun', '11'), ('installedUkiSha256', '2' * 64),
+                           ('predecessorDigest', 'sha256:' + '3' * 64),
                            ('checks', {**payload['checks'], 'legacyBoot': False})]:
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'XPS acceptance does not bind'):
-                validate({**document, 'payload': {**payload, key: value}}, self.proof, self.acceptance, digest)
+                validate({**document, 'payload': {**payload, key: value}},
+                         self.proof, self.acceptance, digest, self.previous)
+        del payload['predecessorDigest']
+        with self.assertRaisesRegex(ValueError, 'XPS acceptance does not bind'):
+            validate(document, self.proof, self.acceptance, digest, self.previous)
 
+    def test_original_bootstrap_receipt_retains_its_reviewed_shape(self):
+        digest = 'sha256:159b6970ceee28e1f28868cdf5df78df84f16e2a6b693b738c7150823153009e'
+        predecessor = 'sha256:325aa3b355aef4c2a58402e0b09352ff2137f04589626372851dd2b06964d7b1'
+        path = ROOT / 'docs/native-acceptance' / (digest.removeprefix('sha256:') + '.json')
+        document = json.loads(path.read_text())
+        payload = document['payload']
+        proof = {**payload, 'ukis': [{'sha256': payload['installedUkiSha256']}]}
+        acceptance = {'isoSha256': payload['isoSha256']}
+        validate = self.module['validate_hardware']
+        validate(document, proof, acceptance, digest, predecessor)
+        with self.assertRaisesRegex(ValueError, 'XPS acceptance does not bind'):
+            validate(document, proof, acceptance, digest, self.previous)
+        newer_payload = {**payload, 'producerRun': '47573174726'}
+        with self.assertRaisesRegex(ValueError, 'XPS acceptance does not bind'):
+            validate({**document, 'payload': newer_payload}, {**proof, **newer_payload}, acceptance, digest,
+                     predecessor)
+
+    @contextmanager
+    def promotion(self, *, record, authority, observed, profile='finite-native'):
         main = self.module['main']
-        denied = Mock(side_effect=ValueError('No live hardware acceptance'))
-        with patch.dict(main.__globals__, prepare=Mock(return_value=(self.record, self.image, digest)),
-                        authorize_hardware=denied), patch.dict('os.environ', {
-                            'GITHUB_ACTIONS': 'true', 'GITHUB_WORKFLOW_REF': self.module['WORKFLOW'],
-                            'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_REF': 'refs/heads/main',
-                            'GITHUB_SHA': self.revision, 'GITHUB_RUN_ID': '10', 'VM_ATTEMPT': '2',
-                            'SEALED_EVIDENCE': self.proof['artifact'],
-                        }), patch('sys.argv', ['native-publication.py', 'promote', '--profile', 'finite-native',
-                                                '--vm', str(self.directory)]), patch('subprocess.run') as command:
-            with self.assertRaisesRegex(ValueError, 'No live hardware acceptance'):
+        digest = self.image.split('@')[1]
+        publication = self.module['publication']
+        prepared = (record, self.image, digest, self.proof, self.acceptance, self.previous)
+        env = {'GITHUB_ACTIONS': 'true', 'GITHUB_WORKFLOW_REF': self.module['WORKFLOW'],
+               'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_REF': 'refs/heads/main',
+               'GITHUB_SHA': self.revision, 'GITHUB_RUN_ID': '10', 'VM_ATTEMPT': '2',
+               'SEALED_EVIDENCE': self.proof['artifact']}
+        args = ['native-publication.py', 'promote', '--profile', profile,
+                '--vm', str(self.directory), '--evidence', str(self.directory)]
+        with patch.dict(main.__globals__, prepare=Mock(return_value=prepared), authorize_hardware=authority), \
+                patch.dict('os.environ', env), patch('sys.argv', args), \
+                patch('subprocess.run') as command, patch.object(publication, 'promotion_state') as state, \
+                patch.object(publication.upstream, 'inspect', side_effect=observed) as inspect, \
+                patch('builtins.print'):
+            yield main, command, state, inspect
+
+    def test_stable_tag_write_and_retry_require_current_hardware_acceptance(self):
+        digest = self.image.split('@')[1]
+        cases = [('', None), (self.previous, {'Digest': self.previous}), (self.previous, {'Digest': digest})]
+        for published, observed in cases:
+            record = {**self.record, 'publishedDigest': published}
+            denied = Mock(side_effect=ValueError('No live hardware acceptance'))
+            with self.subTest(published=published, observed=observed), \
+                    self.promotion(record=record, authority=denied, observed=[observed]) as (main, command, state, inspect):
+                with self.assertRaisesRegex(ValueError, 'No live hardware acceptance'):
+                    main()
+                denied.assert_called_once_with(self.proof, self.acceptance, digest, self.previous)
+                self.assertEqual(command.call_count, 1)
+                self.assertEqual(command.call_args.args[0][:2], ['cosign', 'verify'])
+                state.assert_not_called()
+                inspect.assert_not_called()
+                self.assertFalse((self.directory / 'finite-native-promoted.json').exists())
+
+    def test_approved_stable_promotion_rechecks_predecessor_and_retry_avoids_duplicate_write(self):
+        digest = self.image.split('@')[1]
+        receipt = {'mainRevision': 'f' * 40, 'predecessorDigest': self.previous}
+        record = {**self.record, 'publishedDigest': self.previous}
+        for current in (self.previous, digest):
+            approved = Mock(return_value=receipt)
+            with self.subTest(current=current), self.promotion(record=record, authority=approved,
+                    observed=[{'Digest': current}, {'Digest': digest}]) as (main, command, state, _):
                 main()
-            denied.assert_called_once_with(self.directory, digest)
-            self.assertEqual(command.call_count, 1)
-            self.assertEqual(command.call_args.args[0][:2], ['cosign', 'verify'])
+                approved.assert_called_once_with(self.proof, self.acceptance, digest, self.previous)
+                state.assert_called_once_with({**record, 'publishedDigest': current},
+                                              expected_main=receipt['mainRevision'])
+                skopeo = [call for call in command.call_args_list if call.args[0][0] == 'skopeo']
+                self.assertEqual(len(skopeo), int(current != digest))
+                if skopeo:
+                    self.assertEqual(skopeo[0].args[0][-2:], ['docker://' + self.image,
+                                     'docker://ghcr.io/closure-labs/finite:finite-native'])
+                evidence = json.loads((self.directory / 'finite-native-promoted.json').read_text())
+                self.assertEqual(evidence['hardwareAuthority'], receipt)
+
+    def test_native_developer_promotion_does_not_require_hardware_acceptance(self):
+        digest = self.image.split('@')[1]
+        authority = Mock()
+        with self.promotion(record=self.record, authority=authority, profile='finite-native-dev',
+                            observed=[None, {'Digest': digest}]) as (main, command, state, _):
+            main()
+            authority.assert_not_called()
+            state.assert_called_once_with(self.record, expected_main=None)
+            self.assertEqual(command.call_count, 2)
 
     def test_hardware_authorized_main_must_remain_current_through_tag_preflight(self):
         promotion = self.module['publication'].promotion_state
