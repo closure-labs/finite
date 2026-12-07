@@ -29,7 +29,11 @@ case "$operation" in
 initialize)
 selection=base
 home_timings=1
-if [[ $phase_name != upgrade && $profile == finite-dev ]]; then
+if [[ $phase_name == upgrade ]]; then
+  # The published predecessor's Nix internal JSON saturated the capture budget.
+  # Keep its ordinary Nix output and the guest stage timings.
+  home_timings=0
+elif [[ $profile == finite-dev ]]; then
   selection=developer
   # Keep the bounded capture of guest stages and ordinary Nix output. The cold
   # developer build can fill the capture with internal progress events alone.
@@ -105,7 +109,7 @@ guest_begin home-init
 guest_disk_snapshot before-initialize
 if [[ $2 == upgrade ]]; then
   echo 'Building and activating the predecessor Home Manager environment'
-  FOUNDATION_TIMINGS=1 /usr/libexec/finite/home-init --profile "$HOME/profile.json" </dev/null 2>&1
+  FOUNDATION_TIMINGS="$4" /usr/libexec/finite/home-init --profile "$HOME/profile.json" </dev/null 2>&1
 else
   # The guest is headless. Supply only the graphical selector's response and
   # run the bundled adapter, catalog, Nix socket checks and initializer.
