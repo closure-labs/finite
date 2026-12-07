@@ -48,6 +48,8 @@ run_phase() {
       ISO_OUTPUT_DIR="$iso_dir" bash scripts/bluebuild/iso.sh "$CHANNEL" "$digest"
     fi
   fi
+  # Media generation or reuse can outlive a change to protected release inputs.
+  python3 scripts/bluebuild/qualification-preflight.py --revision "$GITHUB_SHA"
   # VM preparation personalizes a copy in /tmp; retain these pristine bytes.
   FINITE_SECURE_BOOT=true python3 scripts/bluebuild/measure.py vm-acceptance bash scripts/bluebuild/vm-acceptance.sh "$iso_dir" "$target" "$current"
   python3 scripts/bluebuild/qualification-context.py bind-phase --phase "$current"
