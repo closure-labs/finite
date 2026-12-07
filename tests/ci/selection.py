@@ -291,7 +291,8 @@ class Selection(unittest.TestCase):
                 self.assertEqual(impact.classify([path]), {'checks': True, 'nix': False, 'profiles': []})
         for path in ['tests/home/contracts.sh', 'automation/github/repository-security.json', '.github/workflows/release.yml', 'devenv.lock', 'scripts/ci/http-get.py',
                      '.github/workflows/update-bluefin.yml',
-                     '.github/workflows/upstream-health.yml', '.github/workflows/repository-security.yml']:
+                     '.github/workflows/upstream-health.yml', '.github/workflows/repository-security.yml',
+                     'scripts/ci/repository-security-report.py']:
             self.assertEqual(impact.classify([path]), {'checks': True, 'nix': False, 'profiles': []})
         for path in ['.github/workflows/desktop-security-evidence.yml',
                      'scripts/ci/go-binary-evidence.go', 'scripts/ci/go-binary-evidence_test.go',

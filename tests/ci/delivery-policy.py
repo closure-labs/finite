@@ -2,15 +2,21 @@
 """Keep delivery deadlines and privileged audit boundaries internally consistent."""
 import json
 import fnmatch
-import os
+import importlib.util
 from pathlib import Path
 import re
-import subprocess
+import sys
+import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'scripts/ci'))
+SPEC = importlib.util.spec_from_file_location('security_report', ROOT / 'scripts/ci/repository-security-report.py')
+security_report = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(security_report)
 
 
 def workflow(name):
@@ -197,59 +203,129 @@ class DeliveryPolicy(unittest.TestCase):
         self.assertEqual(job['outputs'], {'state': '${{ steps.result.outputs.state }}',
                                           'drift': '${{ steps.result.outputs.drift }}'})
         result = next(step for step in job['steps'] if step.get('id') == 'result')
-        self.assertEqual(result['if'], 'always()')
-        self.assertNotIn('env', result)
+        self.assertEqual(result['if'], "always() && !cancelled() && steps.checkout.outcome == 'success'")
+        self.assertEqual(result['env'], {'COMPARE_OUTCOME': '${{ steps.compare.outcome }}'})
         report = audit['jobs']['report']
         self.assertEqual(report['needs'], ['audit'])
-        self.assertEqual(report['permissions'], {'issues': 'write'})
-        # An incomplete comparison must neither open nor close the issue.
-        self.assertEqual(report['if'], "always() && (needs.audit.outputs.state == 'pass' || needs.audit.outputs.state == 'drift')")
-        self.assertEqual(len(report['steps']), 1)
-        step = report['steps'][0]
-        self.assertNotIn('uses', step)
+        self.assertEqual(report['permissions'], {'contents': 'read', 'issues': 'write'})
+        self.assertIn('always() && !cancelled()', report['if'])
+        self.assertIn("github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main'", report['if'])
+        self.assertIn("needs.audit.result == 'success' || needs.audit.result == 'failure'", report['if'])
+        checkout, step = report['steps']
+        self.assertFalse(checkout['with']['persist-credentials'])
+        self.assertRegex(checkout['uses'], r'^actions/checkout@[0-9a-f]{40}$')
         self.assertEqual(step['env'], {
             'GH_TOKEN': '${{ github.token }}',
-            'STATE': '${{ needs.audit.outputs.state }}',
-            'DRIFT': '${{ needs.audit.outputs.drift }}',
-            'RUN_URL': '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}',
+            'AUDIT_STATE': '${{ needs.audit.outputs.state }}',
+            'AUDIT_DRIFT': '${{ needs.audit.outputs.drift }}',
+            'AUDIT_RESULT': '${{ needs.audit.result }}',
         })
         for forbidden in ('secrets.', 'steps.audit-token', 'DECIDER', 'SECAUDIT', '${{'):
             self.assertNotIn(forbidden, step['run'])
 
-    def test_drift_issue_updates_or_reopens_the_same_record(self):
-        step = workflow('repository-security')['jobs']['report']['steps'][0]
-        cli = '''
-gh() {
-  if [[ $1 == api && $2 == --paginate ]]; then
-    printf '%s' "$TRACKING"
-  else
-    printf '%s\\n' "$@"
-  fi
-}
-'''
-        for state, tracking, expected in (
-            ('pass', '', []),
-            ('pass', '17\tclosed', []),
-            ('pass', '17\topen', ['issue', 'close', '17']),
-            ('drift', '', ['issue', 'create']),
-            ('drift', '17\topen', ['api', '--method', 'PATCH', 'repos/closure-labs/finite/issues/17']),
-            ('drift', '17\tclosed', ['api', '--method', 'PATCH', 'repos/closure-labs/finite/issues/17']),
-        ):
-            with self.subTest(state=state, tracking=tracking):
-                run = subprocess.run(['bash', '-c', cli + step['run']], text=True, capture_output=True,
-                                     env={**os.environ, 'STATE': state, 'TRACKING': tracking,
-                                          'GITHUB_REPOSITORY': 'closure-labs/finite',
-                                          'RUN_URL': 'https://example.invalid/actions/runs/42',
-                                          'DRIFT': 'actions.selected_actions.verified_allowed'})
-                self.assertEqual(run.returncode, 0, run.stderr)
-                self.assertEqual(run.stdout.splitlines()[:len(expected)], expected)
-                if not expected:
-                    self.assertEqual(run.stdout, '')
+
+class RepositorySecurityReport(unittest.TestCase):
+    run_url = 'https://github.com/closure-labs/finite/actions/runs/42'
+    drift = 'actions.selected_actions.verified_allowed'
+    environment = {'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': security_report.REPOSITORY,
+                   'GITHUB_REF': 'refs/heads/main', 'GITHUB_WORKFLOW_REF': security_report.WORKFLOW,
+                   'GITHUB_EVENT_NAME': 'schedule', 'GITHUB_RUN_ID': '42'}
+
+    def issue(self, number=17, state='open', **fields):
+        return {'number': number, 'state': state, 'title': security_report.TITLE, 'user': security_report.BOT.copy(),
+                'body': security_report.MARKER + '\nPrior result', **fields}
+
+    def test_projection_only_accepts_valid_live_reports_matching_comparison(self):
+        document = {'schema': 1, 'repository': security_report.REPOSITORY, 'status': 'pass', 'drift': [],
+                    'coverage': 'partial', 'coverageScope': 'reviewed repository policy', 'unavailable': [],
+                    'inspected': ['repos/closure-labs/finite/actions/permissions/workflow']}
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'report.json'
+            self.assertEqual(security_report.summarize(path, 'failure'), ('unavailable', []))
+            for changes, outcome, expected in (
+                ({}, 'success', ('pass', [])),
+                ({'status': 'drift', 'drift': [self.drift]}, 'failure', ('drift', [self.drift])),
+                ({}, 'failure', ('unavailable', [])),
+                ({'status': 'drift', 'drift': [self.drift]}, 'success', ('unavailable', [])),
+                ({}, 'skipped', ('unavailable', [])),
+                ({'inspected': ['snapshot']}, 'success', ('unavailable', [])),
+                ({'repository': 'other/repo'}, 'success', ('unavailable', [])),
+                ({'status': 'drift', 'drift': ['invalid\nkey']}, 'failure', ('unavailable', [])),
+                ({'unavailable': ['incomplete read']}, 'success', ('unavailable', [])),
+            ):
+                with self.subTest(changes=changes, outcome=outcome):
+                    path.write_text(json.dumps({**document, **changes}))
+                    self.assertEqual(security_report.summarize(path, outcome), expected)
+
+    def test_report_distinguishes_drift_and_protected_unavailability(self):
+        for state in ('', 'unavailable', 'pass'):
+            self.assertEqual(security_report.report_inputs(state, '', 'failure'), ('unavailable', []))
+        self.assertEqual(security_report.report_inputs('drift', self.drift, 'failure'), ('drift', [self.drift]))
+        for inputs in (('pass', self.drift, 'success'), ('drift', '', 'failure'), ('drift', self.drift, 'success'),
+                       ('unavailable', '', 'skipped'), ('unavailable', '', 'cancelled'), ('unknown', '', 'failure')):
+            with self.subTest(inputs=inputs), self.assertRaises(ValueError):
+                security_report.report_inputs(*inputs)
+
+    def test_only_trusted_main_audit_workflow_can_write(self):
+        self.assertEqual(security_report.context(self.environment), self.run_url)
+        for key, value in (('GITHUB_WORKFLOW_REF', 'other.yml'), ('GITHUB_REF', 'refs/heads/topic'),
+                           ('GITHUB_EVENT_NAME', 'pull_request'), ('GITHUB_RUN_ID', 'invalid')):
+            with self.subTest(key=key), patch.object(security_report, 'write_issue') as write, self.assertRaises(ValueError):
+                security_report.main(['report'], {**self.environment, key: value})
+            write.assert_not_called()
+
+    def test_create_update_reopen_preserve_and_close_the_single_tracked_issue(self):
+        for state, issues, method in (
+                ('pass', [], None), ('pass', [self.issue(state='closed')], None),
+                ('pass', [self.issue()], 'PATCH'), ('drift', [], 'POST'),
+                ('drift', [self.issue()], 'PATCH'), ('drift', [self.issue(state='closed')], 'PATCH'),
+                ('unavailable', [], 'POST'), ('unavailable', [self.issue()], 'PATCH')):
+            with self.subTest(state=state, issues=issues):
+                read, write = Mock(return_value=issues), Mock()
+                keys = [self.drift] if state == 'drift' else []
+                security_report.reconcile(state, keys, self.run_url, read, write)
+                read.assert_called_once_with(security_report.ISSUES + '?state=all&creator=github-actions%5Bbot%5D&per_page=100&page=1')
+                if method is None:
+                    write.assert_not_called()
+                    continue
+                endpoint, operation, data = write.call_args.args
+                self.assertEqual(operation, method)
+                self.assertEqual(endpoint, security_report.ISSUES + ('/17' if issues else ''))
+                if state == 'pass':
+                    self.assertEqual(data, {'state': 'closed', 'state_reason': 'completed'})
+                    continue
+                self.assertIn(self.run_url, data['body'])
+                self.assertTrue(data['body'].startswith(security_report.MARKER + '\n'))
                 if state == 'drift':
-                    self.assertIn('Drifted keys:\n\n- `actions.selected_actions.verified_allowed`\n', run.stdout)
-                    self.assertIn('https://example.invalid/actions/runs/42', run.stdout)
-                    if tracking:
-                        self.assertIn('\nstate=open\n', run.stdout)
+                    self.assertIn(self.drift, data['body'])
+                else:
+                    self.assertIn('could not verify', data['body'])
+
+    def test_issue_identity_preserves_lookalikes_and_requires_complete_unique_listing(self):
+        unrelated = [self.issue(number=101, body='unmarked'),
+                     self.issue(number=102, user={**security_report.BOT, 'id': 2}),
+                     self.issue(number=103, pull_request={'url': 'example'})]
+        first_page = [{'number': number} for number in range(1, 101)]
+        second_page = [*unrelated, self.issue(number=104)]
+        read = Mock(side_effect=[first_page, second_page])
+        write = Mock()
+        security_report.reconcile('pass', [], self.run_url, read, write)
+        self.assertEqual([call.args[0].rsplit('=', 1)[-1] for call in read.call_args_list], ['1', '2'])
+        self.assertEqual(write.call_args.args[0], security_report.ISSUES + '/104')
+        for pages in ([first_page, [self.issue(number=2)]], [[self.issue(11), self.issue(12)]],
+                      [[{'number': i + 100 * page} for i in range(1, 101)] for page in range(security_report.PAGE_LIMIT)]):
+            write = Mock()
+            with self.subTest(pages=len(pages)), self.assertRaises(ValueError):
+                security_report.reconcile('pass', [], self.run_url, Mock(side_effect=pages), write)
+            write.assert_not_called()
+
+    def test_issue_retry_preserves_an_identical_open_alert(self):
+        write = Mock()
+        security_report.reconcile('drift', [self.drift], self.run_url, Mock(return_value=[]), write)
+        issue = self.issue(body=write.call_args.args[2]['body'])
+        write.reset_mock()
+        security_report.reconcile('drift', [self.drift], self.run_url, Mock(return_value=[issue]), write)
+        write.assert_not_called()
 
 
 if __name__ == '__main__':
