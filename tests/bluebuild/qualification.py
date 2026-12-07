@@ -1092,6 +1092,54 @@ class ExecutionGate(unittest.TestCase):
             self.assertEqual(result, {'validationOnly': False, 'revision': self.revision, 'main': self.revision})
             main.assert_called_once_with(self.revision)
 
+    def test_recheck_source_after_media_preparation_before_launching_vm(self):
+        harness = r'''
+prepare_media() {
+    printf '%s\n' "$1" >>timeline
+    touch media-ready
+}
+cosign() { :; }
+skopeo() { printf '%s\n' "$FIXTURE_LABELS"; }
+bash() {
+    [[ $1 == scripts/bluebuild/iso.sh ]]
+    prepare_media generate-iso
+}
+python3() {
+    case "$1:$2" in
+        scripts/ci/ci-options.py:--iso-preservation) echo true ;;
+        scripts/bluebuild/qualification-preflight.py:--revision)
+            [[ $3 == "$GITHUB_SHA" ]]
+            echo preflight >>timeline
+            if [[ $FIXTURE_STALE == true && -f media-ready ]]; then return 73; fi
+            ;;
+        scripts/bluebuild/qualification-context.py:*) printf '%s\n' "$2" >>timeline ;;
+        scripts/bluebuild/measure.py:predecessor-iso-reuse) prepare_media reuse-iso ;;
+        scripts/bluebuild/measure.py:vm-acceptance) echo vm-acceptance >>timeline ;;
+        *) return 2 ;;
+    esac
+}
+source "$1" "$2"
+'''
+        profile = 'finite-dev'
+        identity = 'v1:' + 'b' * 64
+        labels = {'org.opencontainers.image.revision': self.revision, 'io.finite.profile': profile,
+                  'io.finite.build-inputs': identity}
+        env = {**os.environ, **self.env, 'PROFILE': profile, 'CHANNEL': profile,
+               'SOURCE_REVISION': self.revision, 'BUILD_IDENTITY': identity, 'FINITE_VALIDATION_ONLY': 'false',
+               'CANDIDATE_DIGEST': 'sha256:' + 'c' * 64, 'PREVIOUS_DIGEST': 'sha256:' + 'd' * 64,
+               'FIXTURE_LABELS': json.dumps({'Labels': labels})}
+        for phase, media in (('fresh', 'generate-iso'), ('upgrade', 'reuse-iso')):
+            for stale in (False, True):
+                with self.subTest(phase=phase, stale=stale), tempfile.TemporaryDirectory() as temporary:
+                    args = ['bash', '-c', harness, 'fixture', str(ROOT / 'scripts/bluebuild/qualify.sh'), phase]
+                    result = subprocess.run(args, cwd=temporary, env={**env, 'FIXTURE_STALE': str(stale).lower()},
+                                            capture_output=True, text=True, timeout=10)
+                    self.assertEqual(result.returncode, 73 if stale else 0, result.stderr)
+                    timeline = ['preflight', 'context', 'preflight', media, 'preflight']
+                    if not stale:
+                        timeline.extend(('vm-acceptance', 'bind-phase'))
+                    self.assertEqual((Path(temporary) / 'timeline').read_text().splitlines(), timeline)
+
     def test_branch_fork_and_wrong_checkout_are_rejected(self):
         mutations = [('GITHUB_REF', 'refs/heads/ci/qualification-benchmark'), ('GITHUB_REF', 'refs/tags/test'),
             ('GITHUB_REPOSITORY', 'other/finite'), ('GITHUB_ACTIONS', 'false'), ('GITHUB_SHA', 'b' * 40)]
