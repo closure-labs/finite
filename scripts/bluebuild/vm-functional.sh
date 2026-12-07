@@ -28,10 +28,16 @@ fi
 case "$operation" in
 initialize)
 selection=base
+home_timings=1
 if [[ $phase_name != upgrade && $profile == finite-dev ]]; then
   selection=developer
+  # Keep the bounded capture of guest stages and ordinary Nix output. The cold
+  # developer build can fill the capture with internal progress events alone.
+  if [[ ${FINITE_LOCAL_VM_VALIDATION:-false} == true && ${GITHUB_EVENT_NAME:-} == workflow_dispatch ]]; then
+    home_timings=0
+  fi
 fi
-ssh "${ssh_args[@]}" bash -s -- "$profile" "$phase_name" "$selection" <<'GUEST' 2>&1 | python3 scripts/bluebuild/guest-timings.py "$state/guest-timings.json" --log "$state/home-init.log.gz" --secret "$secrets/luks-key"
+ssh "${ssh_args[@]}" bash -s -- "$profile" "$phase_name" "$selection" "$home_timings" <<'GUEST' 2>&1 | python3 scripts/bluebuild/guest-timings.py "$state/guest-timings.json" --log "$state/home-init.log.gz" --secret "$secrets/luks-key"
 set -euo pipefail
 guest_now() {
   local uptime unused
@@ -123,7 +129,7 @@ case "${1:-}" in
 esac
 SELECTOR
     chmod 700 "$selector/zenity"
-    PATH="$selector:$PATH" FINITE_VM_SELECTION="$3" FINITE_VM_SELECTOR_RECEIPT="$selector/used" FOUNDATION_TIMINGS=1 \
+    PATH="$selector:$PATH" FINITE_VM_SELECTION="$3" FINITE_VM_SELECTOR_RECEIPT="$selector/used" FOUNDATION_TIMINGS="$4" \
       /usr/libexec/finite/home-first-login </dev/null
     [[ -f "$selector/used" ]] || { echo 'Fresh first login did not reach the role selector' >&2; exit 1; }
   )

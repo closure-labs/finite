@@ -37,6 +37,12 @@ class BoundedGuestLogs(unittest.TestCase):
     def test_local_host_headroom_scope_and_boundaries(self):
         source = (ROOT / 'scripts/bluebuild/vm-acceptance.sh').read_text()
         function = 'ensure_local_host_space() {' + source.split('ensure_local_host_space() {', 1)[1].split('\nbegin_stage()', 1)[0]
+        start = source.index('qualification_profile=${PROFILE:-$profile}')
+        limits = source[start:source.index('\ntarget=', start)]
+        probe = ('set -euo pipefail\n'
+                 'local_validation=$LOCAL_VALIDATION; profile=$PROFILE; phase_name=fresh; state=/tmp/fixture\n'
+                 f'{limits}\n{function}\n'
+                 'echo "disk-size:$vm_disk_size"; ensure_local_host_space; echo initialization-reached')
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / 'bin').mkdir()
@@ -50,11 +56,14 @@ class BoundedGuestLogs(unittest.TestCase):
                    'CALLS': str(root / 'calls'), 'DF_CALLED': str(root / 'df-called'),
                    'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': 'closure-labs/finite',
                    'GITHUB_REF': 'refs/heads/validation', 'AVAILABLE': '30000000000',
-                   'LOCAL_VALIDATION': 'true', 'PRUNE_EXIT': '0', 'DF_EXIT': '0'}
+                   'PROFILE': 'finite', 'LOCAL_VALIDATION': 'true', 'PRUNE_EXIT': '0', 'DF_EXIT': '0'}
             cases = [({}, True, True), ({'AVAILABLE': '30000000001'}, True, True),
                      ({'AVAILABLE': '29999999999'}, False, True), ({'AVAILABLE': '0'}, False, True),
                      ({'AVAILABLE': 'bad'}, False, True), ({'AVAILABLE': '9' * 30}, False, True),
                      ({'DF_EXIT': '1'}, False, True), ({'PRUNE_EXIT': '1'}, False, True),
+                     ({'PROFILE': 'finite-dev', 'AVAILABLE': '55000000000'}, True, True),
+                     ({'PROFILE': 'finite-dev', 'AVAILABLE': '54999999999'}, False, True),
+                     ({'PROFILE': 'finite-dev', 'LOCAL_VALIDATION': 'false', 'GITHUB_REF': 'refs/heads/main'}, True, False),
                      ({'LOCAL_VALIDATION': 'false', 'GITHUB_REF': 'refs/heads/main'}, True, False),
                      ({'GITHUB_ACTIONS': 'false'}, False, False),
                      ({'GITHUB_REPOSITORY': 'other/repository'}, False, False),
@@ -64,15 +73,17 @@ class BoundedGuestLogs(unittest.TestCase):
                 with self.subTest(changes=changes):
                     (root / 'calls').unlink(missing_ok=True)
                     (root / 'df-called').unlink(missing_ok=True)
-                    result = subprocess.run(['bash', '-c', 'set -euo pipefail; ' + function +
-                                             '\nlocal_validation=$LOCAL_VALIDATION; state=/tmp/fixture; ensure_local_host_space; echo initialization-reached'],
-                                            env={**env, **changes}, text=True, capture_output=True)
+                    case_env = {**env, **changes}
+                    developer = case_env['PROFILE'] == 'finite-dev' and case_env['LOCAL_VALIDATION'] == 'true'
+                    result = subprocess.run(['bash', '-c', probe], env=case_env, text=True, capture_output=True)
                     self.assertEqual(result.returncode == 0, accepted, result.stderr)
+                    self.assertIn('disk-size:80G' if developer else 'disk-size:64G', result.stdout)
                     self.assertEqual('initialization-reached' in result.stdout, accepted)
                     self.assertEqual((root / 'calls').exists(), pruned)
                     if pruned:
+                        minimum = '55000000000' if developer else '30000000000'
                         self.assertEqual(json.loads((root / 'calls').read_text()),
-                                         ['buildx', 'prune', '--builder', 'bluebuild', '--min-free-space', '30000000000', '--force'])
+                                         ['buildx', 'prune', '--builder', 'bluebuild', '--min-free-space', minimum, '--force'])
                     if changes.get('PRUNE_EXIT') == '1':
                         self.assertFalse((root / 'df-called').exists())
 
@@ -85,6 +96,24 @@ class BoundedGuestLogs(unittest.TestCase):
         local = (ROOT / 'scripts/bluebuild/local-vm.sh').read_text()
         self.assertLess(local.index('>SHA256SUMS)'), local.index('rm -f -- "$work/candidate.tar"'))
         self.assertLess(local.index('rm -f -- "$work/candidate.tar"'), local.index('local-vm-acceptance'))
+
+    def test_internal_build_timings_are_disabled_only_for_manual_developer_validation(self):
+        source = (ROOT / 'scripts/bluebuild/vm-functional.sh').read_text()
+        start = source.index('selection=base')
+        selection = source[start:source.index('\nssh ', start)]
+        probe = ('set -euo pipefail\nprofile=$1; phase_name=$2\n'
+                 f'{selection}\nprintf "%s %s\\n" "$selection" "$home_timings"')
+        cases = [('finite-dev', 'fresh', 'true', 'workflow_dispatch', 'developer 0'),
+                 ('finite', 'fresh', 'true', 'workflow_dispatch', 'base 1'),
+                 ('finite-dev', 'fresh', 'false', 'workflow_dispatch', 'developer 1'),
+                 ('finite-dev', 'fresh', 'true', 'pull_request', 'developer 1'),
+                 ('finite-dev', 'upgrade', 'false', 'workflow_dispatch', 'base 1')]
+        for profile, phase, local, event, expected in cases:
+            with self.subTest(profile=profile, phase=phase, local=local, event=event):
+                result = subprocess.run(['bash', '-c', probe, 'fixture', profile, phase], text=True,
+                                        capture_output=True, check=True,
+                                        env={**os.environ, 'FINITE_LOCAL_VM_VALIDATION': local, 'GITHUB_EVENT_NAME': event})
+                self.assertEqual(result.stdout.strip(), expected)
 
     def test_cancelled_collector_never_claims_complete_capture(self):
         with tempfile.TemporaryDirectory() as temporary:
