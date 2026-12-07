@@ -281,13 +281,23 @@ changed foundation uses the new digest. Existing change selection builds only
 those profiles, and the trusted updater waits for validation before enabling
 protected merge-queue integration. A successful short resolution job records the
 observed digests and check time in its summary and a 14-day evidence artifact,
-independently of the longer PR validation job.
+independently of the longer PR validation job. Observation, proposal validation,
+and recovery use independent concurrency groups. A proposal rechecks the observed
+digests and protected main before editing recipe pins, so queued work can stop
+when its observation becomes stale.
 
 A separate job checks all four profiles against the approved image inputs on
 main after upstream resolution and PR validation, including failed runs. It
 reports missing or mismatched tags and divergent `finite`/`latest` aliases.
 It dispatches per-profile recovery for `finite`, `finite-dev`, and
 `finite-native-dev` when that profile has no matching active publication.
+If a run at the same revision is still selecting the relevant publication jobs,
+recovery defers that profile until the next check. Matching labels and alias
+digests require Finite signature verification before the report marks delivery
+`signed-current`. An unverifiable signature is reported as `signature-unverified`
+and does not trigger an automatic replacement. The status describes the signed
+public image observed in GHCR. Promotion receipts remain the record of how it
+was published.
 Each dispatch records the main revision it observed. Native stable drift is
 reported as awaiting attended qualification. Failed post-merge publication can
 be retried on the next poll. Ordinary code changes and floating dependencies
