@@ -3,7 +3,9 @@
 from copy import deepcopy
 import contextlib
 from datetime import datetime, timezone
+import hashlib
 import importlib.util
+from io import BytesIO
 from pathlib import Path
 import sys
 import json
@@ -12,6 +14,7 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/ci'))
@@ -1580,6 +1583,70 @@ class ReportingWindowsAndBudgets(unittest.TestCase):
         self.assertEqual(sampled['receiptArchivesReserved'], 0)
         self.assertEqual(sampled['runs'][0]['receiptCoverage']['unavailable'],
                          ['collection-receipt-inventory-budget'])
+
+    def test_out_of_bounds_payload_discards_partial_receipts_and_keeps_native_promotions(self):
+        fixture = Costs()
+        fixture.setUp()
+        artifact, timing = fixture.payload_costs()
+        fixture.run.update(head_branch='main', head_repository={'full_name': costs.REPOSITORY})
+        fixture.jobs.append({**fixture.job, 'id': 2, 'conclusion': 'success',
+                             'name': 'Native production / Publish the verified native developer update channel'})
+        buffer = BytesIO()
+        with ZipFile(buffer, 'w') as archive:
+            archive.writestr('ci-timings.jsonl', '\n'.join(json.dumps(entry) for entry in (
+                timing, {**timing, 'stage': 'payload-archive', 'startedAt': '2026-10-23T10:04:00Z'})))
+        content = buffer.getvalue()
+        artifact.update(size_in_bytes=len(content), digest='sha256:' + hashlib.sha256(content).hexdigest())
+
+        def api(endpoint):
+            if '/artifacts?' in endpoint:
+                return {'total_count': 1, 'artifacts': [artifact]}
+            if '/actions/runs?created=' in endpoint:
+                return {'total_count': 1, 'workflow_runs': [fixture.run]}
+            return fixture.api(endpoint)
+
+        def download(command, *, stdout, **options):
+            stdout.write(content)
+
+        baseline = costs.collect(api=api, now=fixture.now)
+        with patch.object(cost_receipts.subprocess, 'run', side_effect=download):
+            report = costs.collect(api=api, now=fixture.now, receipts=True)
+        self.assertEqual(report['runs'][0]['jobs'], baseline['runs'][0]['jobs'])
+        self.assertEqual(report['deliveryByProfile'], baseline['deliveryByProfile'])
+        native = next(row for row in report['deliveryByProfile'] if row['profile'] == 'finite-native-dev')
+        self.assertEqual(native['successfulPromotionJobs'], 1)
+        self.assertEqual(native['medianRunToPromotionSeconds'], 180)
+        self.assertEqual(report['receiptArchivesReserved'], 1)
+        self.assertEqual(report['runs'][0]['receiptCoverage'], {
+            'selected': 1, 'read': 0, 'unavailable': ['payload-timing-outside-native-job'], 'unmatched': 0})
+        self.assertEqual(report['receiptCollectionCoverage']['status'], 'degraded')
+        self.assertEqual(report['receiptCollectionCoverage']['affectedRunsByReason'], {'payload-timing-outside-native-job': 1})
+        self.assertIn('Optional receipt coverage is **degraded**', costs.markdown(report))
+
+    def test_primary_read_failure_is_fatal_and_optional_inventory_failures_are_visible(self):
+        fixture = Costs()
+        fixture.setUp()
+        for problem, expected in ((costs.GitHubReadError('fixture metadata failure'), 'receipt-inventory-read-failure'),
+                                  (costs.GitHubReadError('fixture rate limit', rate_limited=True), 'receipt-inventory-rate-limited'),
+                                  (None, 'invalid-receipt-inventory')):
+            def api(endpoint):
+                if '/artifacts?' in endpoint:
+                    if problem is not None:
+                        raise problem
+                    return {'total_count': 1, 'artifacts': [{'name': None}]}
+                if '/actions/runs?created=' in endpoint:
+                    return {'total_count': 1, 'workflow_runs': [fixture.run]}
+                return fixture.api(endpoint)
+            with self.subTest(reason=expected):
+                report = costs.collect(api=api, now=fixture.now, receipts=True)
+                self.assertEqual(report['runs'][0]['receiptCoverage']['unavailable'], [expected])
+                self.assertEqual(report['receiptCollectionCoverage']['unknownInventoryRuns'], 1)
+
+        def failed_primary(endpoint):
+            raise costs.GitHubReadError('fixture primary failure')
+
+        with self.assertRaisesRegex(costs.GitHubReadError, 'fixture primary failure'):
+            costs.collect(api=failed_primary, now=fixture.now, receipts=True)
 
     def collect_sets(self, counts, *, failed=None, metadata_limit=100):
         runs = [{'id': i, 'created_at': f'2026-11-06T11:{i:02}:00Z'} for i in range(1, len(counts) + 1)]
