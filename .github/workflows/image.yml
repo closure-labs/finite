@@ -144,7 +144,8 @@ jobs:
         if: inputs.resume_run == '' && inputs.resume_digest == ''
         uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
         with:
-          skip-if-available: "80G"
+          # The local VM retains BlueBuild output, its ISO and a growing guest disk.
+          skip-if-available: ${{ inputs.vm_validation && !inputs.publish && '110G' || '80G' }}
       - name: Prepare pinned image tools once
         run: |
           tools=$(nix build --file lib/ci-tools.nix image-tools --no-link --print-out-paths)
