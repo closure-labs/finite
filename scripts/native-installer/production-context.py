@@ -5,7 +5,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -26,7 +28,8 @@ IMAGE_ID = re.compile(r'(?:sha256:)?[0-9a-f]{64}')
 SOURCE_INPUTS = (
     'scripts/native-installer', 'scripts/workstation/systemd-boot-preflight.py',
     'scripts/bluebuild/native_oci.py', 'scripts/bluebuild/verify-native-oci.py',
-    'scripts/ci/vm_tools.py', 'lib/ci-tools.nix', 'lib/vm-tools.nix', 'lib/native-bootc.nix',
+    'scripts/ci/vm_tools.py', 'scripts/ci/vm-host.py', 'scripts/ci/nix-resources.py',
+    'lib/ci-tools.nix', 'lib/vm-tools.nix', 'lib/native-bootc.nix',
     '.github/actions/setup-nix', '.github/actions/setup-cosign',
     'sources/native-installer.json', 'sources/native-bootc.json',
     'sources/native-composefs-verifier.json', 'sources/native-stable-predecessor.json',
@@ -34,6 +37,8 @@ SOURCE_INPUTS = (
     'files/system/usr/share/finite/secure-boot', 'cosign.pub', 'flake.lock',
 )
 FIRMWARE = ('OVMF_CODE_4M.secboot.fd', 'OVMF_VARS_4M.ms.fd')
+HOST_TOOLS = ('bash', 'cosign', 'jq', 'mkfs.ext4', 'nix', 'sudo', 'tesseract')
+PRIVILEGED_TOOLS = ('podman', 'skopeo')
 
 
 def source_inputs(root):
@@ -55,16 +60,38 @@ def source_inputs(root):
     return inputs
 
 
+def executable_identity(name, executable):
+    if not executable or not Path(executable).is_absolute() or any(char.isspace() for char in executable):
+        raise ValueError(f'Missing or ambiguous Native qualification runtime: {name}')
+    path = Path(executable).resolve(strict=True)
+    if not path.is_file() or not os.access(path, os.X_OK):
+        raise ValueError(f'Native qualification runtime is not executable: {name}')
+    return {'path': str(path), 'sha256': vm_tools.digest(path)}
+
+
+def privileged_executable(name):
+    # ISO assembly invokes these through sudo's command search path.
+    return subprocess.check_output(['sudo', '-n', '--', '/bin/sh', '-c', 'command -v "$1"', 'sh', name],
+                                   text=True, timeout=30).strip()
+
+
+def host_context():
+    host = runpy.run_path(str(ROOT / 'scripts/ci/vm-host.py'))
+    kvm = host['probe']()
+    if kvm['usable'] is not True:
+        raise ValueError('Native qualification runtime could not confirm usable KVM')
+    return {'kernel': platform.release(), 'architecture': platform.machine(),
+            'runnerImage': {name: os.environ.get(name) for name in ('ImageOS', 'ImageVersion')},
+            'capacity': host['capacity'](), 'kvm': kvm}
+
+
 def runtime_inputs():
     tools = vm_tools.identity()
     firmware = Path(os.environ['FINITE_VM_FIRMWARE_DIR'])
-    host = {}
-    for name in ('bash', 'cosign', 'jq', 'nix', 'podman', 'tesseract'):
-        executable = shutil.which(name)
-        if not executable:
-            raise ValueError(f'Missing Native qualification runtime: {name}')
-        host[name] = vm_tools.digest(executable)
-    return {'vmTools': tools, 'hostExecutables': host,
+    host = {name: executable_identity(name, shutil.which(name)) for name in HOST_TOOLS}
+    privileged = {name: executable_identity(name, privileged_executable(name)) for name in PRIVILEGED_TOOLS}
+    return {'vmTools': tools, 'hostExecutables': host, 'privilegedExecutables': privileged,
+            'host': host_context(),
             'firmware': {name: vm_tools.digest(firmware / name) for name in FIRMWARE}}
 
 
@@ -122,7 +149,7 @@ def capture(evidence, publication, previous, root=ROOT):
                 or migration['installationManifestSha256'] != manifest_sha):
             raise ValueError('Native context requires migration with the same qualified ISO')
         receipt_files.append(migration_name)
-    return {'schema': 1, 'profile': profile, 'image': image, 'sourceRevision': source,
+    return {'schema': 2, 'authorizesReuse': False, 'profile': profile, 'image': image, 'sourceRevision': source,
             'publishedPredecessor': published, 'qualifiedPredecessor': previous,
             'producer': {'run': proof['producerRun'], 'attempt': proof['producerAttempt'], 'artifact': proof['artifact']},
             'installer': {'iso': iso_name, 'isoSha256': iso, 'installationSha256': manifest_sha,
