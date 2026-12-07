@@ -144,6 +144,7 @@ in {
     python3 tests/bluebuild/bootability-pilot.py
     python3 tests/ci/applicability-evidence.py
     python3 tests/ci/native-evidence-summary.py
+    python3 tests/ci/native-resume-origin.py
     python3 tests/ci/diagnose-built-candidate.py
     python3 tests/ci/rpm-file-evidence.py
     python3 tests/ci/freerdp-reference-evidence.py
