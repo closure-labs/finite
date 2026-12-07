@@ -304,8 +304,8 @@ def prepare(profile, publish, root=upstream.ROOT, source_revision=None, resume_o
     evidence.mkdir(exist_ok=True)
     (evidence / f'{profile}-image-ref.txt').unlink(missing_ok=True)
     (evidence / f'{profile}-acceptance.json').unlink(missing_ok=True)
-    # Publication workflows share finite-publication concurrency. A stable
-    # candidate tag per profile also preserves BlueBuild's per-tag layer cache.
+    # A stable candidate tag per profile preserves BlueBuild's layer cache.
+    # The build job holds the candidate lock until it captures the digest.
     candidate = f'candidate-{profile}'
     record = {**recipe, 'profile': profile, 'candidate': candidate,
               'revision': os.environ.get('GITHUB_SHA', 'local'), 'publish': publish,
@@ -313,6 +313,8 @@ def prepare(profile, publish, root=upstream.ROOT, source_revision=None, resume_o
               'buildIdentity': build_identity, 'previousDigest': previous_digest,
               'publishedDigest': published_digest, 'recoveryReason': recovery_reason,
               'qualify': qualify, 'qualificationMode': mode}
+    if publish and profile in upstream.PROFILES:
+        record['publishedAliases'] = {tag: public_digest(tag) for tag in recipe['tags'][1:]}
     if resume_origin is not None:
         record['resumeOrigin'] = resume_origin
     (evidence / f'{profile}-publication.json').write_text(json.dumps(record, indent=2) + '\n')
@@ -362,7 +364,12 @@ def documentation_only_advance(revision, current):
     return True
 
 
-def promotion_state(record, *, expected_main=None):
+def public_digest(tag):
+    image = upstream.inspect(upstream.REPOSITORY + ':' + tag, allow_missing=True)
+    return upstream.digest(image['Digest']) if image is not None else ''
+
+
+def promotion_state(record, *, expected_main=None, candidate_digest=None):
     """Reject stale qualification before the first public tag mutation."""
     revision = record['revision']
     if not isinstance(revision, str) or not SHA.fullmatch(revision):
@@ -386,12 +393,51 @@ def promotion_state(record, *, expected_main=None):
     published = record['publishedDigest']
     if published != '':
         upstream.digest(published)
-    public = upstream.inspect(upstream.REPOSITORY + ':' + record['tags'][0], allow_missing=True)
-    observed = upstream.digest(public['Digest']) if public is not None else ''
-    if observed != published:
+    allowed = {published}
+    if candidate_digest is not None:
+        allowed.add(upstream.digest(candidate_digest))
+    observed = public_digest(record['tags'][0])
+    if observed not in allowed:
         raise ValueError('Public channel changed after qualification was prepared')
     if expected_main is not None and github('git/ref/heads/main') != current:
         raise ValueError('Main changed during stable promotion preflight')
+    return observed, current
+
+
+def promote_tags(record, image, candidate_digest):
+    """Reconcile one exact candidate under the channel's publication lock."""
+    primary, *aliases = record['tags']
+    # Historical records did not capture aliases. Only their recorded
+    # predecessor or the exact candidate can establish a retry boundary.
+    prior_aliases = record.get('publishedAliases', dict.fromkeys(aliases, record['publishedDigest']))
+    if (not isinstance(prior_aliases, dict) or set(prior_aliases) != set(aliases)
+            or any(not isinstance(digest, str) or (digest and not DIGEST.fullmatch(digest))
+                   for digest in prior_aliases.values())):
+        raise ValueError('Invalid captured publication aliases')
+    published, eligible_main = promotion_state(record, candidate_digest=candidate_digest)
+    before = {primary: published}
+    for tag in aliases:
+        before[tag] = public_digest(tag)
+        # The predecessor's publisher may have finished its aliases after
+        # the build observed its already-updated primary tag.
+        if before[tag] not in (prior_aliases[tag], record['publishedDigest'], candidate_digest):
+            raise ValueError(f'{tag}: public alias changed after qualification was prepared')
+
+    for tag, prior in before.items():
+        if prior == candidate_digest:
+            continue
+        if public_digest(tag) != prior or (tag != primary and public_digest(primary) != candidate_digest):
+            raise ValueError(f'{tag}: public channel changed during promotion')
+        if github('git/ref/heads/main') != eligible_main:
+            raise ValueError('Main changed during the public tag transaction')
+        target = upstream.REPOSITORY + ':' + tag
+        subprocess.run(['skopeo', '--command-timeout', '90s', 'copy', '--retry-times', '3',
+                        '--all', '--preserve-digests', 'docker://' + image, 'docker://' + target],
+                       check=True, timeout=150)
+        if public_digest(tag) != candidate_digest:
+            raise RuntimeError(f'{target}: promoted digest does not match verified candidate')
+    if any(public_digest(tag) != candidate_digest for tag in before):
+        raise RuntimeError('Public tags do not all resolve to the qualified digest')
 
 
 def promote(profile, root=upstream.ROOT):
@@ -452,17 +498,7 @@ def promote(profile, root=upstream.ROOT):
     security.verify(evidence / ('security-' + profile), image, root / 'automation/security/image-policy.json')
     subprocess.run(['cosign', 'verify', '--new-bundle-format=false', '--key', str(root / 'cosign.pub'), image],
                    check=True, stdout=subprocess.DEVNULL, timeout=150)
-    # GitHub workflow concurrency serializes our publishers but does not freeze
-    # main or prevent an administrator from updating a registry channel. Check
-    # both after evidence validation, immediately before the first tag copy.
-    promotion_state(record)
-    for tag in record['tags']:
-        target = upstream.REPOSITORY + ':' + tag
-        subprocess.run(['skopeo', '--command-timeout', '90s', 'copy', '--retry-times', '3',
-                        '--all', '--preserve-digests', 'docker://' + image, 'docker://' + target],
-                       check=True, timeout=150)
-        if upstream.inspect(target)['Digest'] != expected:
-            raise RuntimeError(f'{target}: promoted digest does not match verified candidate')
+    promote_tags(record, image, expected)
     (evidence / f'{profile}-promoted.json').write_text(json.dumps(
         {**record, 'image': image, 'accepted': accepted}, indent=2) + '\n')
 
