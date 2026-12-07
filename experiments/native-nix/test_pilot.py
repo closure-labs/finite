@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -177,6 +178,51 @@ class Pilot(unittest.TestCase):
                 self.assertEqual(result.returncode, 2)
                 self.assertIn('Encrypted round trip requires the backport', result.stderr)
                 self.assertEqual(list(root.iterdir()), [git])
+
+    def test_native_iso_accepts_both_fedora_pilot_refs_with_exact_workflow_identity(self):
+        revision = 'a' * 40
+        digest = 'sha256:' + 'b' * 64
+        workflow = 'closure-labs/finite/.github/workflows/fedora-nix-pilot.yml@'
+        historical = 'refs/heads/qualification/fedora-nix-pilot'
+        first_login = 'refs/heads/qualification/fedora-nix-first-login'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = root / 'native-iso.12345678/sealed.oci.tar'
+            archive.parent.mkdir()
+            archive.write_bytes(b'validation archive fixture')
+            archive_hash = hashlib.sha256(archive.read_bytes()).hexdigest()
+            seal = root / 'sealed.json'
+            seal.write_text(json.dumps({'schema': 1, 'validationOnly': True, 'profile': 'finite-native',
+                                        'sourceRevision': revision, 'archiveSha256': archive_hash,
+                                        'bootableRootDigest': 'root-identity',
+                                        'integrity': {'strictVerity': True, 'archiveSha256': archive_hash,
+                                                      'bootableRootDigest': 'root-identity'}}))
+            sudo = root / 'sudo'
+            sudo.write_text(f'#!{sys.executable}\nimport sys\n'
+                            'if sys.argv[1:3] == ["skopeo", "copy"]:\n    sys.exit(91)\n'
+                            'assert sys.argv[1:3] == ["rm", "-rf"]\n')
+            sudo.chmod(0o755)
+            env = {**os.environ, 'PATH': f'{root}:{os.environ["PATH"]}', 'RUNNER_TEMP': directory,
+                   'ISO_OUTPUT_DIR': str(root / 'iso'), 'GITHUB_ACTIONS': 'true',
+                   'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_EVENT_NAME': 'workflow_dispatch',
+                   'GITHUB_SHA': revision, 'GITHUB_WORKFLOW_SHA': revision}
+            script = ROOT / 'scripts/native-installer/build-iso.sh'
+            for ref, workflow_ref, profile, extra, accepted in (
+                    (historical, workflow + historical, 'finite-native', {}, True),
+                    (first_login, workflow + first_login, 'finite-native', {}, True),
+                    ('refs/heads/qualification/other', workflow + first_login, 'finite-native', {}, False),
+                    (first_login, workflow + historical, 'finite-native', {}, False),
+                    (first_login, workflow + first_login, 'finite-native-dev', {}, False),
+                    (first_login, workflow + first_login, 'finite-native', {'GITHUB_EVENT_NAME': 'push'}, False),
+                    (first_login, workflow + first_login, 'finite-native', {'GITHUB_WORKFLOW_SHA': 'c' * 40}, False),
+                    (first_login, workflow + first_login, 'finite-native',
+                     {'GITHUB_SHA': 'c' * 40, 'GITHUB_WORKFLOW_SHA': 'c' * 40}, False)):
+                with self.subTest(ref=ref, workflow_ref=workflow_ref, profile=profile, extra=extra):
+                    result = subprocess.run(['bash', script, 'ghcr.io/closure-labs/finite', profile, digest,
+                                             archive, seal], cwd=root, capture_output=True, text=True, timeout=10,
+                                            env={**env, 'GITHUB_REF': ref, 'GITHUB_WORKFLOW_REF': workflow_ref,
+                                                 **extra})
+                    self.assertIn(result.returncode, (91,) if accepted else (1, 2), result.stderr)
 
     def test_hosted_preflight_reclaims_docker_storage_after_export(self):
         script = (DIRECTORY / 'hosted-preflight.sh').read_text()
