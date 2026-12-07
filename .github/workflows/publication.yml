@@ -51,6 +51,10 @@ permissions:
   actions: read
 jobs:
   build:
+    # Serialize the mutable cache tag's write and verified digest readback.
+    concurrency:
+      group: finite-image-candidate-${{ inputs.channel }}
+      cancel-in-progress: false
     uses: $/.github/workflows/image.yml
     permissions:
       contents: read
@@ -236,6 +240,10 @@ jobs:
   sign:
     needs: [security, attest]
     if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main'
+    # Legacy Cosign updates a per-digest attachment in GHCR.
+    concurrency:
+      group: finite-image-signature-${{ needs.security.outputs.digest }}
+      cancel-in-progress: false
     environment: image-signing
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -373,6 +381,11 @@ jobs:
       always() && !cancelled() && needs.build.result == 'success' &&
       needs.security.result == 'success' && needs.sign.result == 'success' &&
       needs.qualification.result == 'success'
+    # Keep the previous publisher's key so its final writes also serialize
+    # with these transactions during rollout.
+    concurrency:
+      group: finite-image-publication-${{ inputs.channel }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:

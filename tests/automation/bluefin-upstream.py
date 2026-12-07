@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Failure-path coverage for upstream resolution and candidate promotion."""
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import importlib.util
@@ -421,7 +422,8 @@ class BluefinTests(unittest.TestCase):
         self.recovery_policy()
         baseline = {'Digest': NEW, 'Labels': {'io.finite.profile': 'finite'}}
         with patch.dict(os.environ, GITHUB_SHA='f' * 40), \
-                patch.object(publication.upstream, 'inspect', side_effect=[self.published(upstream.REPOSITORY + ':finite'), baseline]), \
+                patch.object(publication.upstream, 'inspect', side_effect=[self.published(upstream.REPOSITORY + ':finite'),
+                             baseline, self.published(upstream.REPOSITORY + ':latest')]), \
                 patch.object(publication.subprocess, 'run') as run:
             publication.prepare('finite', True, self.root)
         self.assertEqual([call.args[0][-1] for call in run.call_args_list],
@@ -486,10 +488,9 @@ class BluefinTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'Public channel changed'):
                     publication.promote('finite', self.root)
             self.assertFalse(any(call.args[0][0] == 'skopeo' for call in run.call_args_list))
-            run.reset_mock()
-            with patch.object(publication.upstream, 'inspect', side_effect=[{'Digest': IMAGE},
-                    {'Digest': candidate.split('@')[1]}, {'Digest': candidate.split('@')[1]}]):
-                publication.promote('finite', self.root)
+        with patch.dict(os.environ, GITHUB_SHA='f' * 40), \
+                self.promotion_registry({'finite': IMAGE, 'latest': IMAGE}) as run:
+            publication.promote('finite', self.root)
             self.assertEqual(run.call_count, 3)
 
     def test_recovery_record_cannot_skip_or_change_reviewed_baseline(self):
@@ -548,6 +549,24 @@ class BluefinTests(unittest.TestCase):
                       'buildIdentity': IDENTITY, 'secureBoot': True, 'encryptedRoot': True}
         (self.root / '.bluebuild/finite-acceptance.json').write_text(json.dumps(acceptance))
 
+    @contextmanager
+    def promotion_registry(self, tags, *, stop_before=None):
+        def inspect(reference, **_kwargs):
+            tag = reference.removeprefix(upstream.REPOSITORY + ':')
+            self.assertIn(tag, ('finite', 'latest'))
+            return {'Digest': tags[tag]} if tag in tags else None
+
+        def run(command, **_kwargs):
+            if command[0] == 'skopeo':
+                tag = command[-1].removeprefix('docker://' + upstream.REPOSITORY + ':')
+                if tag == stop_before:
+                    raise subprocess.CalledProcessError(1, command)
+                tags[tag] = command[-2].split('@', 1)[1]
+
+        with patch.object(publication.upstream, 'inspect', side_effect=inspect), \
+                patch.object(publication.subprocess, 'run', side_effect=run) as commands:
+            yield commands
+
     def test_missing_vm_receipt_blocks_before_registry_access(self):
         self.prepare()
         image = upstream.REPOSITORY + '@' + IMAGE
@@ -565,10 +584,11 @@ class BluefinTests(unittest.TestCase):
 
     def test_promotion_uses_verified_digest_for_both_aliases(self):
         self.prepare()
-        image = upstream.REPOSITORY + '@' + IMAGE
+        image = upstream.REPOSITORY + '@' + NEW
         (self.root / '.bluebuild/finite-image-ref.txt').write_text(image + '\n')
         self.accepted_candidate(image)
-        with patch.dict(os.environ, GITHUB_SHA='f' * 40), patch.object(publication.subprocess, 'run') as run, patch.object(publication.upstream, 'inspect', return_value={'Digest': IMAGE}):
+        tags = {'finite': IMAGE, 'latest': IMAGE}
+        with patch.dict(os.environ, GITHUB_SHA='f' * 40), self.promotion_registry(tags) as run:
             publication.promote('finite', self.root)
             self.desktop.assert_called_once()
             self.assertEqual(self.desktop.call_args.args[0], self.root / '.bluebuild')
@@ -578,7 +598,94 @@ class BluefinTests(unittest.TestCase):
             for call in run.call_args_list[1:]:
                 self.assertIn('docker://' + image, call.args[0])
                 self.assertIn('--preserve-digests', call.args[0])
+            self.assertEqual(tags, {'finite': NEW, 'latest': NEW})
             self.assertTrue((self.root / '.bluebuild/finite-promoted.json').exists())
+
+    def test_qualified_overlap_never_overwrites_the_winning_candidate(self):
+        self.prepare()
+        image_ref = self.root / '.bluebuild/finite-image-ref.txt'
+        first = upstream.REPOSITORY + '@' + NEW
+        second = upstream.REPOSITORY + '@sha256:' + 'd' * 64
+        tags = {'finite': IMAGE, 'latest': IMAGE}
+        with patch.dict(os.environ, GITHUB_SHA='f' * 40), self.promotion_registry(tags) as run:
+            image_ref.write_text(first)
+            self.accepted_candidate(first)
+            publication.promote('finite', self.root)
+            (self.root / '.bluebuild/finite-promoted.json').unlink()
+            image_ref.write_text(second)
+            self.accepted_candidate(second)
+            with self.assertRaisesRegex(ValueError, 'Public channel changed'):
+                publication.promote('finite', self.root)
+            self.assertEqual([call.args[0][-2] for call in run.call_args_list if call.args[0][0] == 'skopeo'],
+                             ['docker://' + first, 'docker://' + first])
+            self.assertEqual(tags, {'finite': NEW, 'latest': NEW})
+            self.assertFalse((self.root / '.bluebuild/finite-promoted.json').exists())
+
+    def test_retry_repairs_only_unfinished_alias_and_records_verified_readback(self):
+        self.prepare()
+        image = upstream.REPOSITORY + '@' + NEW
+        (self.root / '.bluebuild/finite-image-ref.txt').write_text(image)
+        self.accepted_candidate(image)
+        tags = {'finite': IMAGE, 'latest': IMAGE}
+        receipt = self.root / '.bluebuild/finite-promoted.json'
+        with patch.dict(os.environ, GITHUB_SHA='f' * 40):
+            with self.promotion_registry(tags, stop_before='latest'):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    publication.promote('finite', self.root)
+            self.assertEqual(tags, {'finite': NEW, 'latest': IMAGE})
+            self.assertFalse(receipt.exists())
+            with self.promotion_registry(tags) as run:
+                publication.promote('finite', self.root)
+                copies = [call.args[0][-1] for call in run.call_args_list if call.args[0][0] == 'skopeo']
+                self.assertEqual(copies, ['docker://' + upstream.REPOSITORY + ':latest'])
+            with self.promotion_registry(tags) as run:
+                publication.promote('finite', self.root)
+                self.assertEqual([call.args[0][0] for call in run.call_args_list], ['cosign'])
+        self.assertEqual(tags, {'finite': NEW, 'latest': NEW})
+        self.assertEqual(json.loads(receipt.read_text())['image'], image)
+
+    def test_alias_change_blocks_primary_mutation_and_partial_retry(self):
+        self.prepare()
+        image = upstream.REPOSITORY + '@' + NEW
+        (self.root / '.bluebuild/finite-image-ref.txt').write_text(image)
+        self.accepted_candidate(image)
+        for primary in (IMAGE, NEW):
+            tags = {'finite': primary, 'latest': 'sha256:' + 'd' * 64}
+            with self.subTest(primary=primary), patch.dict(os.environ, GITHUB_SHA='f' * 40), \
+                    self.promotion_registry(tags) as run:
+                with self.assertRaisesRegex(ValueError, 'public alias changed'):
+                    publication.promote('finite', self.root)
+                self.assertEqual([call.args[0][0] for call in run.call_args_list], ['cosign'])
+                self.assertEqual(tags['finite'], primary)
+
+    def test_alias_can_finish_predecessor_promotion_while_candidate_builds(self):
+        self.prepare()
+        record_path = self.root / '.bluebuild/finite-publication.json'
+        record = json.loads(record_path.read_text())
+        record['publishedAliases']['latest'] = 'sha256:' + 'd' * 64
+        record_path.write_text(json.dumps(record))
+        image = upstream.REPOSITORY + '@' + NEW
+        (self.root / '.bluebuild/finite-image-ref.txt').write_text(image)
+        self.accepted_candidate(image)
+        tags = {'finite': IMAGE, 'latest': IMAGE}
+        with patch.dict(os.environ, GITHUB_SHA='f' * 40), self.promotion_registry(tags):
+            publication.promote('finite', self.root)
+        self.assertEqual(tags, {'finite': NEW, 'latest': NEW})
+
+    def test_main_advance_after_alias_preflight_blocks_public_writes(self):
+        self.prepare()
+        image = upstream.REPOSITORY + '@' + NEW
+        (self.root / '.bluebuild/finite-image-ref.txt').write_text(image)
+        self.accepted_candidate(image)
+        tags = {'finite': IMAGE, 'latest': IMAGE}
+        current = {'ref': 'refs/heads/main', 'object': {'type': 'commit', 'sha': 'f' * 40}}
+        moved = {**current, 'object': {**current['object'], 'sha': 'e' * 40}}
+        with patch.dict(os.environ, GITHUB_SHA='f' * 40), self.promotion_registry(tags) as run, \
+                patch.object(publication, 'github', side_effect=[current, moved]):
+            with self.assertRaisesRegex(ValueError, 'Main changed during the public tag transaction'):
+                publication.promote('finite', self.root)
+            self.assertEqual([call.args[0][0] for call in run.call_args_list], ['cosign'])
+        self.assertEqual(tags, {'finite': IMAGE, 'latest': IMAGE})
 
     def test_failed_promotion_does_not_report_success(self):
         self.prepare()
@@ -661,7 +768,7 @@ class BluefinTests(unittest.TestCase):
             self.desktop.assert_called_once()
             self.assertEqual(self.desktop.call_args.args[0], self.root / '.bluebuild')
             self.assertEqual(self.desktop.call_args.args[1]['candidate'], image)
-            self.assertEqual(run.call_count, 3)
+            self.assertEqual(run.call_count, 1)
 
     def test_shadow_mode_cannot_prepare_or_promote(self):
         with patch.dict(os.environ, FINITE_QUALIFICATION_MODE='shadow'):

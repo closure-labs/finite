@@ -215,6 +215,21 @@ class BlueBuildContracts(unittest.TestCase):
         self.assertEqual(gate['if'], "always() && github.event_name != 'pull_request_review'")
         self.assertEqual(set(gate['needs']), {'impact', 'docs', 'checks', 'payload', 'images', 'publish', 'repository-secrets'})
 
+    def test_legacy_writer_locks_do_not_serialize_immutable_qualification(self):
+        caller = read('.github/workflows/build.yml')
+        jobs = read('.github/workflows/publication.yml')['jobs']
+        self.assertNotIn('concurrency', caller['jobs']['publish'])
+        for job, group in (
+                ('build', 'finite-image-candidate-${{ inputs.channel }}'),
+                ('sign', 'finite-image-signature-${{ needs.security.outputs.digest }}'),
+                ('promote', 'finite-image-publication-${{ inputs.channel }}')):
+            with self.subTest(job=job):
+                self.assertEqual(jobs[job]['concurrency']['group'], group)
+                self.assertIs(jobs[job]['concurrency']['cancel-in-progress'], False)
+        for job in ('security', 'attest', 'qualification'):
+            self.assertNotIn('concurrency', jobs[job])
+        self.assertIs(caller['jobs']['release-publish']['concurrency']['cancel-in-progress'], False)
+
     def test_upstream_recovery_and_health_are_independent_of_update_prs(self):
         workflow = read('.github/workflows/update-bluefin.yml')
         self.assertEqual(workflow['permissions'], {'contents': 'read'})
