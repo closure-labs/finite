@@ -74,8 +74,8 @@ class DeveloperRuntime(unittest.TestCase):
 
     def test_local_fixture_uses_exact_image_with_no_pull_and_cleans_up(self):
         image = 'a' * 64
-        for failure in (False, True):
-            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temporary:
+        for prefix, failure in (('', False), ('sha256:', False), ('sha256:', True)):
+            with self.subTest(prefix=prefix, failure=failure), tempfile.TemporaryDirectory() as temporary:
                 binary = Path(temporary) / 'kiri'
                 binary.write_bytes(b'fixture binary')
                 commands = []
@@ -86,7 +86,7 @@ class DeveloperRuntime(unittest.TestCase):
                         with tarfile.open(fileobj=stdin) as archive:
                             self.assertEqual(archive.getnames(), ['kiri'])
                             self.assertEqual(archive.extractfile('kiri').read(), binary.read_bytes())
-                        return image
+                        return prefix + image
                     if args[2:3] == ('run',) and failure:
                         raise subprocess.CalledProcessError(1, args)
                     return 'kiri 0.3.0'
@@ -109,6 +109,17 @@ class DeveloperRuntime(unittest.TestCase):
                      image, '/kiri', '--version'),
                     (*dev_runtime.PODMAN, 'image', 'rm', image),
                 ])
+
+    def test_local_fixture_rejects_tags_and_incomplete_image_ids(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            binary = Path(temporary) / 'kiri'
+            binary.write_bytes(b'fixture binary')
+            for identity in ('localhost/fixture:latest', 'sha256:abc', 'sha512:' + 'a' * 64):
+                with self.subTest(identity=identity), patch.multiple(dev_runtime, KIRI=binary), \
+                        patch.object(dev_runtime, 'capture', return_value=identity) as command:
+                    with self.assertRaisesRegex(ValueError, 'Unexpected fixture image identity'):
+                        dev_runtime.check_offline_container()
+                    command.assert_called_once()
 
     def test_candidate_boot_wiring_preserves_predecessor_and_rollback(self):
         source = (ROOT / 'scripts/bluebuild/vm-acceptance.sh').read_text()

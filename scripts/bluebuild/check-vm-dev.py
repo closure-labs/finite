@@ -46,6 +46,8 @@ def check_offline_container():
             archive.add(KIRI, arcname='kiri', recursive=False)
         layer.seek(0)
         image = capture(*PODMAN, 'import', '--quiet', '--arch=amd64', '--os=linux', '-', stdin=layer)
+    # Podman 6 prefixes the full image ID. Use the same bare local ID for run and cleanup.
+    image = image.removeprefix('sha256:')
     require(re.fullmatch(r'[0-9a-f]{64}', image), 'Unexpected fixture image identity')
     try:
         version = capture(*PODMAN, 'run', '--rm', '--pull=never', '--network=none', '--read-only',
