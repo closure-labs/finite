@@ -6,16 +6,19 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 LIMIT = 2 * 1024 * 1024
 ERROR_ROW_LIMIT = 512
 PROCESS_STATES = frozenset('RSDZTtWXxKPI')
 DEAD_STATES = frozenset('ZXx')
+PROCESS_ATTEMPTS = 3
 
 
 class ProcessObservationError(ValueError):
-    def __init__(self, number, row):
+    def __init__(self, number, row, *, retryable=False):
         super().__init__('Malformed or unlabelled candidate process observation')
+        self.retryable = retryable
         # comm contains process names, never command arguments. Bound the row
         # before retaining it so a collection failure remains actionable.
         self.details = {'stage': 'processes', 'rowNumber': number,
@@ -43,6 +46,7 @@ def observations(enforcement, kernel_enforcement, permissive, processes, listene
         raise ValueError('SSH fixture domain must enforce SELinux')
     rows = []
     seen = set()
+    pending_label = None
     for number, line in enumerate(processes.splitlines(), 1):
         fields = line.split(None, 4 if process_format == 'state-threads' else 2)
         if (len(fields) != (5 if process_format == 'state-threads' else 3)
@@ -60,7 +64,14 @@ def observations(enforcement, kernel_enforcement, permissive, processes, listene
             # exception unless the state is explicitly Z and only it remains.
             exited = row['state'] == 'Z' and row['nlwp'] == 1 and row['context'] in ('-', '?')
             if not labelled and not exited:
-                raise ProcessObservationError(number, line)
+                if (row['context'] not in ('-', '?') or row['state'] in DEAD_STATES
+                        or row['pid'] == 1 or row['command'] == 'sshd'):
+                    raise ProcessObservationError(number, line)
+                # ps can read a process's state and lose its SELinux context
+                # during a short-lived transition. Check the rest of this
+                # snapshot before asking the caller for a new, complete one.
+                if pending_label is None:
+                    pending_label = ProcessObservationError(number, line, retryable=True)
         elif not labelled:
             # Legacy receipts contain no state/thread proof: keep their strict
             # label handling and never infer an exception from comm text.
@@ -85,6 +96,8 @@ def observations(enforcement, kernel_enforcement, permissive, processes, listene
     # Historical labels are observed only on an installed upgrade predecessor.
     if profile not in ('finite', 'finite-dev', 'bluefin-generic', 'bluefin-dx-generic'):
         raise ValueError('Unknown guest profile')
+    if pending_label is not None:
+        raise pending_label
     return {'schema': 2 if process_format == 'state-threads' else 1, 'status': 'pass', 'profile': profile,
             'checks': {'selinuxEnforcing': True, 'permissiveDomainsCollected': True,
                        'processDomainsCollected': True, 'listenersCollected': True, 'sshConfined': True},
@@ -100,12 +113,23 @@ def observations(enforcement, kernel_enforcement, permissive, processes, listene
 
 def main():
     try:
-        result = observations(command(['getenforce']), Path('/sys/fs/selinux/enforce').read_text(),
-                              command(['semanage', 'permissive', '-l']),
-                              command(['ps', '-e', '-o', 'label=,pid=,state=,nlwp=,comm=']),
-                              command(['ss', '-H', '-lntup']),
-                              Path('/usr/share/finite/build-profile').read_text().strip(),
-                              process_format='state-threads')
+        enforcement = command(['getenforce'])
+        kernel_enforcement = Path('/sys/fs/selinux/enforce').read_text()
+        permissive = command(['semanage', 'permissive', '-l'])
+        process_command = ['ps', '-e', '-o', 'label=,pid=,state=,nlwp=,comm=']
+        processes = command(process_command)
+        listeners = command(['ss', '-H', '-lntup'])
+        profile = Path('/usr/share/finite/build-profile').read_text().strip()
+        for attempt in range(PROCESS_ATTEMPTS):
+            try:
+                result = observations(enforcement, kernel_enforcement, permissive,
+                                      processes, listeners, profile, process_format='state-threads')
+                break
+            except ProcessObservationError as error:
+                if not error.retryable or attempt == PROCESS_ATTEMPTS - 1:
+                    raise
+                time.sleep(0.2)
+                processes = command(process_command)
         print(json.dumps(result, sort_keys=True))
         return 0
     except (OSError, ValueError, subprocess.SubprocessError) as error:

@@ -50,6 +50,16 @@ def validate_recovery_revision(env, target):
         raise ValueError('Recovery revision no longer matches protected main; check channel drift again')
 
 
+def validate_branch_qualification(env, target):
+    ref = env.get('GITHUB_REF', '')
+    if env.get('FORCE_QUALIFY') == 'true' and ref != 'refs/heads/main':
+        if (env.get('GITHUB_EVENT_NAME') != 'workflow_dispatch'
+                or env.get('GITHUB_REPOSITORY') != 'closure-labs/finite'
+                or not ref.startswith('refs/heads/') or len(ref) == len('refs/heads/')
+                or target not in CHANNELS):
+            raise ValueError('Branch VM qualification requires one explicit finite or finite-dev channel on a repository branch')
+
+
 def select(event_name, target, reconcile):
     if not isinstance(target, str) or target not in {'automatic', *CHANNELS}:
         raise ValueError('Unknown release target; choose automatic or a supported channel')
@@ -115,6 +125,7 @@ def main():
     diagnostic = os.environ.get('DIAGNOSTIC_SECURITY', 'false')
     if diagnostic not in {'true', 'false'}:
         raise ValueError('Diagnostic security must be true or false')
+    validate_branch_qualification(os.environ, target)
     validate_diagnostic(diagnostic == 'true', os.environ['GITHUB_EVENT_NAME'], target,
                         reconcile == 'true', os.environ.get('RESUME_RUN', ''),
                         os.environ.get('RESUME_DIGEST', ''), os.environ.get('GITHUB_REPOSITORY', ''),

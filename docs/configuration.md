@@ -19,7 +19,8 @@ selected roles and packages.
 }
 ```
 
-Run `nh home build` to check your changes and `nh home switch` to activate them.
+Run `foundation home check` to build your changes and `foundation home apply`
+to prepare and activate the staged generation with rollback support.
 Keep `home.stateVersion` unchanged when updating. Track your modules, profile,
 `flake.nix`, and `flake.lock` together in your own Git repository.
 

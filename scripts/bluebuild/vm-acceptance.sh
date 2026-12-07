@@ -71,8 +71,7 @@ ensure_local_host_space() {
   # Never prune a developer host, publication runner, image or Nix store.
   [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REPOSITORY:-} == closure-labs/finite &&
      -n ${GITHUB_REF:-} && ${GITHUB_REF:-} != refs/heads/main ]] || return 1
-  # Observed VM-state growth was 19.1 GB; retain another 10.9 GB of margin.
-  local available required=30000000000
+  local available required=$local_host_min_free_bytes
   timeout 90s docker buildx prune --builder bluebuild --min-free-space "$required" --force || return $?
   available=$(timeout 5s df -B1 --output=avail -- "$state") || return 1
   available=${available##*$'\n'}
@@ -116,6 +115,14 @@ case "$phase_name:$qualification_profile:$profile" in
 upgrade:finite:bluefin-generic|upgrade:finite-dev:bluefin-dx-generic) ;;
 *) [[ $qualification_profile == "$profile" ]] ;;
 esac
+vm_disk_size=64G
+# The base validation VM has previously grown by 19.1 GB during initialization.
+local_host_min_free_bytes=30000000000
+if [[ $local_validation == true && $qualification_profile == finite-dev ]]; then
+  # The cold developer Home build grew by 39 GB in its first 15 minutes.
+  vm_disk_size=80G
+  local_host_min_free_bytes=55000000000
+fi
 target="${2-$channel}"
 if [[ -n $target ]]; then
   if [[ $target == "$channel" ]]; then
@@ -157,7 +164,7 @@ fi
 test -r "$firmware"
 test -r "$variables"
 test -e /dev/kvm
-sudo chmod a+rw /dev/kvm
+if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then sudo chmod a+rw /dev/kvm; fi
 # Keep key material and the kickstart outside all artifact upload globs.
 secrets="$state/secrets"
 mkdir -m 0700 "$secrets"
@@ -334,7 +341,7 @@ if [[ $pilot == true ]]; then
 fi
 bash scripts/bluebuild/prepare-vm-iso.sh "${isos[0]}" "$secrets/ks.cfg" "$state"
 bash scripts/bluebuild/prepare-vm-firmware.sh "${isos[0]}" "$variables" "$state"
-qemu-img create -f qcow2 "$state/disk.qcow2" 64G
+qemu-img create -f qcow2 "$state/disk.qcow2" "$vm_disk_size"
 # Exercise general-purpose NoCloud input in the candidate's ordinary desktop
 # configuration. Never attach this probe to the historical predecessor.
 mkdir "$state/nocloud"

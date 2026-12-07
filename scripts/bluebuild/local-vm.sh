@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
-# Build a disposable installer from the exact local PR image, with no registry push.
+# Build a disposable installer from the exact local validation image.
 set -euo pipefail
 profile=${1:?profile required}
 [[ $profile =~ ^finite(-dev)?$ ]]
 export PROFILE="$profile"
 unset CANDIDATE_DIGEST
 [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REPOSITORY:-} == closure-labs/finite ]]
-[[ ${GITHUB_EVENT_NAME:-} == pull_request || ${GITHUB_EVENT_NAME:-} == merge_group ]]
 [[ ${GITHUB_REF:-} != refs/heads/main ]]
+case ${GITHUB_EVENT_NAME:-} in
+  pull_request|merge_group) ;;
+  workflow_dispatch) [[ ${FORCE_QUALIFICATION:-} == true && ${GITHUB_REF:-} == refs/heads/?* ]] ;;
+  *) exit 2 ;;
+esac
 [[ ${GITHUB_SHA:-} =~ ^[0-9a-f]{40}$ ]]
 work=$(mktemp -d /tmp/finite-local-vm.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
