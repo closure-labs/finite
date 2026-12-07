@@ -187,7 +187,7 @@ def product_plan(paths, pins=frozenset(), *, native_jobs_changed=True):
         if path in {
             'devenv.lock', 'scripts/ci/http-get.py',
             '.github/workflows/update-bluefin.yml', '.github/workflows/upstream-health.yml',
-            '.github/workflows/repository-security.yml',
+            '.github/workflows/repository-security.yml', 'scripts/ci/repository-security-report.py',
             '.github/dependabot.yml', '.github/workflows/update-foundation.yml',
             '.github/workflows/update-flake-lock.yml', '.github/workflows/update-determinate-nix.yml',
             '.github/workflows/queue-dependabot.yml',
