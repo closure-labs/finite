@@ -626,6 +626,46 @@ class Qualification(unittest.TestCase):
                 with patch.object(sys, 'argv', args), patch.object(predecessor, 'restore', side_effect=error), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                     self.assertEqual(predecessor.main(), expected)  # Existing diagnostic cannot mask original status.
 
+    def test_predecessor_cli_falls_back_only_for_transient_discovery_metadata_error(self):
+        from contextlib import redirect_stdout
+        import github_api
+        origin = Origin()
+        origin.setUp()
+        output = self.directory / 'restore'
+        env = {'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': r.REPOSITORY, 'GITHUB_REF': 'refs/heads/main'}
+        cases = (
+            ('transient', r.GitHubReadError('HTTP 502; retry budget exhausted', transient=True), 3, 'same signed predecessor'),
+            ('permanent', r.GitHubReadError('HTTP 403; not retrying'), 2, 'HTTP 403'),
+            ('incomplete', {'total_count': 2, 'jobs': [origin.job]}, 2, 'listing is incomplete'),
+            ('contradictory', {'total_count': 1, 'jobs': [{**origin.job, 'run_attempt': 2}]}, 2, 'exact source and attempt'),
+        )
+        for name, response, status, message in cases:
+            def read(endpoint, **kwargs):
+                if '/workflows/build.yml/runs?' in endpoint:
+                    return {'workflow_runs': [origin.run]}
+                if endpoint.endswith('/runs/123/artifacts?per_page=100&page=1'):
+                    return {'total_count': 1, 'artifacts': [origin.artifact]}
+                self.assertTrue(endpoint.endswith('/runs/123/attempts/1/jobs?per_page=100&page=1'))
+                if isinstance(response, Exception):
+                    raise response
+                return response
+
+            path = self.directory / f'diagnostic-{name}.json'
+            args = ['reuse-predecessor-iso.py', '--profile', self.profile, '--digest', self.previous,
+                    '--output', str(output), '--diagnostics', str(path)]
+            with self.subTest(case=name), patch.dict(os.environ, env), patch.object(sys, 'argv', args), \
+                    patch.object(github_api, 'get_json', side_effect=read), \
+                    patch.object(predecessor.qualification, 'source_inputs', return_value={}), \
+                    patch.object(predecessor.subprocess, 'run') as download, redirect_stdout(io.StringIO()) as stdout:
+                self.assertEqual(predecessor.main(), status)
+                self.assertIn(message, stdout.getvalue())
+                download.assert_not_called()
+                self.assertFalse(output.exists())
+                receipt = json.loads(path.read_text())
+                self.assertFalse(receipt['authorizesPublication'])
+                self.assertEqual(receipt['outcome'], 'miss' if status == 3 else 'error')
+                self.assertEqual(receipt['missCounts'], {'qualification-unavailable': 1} if status == 3 else {})
+
     def test_predecessor_diagnostics_no_artifacts_and_known_generation_paths(self):
         env = {'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': r.REPOSITORY, 'GITHUB_REF': 'refs/heads/main'}
         diagnostic = predecessor.Diagnostics()
