@@ -70,7 +70,8 @@ files/system/usr/libexec/finite/wifi-ac-power
 ''')
 assign(('vm-acceptance',), '''
 .github/workflows/vm-acceptance.yml scripts/bluebuild/vm-acceptance.sh
-scripts/bluebuild/check-vm-desktop.py scripts/bluebuild/check-vm-encryption.sh
+scripts/bluebuild/check-vm-desktop.py scripts/bluebuild/check-vm-dev.py
+scripts/bluebuild/check-vm-encryption.sh
 scripts/bluebuild/check-vm-gdm-labels.sh scripts/bluebuild/check-vm-mok.sh
 scripts/bluebuild/check-vm-security.sh scripts/bluebuild/check-vm-user-labels.sh
 scripts/bluebuild/prepare-vm-firmware.sh scripts/bluebuild/prepare-vm-iso.sh

@@ -358,6 +358,9 @@ qemu_args=(
   -drive "if=virtio,format=qcow2,file=$state/disk.qcow2"
   -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22" -device "virtio-net-pci,netdev=net0"
 )
+if [[ $qualification_profile == finite-dev && $pilot != true ]]; then
+  qemu_args+=(-smbios 'type=1,serial=finite-legacy-dev-qualification')
+fi
 if [[ -n $native_predecessor ]]; then
   qemu_args+=(-drive "if=ide,index=3,media=cdrom,format=raw,readonly=on,file=$state/native-predecessor.iso")
 fi
@@ -407,6 +410,12 @@ printf 'Installer shut down at %s\n' "$(date -u +%FT%TZ)"
 rm "$state/install.iso"
 ssh_args=(-i "$state/ssh-key" -p 2222 -o BatchMode=yes -o StrictHostKeyChecking=no
   -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 finite-test@127.0.0.1)
+check_developer_runtime() {
+  [[ $qualification_profile == finite-dev ]] || return 0
+  echo "Checking rootless Podman and opt-in Kiri on $1"
+  timeout 180s ssh "${ssh_args[@]}" python3 - <scripts/bluebuild/check-vm-dev.py \
+    >"$state/$1-developer-runtime.json"
+}
 boot_vm() {
   local phase=$1 started deadline remaining attempt_budget sleep_budget
   started=$(monotonic_seconds)
@@ -551,6 +560,7 @@ if [[ $pilot == true ]]; then
   poweroff_vm
   exit 0
 fi
+if [[ -z $target ]]; then check_developer_runtime first-boot; fi
 # OS startup has no dependency realization. Keep it independent of Home Manager.
 ssh "${ssh_args[@]}" bash -s -- "$profile" <<'OS_STARTUP'
 set -euo pipefail
@@ -660,6 +670,7 @@ updated_digest=$(jq -er '.status.booted.image.imageDigest' "$state/updated.json"
 jq -e --arg installed "$updated_digest" --arg index "${target##*@}" \
   '$installed == $index or any(.manifests[]?; .digest == $installed)' \
   "$state/target-manifest.json" >/dev/null
+check_developer_runtime updated
 # A failed initialization still leaves the independent OS persistence assertion
 # mandatory. Actual Home Manager customization is checked separately below.
 ssh "${ssh_args[@]}" bash -s <<'OS_PERSISTENCE'
