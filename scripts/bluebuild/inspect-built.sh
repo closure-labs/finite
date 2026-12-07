@@ -11,13 +11,25 @@ jq -e --arg channel "$channel" --arg profile "$profile" \
   '.profile == $profile and (.tags | index($channel) != null)' "$record" >/dev/null
 expected_base=$(jq -er .digest "$record")
 if [[ $published == true ]]; then
-  # The sealed builder already knows the immutable digest it uploaded. Other
-  # callers capture the candidate while they still own their build tag.
+  # Native sealing supplies the digest produced by its digest-preserving copy.
+  # BlueBuild supplies the manifest digest produced by its Buildx export.
   candidate_digest=${4:-}
   if (( $# < 4 )); then
     candidate=$(jq -er .candidate "$record")
-    candidate_digest=$("${measure[@]}" registry-resolution timeout 150s skopeo --command-timeout 30s inspect --retry-times 3 --no-tags \
-      "docker://$repository:$candidate" | jq -er .Digest)
+    candidate_ref="$repository:$candidate"
+    if ! candidate_digest=$(jq -ers --arg ref "$candidate_ref" '
+      select(length == 1) | .[0] | objects | select(keys == [$ref]) |
+      .[$ref] | strings | select(test("^sha256:[0-9a-f]{64}$"))
+    ' ".bluebuild/$profile-build-digests.json"); then
+      echo "Missing or invalid BlueBuild digest for $candidate_ref" >&2
+      exit 1
+    fi
+    observed=$("${measure[@]}" registry-resolution timeout 150s skopeo --command-timeout 30s inspect --retry-times 3 --no-tags \
+      "docker://$candidate_ref" | jq -er .Digest)
+    if [[ $observed != "$candidate_digest" ]]; then
+      echo "Registry digest for $candidate_ref differs from the BlueBuild digest" >&2
+      exit 1
+    fi
   fi
   [[ $candidate_digest =~ ^sha256:[0-9a-f]{64}$ ]]
   image="$repository@$candidate_digest"
