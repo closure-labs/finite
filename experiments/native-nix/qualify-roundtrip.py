@@ -44,7 +44,8 @@ def require(condition, message):
 def write_context(directory):
     directory.mkdir(mode=0o700)
     paths = [HERE / name for name in ('Roundtrip.Containerfile', 'roundtrip-guest.service',
-                                     'roundtrip-guest.py', 'probe.sh')]
+                                     'roundtrip-guest.py', 'probe.sh', 'first-login-fixture.sh',
+                                     'first-login-profile.json')]
     paths.extend([NATIVE / 'serial_records.py', ROOT / 'scripts/bluebuild/check-native-nix-nars.py'])
     for path in paths:
         shutil.copyfile(path, directory / path.name)
@@ -132,6 +133,16 @@ def verify_roundtrip(records, baseline, pilot):
     return True
 
 
+def verify_first_login(pilot):
+    status = pilot.get('firstLoginExit')
+    return type(status) is int and status == 0 and pilot.get('firstLogin') == {
+        'scope': 'offline-profile',
+        'client': '/usr/bin/nix',
+        'store': 'daemon',
+        'registeredNarHash': pilot['store']['registeredNarHash'],
+    }
+
+
 def qualify(args):
     for name in ('iso', 'pilot_archive'):
         setattr(args, name, getattr(args, name).resolve(strict=True))
@@ -190,14 +201,17 @@ def qualify(args):
         records[phase] = facts
         if phase == 'baseline':
             media.unlink()
-    accepted = verify_roundtrip(records, baseline_identity, pilot_identity)
+    signed_nar_accepted = verify_roundtrip(records, baseline_identity, pilot_identity)
+    first_login_accepted = verify_first_login(records['pilot'])
     report = {'schema': 1, 'scope': SCOPE, 'validationOnly': True, 'authorizesPublication': False,
               'sourceRevision': base['sourceRevision'], 'baselineIsoSha256': iso_hash,
               'pilotArchiveSha256': pilot['archiveSha256'], 'bootCertificateDerSha256': base['certificateDerSha256'],
               'guestMemoryMiB': ISO['MEMORY_MIB'], 'hostReserveMiB': ISO['RESERVE_MIB'], 'vcpu': 2,
-              'roundTripAccepted': True, 'signedNarAccepted': accepted, 'boots': records}
+              'roundTripAccepted': True, 'signedNarAccepted': signed_nar_accepted,
+              'firstLoginAccepted': first_login_accepted, 'boots': records}
     (evidence / 'fedora-nix-roundtrip.json').write_text(json.dumps(report, indent=2) + '\n')
-    require(accepted, 'Provider rollback passed, but the isolated signed NAR or completed-resume control failed')
+    require(signed_nar_accepted, 'Provider rollback passed, but the isolated signed NAR or completed-resume control failed')
+    require(first_login_accepted, 'Provider rollback passed, but the Fedora first-login service failed qualification')
 
 
 def main():

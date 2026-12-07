@@ -5,14 +5,15 @@ This local pilot derives its BlueBuild recipe from the digest-pinned
 `local-validation` tag. It uses the same `nix.mount`, numeric build identities,
 SELinux provisioning and persistent store format. The daemon and its trust
 configuration live under `/usr` in the candidate. The former default profile
-and seed remain available to the rollback fixture. Automatic first-login
-profile initialization is paused during the pilot.
+and seed remain available to the rollback fixture. The first-login service
+uses the Fedora client and daemon policy to initialize the normal Finite
+Home Manager profile.
 
 ## Check the exact image on GitHub Actions
 
 Run [Preflight the Fedora Nix pilot](../../.github/workflows/fedora-nix-pilot.yml)
-on `main` or on the dedicated `qualification/fedora-nix-pilot` branch at an
-independently reviewed commit. The workflow checks out the dispatch commit
+on `main` or on a dedicated qualification branch at an independently
+reviewed commit. The workflow checks out the dispatch commit
 and verifies its revision before it builds. It authenticates Bluefin, builds
 the pilot on the hosted runner, and checks the RPM in that exact image.
 Retrieve the `fedora-nix-pilot-*`
@@ -169,6 +170,21 @@ run the encrypted test on GitHub Actions.
 gh workflow run fedora-nix-pilot.yml --ref qualification/fedora-nix-pilot \
   -f backport=true -f roundtrip=true
 ```
+
+The first-login qualification uses its own independently reviewed branch.
+
+```bash
+gh workflow run fedora-nix-pilot.yml --ref qualification/fedora-nix-first-login \
+  -f backport=true -f roundtrip=true
+```
+
+The guest starts the packaged first-login user unit and uses its Fedora RPM
+client and immutable daemon policy to read the seeded store path. It invokes
+the bundled Home Manager capability check and uses an offline provisioning
+fixture for the final initializer call. The guest runs without networking or
+a graphical session. Full Home Manager activation and a switch from the
+signed public Determinate predecessor require a separate qualification on a
+reviewed production-shaped candidate.
 
 The workflow adds the guest observer before transfer and signed-NAR
 preflight, then seals the same checked archive with a disposable Secure Boot

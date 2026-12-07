@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Run the real login helper against systemctl's any-active semantics."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -41,7 +42,9 @@ if [[ ${1:-} == --capabilities ]]; then
   printf '%s\n' '{"schema":1,"initializeSchemas":[3],"normalizeSchemas":[3],"writeSchema":3,"catalogSchemas":[3]}'
   exit 0
 fi
-touch "$LOGIN_ROOT/initialized"
+[[ $# == 2 && $1 == --profile ]]
+cp -- "$2" "$LOGIN_ROOT/initialized"
+printf '%s\\n' "$FINITE_NIX_COMMAND" >"$LOGIN_ROOT/nix-command"
 """)
         (self.root / 'seed.yaml').write_text('schema: 3\n')
         (self.root / 'running.json').write_text('{}\n')
@@ -80,6 +83,43 @@ touch "$LOGIN_ROOT/initialized"
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.root / 'slept').exists())
         self.assertTrue((self.root / 'initialized').exists())
+
+    def test_fedora_initializes_with_only_the_standard_nix_socket(self):
+        self.env.update(FINITE_NIX_PROVIDER='fedora', ACTIVE='nix-daemon.socket')
+        result = self.run_login()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / 'systemctl.log').read_text().splitlines(),
+                         ['is-active --quiet nix-daemon.socket'])
+        self.assertEqual((self.root / 'nix-command').read_text().strip(), self.env['FINITE_NIX_COMMAND'])
+        self.assertTrue((self.root / 'initialized').exists())
+
+    def test_fedora_requires_standard_socket_and_defaults_to_rpm_client(self):
+        self.env.update(FINITE_NIX_PROVIDER='fedora', ACTIVE='determinate-nixd.socket')
+        del self.env['FINITE_NIX_COMMAND']
+        result = self.run_login()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('did not become ready within 0s: /usr/bin/nix', result.stderr)
+        self.assertFalse((self.root / 'initialized').exists())
+
+    def test_fedora_pilot_uses_the_finite_foundation_for_a_fresh_selection(self):
+        (self.root / 'seed.yaml').unlink()
+        (self.root / 'running.json').write_text(json.dumps({
+            'profile': 'finite-native-fedora-nix-pilot', 'foundation': 'bluefin', 'hardware': 'generic-x86_64'
+        }))
+        catalog = self.root / 'catalog.json'
+        catalog.write_text(json.dumps({
+            'schema': 3, 'profileSchema': 3,
+            'profileCapabilities': {
+                'schema': 1, 'initializeSchemas': [3], 'normalizeSchemas': [3], 'writeSchema': 3, 'catalogSchemas': [3]
+            },
+            'foundations': {'finite': {'hardware': ['generic-x86_64']}},
+            'classifications': {}, 'roles': {}
+        }))
+        self.env.update(FINITE_NIX_PROVIDER='fedora', ACTIVE='nix-daemon.socket',
+                        FINITE_FOUNDATION_CATALOG=str(catalog), FINITE_DMI_ROOT=str(self.root / 'no-dmi'))
+        result = self.run_login()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads((self.root / 'initialized').read_text())['foundation'], 'finite')
 
     def test_existing_configuration_skips_readiness_and_initialization(self):
         config = self.root / 'home-manager'

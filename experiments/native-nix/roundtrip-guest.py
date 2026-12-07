@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Observe the two real daemons and persistent Nix state on a disposable guest."""
+from contextlib import suppress
 import hashlib
 import json
 import os
@@ -147,6 +148,30 @@ def signed_nar():
     return {'signedNarExit': 0, 'signedNar': json.loads(result.stdout)}
 
 
+def first_login():
+    # Start the real user unit in the headless guest. The injected initializer
+    # exercises the service's Nix client and seeded profile without network.
+    runtime = Path('/run/user') / str(UID)
+    unit = 'finite-home-first-login.service'
+    userctl = ['runuser', '-u', USER, '--', 'env', f'XDG_RUNTIME_DIR={runtime}',
+               f'DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus', 'systemctl', '--user']
+    try:
+        capture('systemctl', 'start', f'user@{UID}.service', timeout=45)
+        capture(*userctl, 'set-environment',
+                f'FINITE_HOME_INIT_COMMAND={HERE / "first-login-fixture.sh"}',
+                f'FINITE_PROVISIONED_PROFILE_PATH={HERE / "first-login-profile.json"}',
+                'PATH=/nix/var/nix/profiles/default/bin:/usr/bin:/usr/sbin',
+                'NIX_CONFIG=fixture-environment-must-be-removed')
+        capture(*userctl, 'start', unit, timeout=150)
+        result = json.loads((runtime / 'finite-first-login.json').read_bytes())
+        return {'firstLoginExit': 0, 'firstLogin': result}
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f'Fedora first-login fixture failed: {error}', file=sys.stderr, flush=True)
+        with suppress(OSError, subprocess.SubprocessError):
+            subprocess.run([*userctl, '--no-pager', '--full', '--lines=15', 'status', unit], timeout=10, check=False)
+        return {'firstLoginExit': 1}
+
+
 def main():
     require(os.geteuid() == 0 and capture('systemd-detect-virt', '--vm') in {'kvm', 'qemu'},
             'The observer requires a disposable VM')
@@ -181,6 +206,7 @@ def main():
         facts['transition'] = stage()
     elif phase == 'pilot':
         facts.update(signed_nar())
+        facts.update(first_login())
         predecessor = deployment_identity(status['rollback'])
         capture('bootc', 'rollback')
         rollback = boot_status()

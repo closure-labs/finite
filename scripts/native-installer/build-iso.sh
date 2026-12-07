@@ -54,8 +54,8 @@ elif [[ -n $validation_archive || -n $validation_receipt ]]; then
   case ${GITHUB_REF:-} in
     refs/heads/qualification/native-iso|refs/heads/qualification/native-graphical-unlock|\
     refs/heads/qualification/native-lifecycle|refs/heads/qualification/native-migration) ;;
-    refs/heads/qualification/fedora-nix-pilot)
-      [[ ${GITHUB_WORKFLOW_REF:-} == closure-labs/finite/.github/workflows/fedora-nix-pilot.yml@refs/heads/qualification/fedora-nix-pilot &&
+    refs/heads/qualification/fedora-nix-pilot|refs/heads/qualification/fedora-nix-first-login)
+      [[ ${GITHUB_WORKFLOW_REF:-} == "closure-labs/finite/.github/workflows/fedora-nix-pilot.yml@$GITHUB_REF" &&
          ${GITHUB_EVENT_NAME:-} == workflow_dispatch && ${GITHUB_WORKFLOW_SHA:-} == "$revision" && $tag == finite-native ]]
       ;;
     *) exit 2 ;;

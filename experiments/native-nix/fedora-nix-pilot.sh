@@ -47,9 +47,16 @@ cat >"$units/finite-nix-runtime.service.d/90-fedora-nix-pilot.conf" <<'EOF'
 ExecStart=
 ExecStart=/usr/bin/test -d /nix/store
 EOF
+# Foundation invokes nix through PATH. Use the same RPM and policy as the
+# daemon, regardless of the preceding deployment's default profile.
 cat >/usr/lib/systemd/user/finite-home-first-login.service.d/90-fedora-nix-pilot.conf <<'EOF'
-[Unit]
-ConditionPathExists=!/usr/lib/finite/fedora-nix-pilot/nix.conf
+[Service]
+Environment=FINITE_NIX_PROVIDER=fedora
+Environment=PATH=/usr/bin:/usr/sbin
+Environment=NIX_CONF_DIR=/usr/lib/finite/fedora-nix-pilot
+Environment=NIX_USER_CONF_FILES=
+Environment=NIX_REMOTE=daemon
+UnsetEnvironment=NIX_CONFIG
 EOF
 rm -- "$units/multi-user.target.wants/determinate-nixd.socket" "$units/determinate-nixd.socket"
 sed -i -e '/^RequiredBy=determinate-nixd\.socket$/d' "$units/nix.mount"

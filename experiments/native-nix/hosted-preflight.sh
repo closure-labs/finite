@@ -2,9 +2,14 @@
 set -euo pipefail
 
 ref=${GITHUB_REF:-}
+case "$ref" in
+  refs/heads/qualification/fedora-nix-pilot|refs/heads/qualification/fedora-nix-first-login)
+    qualification_ref=true ;;
+  *) qualification_ref=false ;;
+esac
 if [[ ${GITHUB_ACTIONS:-} != true || ${GITHUB_REPOSITORY:-} != closure-labs/finite ||
   ${GITHUB_EVENT_NAME:-} != workflow_dispatch ||
-  ( $ref != refs/heads/main && $ref != refs/heads/qualification/fedora-nix-pilot ) ||
+  ( $ref != refs/heads/main && $qualification_ref != true ) ||
   ${GITHUB_WORKFLOW_REF:-} != "closure-labs/finite/.github/workflows/fedora-nix-pilot.yml@$ref" ||
   ! ${GITHUB_SHA:-} =~ ^[0-9a-f]{40}$ || ${GITHUB_WORKFLOW_SHA:-} != "$GITHUB_SHA" ||
   $GITHUB_SHA != "$(git rev-parse HEAD)" ]]; then
@@ -15,7 +20,7 @@ fi
 roundtrip=${FINITE_FEDORA_NIX_ROUNDTRIP:-false}
 case $roundtrip in
   true)
-    if [[ $ref != refs/heads/qualification/fedora-nix-pilot || ${FINITE_FEDORA_NIX_BACKPORT:-false} != true ]]; then
+    if [[ $qualification_ref != true || ${FINITE_FEDORA_NIX_BACKPORT:-false} != true ]]; then
       printf 'Encrypted round trip requires the backport on the dedicated Fedora Nix qualification branch.\n' >&2
       exit 2
     fi
