@@ -5,9 +5,8 @@ on:
     workflows: [Build Finite]
     branches: [main]
     types: [completed]
-  pull_request_target: # zizmor: ignore[dangerous-triggers] Trusted main only, independently authenticated merged decision.
+  push:
     branches: [main]
-    types: [closed]
     paths: ['automation/decisions/native-iso/**']
   workflow_dispatch:
     inputs:
@@ -92,10 +91,7 @@ jobs:
     name: Withdraw only the approved exact ISO artifact
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
-      ((github.event_name == 'pull_request_target' && github.event.pull_request.merged == true &&
-        github.event.pull_request.head.repo.full_name == github.repository &&
-        github.event.pull_request.user.login == vars.FINITE_REVIEW_BOT_LOGIN &&
-        startsWith(github.event.pull_request.head.ref, 'automation/decision-native-iso-')) ||
+      (github.event_name == 'push' ||
        (github.event_name == 'workflow_dispatch' && inputs.operation == 'revoke'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -103,7 +99,7 @@ jobs:
       contents: read
       actions: write
     concurrency:
-      group: native-stable-iso-revoke-${{ github.event.pull_request.number || inputs.pull_request }}
+      group: native-stable-iso-revoke-${{ github.event.after || inputs.pull_request }}
       cancel-in-progress: false
     steps:
       - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
@@ -131,5 +127,10 @@ jobs:
           GH_TOKEN: ${{ steps.review-token.outputs.token }}
           ARTIFACT_DELETE_TOKEN: ${{ github.token }}
           FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
-          PROPOSAL_PR: ${{ github.event.pull_request.number || inputs.pull_request }}
-        run: python3 scripts/ci/native_iso_reconciliation.py revoke --pr "$PROPOSAL_PR"
+          PROPOSAL_PR: ${{ inputs.pull_request }}
+        run: |
+          if [[ $GITHUB_EVENT_NAME == push ]]; then
+            python3 scripts/ci/native_iso_reconciliation.py revoke
+          else
+            python3 scripts/ci/native_iso_reconciliation.py revoke --pr "$PROPOSAL_PR"
+          fi

@@ -22,6 +22,7 @@ PUBLISH_JOB = 'Native production / Publish the verified native stable update cha
 RECEIPT_STEP = 'Retain native stable ISO publication evidence'
 RECEIPT_FILE = 'native-iso-publication.json'
 PREFIX = 'automation/decision-native-iso-'
+DECISION_PATH = re.compile(r'automation/decisions/native-iso/[0-9a-f]{64}\.json')
 HASH = re.compile(r'[0-9a-f]{64}')
 SHA = re.compile(r'[0-9a-f]{40}')
 DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
@@ -232,6 +233,27 @@ def revoke(number, bot, delete_client):
     return {'status': status, 'publication': payload, 'authority': authority}
 
 
+def push_proposal(event, revision, bot):
+    before = event.get('before')
+    repository = event.get('repository') or {}
+    if (not matches(SHA, revision) or not matches(SHA, before) or before == '0' * 40
+            or event.get('after') != revision or event.get('ref') != 'refs/heads/main'
+            or event.get('forced') is not False or repository.get('full_name') != REPOSITORY):
+        raise ValueError('ISO withdrawal requires an exact protected main update')
+    comparison = decisions.api(f'repos/{REPOSITORY}/compare/{before}...{revision}')
+    files = comparison.get('files')
+    if comparison.get('status') != 'ahead' or not isinstance(files, list) or not 0 < len(files) < 300:
+        raise ValueError('GitHub did not return the complete protected change inventory')
+    additions = [entry for entry in files if matches(DECISION_PATH, entry.get('filename'))]
+    if len(additions) != 1 or additions[0].get('status') != 'added':
+        raise ValueError('Protected push must add exactly one Native ISO withdrawal proposal')
+    path = additions[0]['filename']
+    proposal = decisions.authority.document_at(decisions.api, REPOSITORY, path, revision)
+    if decisions.authority.proposal_path(proposal) != path:
+        raise ValueError('Protected update did not add the named immutable proposal')
+    return decisions.authority.find_origin_pr(proposal, REPOSITORY, bot)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('operation', choices=('discover', 'propose', 'revoke'))
@@ -248,7 +270,13 @@ def main():
         token = os.environ['ARTIFACT_DELETE_TOKEN']
         if not token:
             raise ValueError('Artifact deletion authority is unavailable')
-        result = revoke(args.pr, bot, GitHubClient(REPOSITORY, token=token))
+        number = args.pr
+        if os.environ.get('GITHUB_EVENT_NAME') == 'push':
+            if number is not None:
+                raise ValueError('Protected push must derive the exact proposal')
+            with open(os.environ['GITHUB_EVENT_PATH']) as source:
+                number = push_proposal(json.load(source), os.environ['GITHUB_SHA'], bot)
+        result = revoke(number, bot, GitHubClient(REPOSITORY, token=token))
     else:
         publication = publication_for(args.run, args.attempt)
         if args.operation == 'discover':

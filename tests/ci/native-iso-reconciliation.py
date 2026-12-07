@@ -140,6 +140,23 @@ class NativeIsoReconciliation(unittest.TestCase):
                          ['gh', 'pr', 'merge', '13', '--auto', '--match-head-commit', PR_HEAD, '--repo', REPOSITORY])
         self.assertEqual(result['artifactId'], 17)
 
+    def test_protected_push_discovers_only_new_merged_decision(self):
+        event = {'ref': 'refs/heads/main', 'forced': False, 'before': '1' * 40, 'after': SOURCE,
+                 'repository': ORIGIN}
+        path = worker.decisions.authority.proposal_path(RECORD)
+        changed = {'status': 'ahead', 'files': [{'filename': path, 'status': 'added'}]}
+        with (patch.object(worker.decisions, 'api', return_value=changed),
+              patch.object(worker.decisions.authority, 'document_at', return_value=RECORD) as document,
+              patch.object(worker.decisions.authority, 'find_origin_pr', return_value=13) as origin):
+            self.assertEqual(worker.push_proposal(event, SOURCE, BOT), 13)
+        document.assert_called_once()
+        self.assertEqual(document.call_args.args[1:], (REPOSITORY, path, SOURCE))
+        origin.assert_called_once_with(RECORD, REPOSITORY, BOT)
+        with (patch.object(worker.decisions, 'api', return_value={
+                'status': 'ahead', 'files': [{'filename': path, 'status': 'modified'}]}),
+              self.assertRaisesRegex(ValueError, 'must add exactly one')):
+            worker.push_proposal(event, SOURCE, BOT)
+
 
 if __name__ == '__main__':
     unittest.main()

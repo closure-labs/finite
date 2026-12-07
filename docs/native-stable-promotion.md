@@ -71,9 +71,9 @@ head SHA of the withdrawal proposal as `<revision>`.
 Decider verifies the review author, their current team membership and repository
 permission, and GitHub's review commit against that exact PR head. If the head
 changes, submit a fresh review on the new revision. The protected merge queue
-lands the authorized proposal. The reconciler then verifies the merged response
-and deletes the exact Actions artifact by its ID. Retain the publication receipt
-and merged proposal as the audit trail.
+lands the authorized proposal. The resulting push to `main` starts reconciliation,
+which verifies the merged response and deletes the exact Actions artifact by its
+ID. Retain the publication receipt and merged proposal as the audit trail.
 
 To recover a missed event, dispatch **Reconcile native stable ISO** on `main`.
 
