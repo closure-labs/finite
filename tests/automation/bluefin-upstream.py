@@ -92,6 +92,47 @@ class BluefinTests(unittest.TestCase):
         self.assertEqual(set(upstream.recipes(self.root, include_native=True)),
                          {'finite', 'finite-dev', 'finite-native', 'finite-native-dev'})
 
+    def test_observation_records_pending_updates_without_rewriting_recipes(self):
+        before = self.snapshot()
+        observed = {**self.observed, self.approved['finite']['base']: NEW}
+        with patch.object(upstream, 'resolve_bases', return_value=observed):
+            result = upstream.update(self.root, write=False)
+        self.assertTrue(result['changed'])
+        self.assertEqual(result['profiles'], ['finite', 'finite-native'])
+        self.assertEqual(self.snapshot(), before)
+
+    def test_proposal_rejects_main_or_upstream_inputs_that_advanced_while_pending(self):
+        before = self.snapshot()
+        base = self.approved['finite']['base']
+        observed = {**self.observed, base: NEW}
+        with patch.object(upstream, 'main_revision', return_value='e' * 40), \
+                patch.object(upstream, 'resolve_bases') as resolve:
+            with self.assertRaisesRegex(ValueError, 'Protected main changed'):
+                upstream.apply_observation(observed, self.root, RECOVERY_ENV)
+            resolve.assert_not_called()
+        with patch.object(upstream, 'main_revision', return_value=REVISION), \
+                patch.object(upstream, 'resolve_bases', return_value=self.observed):
+            with self.assertRaisesRegex(ValueError, 'inputs changed while their proposal was pending'):
+                upstream.apply_observation(observed, self.root, RECOVERY_ENV)
+        self.assertEqual(self.snapshot(), before)
+        with patch.object(upstream, 'main_revision', return_value=REVISION) as main, \
+                patch.object(upstream, 'resolve_bases', return_value=observed):
+            result = upstream.apply_observation(observed, self.root, RECOVERY_ENV)
+        self.assertEqual(main.call_count, 2)
+        self.assertEqual(result['observed'], observed)
+        self.assertEqual(upstream.recipe('finite-native', self.root)['digest'], NEW)
+        self.assertEqual(upstream.recipe('finite-dev', self.root)['digest'], self.approved['finite-dev']['digest'])
+
+    def test_observation_and_recovery_do_not_queue_behind_proposal_validation(self):
+        workflow = yaml.safe_load((ROOT / '.github/workflows/update-bluefin.yml').read_text())
+        self.assertNotIn('concurrency', workflow)
+        observer, proposal, recovery = (workflow['jobs'][name] for name in ('check', 'update', 'recover'))
+        self.assertNotIn('needs', observer)
+        self.assertNotIn('needs', recovery)
+        self.assertNotEqual(proposal['concurrency']['group'], recovery['concurrency']['group'])
+        self.assertEqual(proposal['needs'], 'check')
+        self.assertTrue(any(step.get('run', '').endswith('bluefin-upstream.py observe') for step in observer['steps']))
+
     def test_stable_pilot_compares_only_authenticated_classic_subjects(self):
         before = self.snapshot()
         base = self.approved['finite']['base']
@@ -318,13 +359,38 @@ class BluefinTests(unittest.TestCase):
             return self.published(reference, **kwargs)
 
         with patch.dict(os.environ, RECOVERY_ENV), patch.object(upstream, 'inspect', side_effect=only_stable_drift), \
+                patch.object(upstream, 'signed_publication', return_value=True) as signature, \
                 patch.object(upstream, 'github') as github, patch.object(upstream.subprocess, 'run') as run:
             self.assertEqual(upstream.recover(self.root), {'sourceRevision': REVISION, 'channels': {
-                'finite': 'current', 'finite-dev': 'current', 'finite-native': 'awaiting-attended-qualification',
-                'finite-native-dev': 'current',
+                'finite': 'signed-current', 'finite-dev': 'signed-current', 'finite-native': 'awaiting-attended-qualification',
+                'finite-native-dev': 'signed-current',
             }})
+            signature.assert_called_once_with(IMAGE, self.root)
             github.assert_not_called()
             run.assert_not_called()
+
+    def test_matching_labels_with_unverified_signature_do_not_establish_delivery(self):
+        matches = {'finite': IMAGE, 'finite-dev': NEW, 'finite-native': None, 'finite-native-dev': IMAGE}
+        with patch.dict(os.environ, RECOVERY_ENV), patch.object(upstream, 'matching_publications', return_value=matches), \
+                patch.object(upstream, 'signed_publication', side_effect=lambda digest, root: digest == IMAGE), \
+                patch.object(upstream, 'github') as github, patch.object(upstream.subprocess, 'run') as run, \
+                patch('sys.stderr'):
+            states = upstream.recover(self.root)['channels']
+        self.assertEqual(states['finite'], 'signed-current')
+        self.assertEqual(states['finite-dev'], 'signature-unverified')
+        self.assertEqual(states['finite-native'], 'awaiting-attended-qualification')
+        github.assert_not_called()
+        run.assert_not_called()
+
+    def test_publication_signature_uses_finite_key_and_exact_digest(self):
+        with patch.object(upstream.subprocess, 'run') as run:
+            self.assertTrue(upstream.signed_publication(IMAGE, self.root))
+        run.assert_called_once_with(['cosign', 'verify', '--new-bundle-format=false', '--key',
+                                     str(self.root / 'cosign.pub'), upstream.REPOSITORY + '@' + IMAGE],
+                                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
+        for failure in (subprocess.CalledProcessError(1, 'cosign'), subprocess.TimeoutExpired('cosign', 90)):
+            with patch.object(upstream.subprocess, 'run', side_effect=failure):
+                self.assertFalse(upstream.signed_publication(IMAGE, self.root))
 
     def test_recovery_dispatches_only_the_profile_without_active_publication(self):
         def inspect(reference, **kwargs):
@@ -352,6 +418,7 @@ class BluefinTests(unittest.TestCase):
             self.fail(f'Unexpected request: {path}')
 
         with patch.dict(os.environ, RECOVERY_ENV), patch.object(upstream, 'inspect', side_effect=inspect), \
+                patch.object(upstream, 'signed_publication', return_value=True), \
                 patch.object(upstream, 'github', side_effect=github), patch.object(upstream.subprocess, 'run') as run:
             states = upstream.recover(self.root)['channels']
             self.assertEqual(states['finite-dev'], 'publication-active')
@@ -359,6 +426,41 @@ class BluefinTests(unittest.TestCase):
             run.assert_called_once_with(['gh', 'workflow', 'run', 'build.yml', '--repo', upstream.PROJECT,
                                          '--ref', 'main', '-f', 'target=finite-native-dev',
                                          '-f', 'recovery_revision=' + REVISION], check=True, timeout=90)
+
+    def test_automatic_run_defers_only_unresolved_lanes_before_matrix_jobs_appear(self):
+        pending = {'finite', 'finite-dev', 'finite-native-dev'}
+        run = {'id': 47878182409, 'run_attempt': 1, 'event': 'push', 'status': 'in_progress',
+               'head_sha': REVISION, 'head_branch': 'main', 'path': '.github/workflows/build.yml',
+               'head_repository': {'full_name': upstream.PROJECT}, 'display_title': 'Build Finite'}
+        selecting = [{'name': 'Select checks', 'status': 'completed', 'conclusion': 'success'},
+                     {'name': 'Nix and runtime contracts', 'status': 'in_progress'}]
+        legacy = [{'name': 'Publish (finite-dev) / build / build', 'status': 'in_progress'}]
+        native = [{'name': 'Native production / root / build', 'status': 'in_progress'}]
+        native_skipped = [{'name': 'Native production / root', 'status': 'completed', 'conclusion': 'skipped'}]
+        legacy_skipped = [{'name': 'Publish (${{ matrix.profile }})', 'status': 'completed', 'conclusion': 'skipped'}]
+        cases = [([], set(), pending), (selecting, set(), pending),
+                 (legacy, {'finite-dev'}, {'finite-native-dev'}),
+                 (native, {'finite-native-dev'}, {'finite', 'finite-dev'}),
+                 (legacy + native, {'finite-dev', 'finite-native-dev'}, set()),
+                 (legacy + native_skipped, {'finite-dev'}, set()),
+                 (legacy_skipped + native_skipped, set(), set())]
+        for jobs, active, waiting in cases:
+            with self.subTest(jobs=jobs):
+                def github(path):
+                    if path == 'actions/runs/47878182409/attempts/1/jobs?per_page=100':
+                        return {'jobs': jobs, 'total_count': len(jobs)}
+                    runs = [run] if '&status=in_progress&' in path else []
+                    return {'workflow_runs': runs, 'total_count': len(runs)}
+                with patch.object(upstream, 'github', side_effect=github):
+                    self.assertEqual(upstream.active_publication_profiles(REVISION, pending), (active, waiting))
+
+    def test_recovery_defers_dispatch_when_exact_automatic_plan_is_pending(self):
+        with patch.dict(os.environ, RECOVERY_ENV), \
+                patch.object(upstream, 'matching_publications', return_value={'finite-dev': None}), \
+                patch.object(upstream, 'active_publication_profiles', return_value=(set(), {'finite-dev'})), \
+                patch.object(upstream.subprocess, 'run') as run:
+            self.assertEqual(upstream.recover(self.root)['channels']['finite-dev'], 'publication-selection-pending')
+        run.assert_not_called()
 
     def test_explicit_queued_recovery_is_correlated_by_title_before_jobs_exist(self):
         active = {'id': 24, 'run_attempt': 1, 'event': 'workflow_dispatch', 'status': 'queued',
@@ -373,7 +475,7 @@ class BluefinTests(unittest.TestCase):
             return {'total_count': len(runs), 'workflow_runs': runs}
 
         with patch.object(upstream, 'github', side_effect=github):
-            self.assertEqual(upstream.active_publication_profiles(REVISION, {'finite-native-dev'}), {'finite-native-dev'})
+            self.assertEqual(upstream.active_publication_profiles(REVISION, {'finite-native-dev'}), ({'finite-native-dev'}, set()))
 
         workflow = yaml.safe_load((ROOT / '.github/workflows/build.yml').read_text())
         self.assertIn("format(' [target:{0}]', inputs.target)", workflow['run-name'])
@@ -385,8 +487,9 @@ class BluefinTests(unittest.TestCase):
                 upstream.active_publication_profiles(REVISION, {'finite-native-dev'})
 
     def test_advanced_main_prevents_stale_recovery_dispatch(self):
-        with patch.dict(os.environ, RECOVERY_ENV), patch.object(upstream, 'drifted_profiles', return_value=['finite-native-dev']), \
-                patch.object(upstream, 'active_publication_profiles', return_value=set()), \
+        with patch.dict(os.environ, RECOVERY_ENV), \
+                patch.object(upstream, 'matching_publications', return_value={'finite-native-dev': None}), \
+                patch.object(upstream, 'active_publication_profiles', return_value=(set(), set())), \
                 patch.object(upstream, 'main_revision', return_value='e' * 40), patch.object(upstream.subprocess, 'run') as run:
             self.assertEqual(upstream.recover(self.root)['channels']['finite-native-dev'], 'superseded')
             run.assert_not_called()
