@@ -97,7 +97,7 @@ class BoundedGuestLogs(unittest.TestCase):
         self.assertLess(local.index('>SHA256SUMS)'), local.index('rm -f -- "$work/candidate.tar"'))
         self.assertLess(local.index('rm -f -- "$work/candidate.tar"'), local.index('local-vm-acceptance'))
 
-    def test_internal_build_timings_are_disabled_only_for_manual_developer_validation(self):
+    def test_internal_build_timings_are_disabled_for_predecessors_and_manual_developer_validation(self):
         source = (ROOT / 'scripts/bluebuild/vm-functional.sh').read_text()
         start = source.index('selection=base')
         selection = source[start:source.index('\nssh ', start)]
@@ -107,13 +107,15 @@ class BoundedGuestLogs(unittest.TestCase):
                  ('finite', 'fresh', 'true', 'workflow_dispatch', 'base 1'),
                  ('finite-dev', 'fresh', 'false', 'workflow_dispatch', 'developer 1'),
                  ('finite-dev', 'fresh', 'true', 'pull_request', 'developer 1'),
-                 ('finite-dev', 'upgrade', 'false', 'workflow_dispatch', 'base 1')]
+                 ('finite', 'upgrade', 'false', 'push', 'base 0'),
+                 ('finite-dev', 'upgrade', 'false', 'workflow_dispatch', 'base 0')]
         for profile, phase, local, event, expected in cases:
             with self.subTest(profile=profile, phase=phase, local=local, event=event):
                 result = subprocess.run(['bash', '-c', probe, 'fixture', profile, phase], text=True,
                                         capture_output=True, check=True,
                                         env={**os.environ, 'FINITE_LOCAL_VM_VALIDATION': local, 'GITHUB_EVENT_NAME': event})
                 self.assertEqual(result.stdout.strip(), expected)
+        self.assertIn('FOUNDATION_TIMINGS="$4" /usr/libexec/finite/home-init', source)
 
     def test_cancelled_collector_never_claims_complete_capture(self):
         with tempfile.TemporaryDirectory() as temporary:
