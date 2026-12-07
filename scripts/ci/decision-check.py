@@ -21,7 +21,7 @@ COLLECTOR = '.github/workflows/build.yml'
 CONTROLLER = '.github/workflows/decision-authority.yml'
 REVIEW_STAMP = 'finite-authority-v1:'
 QUEUE = re.compile(r'gh-readonly-queue/main/pr-([1-9][0-9]*)-[0-9a-f]{7,40}')
-PROPOSAL = re.compile(r'automation/decisions/(security|releases)/([0-9a-f]{64})\.json')
+PROPOSAL = re.compile(r'automation/decisions/(security|releases|native-iso)/([0-9a-f]{64})\.json')
 from governed_tree import changed_paths, compare, governed, tree
 import dependency_update as dependency
 
@@ -282,7 +282,9 @@ def review_fingerprint(api, repository, number, head):
                 raise authority.AuthorityError('Invalid review snapshot body')
             command = body.strip()
             if authority.explicit_review_state(command, head) is None:
-                continue
+                if authority.explicit_review_state(body, head, kind=authority.NATIVE_ISO_REVOCATION) is None:
+                    continue
+                command = body
         elif state not in ('APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'):
             continue
         if user.get('type') == 'Bot':

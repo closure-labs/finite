@@ -232,8 +232,11 @@ class Selection(unittest.TestCase):
                  'scripts/ci/decision_controller.py', 'scripts/ci/security_admission.py',
                  'scripts/ci/release_artifact.py', 'scripts/ci/decision_packets.py',
                  'scripts/ci/archive_read.py', 'scripts/ci/publisher_health.py',
-                 'scripts/ci/devenv_cache.py']
+                 'scripts/ci/devenv_cache.py', 'scripts/ci/native_iso_reconciliation.py',
+                 '.github/workflows/native-iso-reconciliation.yml',
+                 'automation/decisions/native-iso/' + 'a' * 64 + '.json']
         self.assertEqual(impact.classify(paths), {'checks': True, 'nix': False, 'profiles': []})
+        self.assertEqual(impact.product_plan(paths)['profiles'], [])
         for payload in ('files/system/shipped-file', 'recipes/finite.yml', 'scripts/ci/new-controller.py'):
             with self.subTest(payload=payload):
                 expected = ['finite'] if payload.startswith('recipes/') else sorted(impact.PROFILES)

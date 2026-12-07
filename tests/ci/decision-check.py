@@ -140,6 +140,20 @@ class Checks(unittest.TestCase):
     def test_exact_canonical_bot_proposal(self):
         self.assertEqual(mod.check_pr(REPO, 7, BOT, github=GitHub())['status'], 'authorized')
 
+    def test_native_iso_revocation_rechecks_the_exact_proposal_in_the_merge_queue(self):
+        api = GitHub()
+        api.queued_proposal(fixtures.NATIVE_ISO_REVOCATION)
+        with self.assertRaisesRegex(mod.authority.HumanDecisionRequired, '/decider revoke-iso'):
+            mod.check_pr(REPO, 7, BOT, target_sha=MERGE, github=api)
+        self.packet_validator.assert_not_called()
+        api.reviews[0].update(state='COMMENTED', body='/decider revoke-iso ' + HEAD)
+        self.assertEqual(mod.check_pr(REPO, 7, BOT, github=api)['status'], 'authorized')
+        self.assertEqual(mod.check_pr(REPO, 7, BOT, target_sha=MERGE, github=api)['status'], 'authorized')
+        changed = {**api.proposal, 'payload': {'artifactId': 999}}
+        api.queued_documents[mod.authority.proposal_path(api.proposal)] = changed
+        with self.assertRaisesRegex(mod.authority.AuthorityError, 'differs from exact approved PR head'):
+            mod.check_pr(REPO, 7, BOT, target_sha=MERGE, github=api)
+
     def test_proposal_and_nonproposal_governance_each_validate_review_once(self):
         for proposal in (True, False):
             api = GitHub()
@@ -630,6 +644,14 @@ class ApprovalRecovery(unittest.TestCase):
         review['body'] = review['body'].replace('/report', '/other-report')
         self.assertNotEqual(mod.review_fingerprint(self.api, REPO, 7, HEAD), approved)
         review['body'] += '\nunsupported extra line'
+        self.assertEqual(mod.review_fingerprint(self.api, REPO, 7, HEAD), before)
+
+    def test_review_snapshot_observes_iso_revocation_review_edits(self):
+        before = mod.review_fingerprint(self.api, REPO, 7, HEAD)
+        review = {**self.api.reviews[0], 'id': 99, 'state': 'COMMENTED', 'body': '/decider revoke-iso ' + HEAD}
+        self.api.reviews.append(review)
+        self.assertNotEqual(mod.review_fingerprint(self.api, REPO, 7, HEAD), before)
+        review['body'] = '    ' + review['body']
         self.assertEqual(mod.review_fingerprint(self.api, REPO, 7, HEAD), before)
 
     def test_manual_recovery_only_refreshes_check_not_test_jobs_or_publication(self):

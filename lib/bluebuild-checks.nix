@@ -114,6 +114,7 @@ in {
     python3 tests/ci/dependency-execution-source.py
     python3 tests/ci/ci-run-admission.py
     python3 tests/ci/decision-revocation.py
+    python3 tests/ci/native-iso-reconciliation.py
     python3 tests/ci/validation-preflight.py
     python3 tests/ci/foundation-diagnostics.py
     python3 tests/ci/workflow-costs.py

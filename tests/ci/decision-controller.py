@@ -360,6 +360,17 @@ class Controller(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Decision profiles must be explicit and unique'):
             self.packet_validation(published=('finite-native', 'finite-native-dev'))
 
+    def test_native_iso_revocation_packet_uses_the_exact_publication_contract(self):
+        payload = {'schema': 1, 'profile': 'finite-native', 'image': f'ghcr.io/{mod.REPOSITORY}@sha256:' + 'c' * 64,
+                   'sourceRevision': HEAD, 'producerRun': 7, 'qualificationAttempt': 1, 'promotionAttempt': 2,
+                   'isoSha256': 'd' * 64, 'artifactId': 25, 'artifactName': 'native-production-iso-finite-native-7-1',
+                   'artifactDigest': 'sha256:' + 'e' * 64}
+        record = {'schema': 1, 'kind': 'native-iso-revocation', 'payload': payload}
+        mod.validate_proposal_packet(record)
+        invalid = {**record, 'payload': {**payload, 'artifactName': payload['artifactName'].replace('-7-1', '-7-2')}}
+        with self.assertRaisesRegex(ValueError, 'Invalid exact Native stable ISO publication'):
+            mod.validate_proposal_packet(invalid)
+
     def test_published_scopes_disregard_failed_and_earlier_attempt_jobs(self):
         jobs = audit_jobs()
         jobs[2]['conclusion'] = 'failure'

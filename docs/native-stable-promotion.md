@@ -9,65 +9,82 @@ candidate against the signed stable predecessor, checks `/etc`, `/var`, and
 exact production ISO. Review the retained `migration-acceptance.json` and
 `verity-stress.json` alongside the fresh install and lifecycle reports.
 
-The first stable promotion assumes the public `finite-native` tag is absent.
-In that case the run uses the reviewed
+When the public `finite-native` tag is absent, the run uses the reviewed
 [bootstrap baseline](../sources/native-stable-predecessor.json) and requires
 its Finite OCI signature, matching native profile, distinct composefs root,
-and production boot certificate. Later runs use the tag's current immutable
-digest. Review new stable scan findings in their own maintainer proposal.
+and production boot certificate. Otherwise the run uses the tag's current
+immutable digest. Review new stable scan findings in their own maintainer proposal.
 After an accepted security decision changes main, dispatch from that revised
-protected source for fresh stable evidence before testing on real hardware.
+protected source so the next run uses the current decisions.
 
-## Attended hardware acceptance for each stable promotion
-
-The protected run signs the candidate in GHCR by digest. The operator can use
-that signed digest and the verified production ISO before the public tag moves.
-Get the image reference from `production-input.json` and the ISO checksum from
-`production-acceptance.json` in the same run. Read the exact predecessor image
-from `predecessor.image` in `production-lifecycle.json`. Verify the registry
-signature with Finite's reviewed public key and check the ISO against
-`SHA256SUMS`.
-
-On an XPS already running native, check that the booted image in
-`sudo bootc status --json` matches the exact qualified predecessor. If needed,
-install or switch to that signed predecessor, reboot, and confirm its digest
-before staging the candidate. Set `image` to the verified candidate digest
-reference and stage it with `sudo bootc switch --enforce-container-sigpolicy
-"$image"`. Compare the staged image digest and composefs root with the
-production evidence before rebooting. Verify the enrolled boot certificate,
-measure the booted UKI, and test the recovery and graphical unlock. Use
-`sudo bootc rollback` and reboot to confirm the exact predecessor boots again.
-Check the legacy boot separately. For an XPS running OSTree, use the parallel
-installation in the [workstation runbook](workstation-native-migration-runbook.md).
-
-When the attended checks pass, review and merge a one-file PR targeting main
-with `docs/native-acceptance/<candidate digest hex>.json`. Its JSON envelope
-has `schema` equal to `1`, `kind` equal to `native-xps-acceptance`, and a
-`payload` object with these fields.
-
-| Field | Value |
-| --- | --- |
-| `profile`, `machine` | `finite-native` and `Dell XPS` |
-| `digest` | Candidate OCI digest, including `sha256:` |
-| `predecessorDigest` | OCI digest from `predecessor.image` in `production-lifecycle.json`, including `sha256:` |
-| `sourceRevision`, `producerRun`, `producerAttempt`, `bootableRootDigest`, `bootCertificateDerSha256` | Exact strings from `production-input.json` |
-| `isoSha256` | Exact checksum from `production-acceptance.json` |
-| `installedUkiSha256` | UKI measured on the XPS, present in the same production proof |
-| `checks` | An object containing `secureBoot`, `recoveryKeyUnlock`, `graphicalUnlock`, `legacyBoot`, `nativeUpgrade`, and `nativeRollback`, each set to `true` only on observed success |
-
-Retry the stable promotion job on the original Build Finite run after the
-receipt merges. Promotion verifies the exact current Decider approval and
-document provenance through GitHub, then requires that same authenticated main
-revision immediately before moving the public tag. A change during the check
-stops the attempt. Every retry repeats hardware authorization against the
-original qualified predecessor. When the tag already points to the candidate,
-promotion verifies that state and records the result. If the live tag points
-to a different digest than either the candidate or the captured public
-predecessor, requalify against the current tag. If scan evidence expires,
-refresh it against the same sealed digest before another promotion attempt.
-If main changes any release inputs, qualify a new candidate and obtain new
-attended evidence. Retain the successful promotion receipt for recovery.
+The protected run signs the exact digest after VM, migration and security
+qualification. Promotion verifies its signature and rechecks the current source,
+ISO artifact and public predecessor before moving the tag. If a retry finds the
+tag already on the candidate, it verifies the live digest and records the result.
+If the tag has moved to another digest, requalify against that predecessor.
+If scan evidence expires, refresh it against the same sealed digest before
+another promotion attempt. Qualify a new candidate if release inputs change.
 [Release pipeline](ci-and-releases.md)
+
+## Download the published stable ISO
+
+Successful stable promotion records the official download in
+`native-iso-publication.json`. Find it in
+`native-stable-iso-publication-<run>-<promotion-attempt>` on the same Build Finite
+run. The receipt identifies the exact download artifact, its archive digest, the
+qualified ISO SHA-256 and the published OCI digest. The qualification and
+promotion attempts can differ when promotion reuses evidence from an earlier
+attempt of the same run.
+
+Sign in to GitHub to download the linked Actions artifact. Stable ISOs are
+retained for 30 days from upload. Check the extracted ISO against `SHA256SUMS`
+and compare its SHA-256 with the publication receipt before writing the media.
+
+## Optional post-publication XPS checks
+
+Use the published image digest from `production-input.json` and the predecessor
+from `predecessor.image` in `production-lifecycle.json` in the same run. Verify
+the image signature and compare `sudo bootc status --json` with the predecessor
+before testing an upgrade on an XPS already running native. Set `image` to the
+verified digest reference, then run `sudo bootc switch --enforce-container-sigpolicy "$image"`.
+Check the staged digest and composefs root against the production evidence before
+rebooting. On the new deployment, check Secure Boot and both unlock paths, then
+run `sudo bootc rollback` and reboot to confirm the predecessor boots. Check the
+legacy boot separately. For an XPS running OSTree, follow the parallel
+installation procedure. [Workstation migration runbook](workstation-native-migration-runbook.md)
+
+## Revoke a published stable ISO
+
+After stable promotion, Decider opens a follow-up pull request with a withdrawal
+proposal under `automation/decisions/native-iso/<canonical-hash>.json`. Confirm
+that its production run, qualification attempt, artifact ID, archive digest,
+ISO SHA-256, and OCI digest identify the published media you intend to withdraw.
+
+An active Super Admins team member with repository maintain or admin access
+submits a pull request review in the **Comment** state. Use the full 40-character
+head SHA of the withdrawal proposal as `<revision>`.
+
+```text
+/decider revoke-iso <revision>
+```
+
+Decider verifies the review author, their current team membership and repository
+permission, and GitHub's review commit against that exact PR head. If the head
+changes, submit a fresh review on the new revision. The protected merge queue
+lands the authorized proposal. The reconciler then verifies the merged response
+and deletes the exact Actions artifact by its ID. Retain the publication receipt
+and merged proposal as the audit trail.
+
+To recover a missed event, dispatch **Reconcile native stable ISO** on `main`.
+
+| Recovery | Workflow inputs |
+| --- | --- |
+| Open the proposal for a successful publication | `operation=propose`, `producer_run` set to the Build Finite run ID, and `promotion_attempt` set to the attempt that produced `native-iso-publication.json` |
+| Retry an approved withdrawal | `operation=revoke` and `pull_request` set to the exact merged withdrawal PR number |
+
+Deletion permanently removes the hosted download. Copies already saved can
+still be used offline with their original signatures. Installed systems keep
+their current deployment and signed OCI update channel.
 
 ## First stable publication
 
@@ -76,9 +93,8 @@ On 2026-12-06 UTC, the protected workflow published `finite-native` at
 The public tag resolved to that digest and Cosign verified it against the
 Finite key. The protected VM qualified rollback using the signed bootstrap digest
 `sha256:325aa3b355aef4c2a58402e0b09352ff2137f04589626372851dd2b06964d7b1`.
-The original attended receipt predates `predecessorDigest`. Its existing
-approval remains valid for this exact published candidate and bootstrap
-predecessor pair.
+The original attended receipt predates `predecessorDigest`. Its approval covered
+this exact published candidate and bootstrap predecessor pair.
 [Protected run](https://github.com/closure-labs/finite/actions/runs/47573174725)
 [Promotion receipt](https://github.com/closure-labs/finite/actions/runs/47573174725/artifacts/15964055170)
 

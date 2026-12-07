@@ -81,6 +81,7 @@ QUALIFICATION_ONLY = {
     'scripts/ci/reconcile-decisions.py', 'scripts/ci/recovery_completion.py',
     'scripts/ci/decision_controller.py', 'scripts/ci/security_admission.py',
     'scripts/ci/decision_packets.py',
+    'scripts/ci/native_iso_reconciliation.py', '.github/workflows/native-iso-reconciliation.yml',
     'scripts/ci/bluefin-upstream.py', 'scripts/ci/impact.py', 'scripts/ci/image_identity.py',
     'scripts/bluebuild/security-policy.py', 'scripts/bluebuild/security-scan.py',
     'scripts/bluebuild/security-run.sh', 'scripts/bluebuild/audit-published.sh',

@@ -313,7 +313,7 @@ def recover(root=ROOT):
     states = dict.fromkeys(sorted(identity_module.PRODUCTS), 'current')
     pending = drift - {NATIVE_STABLE}
     if NATIVE_STABLE in drift:
-        states[NATIVE_STABLE] = 'awaiting-attended-qualification'
+        states[NATIVE_STABLE] = 'awaiting-protected-qualification'
     if pending:
         active = active_publication_profiles(revision, pending)
         for profile in sorted(pending):

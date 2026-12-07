@@ -1,0 +1,272 @@
+"""Propose withdrawal of a published Native stable ISO and apply an approved withdrawal."""
+import argparse
+from datetime import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+import zipfile
+
+import archive_read
+import decision_controller as decisions
+from github_api import GitHubReadError
+from release_set import GitHubClient
+from security_decisions import canonical_hash
+
+
+REPOSITORY = decisions.REPOSITORY
+PROFILE = 'finite-native'
+WORKFLOW = '.github/workflows/native-iso-reconciliation.yml'
+PUBLISH_JOB = 'Native production / Publish the verified native stable update channel'
+RECEIPT_STEP = 'Retain native stable ISO publication evidence'
+RECEIPT_FILE = 'native-iso-publication.json'
+PREFIX = 'automation/decision-native-iso-'
+HASH = re.compile(r'[0-9a-f]{64}')
+SHA = re.compile(r'[0-9a-f]{40}')
+DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
+IMAGE = re.compile(re.escape('ghcr.io/' + REPOSITORY) + r'@sha256:[0-9a-f]{64}')
+RECEIPT_LIMIT = 32 * 1024
+
+
+def positive(value):
+    return type(value) is int and value > 0
+
+
+def matches(pattern, value):
+    return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def media_name(run, attempt):
+    return f'native-production-iso-{PROFILE}-{run}-{attempt}'
+
+
+def validate_publication(payload):
+    keys = {'schema', 'profile', 'image', 'sourceRevision', 'producerRun', 'qualificationAttempt',
+            'promotionAttempt', 'isoSha256', 'artifactId', 'artifactName', 'artifactDigest'}
+    if (not isinstance(payload, dict) or set(payload) != keys or type(payload['schema']) is not int
+            or payload['schema'] != 1 or payload['profile'] != PROFILE
+            or not matches(IMAGE, payload['image']) or not matches(SHA, payload['sourceRevision'])
+            or not all(positive(payload[key]) for key in ('artifactId', 'producerRun',
+                                                        'qualificationAttempt', 'promotionAttempt'))
+            or payload['promotionAttempt'] < payload['qualificationAttempt']
+            or payload['artifactName'] != media_name(payload['producerRun'], payload['qualificationAttempt'])
+            or not matches(HASH, payload['isoSha256']) or not matches(DIGEST, payload['artifactDigest'])):
+        raise ValueError('Invalid exact Native stable ISO publication')
+    return payload
+
+
+def artifact_origin(artifact, run):
+    origin = artifact.get('workflow_run') or {}
+    repository_id = run['repository']['id']
+    return (positive(artifact.get('id')) and positive(artifact.get('size_in_bytes'))
+            and matches(DIGEST, artifact.get('digest'))
+            and origin.get('id') == run['id'] and origin.get('head_sha') == run['head_sha']
+            and origin.get('head_branch') == 'main'
+            and origin.get('repository_id') == origin.get('head_repository_id') == repository_id)
+
+
+def timestamp(value):
+    return datetime.strptime(value, '%Y-%m-%dT%H:%M:%SZ')
+
+
+def read_receipt(artifact):
+    with archive_read.single_archive_reader(artifact, REPOSITORY, max_bytes=RECEIPT_LIMIT, timeout=90) as archive:
+        with zipfile.ZipFile(archive) as zipped:
+            entries = list(archive_read.members(zipped, max_files=1, max_bytes=RECEIPT_LIMIT))
+            if len(zipped.infolist()) != 1 or len(entries) != 1 or entries[0][0] != RECEIPT_FILE:
+                raise ValueError('Unexpected stable ISO publication archive inventory')
+            return validate_publication(decisions.authority.decode_document(
+                b''.join(archive_read.chunks(zipped, entries[0][1]))))
+
+
+def publication_for(run_id, attempt):
+    if not positive(run_id) or not positive(attempt):
+        raise ValueError('Expected exact positive Native stable producer run and attempt')
+    base = f'repos/{REPOSITORY}/actions/runs/{run_id}'
+    name = f'native-stable-iso-publication-{run_id}-{attempt}'
+    artifacts = decisions.collection(base + '/artifacts?name=' + name, 'artifacts')
+    if not artifacts:
+        return None
+    run = decisions.api(base + f'/attempts/{attempt}')
+    repository = run.get('repository') or {}
+    head_repository = run.get('head_repository') or {}
+    if (run.get('id') != run_id or run.get('run_attempt') != attempt or run.get('status') != 'completed'
+            or run.get('path') != '.github/workflows/build.yml' or run.get('head_branch') != 'main'
+            or run.get('event') not in ('push', 'schedule', 'workflow_dispatch')
+            or repository.get('full_name') != REPOSITORY or head_repository.get('full_name') != REPOSITORY
+            or not positive(repository.get('id')) or head_repository.get('id') != repository['id']
+            or not matches(SHA, run.get('head_sha'))):
+        raise ValueError('ISO publication requires an exact protected Native producer')
+    jobs = decisions.collection(base + f'/attempts/{attempt}/jobs', 'jobs')
+    publisher, = [job for job in jobs if job.get('name') == PUBLISH_JOB]
+    uploads = [step for step in publisher.get('steps', []) if step.get('name') == RECEIPT_STEP]
+    if (publisher.get('run_id') != run_id or publisher.get('run_attempt') != attempt
+            or publisher.get('head_sha') != run['head_sha'] or publisher.get('status') != 'completed'
+            or publisher.get('conclusion') != 'success' or len(uploads) != 1
+            or uploads[0].get('status') != 'completed' or uploads[0].get('conclusion') != 'success'):
+        raise ValueError('An original completed stable publication and receipt upload are required')
+    artifact, = artifacts
+    if (artifact.get('name') != name or artifact.get('expired') is not False or not artifact_origin(artifact, run)
+            or not timestamp(uploads[0]['started_at']) <= timestamp(artifact['created_at'])
+            <= timestamp(uploads[0]['completed_at'])):
+        raise ValueError('ISO publication archive does not match the protected publication upload')
+    payload = read_receipt(artifact)
+    if (payload['producerRun'] != run_id or payload['promotionAttempt'] != attempt
+            or payload['sourceRevision'] != run['head_sha']):
+        raise ValueError('ISO publication receipt belongs to a different producer')
+    return payload, run
+
+
+def media_metadata(client, payload, run):
+    artifact = client.api(f'actions/artifacts/{payload["artifactId"]}', missing=True)
+    if artifact is not None and (
+            not artifact_origin(artifact, run) or artifact.get('id') != payload['artifactId']
+            or artifact.get('name') != payload['artifactName'] or artifact.get('digest') != payload['artifactDigest']
+            or type(artifact.get('expired')) is not bool):
+        raise ValueError('Live ISO artifact metadata differs from the exact publication')
+    return artifact
+
+
+def inspect_pull(pull, bot, branch):
+    user = pull.get('user') or {}
+    head = pull.get('head') or {}
+    base = pull.get('base') or {}
+    if (not positive(pull.get('number')) or user.get('type') != 'Bot' or user.get('login') != bot
+            or head.get('ref') != branch or (head.get('repo') or {}).get('full_name') != REPOSITORY
+            or base.get('ref') != 'main' or (base.get('repo') or {}).get('full_name') != REPOSITORY
+            or not matches(SHA, head.get('sha'))):
+        raise ValueError('Expected an exact bot-authored Native ISO revocation proposal')
+    return head['sha']
+
+
+def propose(payload, run, bot):
+    client = GitHubClient(REPOSITORY)
+    artifact = media_metadata(client, payload, run)
+    if artifact is None or artifact['expired']:
+        return {'status': 'media-unavailable'}
+    decisions.require_live_authority_rule()
+    proposal = {'schema': 1, 'kind': 'native-iso-revocation', 'payload': payload}
+    identity = canonical_hash(proposal)
+    path = decisions.authority.proposal_path(proposal)
+    branch = PREFIX + identity
+    pulls = decisions.collection(f'repos/{REPOSITORY}/pulls?state=all&head=closure-labs:{branch}')
+    if pulls:
+        existing, = pulls
+        pull = client.api(f'pulls/{existing["number"]}')
+        head = inspect_pull(pull, bot, branch)
+    else:
+        decisions.proposal_branch(proposal, path, branch)
+        head = client.api('git/ref/heads/' + branch)['object']['sha']
+        if not matches(SHA, head):
+            raise ValueError('Proposal branch does not have an immutable head')
+        artifact_id = payload['artifactId']
+        producer = payload['producerRun']
+        body = '\n'.join([
+            'The protected pipeline published the qualified Native stable image and installer.',
+            '',
+            f'- Signed image `{payload["image"]}`',
+            f'- ISO SHA-256 `{payload["isoSha256"]}`',
+            f'- [Exact ISO](https://github.com/{REPOSITORY}/actions/runs/{producer}/artifacts/{artifact_id})',
+            '',
+            'Keep this PR open while the installer remains available. To withdraw it, submit a GitHub',
+            'pull request review with **Comment** selected and the exact single-line command below.',
+            'A current closure-labs/super-admins member with maintain or admin repository access must submit it.',
+            '',
+            f'```text\n/decider revoke-iso {head}\n```',
+            '',
+            'After the protected queue merges the approved proposal, Finite removes only this installer artifact.',
+        ])
+        pull = client.api('pulls', 'POST', {
+            'title': 'Withdraw Native stable ISO ' + payload['isoSha256'][:12],
+            'head': branch, 'base': 'main', 'body': body, 'draft': False,
+        })
+        if inspect_pull(pull, bot, branch) != head:
+            raise ValueError('Proposal head changed during creation')
+    number = pull['number']
+    files = decisions.collection(f'repos/{REPOSITORY}/pulls/{number}/files')
+    if (len(files) != 1 or files[0].get('filename') != path or files[0].get('status') != 'added'
+            or files[0].get('previous_filename')
+            or canonical_hash(decisions.authority.document_at(decisions.api, REPOSITORY, path, head)) != identity):
+        raise ValueError('ISO proposal must contain only the exact immutable decision')
+    if pull['state'] == 'open' and not pull.get('auto_merge'):
+        subprocess.run(['gh', 'pr', 'merge', str(number), '--auto', '--match-head-commit', head,
+                        '--repo', REPOSITORY], check=True, timeout=60)
+    return {'status': 'proposal-' + pull['state'], 'pullRequest': pull['html_url'], 'artifactId': payload['artifactId']}
+
+
+def revoke(number, bot, delete_client):
+    if not positive(number):
+        raise ValueError('Expected the exact merged ISO revocation PR number')
+    endpoint = f'repos/{REPOSITORY}/pulls/{number}'
+    pull = decisions.api(endpoint)
+    branch = (pull.get('head') or {}).get('ref', '')
+    if not isinstance(branch, str) or not branch.startswith(PREFIX) or not HASH.fullmatch(branch[len(PREFIX):]):
+        raise ValueError('Unexpected Native ISO revocation proposal branch')
+    head = inspect_pull(pull, bot, branch)
+    identity = branch[len(PREFIX):]
+    path = f'automation/decisions/native-iso/{identity}.json'
+    proposal = decisions.authority.document_at(decisions.api, REPOSITORY, path, head)
+    if (decisions.authority.proposal_path(proposal) != path or proposal['kind'] != 'native-iso-revocation'
+            or canonical_hash(proposal) != identity):
+        raise ValueError('Unexpected exact Native ISO revocation proposal')
+    payload = validate_publication(proposal['payload'])
+    publication = publication_for(payload['producerRun'], payload['promotionAttempt'])
+    if publication is None or publication[0] != payload:
+        raise ValueError('ISO revocation lacks its exact protected publication receipt')
+    artifact = media_metadata(GitHubClient(REPOSITORY), payload, publication[1])
+    authority = decisions.authority.verify_proposal(proposal, number, REPOSITORY, bot)
+    if authority['reviewedHead'] != head or authority['approvalMethod'] != 'iso-revocation-comment-review':
+        raise ValueError('ISO revocation requires the exact live revocation response')
+    status = 'already-unavailable'
+    if artifact is not None and not artifact['expired']:
+        target = f'actions/artifacts/{payload["artifactId"]}'
+        try:
+            delete_client.api(target, 'DELETE')
+        except (RuntimeError, subprocess.SubprocessError):
+            if delete_client.api(target, missing=True) is not None:
+                raise
+        if delete_client.api(target, missing=True) is not None:
+            raise ValueError('GitHub still serves the exact withdrawn artifact')
+        status = 'revoked'
+    return {'status': status, 'publication': payload, 'authority': authority}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('operation', choices=('discover', 'propose', 'revoke'))
+    parser.add_argument('--run', type=int)
+    parser.add_argument('--attempt', type=int)
+    parser.add_argument('--pr', type=int)
+    args = parser.parse_args()
+    decisions.trusted_context()
+    if os.environ.get('GITHUB_WORKFLOW_REF') != f'{REPOSITORY}/{WORKFLOW}@refs/heads/main':
+        raise ValueError('Expected the protected Native ISO reconciliation workflow')
+    bot = os.environ.get('FINITE_REVIEW_BOT_LOGIN')
+    if args.operation == 'revoke':
+        decisions.authority.validate_context(REPOSITORY, bot)
+        token = os.environ['ARTIFACT_DELETE_TOKEN']
+        if not token:
+            raise ValueError('Artifact deletion authority is unavailable')
+        result = revoke(args.pr, bot, GitHubClient(REPOSITORY, token=token))
+    else:
+        publication = publication_for(args.run, args.attempt)
+        if args.operation == 'discover':
+            with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+                output.write('published=' + str(publication is not None).lower() + '\n')
+            return
+        decisions.authority.validate_context(REPOSITORY, bot)
+        if publication is None:
+            raise ValueError('Expected a verified Native stable ISO publication')
+        result = propose(*publication, bot)
+    with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+        summary.write('## Native stable ISO reconciliation\n\n```json\n')
+        summary.write(json.dumps(result, indent=2) + '\n```\n')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (ValueError, TypeError, KeyError, OSError, RuntimeError, GitHubReadError,
+            subprocess.SubprocessError, zipfile.BadZipFile) as error:
+        sys.exit(f'Native ISO reconciliation stopped: {error}')

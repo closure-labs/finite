@@ -23,6 +23,7 @@ REPO = 'closure-labs/finite'
 BOT = 'finite-review[bot]'
 HEAD, MERGE, MAIN = 'a' * 40, 'b' * 40, 'c' * 40
 PROPOSAL = {'schema': 1, 'kind': 'security-findings', 'payload': {'profiles': {'finite': []}, 'disposition': 'accepted'}}
+NATIVE_ISO_REVOCATION = {'schema': 1, 'kind': 'native-iso-revocation', 'payload': {'artifactId': 123}}
 
 
 class GitHub:
@@ -404,6 +405,68 @@ class Authority(unittest.TestCase):
         receipt = verify(api)
         self.assertEqual(receipt['status'], 'authorized')
         self.assertEqual(receipt['approvalMethod'], 'comment-review')
+
+    def test_native_iso_revocation_requires_the_exact_comment_review_at_current_head(self):
+        command = '/decider revoke-iso ' + HEAD
+        path = 'automation/decisions/native-iso/' + mod.canonical_hash(NATIVE_ISO_REVOCATION) + '.json'
+        for state, body, commit in (('APPROVED', command, HEAD), ('COMMENTED', '/decider approve ' + HEAD, HEAD),
+                                    ('COMMENTED', command.replace('revoke', 'remove'), HEAD),
+                                    ('COMMENTED', '> ' + command, HEAD), ('COMMENTED', '    ' + command, HEAD),
+                                    ('COMMENTED', command + '\nextra', HEAD), ('COMMENTED', command, MERGE),
+                                    ('COMMENTED', '/decider revoke-iso ' + MERGE, HEAD), ('COMMENTED', command, HEAD)):
+            with self.subTest(state=state, body=body, commit=commit):
+                api = GitHub()
+                api.proposal = NATIVE_ISO_REVOCATION
+                api.files = [{'filename': path, 'status': 'added'}]
+                api.reviews[0].update(state=state, body=body, commit_id=commit)
+                if (state, body, commit) == ('COMMENTED', command, HEAD):
+                    result = mod.verify_proposal(NATIVE_ISO_REVOCATION, 7, REPO, BOT, github=api)
+                    self.assertEqual(result['approvalMethod'], 'iso-revocation-comment-review')
+                    self.assertEqual(result['path'], path)
+                else:
+                    with self.assertRaisesRegex(mod.HumanDecisionRequired, 'exact Comment review /decider revoke-iso'):
+                        mod.verify_proposal(NATIVE_ISO_REVOCATION, 7, REPO, BOT, github=api)
+        api = GitHub()
+        api.reviews[0].update(state='COMMENTED', body=command)
+        with self.assertRaises(mod.HumanDecisionRequired):
+            verify(api)
+
+    def test_native_iso_revocation_retains_withdrawal_changes_requests_and_live_eligibility(self):
+        api = GitHub()
+        api.proposal = NATIVE_ISO_REVOCATION
+        api.files = [{'filename': mod.proposal_path(api.proposal), 'status': 'added'}]
+        api.reviews[0].update(state='COMMENTED', body='/decider revoke-iso ' + HEAD)
+        original = copy.deepcopy(api.reviews[0])
+        for denial in ('withdraw', 'changes', 'dismissed', 'role', 'member'):
+            with self.subTest(denial=denial):
+                api.reviews = [copy.deepcopy(original)]
+                api.roles['maintainer'] = 'maintain'
+                api.memberships.clear()
+                if denial == 'withdraw':
+                    api.reviews.append({**original, 'id': 11, 'body': '/decider withdraw ' + HEAD})
+                elif denial == 'changes':
+                    api.reviews.append({**original, 'id': 11, 'state': 'CHANGES_REQUESTED'})
+                    api.reviews.append({**original, 'id': 12, 'state': 'APPROVED'})
+                elif denial == 'dismissed':
+                    api.reviews[0]['state'] = 'DISMISSED'
+                elif denial == 'role':
+                    api.roles['maintainer'] = 'write'
+                else:
+                    api.memberships['maintainer'] = {'state': 'pending', 'role': 'member'}
+                with self.assertRaises(mod.HumanDecisionRequired):
+                    mod.verify_proposal(api.proposal, 7, REPO, BOT, github=api)
+
+    def test_native_iso_revocation_cannot_be_grouped_or_replace_a_record(self):
+        api = GitHub()
+        api.proposal = NATIVE_ISO_REVOCATION
+        path = mod.proposal_path(api.proposal)
+        extra = mod.proposal_path(PROPOSAL)
+        for files in ([{'filename': path, 'status': 'modified'}],
+                      [{'filename': path, 'status': 'added'}, {'filename': extra, 'status': 'added'}]):
+            api.files = files
+            api.pr['changed_files'] = len(files)
+            with self.subTest(files=files), self.assertRaisesRegex(mod.AuthorityError, 'single newly added canonical decision file'):
+                mod.verify_proposal(api.proposal, 7, REPO, BOT, github=api, allowed_paths={path, extra})
 
     def test_exception_tracking_is_bound_to_the_selected_approval(self):
         tracking = ('Exception owner: closure-labs/super-admins\n'

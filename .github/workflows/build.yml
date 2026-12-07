@@ -597,6 +597,8 @@ jobs:
     timeout-minutes: 350
     outputs:
       attempt: ${{ steps.vm.outputs.attempt }}
+      iso_artifact_id: ${{ steps.native-iso.outputs.artifact-id }}
+      iso_artifact_digest: ${{ steps.native-iso.outputs.artifact-digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -646,18 +648,27 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 14
-      - name: Retain the VM-qualified ISO for manual dispatches
-        if: github.event_name == 'workflow_dispatch'
+      - name: Recheck the VM-qualified stable ISO bytes
+        if: needs.checks.outputs.native_channel == 'finite-native'
+        run: |
+          cd .bluebuild/native-iso
+          iso=$(jq -er '.isoSha256 | select(test("^[0-9a-f]{64}$"))' ../native-production-evidence/production-acceptance.json)
+          installation=$(sha256sum -- installation.json | cut -d' ' -f1)
+          cmp -- SHA256SUMS <(printf '%s  %s\n' "$iso" finite-native-installer-finite-native.iso "$installation" installation.json)
+          sha256sum --strict --check SHA256SUMS
+      - name: Retain the VM-qualified ISO
+        id: native-iso
+        if: needs.checks.outputs.native_channel == 'finite-native' || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-production-iso-${{ needs.checks.outputs.native_channel }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            .bluebuild/native-iso/*.iso
+            .bluebuild/native-iso/finite-native-installer-${{ needs.checks.outputs.native_channel }}.iso
             .bluebuild/native-iso/SHA256SUMS
             .bluebuild/native-iso/installation.json
           compression-level: 0
           if-no-files-found: error
-          retention-days: 7
+          retention-days: ${{ needs.checks.outputs.native_channel == 'finite-native' && 30 || 7 }}
 
   native-security:
     name: Native production / Scan the exact sealed native ${{ needs.checks.outputs.native_channel == 'finite-native' && 'stable' || 'developer' }} image
@@ -885,6 +896,8 @@ jobs:
           GH_TOKEN: ${{ steps.review-token.outputs.token }}
           FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
           REGISTRY_TOKEN: ${{ github.token }}
+          NATIVE_ISO_ARTIFACT_ID: ${{ needs.native-exact-media.outputs.iso_artifact_id }}
+          NATIVE_ISO_ARTIFACT_DIGEST: ${{ needs.native-exact-media.outputs.iso_artifact_digest }}
         run: |
           bash scripts/bluebuild/native-publication-evidence.sh
           auth=$(mktemp -d "$RUNNER_TEMP/native-publication.XXXXXXXX")
@@ -899,6 +912,15 @@ jobs:
         with:
           name: native-${{ needs.checks.outputs.native_channel == 'finite-native' && 'stable' || 'developer' }}-promoted-${{ github.run_id }}-${{ github.run_attempt }}
           path: .bluebuild/${{ needs.checks.outputs.native_channel }}-promoted.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Retain native stable ISO publication evidence
+        if: needs.checks.outputs.native_channel == 'finite-native'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-stable-iso-publication-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .bluebuild/native-iso-publication.json
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 90
 

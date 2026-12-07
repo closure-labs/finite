@@ -320,7 +320,7 @@ class BluefinTests(unittest.TestCase):
         with patch.dict(os.environ, RECOVERY_ENV), patch.object(upstream, 'inspect', side_effect=only_stable_drift), \
                 patch.object(upstream, 'github') as github, patch.object(upstream.subprocess, 'run') as run:
             self.assertEqual(upstream.recover(self.root), {'sourceRevision': REVISION, 'channels': {
-                'finite': 'current', 'finite-dev': 'current', 'finite-native': 'awaiting-attended-qualification',
+                'finite': 'current', 'finite-dev': 'current', 'finite-native': 'awaiting-protected-qualification',
                 'finite-native-dev': 'current',
             }})
             github.assert_not_called()

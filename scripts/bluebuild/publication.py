@@ -362,7 +362,7 @@ def documentation_only_advance(revision, current):
     return True
 
 
-def promotion_state(record, *, expected_main=None):
+def promotion_state(record, *, recheck_main=False):
     """Reject stale qualification before the first public tag mutation."""
     revision = record['revision']
     if not isinstance(revision, str) or not SHA.fullmatch(revision):
@@ -374,8 +374,6 @@ def promotion_state(record, *, expected_main=None):
             or reference.get('type') != 'commit' or not isinstance(reference.get('sha'), str)
             or not SHA.fullmatch(reference['sha'])):
         raise ValueError('Main reference is missing or malformed')
-    if expected_main is not None and reference['sha'] != expected_main:
-        raise ValueError('Main changed after hardware acceptance was authenticated')
     if reference['sha'] != revision:
         if not documentation_only_advance(revision, reference['sha']):
             raise ValueError('Main changed release inputs after qualification was prepared; requalify at the current revision')
@@ -390,7 +388,7 @@ def promotion_state(record, *, expected_main=None):
     observed = upstream.digest(public['Digest']) if public is not None else ''
     if observed != published:
         raise ValueError('Public channel changed after qualification was prepared')
-    if expected_main is not None and github('git/ref/heads/main') != current:
+    if recheck_main and github('git/ref/heads/main') != current:
         raise ValueError('Main changed during stable promotion preflight')
 
 
