@@ -1,13 +1,16 @@
 """Read-only native workflow measurements. Reports never grant release authority."""
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import json
 import math
 import re
 import statistics
+import subprocess
+from zipfile import BadZipFile
 
-from github_api import get_json
+from github_api import GitHubReadError, get_json
 
 REPOSITORY = 'closure-labs/finite'
 PROFILES = ('finite', 'finite-dev', 'finite-native', 'finite-native-dev')
@@ -57,8 +60,10 @@ def inventory(api, endpoint, key, limit=10000):
     items, total = [], None
     for page in range(1, limit // 100 + 1):
         document = api(endpoint + ('&' if '?' in endpoint else '?') + f'per_page=100&page={page}')
+        if not isinstance(document, dict):
+            raise ValueError('Invalid native ' + key + ' inventory')
         count, values = document.get('total_count'), document.get(key)
-        if type(count) is not int or not isinstance(values, list) or len(values) > 100 or count > limit:
+        if type(count) is not int or not isinstance(values, list) or len(values) > 100 or not 0 <= count <= limit:
             raise ValueError('Incomplete or oversized native ' + key + ' inventory')
         if total is not None and count != total:
             raise ValueError('Native inventory changed while collecting; repeat observation')
@@ -572,6 +577,20 @@ def delivery_observations(runs):
     return rows
 
 
+def receipt_collection_coverage(runs, enabled):
+    coverages = [run['receiptCoverage'] for run in runs] if enabled else []
+    complete = sum(coverage['selected'] == coverage['read'] and not coverage['unavailable']
+                   and not coverage['unmatched'] for coverage in coverages)
+    reasons = Counter(reason for coverage in coverages for reason in set(coverage['unavailable']))
+    return {'status': ('complete' if complete == len(coverages) else 'degraded') if enabled else 'disabled',
+            'runSets': len(coverages), 'completeRunSets': complete,
+            'knownSelectedArchives': sum(coverage['selected'] or 0 for coverage in coverages),
+            'joinedArchives': sum(coverage['read'] for coverage in coverages),
+            'unknownInventoryRuns': sum(coverage['selected'] is None for coverage in coverages),
+            'unmatchedReceipts': sum(coverage['unmatched'] for coverage in coverages),
+            'affectedRunsByReason': dict(sorted(reasons.items()))}
+
+
 def collect(api=get_json, now=None, rollout=None, *, receipts=False):
     now = now or datetime.now(timezone.utc)
     anchor = rollout or now
@@ -600,6 +619,7 @@ def collect(api=get_json, now=None, rollout=None, *, receipts=False):
         day = end
     receipt_budget = RECEIPT_ARCHIVE_LIMIT
     receipt_inventories = 0
+    receipt_inventory_rate_limited = False
     def receipt_api(endpoint):
         nonlocal receipt_inventories
         if receipt_inventories >= RECEIPT_INVENTORY_LIMIT:
@@ -613,7 +633,7 @@ def collect(api=get_json, now=None, rollout=None, *, receipts=False):
         for job in run['jobs']:
             job['onObservedCriticalPath'] = bool(tail and job['completedAt'] == tail and job['runnerSeconds'])
         if receipts:
-            from cost_receipts import join, select, MAX_RECEIPTS
+            from cost_receipts import join, select, MAX_RECEIPTS, PayloadTimingOutsideJob
             coverage = {'selected': None, 'read': 0, 'unavailable': [], 'unmatched': 0}
             run['receiptCoverage'] = coverage
             if receipt_budget == 0:
@@ -622,12 +642,25 @@ def collect(api=get_json, now=None, rollout=None, *, receipts=False):
             if receipt_inventories >= RECEIPT_INVENTORY_LIMIT:
                 coverage['unavailable'].append('collection-receipt-inventory-budget')
                 continue
+            if receipt_inventory_rate_limited:
+                coverage['unavailable'].append('receipt-inventory-rate-limited')
+                continue
             try:
                 artifacts = inventory(receipt_api, f'repos/{REPOSITORY}/actions/runs/{run["runId"]}/artifacts', 'artifacts')
+                count = len(select(run, artifacts))
             except ReceiptInventoryBudgetReached:
                 coverage['unavailable'].append('collection-receipt-inventory-budget')
                 continue
-            count = len(select(run, artifacts))
+            except GitHubReadError as error:
+                receipt_inventory_rate_limited = error.rate_limited
+                coverage['unavailable'].append('receipt-inventory-rate-limited' if error.rate_limited else 'receipt-inventory-read-failure')
+                continue
+            except (OSError, subprocess.SubprocessError):
+                coverage['unavailable'].append('receipt-inventory-read-failure')
+                continue
+            except ValueError:
+                coverage['unavailable'].append('invalid-receipt-inventory')
+                continue
             coverage['selected'] = count
             if count > MAX_RECEIPTS:
                 coverage['unavailable'].append('receipt-count-bound')
@@ -638,11 +671,19 @@ def collect(api=get_json, now=None, rollout=None, *, receipts=False):
             # Reserve the entire set before I/O, including unavailable archives
             # and failed transfers. Never hide conflicts by selecting a subset.
             receipt_budget -= count
-            import subprocess
+            # Join only into a copy. A conflict or a later invalid receipt must
+            # not leave an earlier projection attached to the native job set.
+            joined = deepcopy(run)
             try:
-                join(run, artifacts)
+                join(joined, artifacts)
             except (subprocess.SubprocessError, OSError):
-                run['receiptCoverage']['unavailable'].append('transport-failure')
+                coverage['unavailable'].append('transport-failure')
+            except PayloadTimingOutsideJob:
+                coverage['unavailable'].append('payload-timing-outside-native-job')
+            except (AttributeError, BadZipFile, EOFError, KeyError, NotImplementedError, OverflowError, TypeError, ValueError):
+                coverage['unavailable'].append('invalid-receipt-set')
+            else:
+                run.update(joined)
     baseline = [r for r in runs if timestamp(r['createdAt']) < anchor]
     observation = [r for r in runs if timestamp(r['createdAt']) >= anchor]
     measured_runs = observation or baseline
@@ -656,6 +697,7 @@ def collect(api=get_json, now=None, rollout=None, *, receipts=False):
             'receiptCollectionEnabled': receipts, 'receiptArchiveLimit': RECEIPT_ARCHIVE_LIMIT,
             'receiptInventoryReadLimit': RECEIPT_INVENTORY_LIMIT, 'receiptInventoryReads': receipt_inventories,
             'receiptArchivesReserved': RECEIPT_ARCHIVE_LIMIT - receipt_budget, 'authorizesPublication': False,
+            'receiptCollectionCoverage': receipt_collection_coverage(runs, receipts),
             'baseline': {'start': start.isoformat(), 'end': anchor.isoformat(), 'cohorts': aggregate(baseline)},
             'observation': {'start': anchor.isoformat() if rollout else None, 'end': finish.isoformat() if rollout else None,
                             'complete': bool(rollout and now >= anchor + timedelta(days=7)),
@@ -681,19 +723,23 @@ def collect(api=get_json, now=None, rollout=None, *, receipts=False):
 
 
 def markdown(report):
-    lines = ['# Workflow cost observation', '', 'Observed at ' + report['observedAt'] + '.', '',
-             '| Window | Workflow | Event | Role | Revision | Profile | Runs | Jobs | Runner seconds | Median job seconds | Queue seconds |',
-             '| --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |']
-    for window in ('baseline', 'observation'):
-        for row in report[window]['cohorts']:
-            median = row['medianJobSeconds']
-            lines.append(f'| {window} | {row["workflow"]} | {row["event"]} | {row["role"]} | {row["rolloutRevision"][:12]} | {row["profile"]} | {row["runs"]} | {row["jobs"]} | '
-                         f'{row["runnerSeconds"]:.1f} | {median if median is not None else "unknown"} | {row["queueSeconds"]:.1f} |')
+    lines = ['# Workflow cost observation', '', 'Observed at ' + report['observedAt'] + '.', '']
     if report.get('windowMode') == 'rolling':
         lines += ['', 'Rolling 14-day operational window: ' + report['window']['start'] + ' to '
                   + report['window']['end'] + ' (end excluded).', '']
     else:
         lines += ['', 'Seven-day observation complete: ' + str(report['observation']['complete']).lower() + '.', '']
+    if coverage := report.get('receiptCollectionCoverage'):
+        lines += [f'Optional receipt coverage is **{coverage["status"]}**. Native job and publication timings '
+                  'are collected independently.', '']
+        if coverage['status'] != 'disabled':
+            lines += [f'Joined {coverage["joinedArchives"]} of {coverage["knownSelectedArchives"]} known selected archives. '
+                      f'{coverage["completeRunSets"]} of {coverage["runSets"]} run sets are complete. '
+                      f'{coverage["unknownInventoryRuns"]} inventories remain unknown and '
+                      f'{coverage["unmatchedReceipts"]} receipts could not be matched to a job.', '']
+            for reason, affected in coverage['affectedRunsByReason'].items():
+                lines.append(f'- `{reason}` affected {affected} run sets.')
+            lines += ['']
     if report.get('deliveryByProfile'):
         lines += ['Profile-specific publication jobs and runner occupancy', '',
                   '| Profile | Runner seconds | Unknown durations | Successful promotion jobs | Timed promotions | Median run to promotion seconds | P95 run to promotion seconds |',
@@ -709,6 +755,13 @@ def markdown(report):
         lines += [f'Shared payload cache across profiles. Reused by {cache["reusedJobs"]} jobs, '
                   f'no reuse recorded for {cache["jobsWithNoReuseRecorded"]}, and '
                   f'unknown for {cache["unknownJobs"]}.', '']
+    lines += ['| Window | Workflow | Event | Role | Revision | Profile | Runs | Jobs | Runner seconds | Median job seconds | Queue seconds |',
+              '| --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |']
+    for window in ('baseline', 'observation'):
+        for row in report[window]['cohorts']:
+            median = row['medianJobSeconds']
+            lines.append(f'| {window} | {row["workflow"]} | {row["event"]} | {row["role"]} | {row["rolloutRevision"][:12]} | {row["profile"]} | {row["runs"]} | {row["jobs"]} | '
+                         f'{row["runnerSeconds"]:.1f} | {median if median is not None else "unknown"} | {row["queueSeconds"]:.1f} |')
     lines += ['', 'Recurring work ranked by measured runner occupancy (frequency and final-job counts retained in JSON):', '']
     for row in report.get('rankedRecurringWork', [])[:20]:
         exclusive = 'unknown' if row['exclusiveRunnerSeconds'] is None else f"{row['exclusiveRunnerSeconds']:.1f}s"
