@@ -591,6 +591,9 @@ class BluefinTests(unittest.TestCase):
 
     def test_inspection_failure_never_creates_verified_marker(self):
         self.prepare()
+        (self.root / '.bluebuild/finite-build-digests.json').write_text(json.dumps({
+            upstream.REPOSITORY + ':candidate-finite': IMAGE,
+        }))
         bindir = self.root / 'bin'
         bindir.mkdir()
         shutil.copytree(ROOT / 'sources', self.root / 'sources')

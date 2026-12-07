@@ -102,17 +102,27 @@ with open('calls.jsonl', 'a') as output:
                       'key': os.environ.get('COSIGN_PRIVATE_KEY'),
                       'push': os.environ.get('BB_BUILD_PUSH'),
                       'no_sign': os.environ.get('BB_BUILD_NO_SIGN'),
+                      'digest_file': os.environ.get('BB_BUILD_DIGESTFILE'),
                       'source_date_epoch': os.environ.get('SOURCE_DATE_EPOCH')}), file=output)
+if name == 'bluebuild' and '--digestfile' in sys.argv:
+    digest_file = pathlib.Path(sys.argv[sys.argv.index('--digestfile') + 1])
+    assert not digest_file.exists(), 'stale digest from a previous invocation'
+    if not os.environ.get('MISSING_DIGEST'):
+        digest_file.write_text(json.dumps({'ghcr.io/closure-labs/finite:candidate-finite': 'sha256:' + 'a' * 64}))
 sys.exit(int(os.environ.get('BUILD_STATUS' if name == 'bluebuild' else 'LOGOUT_STATUS', '0')))
 '''
             for name in ('bluebuild', 'docker'):
                 tool = bindir / name
                 tool.write_text('#!' + sys.executable + '\n' + script)
                 tool.chmod(0o755)
+            if extra.get('MISSING_DIGEST'):
+                (root / '.bluebuild').mkdir()
+                (root / f'.bluebuild/{profile}-build-digests.json').write_text('stale fixture')
             env = {**os.environ, 'PATH': str(bindir) + ':' + os.environ['PATH'],
                    'BB_USERNAME': 'ci-test', 'BB_PASSWORD': 'test-token',
                    'COSIGN_PRIVATE_KEY': 'test-key',
-                   'BB_BUILD_PUSH': 'true', 'BB_BUILD_NO_SIGN': 'true', **extra}
+                   'BB_BUILD_PUSH': 'true', 'BB_BUILD_NO_SIGN': 'true',
+                   'BB_BUILD_DIGESTFILE': 'attacker-path', **extra}
             result = subprocess.run(['bash', str(ROOT / 'scripts/bluebuild/build.sh'), profile, publish],
                                     cwd=root, env=env, capture_output=True, text=True)
             calls_path = root / 'calls.jsonl'
@@ -127,8 +137,10 @@ sys.exit(int(os.environ.get('BUILD_STATUS' if name == 'bluebuild' else 'LOGOUT_S
         self.assertEqual(call['command'][:2], ['bluebuild', 'build'])
         self.assertEqual(call['command'][-1], 'recipes/finite.yml')
         self.assertNotIn('--push', call['command'])
+        self.assertNotIn('--digestfile', call['command'])
         self.assertIsNone(call['push'])
         self.assertIsNone(call['key'])
+        self.assertIsNone(call['digest_file'])
 
     def test_publication_is_unsigned_and_keeps_cache_and_registry_cleanup(self):
         result, calls = self.invoke(publish='true')
@@ -138,8 +150,16 @@ sys.exit(int(os.environ.get('BUILD_STATUS' if name == 'bluebuild' else 'LOGOUT_S
         self.assertIn('--cache-layers', call['command'])
         self.assertIn('--retry-push', call['command'])
         self.assertIn('--no-sign', call['command'])
+        self.assertEqual(call['command'][call['command'].index('--digestfile') + 1], '.bluebuild/finite-build-digests.json')
         self.assertIsNone(call['no_sign'])
         self.assertIsNone(call['key'])
+        self.assertIsNone(call['digest_file'])
+        self.assertEqual(calls[-1]['command'], ['docker', 'logout', 'ghcr.io'])
+
+    def test_successful_push_without_a_fresh_digest_fails(self):
+        result, calls = self.invoke(publish='true', MISSING_DIGEST='true')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('did not record the pushed image digest', result.stderr)
         self.assertEqual(calls[-1]['command'], ['docker', 'logout', 'ghcr.io'])
 
     def test_missing_credentials_prevent_any_build(self):
