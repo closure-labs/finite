@@ -31,6 +31,7 @@ class BuildInputs(unittest.TestCase):
                 self.assertEqual(locked['alt-tags'], original['alt-tags'])
                 self.assertEqual(locked['blue-build-tag'], 'none')
                 self.assertEqual(locked['modules'][0]['type'], 'copy@v1')
+                self.assertEqual(locked['modules'][0]['src'], '/usr/bin/bluebuild')
                 self.assertIn(locked['modules'][0]['from'], expected)
                 for module, locked_module in zip(expanded, locked['modules'][1:], strict=True):
                     self.assertEqual({k: v for k, v in locked_module.items() if k != 'source'}, module)
@@ -57,7 +58,7 @@ FROM "${BASE_IMAGE}" AS finite
 FROM scratch AS stage-files
 FROM finite
 ARG BASE_IMAGE="ghcr.io/ublue-os/bluefin"
-COPY --from=ghcr.io/blue-build/cli@sha256:def /out/bluebuild /usr/bin/bluebuild
+COPY --from=ghcr.io/blue-build/cli@sha256:def /usr/bin/bluebuild /usr/bin/bluebuild
 RUN --mount=type=bind,from=stage-files,src=/files,dst=/tmp/files \\
 --mount=type=bind,from=ghcr.io/blue-build/modules/script:v1,src=/modules,dst=/tmp/modules true
 '''

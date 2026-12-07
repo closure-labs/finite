@@ -7,7 +7,7 @@ cosign verify --new-bundle-format=false --key sources/bluebuild-cli.pub "$source
 directory=$(mktemp -d)
 trap 'docker rm finite-bluebuild-cli >/dev/null 2>&1 || true; rm -rf "$directory"' EXIT
 docker create --name finite-bluebuild-cli "$source"
-docker cp finite-bluebuild-cli:/out/bluebuild "$directory/bluebuild"
+docker cp finite-bluebuild-cli:/usr/bin/bluebuild "$directory/bluebuild"
 actual_version=$("$directory/bluebuild" --version)
 printf '%s\n' "$actual_version"
 if [[ ${actual_version%%$'\n'*} != "BlueBuild ${version#v}" ]]; then

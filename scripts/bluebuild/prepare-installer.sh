@@ -30,7 +30,7 @@ actual_certificate_sha=$(openssl x509 -in "$certificate" -outform DER | sha256su
 [[ $actual_certificate_sha == "$certificate_sha" ]]
 openssl x509 -in "$certificate" -checkend 0 -noout
 [[ $source =~ ^ghcr.io/jasonn3/build-container-installer@sha256:[0-9a-f]{64}$ ]]
-[[ $alias == ghcr.io/jasonn3/build-container-installer:v1.4.0 ]]
+[[ $alias == ghcr.io/jasonn3/build-container-installer:v1.5.0 ]]
 # The pinned installer lacks OpenSSL. Convert on the validated host and copy
 # only public installer inputs into a temporary build context.
 installer_context=$(mktemp -d "${TMPDIR:-/tmp}/finite-installer-context.XXXXXX")
@@ -56,7 +56,7 @@ docker run --rm --entrypoint /bin/bash "$source" -euo pipefail -c '
   fi
 '
 # Use the upstream install_* hook mechanism to finalize the physical root fstab.
-# CLI v0.9.37 has no installer-image option, so the result uses its local alias.
+# The CLI has no installer-image option, so tag the overlay with its local alias.
 hook=files/installer/install_finite_fstab
 hook_sha=$(sha256sum "$hook" | cut -d' ' -f1)
 printf 'Using installer %s (%s) through local CLI compatibility alias %s\n' "$version" "$source" "$alias"

@@ -1,6 +1,6 @@
 # Develop Finite
 
-Use a Finite checkout with Nix and BlueBuild CLI v0.9.37. Keep full image builds,
+Use a Finite checkout with Nix and BlueBuild CLI v0.9.42. Keep full image builds,
 ISO generation, aggregate Nix evaluation and VM tests on GitHub-hosted runners.
 Use already available tools for small local fixture tests and source review.
 

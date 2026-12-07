@@ -48,7 +48,7 @@ jq -n --arg image "$source" --arg tag "$repository:$tag" \
   '{image: $image, installationTag: $tag, updateChannel: $channel, profile: $profile,
     installer: $installer[0]}' \
   >"$ISO_OUTPUT_DIR"/installation.json
-# v0.9.37 constructs IMAGE_TAG from a tag; a digest-only reference becomes latest.
+# The CLI constructs IMAGE_TAG from a tag; a digest-only reference becomes latest.
 iso_command=(sudo bluebuild generate-iso)
 python3 "$(dirname "${BASH_SOURCE[0]}")/measure.py" iso-build "${iso_command[@]}" --run-driver docker --variant kinoite --output-dir "$ISO_OUTPUT_DIR" \
   --iso-name "${channel/latest/finite}.iso" image "$repository:$tag"

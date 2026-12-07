@@ -390,6 +390,10 @@ class EncryptedVmConsole(unittest.TestCase):
 
 
 class CliBootstrap(unittest.TestCase):
+    def setUp(self):
+        self.lock = json.loads((ROOT / 'sources/bluebuild-cli.json').read_text())
+        self.version = self.lock['version'].removeprefix('v')
+
     def invoke(self, **extra):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -406,7 +410,7 @@ with open('calls.jsonl', 'a') as output:
 if name == 'cosign' and os.environ.get('BAD_SIGNATURE'):
     sys.exit(1)
 if name == 'docker' and args[0] == 'cp':
-    version = os.environ.get('CLI_VERSION', '0.9.37')
+    version = os.environ['CLI_VERSION']
     binary = pathlib.Path(args[-1])
     output = 'BlueBuild ' + version + '\\ntag:v' + version + '\\ncommit_hash:513065f9\\nbuild_time:2026-08-13 04:38:18 +00:00\\nbuild_env:rustc 1.97.1 (8bab26f4f 2026-07-14),'
     binary.write_text('#!' + sys.executable + '\\nprint(' + repr(output) + ')\\n')
@@ -417,7 +421,8 @@ if name == 'docker' and args[0] == 'cp':
             tool.write_text('#!' + sys.executable + '\n' + script)
             tool.chmod(0o755)
         result = subprocess.run(['bash', str(ROOT / 'scripts/bluebuild/install-cli.sh')], cwd=root,
-                                env={**os.environ, 'PATH': str(bindir) + ':' + os.environ['PATH'], **extra},
+                                env={**os.environ, 'PATH': str(bindir) + ':' + os.environ['PATH'],
+                                     'CLI_VERSION': self.version, **extra},
                                 capture_output=True, text=True)
         calls = [json.loads(line) for line in (root / 'calls.jsonl').read_text().splitlines()]
         return result, calls
@@ -425,9 +430,13 @@ if name == 'docker' and args[0] == 'cp':
     def test_signature_precedes_extraction_and_digest_is_used(self):
         result, calls = self.invoke()
         self.assertEqual(result.returncode, 0, result.stderr)
+        image = f"{self.lock['image']}@{self.lock['digest']}"
         self.assertEqual(calls[0][:3], ['cosign', 'verify', '--new-bundle-format=false'])
+        self.assertEqual(calls[0][-1], image)
         created = next(call for call in calls if call[:2] == ['docker', 'create'])
-        self.assertRegex(created[-1], r'^ghcr.io/blue-build/cli@sha256:[a-f0-9]{64}$')
+        self.assertEqual(created[-1], image)
+        copied = next(call for call in calls if call[:2] == ['docker', 'cp'])
+        self.assertEqual(copied[2], 'finite-bluebuild-cli:/usr/bin/bluebuild')
         self.assertTrue(any(call[0] == 'sudo' for call in calls))
 
     def test_bad_signature_prevents_extraction(self):
@@ -436,11 +445,11 @@ if name == 'docker' and args[0] == 'cp':
         self.assertFalse(any(call[0] == 'docker' for call in calls))
 
     def test_wrong_version_prevents_installation(self):
-        for version in ('0.9.38', '0.9.370', '0.9.37-rc1'):
+        for version in ('0.0.0', self.version + '0', self.version + '-rc1'):
             with self.subTest(version=version):
                 result, calls = self.invoke(CLI_VERSION=version)
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn('Expected BlueBuild 0.9.37', result.stderr)
+                self.assertIn(f'Expected BlueBuild {self.version}', result.stderr)
                 self.assertFalse(any(call[0] == 'sudo' for call in calls))
 
 
