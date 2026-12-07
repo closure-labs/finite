@@ -45,7 +45,9 @@ class Manifest(unittest.TestCase):
                     with self.subTest(workflow=path.name, input=name):
                         self.assertEqual(set(choices), profiles)
         audit = yaml.safe_load((ROOT / '.github/workflows/image-security.yml').read_text())
-        self.assertEqual(set(audit['jobs']['audit']['strategy']['matrix']['channel']), channels)
+        self.assertEqual(set(audit['jobs']['audit']['strategy']['matrix']['channel']),
+                         channels | {'finite-native', 'finite-native-dev'})
+        self.assertFalse(audit['jobs']['audit']['strategy']['fail-fast'])
         catalog = (ROOT / 'lib/domain-catalog.nix').read_text()
         for retired in ('bluefin-next', 'bluefin-dx-next', 'next-x86_64'):
             self.assertNotIn(retired, catalog)

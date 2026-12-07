@@ -20,13 +20,14 @@ concurrency:
 
 jobs:
   audit:
+    name: audit (${{ matrix.channel }})
     if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        channel: [finite, finite-dev]
+        channel: [finite, finite-dev, finite-native, finite-native-dev]
     env:
       CHANNEL: ${{ matrix.channel }}
       GH_TOKEN: ${{ github.token }}
@@ -53,7 +54,7 @@ jobs:
           restore-prefixes-first-match: grype-db-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock') }}-
           nix: false
           paths: ~/.cache/grype/db
-          save: true
+          save: ${{ matrix.channel == 'finite' }}
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
       - name: Verify and scan the published digest

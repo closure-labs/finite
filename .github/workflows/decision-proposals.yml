@@ -28,6 +28,11 @@ on:
         description: Required explanation for rejection or revocation
         type: string
         default: ''
+      audit_scope:
+        description: Published-audit scope for an explicit decision; automatic reviews all healthy scopes
+        type: choice
+        options: [automatic, legacy, finite-native, finite-native-dev]
+        default: automatic
       decision_hash:
         description: Current accepted decision hash to revoke; no new scan is required
         type: string
@@ -109,6 +114,7 @@ jobs:
           DECISION_OPERATION: ${{ inputs.operation || 'reconcile' }}
           PROPOSAL_DISPOSITION: ${{ inputs.disposition || 'accepted' }}
           DECISION_RATIONALE: ${{ inputs.rationale || '' }}
+          AUDIT_SCOPE: ${{ inputs.audit_scope || 'automatic' }}
           DECISION_HASH: ${{ inputs.decision_hash || '' }}
           DECISION_HISTORY_WORKERS: ${{ vars.FINITE_AUTHORITY_HISTORY_WORKERS || '1' }}
         run: |
@@ -116,7 +122,7 @@ jobs:
           set -euo pipefail
           if [[ $DECISION_OPERATION == propose-cutover ]]; then
             [[ $GITHUB_EVENT_NAME == workflow_dispatch && $PRODUCER_RUN =~ ^[1-9][0-9]*$ ]]
-            [[ $PROPOSAL_DISPOSITION == accepted && -z $DECISION_RATIONALE && -z $DECISION_HASH ]]
+            [[ $PROPOSAL_DISPOSITION == accepted && -z $DECISION_RATIONALE && -z $DECISION_HASH && $AUDIT_SCOPE == automatic ]]
             python3 scripts/ci/decision-controller.py propose-cutover --run "$PRODUCER_RUN" --packet-directory .bluebuild/cutover-native
             exit 0
           fi
@@ -125,19 +131,22 @@ jobs:
           printf '%s' "$REGISTRY_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           collection_status=0
           if [[ $PROPOSAL_DISPOSITION == revoked ]]; then
-            [[ -z $PRODUCER_RUN && -n $DECISION_HASH && -n $DECISION_RATIONALE ]]
+            [[ -z $PRODUCER_RUN && -n $DECISION_HASH && -n $DECISION_RATIONALE && $AUDIT_SCOPE == automatic ]]
             python3 scripts/ci/decision-controller.py revoke --decision-hash "$DECISION_HASH" --rationale "$DECISION_RATIONALE"
           else
             [[ -z $DECISION_HASH ]]
             if [[ $PROPOSAL_DISPOSITION == rejected ]]; then
               [[ -n $PRODUCER_RUN && -n $DECISION_RATIONALE ]]
             fi
+            [[ -n $PRODUCER_RUN || $AUDIT_SCOPE == automatic ]]
             if [[ -n $PRODUCER_RUN ]]; then
               [[ $PRODUCER_RUN =~ ^[1-9][0-9]*$ ]]
-              python3 scripts/ci/decision-controller.py collect --native-build-scan --run "$PRODUCER_RUN" --packet-directory .bluebuild/decision-native \
-                --disposition "$PROPOSAL_DISPOSITION" --rationale "$DECISION_RATIONALE" || collection_status=1
+              if [[ $AUDIT_SCOPE == automatic ]]; then
+                python3 scripts/ci/decision-controller.py collect --native-build-scan --run "$PRODUCER_RUN" --packet-directory .bluebuild/decision-native \
+                  --disposition "$PROPOSAL_DISPOSITION" --rationale "$DECISION_RATIONALE" || collection_status=1
+              fi
               python3 scripts/ci/decision-controller.py collect --run "$PRODUCER_RUN" --packet-directory .bluebuild/decision-packet \
-                --disposition "$PROPOSAL_DISPOSITION" --rationale "$DECISION_RATIONALE" || collection_status=1
+                --disposition "$PROPOSAL_DISPOSITION" --rationale "$DECISION_RATIONALE" --audit-scope "$AUDIT_SCOPE" || collection_status=1
             fi
           fi
           python3 scripts/ci/reconcile-decisions.py --historical-read-workers "$DECISION_HISTORY_WORKERS"

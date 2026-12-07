@@ -1,8 +1,8 @@
 # Review security findings
 
-CL Decider opens a pull request when native image scans need a human decision.
-The proposal brings both Finite profiles together with a findings summary,
-vulnerability links and the complete evidence packet.
+CL Decider opens a pull request when image scans need a human decision. The
+legacy profiles share a review, and each Native profile has its own. A proposal
+includes a findings summary, vulnerability links and the complete evidence packet.
 
 Only a current member of **Super Admins** with maintain or admin repository
 access can authorize a decision. Approval applies to the exact reviewed PR head.
@@ -28,8 +28,15 @@ boot qualification are checked independently for every publication.
 
 Check the PR's latest checks first. A pending or failed authority check
 includes its reason; confirm that an eligible reviewer approved the latest head.
-A failed CI check links to the failing job. CL Decider's **Maintainer decision pipeline health** issue reports stale
-published-image audits and decisions waiting beyond their monitoring window.
+A failed CI check links to the failing job. CL Decider's **Maintainer decision
+pipeline health** issue reports audit failures and freshness for each public
+channel, plus decisions waiting beyond their monitoring window.
+
+**Audit published image security** scans the signed public digest of `finite`,
+`finite-dev`, `finite-native` and `finite-native-dev` daily. A scan fails if its
+channel moves before it finishes. For a legacy decision, rerun the whole audit
+so both legacy profiles have successful evidence in one attempt. Successful
+Native scopes reach the review process independently of the other channels.
 
 The [implementation status](ci-maintainer-decisions.md#bootstrap-and-cutover)
 tracks the one-time activation and release transition. The baseline was approved
@@ -41,6 +48,8 @@ is tracked in [PR 191](https://github.com/closure-labs/finite/pull/191).
 Use **Reconcile maintainer decisions** on `main` to propose a rejection or
 revocation with a rationale. Revocation withdraws permission for future
 publication. It receives the same Super Admin review as acceptance.
+When proposing a rejection from an audit run, select the Native audit scope
+explicitly. Automatic selection retains the paired legacy rejection scope.
 
 For payload identities, live authority checks, risk comparisons and recovery,
 read the [security decision contracts](automation/security-decisions.md). App

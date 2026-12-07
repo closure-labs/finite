@@ -10,12 +10,14 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from decision_controller import AUDIT_PROFILES, PUBLISHED_AUDIT, SCAN_PRODUCERS, audit_jobs
 from github_api import GitHubReadError, get_json
 
 REPOSITORY = 'closure-labs/finite'
 TITLE = 'Maintainer decision pipeline health'
 MARKER = '<!-- finite-maintainer-decision-health:v1 -->'
 DECISION_PATH = re.compile(r'automation/decisions/(?:security|releases)/[0-9a-f]{64}\.json')
+AUDIT_MAX_AGE = timedelta(hours=36)
 
 
 class HealthError(ValueError):
@@ -88,28 +90,69 @@ def context(repository, bot):
         raise HealthError('FINITE_REVIEW_BOT_LOGIN must identify the configured GitHub App bot')
 
 
+def published_audit_health(prefix, repository, api, now):
+    endpoint = f'{prefix}/actions/workflows/{PUBLISHED_AUDIT}/runs?branch=main&status=completed'
+    runs = collection(api, endpoint, 'workflow_runs')
+    trusted = []
+    for run in runs:
+        if (run.get('head_branch') != 'main' or run.get('event') not in SCAN_PRODUCERS[PUBLISHED_AUDIT]
+                or run.get('head_repository', {}).get('full_name') != repository):
+            continue
+        if (run.get('status') != 'completed' or not isinstance(run.get('conclusion'), str)
+                or not re.fullmatch(r'[a-z_]+', run['conclusion'])
+                or not isinstance(run.get('head_sha'), str) or not re.fullmatch(r'[0-9a-f]{40}', run['head_sha'])):
+            raise HealthError('Invalid completed audit run')
+        number(run.get('run_attempt'))
+        trusted.append((timestamp(run.get('updated_at'), now), number(run.get('id')), run))
+    trusted.sort(key=lambda value: (value[0], value[1]), reverse=True)
+    latest = trusted[0][2] if trusted else None
+    successful = next((value[1] for value in trusted if value[2]['conclusion'] == 'success'), None)
+    failures = []
+    if latest and latest['conclusion'] != 'success':
+        failures.append(f'Latest completed image-security audit #{latest["id"]} concluded {latest["conclusion"]}.')
+    evidence = {profile: [] for profile in AUDIT_PROFILES}
+    for updated, run_id, run in trusted:
+        if run != latest and now - updated >= AUDIT_MAX_AGE:
+            break
+        # Failed-job reruns can preserve successful siblings from an earlier
+        # attempt. Their own completion times still determine freshness.
+        jobs = collection(api, f'{prefix}/actions/runs/{run_id}/jobs?filter=all', 'jobs')
+        origin = {'runId': run_id, 'runAttempt': run['run_attempt'], 'headSha': run['head_sha']}
+        try:
+            selected = audit_jobs(origin, jobs, include_previous=True)
+        except ValueError as error:
+            raise HealthError(str(error)) from error
+        for profile in AUDIT_PROFILES:
+            if run == latest and profile not in selected:
+                failures.append(f'Latest image-security audit #{run_id} has no {profile} job.')
+            for job in selected.get(profile, []):
+                completed = timestamp(job.get('completed_at'), now) if job.get('completed_at') else updated
+                if completed > updated or (job['conclusion'] == 'success' and not job.get('completed_at')):
+                    raise HealthError('Published audit job has an invalid completion time')
+                evidence[profile].append((completed, job['id'], job))
+    profiles = {}
+    for profile, observations in evidence.items():
+        observations.sort(key=lambda value: (value[0], value[1]), reverse=True)
+        job = observations[0][2] if observations else None
+        last_success = next((value for value in observations if value[2]['conclusion'] == 'success'), None)
+        profiles[profile] = {'latestRun': job['run_id'] if job else None,
+                             'latestJob': job['id'] if job else None,
+                             'latestConclusion': job['conclusion'] if job else None,
+                             'latestSuccessfulRun': last_success[2]['run_id'] if last_success else None,
+                             'lastSuccessfulAt': last_success[0].isoformat() if last_success else None}
+        if job and job['conclusion'] != 'success':
+            failures.append(f'{profile} audit in run #{job["run_id"]} concluded {job["conclusion"]}.')
+        if last_success is None:
+            failures.append(f'{profile} has no successful trusted audit within 36 hours.')
+        elif now - last_success[0] >= AUDIT_MAX_AGE:
+            failures.append(f'{profile} has a successful audit in run #{last_success[2]["run_id"]} that is at least 36 hours old.')
+    return latest['id'] if latest else None, successful, profiles, failures
+
+
 def inspect(repository, bot, api=github, now=None):
     now = now or datetime.now(timezone.utc)
     prefix = 'repos/' + repository
-    runs = collection(api, prefix + '/actions/workflows/image-security.yml/runs?branch=main&status=completed', 'workflow_runs')
-    trusted = []
-    for run in runs:
-        if (run.get('head_branch') != 'main' or run.get('event') not in ('schedule', 'workflow_dispatch')
-                or run.get('head_repository', {}).get('full_name') != repository):
-            continue
-        if run.get('status') != 'completed' or not isinstance(run.get('conclusion'), str):
-            raise HealthError('Invalid completed audit run')
-        trusted.append((timestamp(run.get('updated_at'), now), number(run.get('id')), run))
-    trusted.sort(key=lambda value: (value[0], value[1]), reverse=True)
-    failures = []
-    latest = trusted[0][2] if trusted else None
-    if latest and latest['conclusion'] != 'success':
-        failures.append(f'Latest completed image-security audit #{latest["id"]} concluded {latest["conclusion"]}.')
-    successful = next((value for value in trusted if value[2]['conclusion'] == 'success'), None)
-    if successful is None:
-        failures.append('No successful trusted main image-security audit is available.')
-    elif now - successful[0] >= timedelta(hours=36):
-        failures.append(f'Latest successful image-security audit #{successful[1]} is at least 36 hours old.')
+    latest, successful, profiles, failures = published_audit_health(prefix, repository, api, now)
     pending = []
     pulls = collection(api, prefix + '/pulls?state=open&base=main')
     for pull in pulls:
@@ -139,8 +182,7 @@ def inspect(repository, bot, api=github, now=None):
             owned.append(issue)
     owned.sort(key=lambda issue: issue['number'])
     report = {'schema': 1, 'healthy': not failures, 'problems': failures,
-              'latestAuditRun': latest['id'] if latest else None,
-              'latestSuccessfulAuditRun': successful[1] if successful else None,
+              'latestAuditRun': latest, 'latestSuccessfulAuditRun': successful, 'auditProfiles': profiles,
               'pendingDecisionPRs': sorted(pending)}
     return report, owned
 
@@ -156,6 +198,9 @@ def reconcile(repository, report, issues, api=github):
     lines.append('')
     if report['latestAuditRun']:
         lines.append(f'[Latest completed audit](https://github.com/{repository}/actions/runs/{report["latestAuditRun"]})')
+    for profile, audit in report['auditProfiles'].items():
+        if audit['latestJob'] and audit['latestConclusion'] != 'success':
+            lines.append(f'[{profile} audit job](https://github.com/{repository}/actions/runs/{audit["latestRun"]}/job/{audit["latestJob"]})')
     for pr in report['pendingDecisionPRs']:
         lines.append(f'[Decision PR #{pr}](https://github.com/{repository}/pull/{pr})')
     lines.extend(['', 'This monitor does not approve, reject or revoke any security finding or release.'])
