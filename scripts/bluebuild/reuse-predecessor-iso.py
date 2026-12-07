@@ -266,8 +266,12 @@ def main():
         print(str(error))
         status = 3
     except (RuntimeError, ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
-        print('Predecessor ISO reuse rejected: ' + str(error))
-        status = 2
+        if isinstance(error, reuse.GitHubReadError) and error.transient:
+            diagnostics.miss('qualification-unavailable')
+            print('Predecessor ISO reuse metadata is temporarily unavailable. Rebuild the installer for the same signed predecessor.')
+            status = 3
+        else:
+            print('Predecessor ISO reuse rejected: ' + str(error))
     if args.diagnostics is not None:
         try:
             diagnostics.write(args.diagnostics, args.profile, args.digest,

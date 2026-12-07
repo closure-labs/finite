@@ -1,7 +1,7 @@
 """Protected default-branch decision proposals; no scan result grants human approval."""
 import importlib.util
 import html
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import resource
 import json
 import os
@@ -21,6 +21,8 @@ NATIVE_PROFILES = ('finite-native', 'finite-native-dev')
 NATIVE_PRODUCTION = 'native-production-validation.yml'
 PUBLISHED_AUDIT = 'image-security.yml'
 AUDIT_PROFILES = PROFILES + NATIVE_PROFILES
+AUDIT_REVIEW_SCOPES = (PROFILES, *((profile,) for profile in NATIVE_PROFILES))
+AUDIT_REPLAY_LIMIT = 10
 SCAN_PRODUCERS = {'build.yml': {'push', 'schedule', 'workflow_dispatch'},
                   PUBLISHED_AUDIT: {'schedule', 'workflow_dispatch'},
                   NATIVE_PRODUCTION: {'schedule', 'workflow_dispatch'}}
@@ -178,6 +180,10 @@ def producer(run_id, allowed=None):
     if type(run_id) is not int or run_id <= 0:
         raise ValueError('Invalid producer run ID')
     run = api(f'repos/{REPOSITORY}/actions/runs/{run_id}')
+    return producer_record(run_id, run, allowed)
+
+
+def producer_record(run_id, run, allowed):
     workflow = run.get('path', '').removeprefix('.github/workflows/')
     if (workflow not in (allowed or PRODUCERS) or run.get('event') not in PRODUCERS[workflow]
             or run.get('head_branch') != 'main' or run.get('status') != 'completed'
@@ -188,6 +194,42 @@ def producer(run_id, allowed=None):
         raise ValueError('Evidence producer is not a completed trusted main workflow')
     return {'repository': REPOSITORY, 'workflow': workflow, 'runId': run_id,
             'runAttempt': run['run_attempt'], 'headSha': run['head_sha'], 'artifacts': []}
+
+
+def recent_published_audits(now=None):
+    """Use a short discovery window; reauthenticate each producer before replay."""
+    now = now or datetime.now(timezone.utc)
+    hours = load_json(ROOT / 'automation/security/image-policy.json')['maxEvidenceAgeHours']
+    if type(hours) is not int or hours < 1:
+        raise ValueError('Invalid published audit replay age')
+    cutoff = now - timedelta(hours=hours)
+    lower = cutoff.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    endpoint = (f'repos/{REPOSITORY}/actions/workflows/{PUBLISHED_AUDIT}/runs'
+                f'?branch=main&status=completed&created=%3E%3D{lower}&per_page={AUDIT_REPLAY_LIMIT}')
+    response = api(endpoint)
+    records = response.get('workflow_runs') if isinstance(response, dict) else None
+    if not isinstance(records, list) or len(records) > AUDIT_REPLAY_LIMIT:
+        raise ValueError('Invalid bounded published audit run inventory')
+    candidates = {}
+    for run in records:
+        if not isinstance(run, dict):
+            raise ValueError('Malformed published audit run')
+        if (run.get('head_branch') != 'main' or run.get('event') not in SCAN_PRODUCERS[PUBLISHED_AUDIT]
+                or run.get('head_repository', {}).get('full_name') != REPOSITORY):
+            continue
+        run_id = run.get('id')
+        if type(run_id) is not int or run_id < 1 or run_id in candidates:
+            raise ValueError('Invalid or duplicate published audit run identity')
+        origin = producer_record(run_id, run, {PUBLISHED_AUDIT})
+        value = run.get('created_at')
+        if not isinstance(value, str):
+            raise ValueError('Published audit run creation time is required')
+        created = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        if created.tzinfo is None or created > now:
+            raise ValueError('Untrusted published audit run creation time')
+        if created >= cutoff:
+            candidates[run_id] = (created, origin)
+    return [origin for _, origin in sorted(candidates.values(), key=lambda item: (item[0], item[1]['runId']), reverse=True)]
 
 
 def producer_window(origin, *, now=None):
@@ -410,9 +452,15 @@ def published_audit_scopes(origin):
     # Keep the established two-profile legacy decision. Native decisions are
     # independently scoped, so an unhealthy channel cannot supply findings or
     # prevent a healthy Native sibling from reaching review.
-    scopes = [PROFILES] if all(states[profile] == 'success' for profile in PROFILES) else []
-    scopes.extend((profile,) for profile in NATIVE_PROFILES if states[profile] == 'success')
+    scopes = [scope for scope in AUDIT_REVIEW_SCOPES if all(states[profile] == 'success' for profile in scope)]
     return scopes, states
+
+
+def audit_collection_receipt(origin, profiles):
+    document = {'schema': 1, 'kind': 'published-audit-collection', 'authorizesPublication': False,
+                'repository': origin['repository'], 'workflow': origin['workflow'], 'runId': origin['runId'],
+                'runAttempt': origin['runAttempt'], 'headSha': origin['headSha'], 'profiles': list(profiles)}
+    return canonical_hash(document), document
 
 
 def has_reused_evidence(directory):

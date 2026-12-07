@@ -132,3 +132,13 @@ a set not inventoried has an unknown selected count. Native job accounting does
 not depend on receipt coverage. Failed, cancelled and retried work still counts.
 These are coverage improvements, not representative sampling or measured CI
 speedups; unavailable stage details remain unknown.
+
+`receiptCollectionCoverage` summarizes complete and degraded optional receipt
+coverage, with counts for missing inventories, unmatched receipts and affected
+runs by reason. An invalid receipt or failed transfer discards that run's
+receipt enrichment. Native runner occupancy and per-profile promotion timings
+remain available. A failed primary run or job inventory still fails collection.
+The December 4 observation stopped when a payload timing fell outside its
+native job interval. The collector now records that reason and retains the
+native report while keeping the interval check in force.
+[December 4 observation](https://github.com/closure-labs/finite/actions/runs/47361274214)

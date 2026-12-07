@@ -626,6 +626,46 @@ class Qualification(unittest.TestCase):
                 with patch.object(sys, 'argv', args), patch.object(predecessor, 'restore', side_effect=error), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                     self.assertEqual(predecessor.main(), expected)  # Existing diagnostic cannot mask original status.
 
+    def test_predecessor_cli_falls_back_only_for_transient_discovery_metadata_error(self):
+        from contextlib import redirect_stdout
+        import github_api
+        origin = Origin()
+        origin.setUp()
+        output = self.directory / 'restore'
+        env = {'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': r.REPOSITORY, 'GITHUB_REF': 'refs/heads/main'}
+        cases = (
+            ('transient', r.GitHubReadError('HTTP 502; retry budget exhausted', transient=True), 3, 'same signed predecessor'),
+            ('permanent', r.GitHubReadError('HTTP 403; not retrying'), 2, 'HTTP 403'),
+            ('incomplete', {'total_count': 2, 'jobs': [origin.job]}, 2, 'listing is incomplete'),
+            ('contradictory', {'total_count': 1, 'jobs': [{**origin.job, 'run_attempt': 2}]}, 2, 'exact source and attempt'),
+        )
+        for name, response, status, message in cases:
+            def read(endpoint, **kwargs):
+                if '/workflows/build.yml/runs?' in endpoint:
+                    return {'workflow_runs': [origin.run]}
+                if endpoint.endswith('/runs/123/artifacts?per_page=100&page=1'):
+                    return {'total_count': 1, 'artifacts': [origin.artifact]}
+                self.assertTrue(endpoint.endswith('/runs/123/attempts/1/jobs?per_page=100&page=1'))
+                if isinstance(response, Exception):
+                    raise response
+                return response
+
+            path = self.directory / f'diagnostic-{name}.json'
+            args = ['reuse-predecessor-iso.py', '--profile', self.profile, '--digest', self.previous,
+                    '--output', str(output), '--diagnostics', str(path)]
+            with self.subTest(case=name), patch.dict(os.environ, env), patch.object(sys, 'argv', args), \
+                    patch.object(github_api, 'get_json', side_effect=read), \
+                    patch.object(predecessor.qualification, 'source_inputs', return_value={}), \
+                    patch.object(predecessor.subprocess, 'run') as download, redirect_stdout(io.StringIO()) as stdout:
+                self.assertEqual(predecessor.main(), status)
+                self.assertIn(message, stdout.getvalue())
+                download.assert_not_called()
+                self.assertFalse(output.exists())
+                receipt = json.loads(path.read_text())
+                self.assertFalse(receipt['authorizesPublication'])
+                self.assertEqual(receipt['outcome'], 'miss' if status == 3 else 'error')
+                self.assertEqual(receipt['missCounts'], {'qualification-unavailable': 1} if status == 3 else {})
+
     def test_predecessor_diagnostics_no_artifacts_and_known_generation_paths(self):
         env = {'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': r.REPOSITORY, 'GITHUB_REF': 'refs/heads/main'}
         diagnostic = predecessor.Diagnostics()
@@ -946,6 +986,37 @@ class LazyReuse(unittest.TestCase):
         self.assertEqual(len(self.calls), 1)
         self.assertFalse(self.output.exists())
 
+    def test_cli_falls_back_to_fresh_only_for_transient_reuse_metadata_failure(self):
+        import github_api
+        argv = ['reuse-qualification.py', '--profile', 'finite', '--output', str(self.output), '--prepare-context']
+        cases = (
+            (r.GitHubReadError('HTTP 502; retry budget exhausted', transient=True), 3, 'temporarily unavailable'),
+            (r.GitHubReadError('HTTP 403; not retrying'), 2, 'reuse rejected'),
+            ({'total_count': 2, 'jobs': [self.job]}, 2, 'listing is incomplete'),
+            ({'total_count': 1, 'jobs': [{**self.job, 'run_attempt': 2}]}, 2, 'exact source and attempt'),
+            ({'total_count': 0, 'jobs': []}, 3, 'No fresh exact qualification'),
+        )
+        for response, status, diagnostic in cases:
+            def read(endpoint, **kwargs):
+                if '/workflows/build.yml/runs?' in endpoint:
+                    return {'workflow_runs': [self.run]}
+                if endpoint.endswith(f'/runs/{self.run["id"]}/artifacts?per_page=100&page=1'):
+                    return {'total_count': 1, 'artifacts': [self.artifact]}
+                self.assertTrue(endpoint.endswith(f'/runs/{self.run["id"]}/attempts/1/jobs?per_page=100&page=1'))
+                if isinstance(response, Exception):
+                    raise response
+                return response
+
+            with self.subTest(diagnostic=diagnostic), patch.dict(os.environ, self.env), \
+                    patch.object(sys, 'argv', argv), patch.object(github_api, 'get_json', side_effect=read), \
+                    patch.object(r.subprocess, 'run') as download, patch.object(r, 'prepare_context') as prepare, \
+                    patch('builtins.print') as diagnostic_output:
+                self.assertEqual(r.main(), status)
+                self.assertIn(diagnostic, diagnostic_output.call_args.args[0])
+                download.assert_not_called()
+                prepare.assert_not_called()
+                self.assertFalse(self.output.exists())
+
     def test_static_misses_skip_tools_without_extra_metadata_queries(self):
         original = copy.deepcopy(self.acceptance)
         for field, value in (('candidate', 'different'), ('previousDigest', 'different'),
@@ -1091,6 +1162,54 @@ class ExecutionGate(unittest.TestCase):
             result = preflight.require_eligible(self.revision, self.env)
             self.assertEqual(result, {'validationOnly': False, 'revision': self.revision, 'main': self.revision})
             main.assert_called_once_with(self.revision)
+
+    def test_recheck_source_after_media_preparation_before_launching_vm(self):
+        harness = r'''
+prepare_media() {
+    printf '%s\n' "$1" >>timeline
+    touch media-ready
+}
+cosign() { :; }
+skopeo() { printf '%s\n' "$FIXTURE_LABELS"; }
+bash() {
+    [[ $1 == scripts/bluebuild/iso.sh ]]
+    prepare_media generate-iso
+}
+python3() {
+    case "$1:$2" in
+        scripts/ci/ci-options.py:--iso-preservation) echo true ;;
+        scripts/bluebuild/qualification-preflight.py:--revision)
+            [[ $3 == "$GITHUB_SHA" ]]
+            echo preflight >>timeline
+            if [[ $FIXTURE_STALE == true && -f media-ready ]]; then return 73; fi
+            ;;
+        scripts/bluebuild/qualification-context.py:*) printf '%s\n' "$2" >>timeline ;;
+        scripts/bluebuild/measure.py:predecessor-iso-reuse) prepare_media reuse-iso ;;
+        scripts/bluebuild/measure.py:vm-acceptance) echo vm-acceptance >>timeline ;;
+        *) return 2 ;;
+    esac
+}
+source "$1" "$2"
+'''
+        profile = 'finite-dev'
+        identity = 'v1:' + 'b' * 64
+        labels = {'org.opencontainers.image.revision': self.revision, 'io.finite.profile': profile,
+                  'io.finite.build-inputs': identity}
+        env = {**os.environ, **self.env, 'PROFILE': profile, 'CHANNEL': profile,
+               'SOURCE_REVISION': self.revision, 'BUILD_IDENTITY': identity, 'FINITE_VALIDATION_ONLY': 'false',
+               'CANDIDATE_DIGEST': 'sha256:' + 'c' * 64, 'PREVIOUS_DIGEST': 'sha256:' + 'd' * 64,
+               'FIXTURE_LABELS': json.dumps({'Labels': labels})}
+        for phase, media in (('fresh', 'generate-iso'), ('upgrade', 'reuse-iso')):
+            for stale in (False, True):
+                with self.subTest(phase=phase, stale=stale), tempfile.TemporaryDirectory() as temporary:
+                    args = ['bash', '-c', harness, 'fixture', str(ROOT / 'scripts/bluebuild/qualify.sh'), phase]
+                    result = subprocess.run(args, cwd=temporary, env={**env, 'FIXTURE_STALE': str(stale).lower()},
+                                            capture_output=True, text=True, timeout=10)
+                    self.assertEqual(result.returncode, 73 if stale else 0, result.stderr)
+                    timeline = ['preflight', 'context', 'preflight', media, 'preflight']
+                    if not stale:
+                        timeline.extend(('vm-acceptance', 'bind-phase'))
+                    self.assertEqual((Path(temporary) / 'timeline').read_text().splitlines(), timeline)
 
     def test_branch_fork_and_wrong_checkout_are_rejected(self):
         mutations = [('GITHUB_REF', 'refs/heads/ci/qualification-benchmark'), ('GITHUB_REF', 'refs/tags/test'),

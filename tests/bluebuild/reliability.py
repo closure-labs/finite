@@ -263,19 +263,27 @@ class PromotionQualification(unittest.TestCase):
 
     def test_exact_qualified_digest_is_promoted_even_with_legacy_flag(self):
         (self.evidence / (self.profile + '-acceptance.json')).write_text(json.dumps(self.acceptance))
-        with patch.object(publication.subprocess, 'run') as copy_image, \
+        tags = {}
+
+        def registry_copy(command, **_kwargs):
+            if command[0] == 'skopeo':
+                target = command[-1].removeprefix('docker://')
+                tags[target] = {'Digest': command[-2].rsplit('@', 1)[1]}
+
+        with patch.object(publication.subprocess, 'run', side_effect=registry_copy) as copy_image, \
                 patch.object(publication.security, 'verify'), \
                 patch.object(publication.desktop, 'verify') as desktop_verify, \
                 patch.object(publication, 'github', return_value={'ref': 'refs/heads/main',
                         'object': {'type': 'commit', 'sha': 'd' * 40}}), \
-                patch.object(publication.upstream, 'inspect', side_effect=[None,
-                    {'Digest': 'sha256:' + 'a' * 64}, {'Digest': 'sha256:' + 'a' * 64}]):
+                patch.object(publication.upstream, 'inspect', side_effect=lambda ref, **_kwargs: tags.get(ref)):
             self.promote()
         desktop_verify.assert_called_once_with(self.evidence, self.acceptance)
         self.assertEqual(copy_image.call_count, 3)
         self.assertEqual(copy_image.call_args_list[0].args[0][0:2], ['cosign', 'verify'])
         for call in copy_image.call_args_list[1:]:
             self.assertIn('docker://' + self.image, call.args[0])
+        self.assertEqual(tags, {publication.upstream.REPOSITORY + ':' + tag: {'Digest': self.image.split('@')[1]}
+                                for tag in self.record['tags']})
 
 
 class EncryptedVmConsole(unittest.TestCase):

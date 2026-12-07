@@ -2,6 +2,7 @@ name: Reconcile maintainer decisions
 on:
   workflow_run: # zizmor: ignore[dangerous-triggers] Only trusted main code handles authenticated native artifacts.
     workflows: [Build Finite, Audit published image security, Qualify protected production native candidate]
+    branches: [main]
     types: [completed]
   push:
     branches: [main]
@@ -41,9 +42,6 @@ permissions:
   contents: read
   actions: read
   packages: write
-concurrency:
-  group: finite-decision-reconciliation
-  cancel-in-progress: false
 env:
   FINITE_CI_VARS: ${{ toJSON(vars) }}
 jobs:
@@ -55,9 +53,13 @@ jobs:
       vars.FINITE_REVIEW_APP_ID != '' &&
       (github.event_name != 'workflow_run' ||
        (github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
         (github.event.workflow_run.event == 'push' ||
          github.event.workflow_run.event == 'schedule' ||
          github.event.workflow_run.event == 'workflow_dispatch')))
+    concurrency:
+      group: finite-decision-reconciliation
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -147,6 +149,8 @@ jobs:
               fi
               python3 scripts/ci/decision-controller.py collect --run "$PRODUCER_RUN" --packet-directory .bluebuild/decision-packet \
                 --disposition "$PROPOSAL_DISPOSITION" --rationale "$DECISION_RATIONALE" --audit-scope "$AUDIT_SCOPE" || collection_status=1
+            elif [[ $GITHUB_EVENT_NAME == schedule ]]; then
+              python3 scripts/ci/decision-controller.py replay-audits --packet-directory .bluebuild/audit-replay || collection_status=1
             fi
           fi
           python3 scripts/ci/reconcile-decisions.py --historical-read-workers "$DECISION_HISTORY_WORKERS"

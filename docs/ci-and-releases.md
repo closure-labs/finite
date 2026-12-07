@@ -213,10 +213,11 @@ Both paths use the same Docker builder and BlueBuild CLI v0.9.42, installed
 from the digest in `sources/bluebuild-cli.json` after signature verification.
 The Nix CI shell supplies the supporting tools. Invoking the verified CLI
 directly avoids duplicate cosign, SLSA verifier and CLI downloads during each
-image build. Publication runs serialize. The CLI builds, caches and pushes an unsigned
-`candidate-PROFILE` tag and its generated candidate aliases. Stable candidate
-tags preserve per-profile layer caches; they are diagnostic outputs, not release
-channels. Public channel tags change only after verification succeeds.
+image build. Each profile serializes candidate builds until the protected job
+verifies the BlueBuild output digest and reads back the immutable image. The CLI
+builds, caches and pushes an unsigned `candidate-PROFILE` tag and its generated
+candidate aliases. Stable candidate tags preserve per-profile layer caches. Public
+channel tags change only after verification succeeds.
 
 The builder's `default-load=true` setting makes validation images available for
 inspection. The final-image step runs after the build and checks the
@@ -229,10 +230,14 @@ Encrypted Secure Boot VM qualification follows signing. Promotion rechecks scan
 evidence and the live signature, then copies that
 same manifest to the profile's channel tags with `--preserve-digests`, and
 confirms each destination digest. Signatures remain valid because candidate and
-channel tags share the same repository and image digest. A failed verification
-leaves public channels unchanged through this workflow. Registry write tokens
-remain broader than tag-scoped permissions; see the documented residual risk. Tag updates are individually atomic;
-reconciliation detects and repairs interrupted promotion of aliases.
+channel tags share the same repository and image digest. Scanner and VM jobs
+work from that digest while a later candidate can build. Legacy Cosign signing
+serializes by subject digest. Final promotion takes the profile's public lock
+and rereads the primary channel and aliases. It accepts the recorded predecessor
+and alias states or the exact qualified digest. A retry retains successful writes
+and verifies every tag before recording success. GitHub serializes these workflow
+writers, while each registry tag update is atomic on its own. Registry write
+tokens remain broader than tag-scoped permissions.
 
 Each profile's build artifact contains its image reference, labels, generated
 Containerfile and publication plan. Separate artifacts record native Syft and
@@ -276,13 +281,23 @@ changed foundation uses the new digest. Existing change selection builds only
 those profiles, and the trusted updater waits for validation before enabling
 protected merge-queue integration. A successful short resolution job records the
 observed digests and check time in its summary and a 14-day evidence artifact,
-independently of the longer PR validation job.
+independently of the longer PR validation job. Observation, proposal validation,
+and recovery use independent concurrency groups. A proposal rechecks the observed
+digests and protected main before editing recipe pins, so queued work can stop
+when its observation becomes stale.
 
 A separate job checks all four profiles against the approved image inputs on
 main after upstream resolution and PR validation, including failed runs. It
 reports missing or mismatched tags and divergent `finite`/`latest` aliases.
 It dispatches per-profile recovery for `finite`, `finite-dev`, and
 `finite-native-dev` when that profile has no matching active publication.
+If a run at the same revision is still selecting the relevant publication jobs,
+recovery defers that profile until the next check. Matching labels and alias
+digests require Finite signature verification before the report marks delivery
+`signed-current`. An unverifiable signature is reported as `signature-unverified`
+and does not trigger an automatic replacement. The status describes the signed
+public image observed in GHCR. Promotion receipts remain the record of how it
+was published.
 Each dispatch records the main revision it observed. Native stable drift is
 reported as awaiting attended qualification. Failed post-merge publication can
 be retried on the next poll. Ordinary code changes and floating dependencies

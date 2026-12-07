@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Failure-path coverage for upstream resolution and candidate promotion."""
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import importlib.util
@@ -91,6 +92,47 @@ class BluefinTests(unittest.TestCase):
         self.assertEqual(native['tags'], ['finite-native-dev'])
         self.assertEqual(set(upstream.recipes(self.root, include_native=True)),
                          {'finite', 'finite-dev', 'finite-native', 'finite-native-dev'})
+
+    def test_observation_records_pending_updates_without_rewriting_recipes(self):
+        before = self.snapshot()
+        observed = {**self.observed, self.approved['finite']['base']: NEW}
+        with patch.object(upstream, 'resolve_bases', return_value=observed):
+            result = upstream.update(self.root, write=False)
+        self.assertTrue(result['changed'])
+        self.assertEqual(result['profiles'], ['finite', 'finite-native'])
+        self.assertEqual(self.snapshot(), before)
+
+    def test_proposal_rejects_main_or_upstream_inputs_that_advanced_while_pending(self):
+        before = self.snapshot()
+        base = self.approved['finite']['base']
+        observed = {**self.observed, base: NEW}
+        with patch.object(upstream, 'main_revision', return_value='e' * 40), \
+                patch.object(upstream, 'resolve_bases') as resolve:
+            with self.assertRaisesRegex(ValueError, 'Protected main changed'):
+                upstream.apply_observation(observed, self.root, RECOVERY_ENV)
+            resolve.assert_not_called()
+        with patch.object(upstream, 'main_revision', return_value=REVISION), \
+                patch.object(upstream, 'resolve_bases', return_value=self.observed):
+            with self.assertRaisesRegex(ValueError, 'inputs changed while their proposal was pending'):
+                upstream.apply_observation(observed, self.root, RECOVERY_ENV)
+        self.assertEqual(self.snapshot(), before)
+        with patch.object(upstream, 'main_revision', return_value=REVISION) as main, \
+                patch.object(upstream, 'resolve_bases', return_value=observed):
+            result = upstream.apply_observation(observed, self.root, RECOVERY_ENV)
+        self.assertEqual(main.call_count, 2)
+        self.assertEqual(result['observed'], observed)
+        self.assertEqual(upstream.recipe('finite-native', self.root)['digest'], NEW)
+        self.assertEqual(upstream.recipe('finite-dev', self.root)['digest'], self.approved['finite-dev']['digest'])
+
+    def test_observation_and_recovery_do_not_queue_behind_proposal_validation(self):
+        workflow = yaml.safe_load((ROOT / '.github/workflows/update-bluefin.yml').read_text())
+        self.assertNotIn('concurrency', workflow)
+        observer, proposal, recovery = (workflow['jobs'][name] for name in ('check', 'update', 'recover'))
+        self.assertNotIn('needs', observer)
+        self.assertNotIn('needs', recovery)
+        self.assertNotEqual(proposal['concurrency']['group'], recovery['concurrency']['group'])
+        self.assertEqual(proposal['needs'], 'check')
+        self.assertTrue(any(step.get('run', '').endswith('bluefin-upstream.py observe') for step in observer['steps']))
 
     def test_stable_pilot_compares_only_authenticated_classic_subjects(self):
         before = self.snapshot()
@@ -318,13 +360,38 @@ class BluefinTests(unittest.TestCase):
             return self.published(reference, **kwargs)
 
         with patch.dict(os.environ, RECOVERY_ENV), patch.object(upstream, 'inspect', side_effect=only_stable_drift), \
+                patch.object(upstream, 'signed_publication', return_value=True) as signature, \
                 patch.object(upstream, 'github') as github, patch.object(upstream.subprocess, 'run') as run:
             self.assertEqual(upstream.recover(self.root), {'sourceRevision': REVISION, 'channels': {
-                'finite': 'current', 'finite-dev': 'current', 'finite-native': 'awaiting-protected-qualification',
-                'finite-native-dev': 'current',
+                'finite': 'signed-current', 'finite-dev': 'signed-current', 'finite-native': 'awaiting-protected-qualification',
+                'finite-native-dev': 'signed-current',
             }})
+            signature.assert_called_once_with(IMAGE, self.root)
             github.assert_not_called()
             run.assert_not_called()
+
+    def test_matching_labels_with_unverified_signature_do_not_establish_delivery(self):
+        matches = {'finite': IMAGE, 'finite-dev': NEW, 'finite-native': None, 'finite-native-dev': IMAGE}
+        with patch.dict(os.environ, RECOVERY_ENV), patch.object(upstream, 'matching_publications', return_value=matches), \
+                patch.object(upstream, 'signed_publication', side_effect=lambda digest, root: digest == IMAGE), \
+                patch.object(upstream, 'github') as github, patch.object(upstream.subprocess, 'run') as run, \
+                patch('sys.stderr'):
+            states = upstream.recover(self.root)['channels']
+        self.assertEqual(states['finite'], 'signed-current')
+        self.assertEqual(states['finite-dev'], 'signature-unverified')
+        self.assertEqual(states['finite-native'], 'awaiting-protected-qualification')
+        github.assert_not_called()
+        run.assert_not_called()
+
+    def test_publication_signature_uses_finite_key_and_exact_digest(self):
+        with patch.object(upstream.subprocess, 'run') as run:
+            self.assertTrue(upstream.signed_publication(IMAGE, self.root))
+        run.assert_called_once_with(['cosign', 'verify', '--new-bundle-format=false', '--key',
+                                     str(self.root / 'cosign.pub'), upstream.REPOSITORY + '@' + IMAGE],
+                                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
+        for failure in (subprocess.CalledProcessError(1, 'cosign'), subprocess.TimeoutExpired('cosign', 90)):
+            with patch.object(upstream.subprocess, 'run', side_effect=failure):
+                self.assertFalse(upstream.signed_publication(IMAGE, self.root))
 
     def test_recovery_dispatches_only_the_profile_without_active_publication(self):
         def inspect(reference, **kwargs):
@@ -352,6 +419,7 @@ class BluefinTests(unittest.TestCase):
             self.fail(f'Unexpected request: {path}')
 
         with patch.dict(os.environ, RECOVERY_ENV), patch.object(upstream, 'inspect', side_effect=inspect), \
+                patch.object(upstream, 'signed_publication', return_value=True), \
                 patch.object(upstream, 'github', side_effect=github), patch.object(upstream.subprocess, 'run') as run:
             states = upstream.recover(self.root)['channels']
             self.assertEqual(states['finite-dev'], 'publication-active')
@@ -359,6 +427,41 @@ class BluefinTests(unittest.TestCase):
             run.assert_called_once_with(['gh', 'workflow', 'run', 'build.yml', '--repo', upstream.PROJECT,
                                          '--ref', 'main', '-f', 'target=finite-native-dev',
                                          '-f', 'recovery_revision=' + REVISION], check=True, timeout=90)
+
+    def test_automatic_run_defers_only_unresolved_lanes_before_matrix_jobs_appear(self):
+        pending = {'finite', 'finite-dev', 'finite-native-dev'}
+        run = {'id': 47878182409, 'run_attempt': 1, 'event': 'push', 'status': 'in_progress',
+               'head_sha': REVISION, 'head_branch': 'main', 'path': '.github/workflows/build.yml',
+               'head_repository': {'full_name': upstream.PROJECT}, 'display_title': 'Build Finite'}
+        selecting = [{'name': 'Select checks', 'status': 'completed', 'conclusion': 'success'},
+                     {'name': 'Nix and runtime contracts', 'status': 'in_progress'}]
+        legacy = [{'name': 'Publish (finite-dev) / build / build', 'status': 'in_progress'}]
+        native = [{'name': 'Native production / root / build', 'status': 'in_progress'}]
+        native_skipped = [{'name': 'Native production / root', 'status': 'completed', 'conclusion': 'skipped'}]
+        legacy_skipped = [{'name': 'Publish (${{ matrix.profile }})', 'status': 'completed', 'conclusion': 'skipped'}]
+        cases = [([], set(), pending), (selecting, set(), pending),
+                 (legacy, {'finite-dev'}, {'finite-native-dev'}),
+                 (native, {'finite-native-dev'}, {'finite', 'finite-dev'}),
+                 (legacy + native, {'finite-dev', 'finite-native-dev'}, set()),
+                 (legacy + native_skipped, {'finite-dev'}, set()),
+                 (legacy_skipped + native_skipped, set(), set())]
+        for jobs, active, waiting in cases:
+            with self.subTest(jobs=jobs):
+                def github(path):
+                    if path == 'actions/runs/47878182409/attempts/1/jobs?per_page=100':
+                        return {'jobs': jobs, 'total_count': len(jobs)}
+                    runs = [run] if '&status=in_progress&' in path else []
+                    return {'workflow_runs': runs, 'total_count': len(runs)}
+                with patch.object(upstream, 'github', side_effect=github):
+                    self.assertEqual(upstream.active_publication_profiles(REVISION, pending), (active, waiting))
+
+    def test_recovery_defers_dispatch_when_exact_automatic_plan_is_pending(self):
+        with patch.dict(os.environ, RECOVERY_ENV), \
+                patch.object(upstream, 'matching_publications', return_value={'finite-dev': None}), \
+                patch.object(upstream, 'active_publication_profiles', return_value=(set(), {'finite-dev'})), \
+                patch.object(upstream.subprocess, 'run') as run:
+            self.assertEqual(upstream.recover(self.root)['channels']['finite-dev'], 'publication-selection-pending')
+        run.assert_not_called()
 
     def test_explicit_queued_recovery_is_correlated_by_title_before_jobs_exist(self):
         active = {'id': 24, 'run_attempt': 1, 'event': 'workflow_dispatch', 'status': 'queued',
@@ -373,7 +476,7 @@ class BluefinTests(unittest.TestCase):
             return {'total_count': len(runs), 'workflow_runs': runs}
 
         with patch.object(upstream, 'github', side_effect=github):
-            self.assertEqual(upstream.active_publication_profiles(REVISION, {'finite-native-dev'}), {'finite-native-dev'})
+            self.assertEqual(upstream.active_publication_profiles(REVISION, {'finite-native-dev'}), ({'finite-native-dev'}, set()))
 
         workflow = yaml.safe_load((ROOT / '.github/workflows/build.yml').read_text())
         self.assertIn("format(' [target:{0}]', inputs.target)", workflow['run-name'])
@@ -385,8 +488,9 @@ class BluefinTests(unittest.TestCase):
                 upstream.active_publication_profiles(REVISION, {'finite-native-dev'})
 
     def test_advanced_main_prevents_stale_recovery_dispatch(self):
-        with patch.dict(os.environ, RECOVERY_ENV), patch.object(upstream, 'drifted_profiles', return_value=['finite-native-dev']), \
-                patch.object(upstream, 'active_publication_profiles', return_value=set()), \
+        with patch.dict(os.environ, RECOVERY_ENV), \
+                patch.object(upstream, 'matching_publications', return_value={'finite-native-dev': None}), \
+                patch.object(upstream, 'active_publication_profiles', return_value=(set(), set())), \
                 patch.object(upstream, 'main_revision', return_value='e' * 40), patch.object(upstream.subprocess, 'run') as run:
             self.assertEqual(upstream.recover(self.root)['channels']['finite-native-dev'], 'superseded')
             run.assert_not_called()
@@ -421,7 +525,8 @@ class BluefinTests(unittest.TestCase):
         self.recovery_policy()
         baseline = {'Digest': NEW, 'Labels': {'io.finite.profile': 'finite'}}
         with patch.dict(os.environ, GITHUB_SHA='f' * 40), \
-                patch.object(publication.upstream, 'inspect', side_effect=[self.published(upstream.REPOSITORY + ':finite'), baseline]), \
+                patch.object(publication.upstream, 'inspect', side_effect=[self.published(upstream.REPOSITORY + ':finite'),
+                             baseline, self.published(upstream.REPOSITORY + ':latest')]), \
                 patch.object(publication.subprocess, 'run') as run:
             publication.prepare('finite', True, self.root)
         self.assertEqual([call.args[0][-1] for call in run.call_args_list],
@@ -486,10 +591,9 @@ class BluefinTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'Public channel changed'):
                     publication.promote('finite', self.root)
             self.assertFalse(any(call.args[0][0] == 'skopeo' for call in run.call_args_list))
-            run.reset_mock()
-            with patch.object(publication.upstream, 'inspect', side_effect=[{'Digest': IMAGE},
-                    {'Digest': candidate.split('@')[1]}, {'Digest': candidate.split('@')[1]}]):
-                publication.promote('finite', self.root)
+        with patch.dict(os.environ, GITHUB_SHA='f' * 40), \
+                self.promotion_registry({'finite': IMAGE, 'latest': IMAGE}) as run:
+            publication.promote('finite', self.root)
             self.assertEqual(run.call_count, 3)
 
     def test_recovery_record_cannot_skip_or_change_reviewed_baseline(self):
@@ -548,6 +652,24 @@ class BluefinTests(unittest.TestCase):
                       'buildIdentity': IDENTITY, 'secureBoot': True, 'encryptedRoot': True}
         (self.root / '.bluebuild/finite-acceptance.json').write_text(json.dumps(acceptance))
 
+    @contextmanager
+    def promotion_registry(self, tags, *, stop_before=None):
+        def inspect(reference, **_kwargs):
+            tag = reference.removeprefix(upstream.REPOSITORY + ':')
+            self.assertIn(tag, ('finite', 'latest'))
+            return {'Digest': tags[tag]} if tag in tags else None
+
+        def run(command, **_kwargs):
+            if command[0] == 'skopeo':
+                tag = command[-1].removeprefix('docker://' + upstream.REPOSITORY + ':')
+                if tag == stop_before:
+                    raise subprocess.CalledProcessError(1, command)
+                tags[tag] = command[-2].split('@', 1)[1]
+
+        with patch.object(publication.upstream, 'inspect', side_effect=inspect), \
+                patch.object(publication.subprocess, 'run', side_effect=run) as commands:
+            yield commands
+
     def test_missing_vm_receipt_blocks_before_registry_access(self):
         self.prepare()
         image = upstream.REPOSITORY + '@' + IMAGE
@@ -565,10 +687,11 @@ class BluefinTests(unittest.TestCase):
 
     def test_promotion_uses_verified_digest_for_both_aliases(self):
         self.prepare()
-        image = upstream.REPOSITORY + '@' + IMAGE
+        image = upstream.REPOSITORY + '@' + NEW
         (self.root / '.bluebuild/finite-image-ref.txt').write_text(image + '\n')
         self.accepted_candidate(image)
-        with patch.dict(os.environ, GITHUB_SHA='f' * 40), patch.object(publication.subprocess, 'run') as run, patch.object(publication.upstream, 'inspect', return_value={'Digest': IMAGE}):
+        tags = {'finite': IMAGE, 'latest': IMAGE}
+        with patch.dict(os.environ, GITHUB_SHA='f' * 40), self.promotion_registry(tags) as run:
             publication.promote('finite', self.root)
             self.desktop.assert_called_once()
             self.assertEqual(self.desktop.call_args.args[0], self.root / '.bluebuild')
@@ -578,7 +701,94 @@ class BluefinTests(unittest.TestCase):
             for call in run.call_args_list[1:]:
                 self.assertIn('docker://' + image, call.args[0])
                 self.assertIn('--preserve-digests', call.args[0])
+            self.assertEqual(tags, {'finite': NEW, 'latest': NEW})
             self.assertTrue((self.root / '.bluebuild/finite-promoted.json').exists())
+
+    def test_qualified_overlap_never_overwrites_the_winning_candidate(self):
+        self.prepare()
+        image_ref = self.root / '.bluebuild/finite-image-ref.txt'
+        first = upstream.REPOSITORY + '@' + NEW
+        second = upstream.REPOSITORY + '@sha256:' + 'd' * 64
+        tags = {'finite': IMAGE, 'latest': IMAGE}
+        with patch.dict(os.environ, GITHUB_SHA='f' * 40), self.promotion_registry(tags) as run:
+            image_ref.write_text(first)
+            self.accepted_candidate(first)
+            publication.promote('finite', self.root)
+            (self.root / '.bluebuild/finite-promoted.json').unlink()
+            image_ref.write_text(second)
+            self.accepted_candidate(second)
+            with self.assertRaisesRegex(ValueError, 'Public channel changed'):
+                publication.promote('finite', self.root)
+            self.assertEqual([call.args[0][-2] for call in run.call_args_list if call.args[0][0] == 'skopeo'],
+                             ['docker://' + first, 'docker://' + first])
+            self.assertEqual(tags, {'finite': NEW, 'latest': NEW})
+            self.assertFalse((self.root / '.bluebuild/finite-promoted.json').exists())
+
+    def test_retry_repairs_only_unfinished_alias_and_records_verified_readback(self):
+        self.prepare()
+        image = upstream.REPOSITORY + '@' + NEW
+        (self.root / '.bluebuild/finite-image-ref.txt').write_text(image)
+        self.accepted_candidate(image)
+        tags = {'finite': IMAGE, 'latest': IMAGE}
+        receipt = self.root / '.bluebuild/finite-promoted.json'
+        with patch.dict(os.environ, GITHUB_SHA='f' * 40):
+            with self.promotion_registry(tags, stop_before='latest'):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    publication.promote('finite', self.root)
+            self.assertEqual(tags, {'finite': NEW, 'latest': IMAGE})
+            self.assertFalse(receipt.exists())
+            with self.promotion_registry(tags) as run:
+                publication.promote('finite', self.root)
+                copies = [call.args[0][-1] for call in run.call_args_list if call.args[0][0] == 'skopeo']
+                self.assertEqual(copies, ['docker://' + upstream.REPOSITORY + ':latest'])
+            with self.promotion_registry(tags) as run:
+                publication.promote('finite', self.root)
+                self.assertEqual([call.args[0][0] for call in run.call_args_list], ['cosign'])
+        self.assertEqual(tags, {'finite': NEW, 'latest': NEW})
+        self.assertEqual(json.loads(receipt.read_text())['image'], image)
+
+    def test_alias_change_blocks_primary_mutation_and_partial_retry(self):
+        self.prepare()
+        image = upstream.REPOSITORY + '@' + NEW
+        (self.root / '.bluebuild/finite-image-ref.txt').write_text(image)
+        self.accepted_candidate(image)
+        for primary in (IMAGE, NEW):
+            tags = {'finite': primary, 'latest': 'sha256:' + 'd' * 64}
+            with self.subTest(primary=primary), patch.dict(os.environ, GITHUB_SHA='f' * 40), \
+                    self.promotion_registry(tags) as run:
+                with self.assertRaisesRegex(ValueError, 'public alias changed'):
+                    publication.promote('finite', self.root)
+                self.assertEqual([call.args[0][0] for call in run.call_args_list], ['cosign'])
+                self.assertEqual(tags['finite'], primary)
+
+    def test_alias_can_finish_predecessor_promotion_while_candidate_builds(self):
+        self.prepare()
+        record_path = self.root / '.bluebuild/finite-publication.json'
+        record = json.loads(record_path.read_text())
+        record['publishedAliases']['latest'] = 'sha256:' + 'd' * 64
+        record_path.write_text(json.dumps(record))
+        image = upstream.REPOSITORY + '@' + NEW
+        (self.root / '.bluebuild/finite-image-ref.txt').write_text(image)
+        self.accepted_candidate(image)
+        tags = {'finite': IMAGE, 'latest': IMAGE}
+        with patch.dict(os.environ, GITHUB_SHA='f' * 40), self.promotion_registry(tags):
+            publication.promote('finite', self.root)
+        self.assertEqual(tags, {'finite': NEW, 'latest': NEW})
+
+    def test_main_advance_after_alias_preflight_blocks_public_writes(self):
+        self.prepare()
+        image = upstream.REPOSITORY + '@' + NEW
+        (self.root / '.bluebuild/finite-image-ref.txt').write_text(image)
+        self.accepted_candidate(image)
+        tags = {'finite': IMAGE, 'latest': IMAGE}
+        current = {'ref': 'refs/heads/main', 'object': {'type': 'commit', 'sha': 'f' * 40}}
+        moved = {**current, 'object': {**current['object'], 'sha': 'e' * 40}}
+        with patch.dict(os.environ, GITHUB_SHA='f' * 40), self.promotion_registry(tags) as run, \
+                patch.object(publication, 'github', side_effect=[current, moved]):
+            with self.assertRaisesRegex(ValueError, 'Main changed during the public tag transaction'):
+                publication.promote('finite', self.root)
+            self.assertEqual([call.args[0][0] for call in run.call_args_list], ['cosign'])
+        self.assertEqual(tags, {'finite': IMAGE, 'latest': IMAGE})
 
     def test_failed_promotion_does_not_report_success(self):
         self.prepare()
@@ -661,7 +871,7 @@ class BluefinTests(unittest.TestCase):
             self.desktop.assert_called_once()
             self.assertEqual(self.desktop.call_args.args[0], self.root / '.bluebuild')
             self.assertEqual(self.desktop.call_args.args[1]['candidate'], image)
-            self.assertEqual(run.call_count, 3)
+            self.assertEqual(run.call_count, 1)
 
     def test_shadow_mode_cannot_prepare_or_promote(self):
         with patch.dict(os.environ, FINITE_QUALIFICATION_MODE='shadow'):

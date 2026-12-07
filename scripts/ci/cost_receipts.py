@@ -16,6 +16,10 @@ MAX_ARCHIVE = 8 * 1024**2
 MAX_RECEIPTS = 16
 
 
+class PayloadTimingOutsideJob(ValueError):
+    """The receipt interval cannot be attributed to its native producer."""
+
+
 def source_reuse_receipt(run, artifact, value, seen):
     """Account only the consumer lookup; producer execution is a reference."""
     from source_proof import valid_producer, eligibility_reason
@@ -376,7 +380,7 @@ def payload_receipt(run, artifact, value, seen):
     if (not job.get('startedAt') or not job.get('completedAt')
             or (start - timestamp(job['startedAt'])).total_seconds() < -1
             or (start - timestamp(job['completedAt'])).total_seconds() + elapsed > 1):
-        raise ValueError('Payload timing falls outside native job')
+        raise PayloadTimingOutsideJob('Payload timing falls outside native job')
     binding = ('payload', job['jobId'], value['stage'], value['startedAt'])
     fingerprint = json.dumps(value, sort_keys=True, allow_nan=False)
     previous = next((entry[4] for entry in seen if entry[:4] == binding), None)
@@ -416,6 +420,8 @@ def payload_cache_receipt(run, artifact, value):
 
 def select(run, artifacts):
     """Plan the same complete run set that the authenticated reader consumes."""
+    if any(not isinstance(artifact, dict) or not isinstance(artifact.get('name'), str) for artifact in artifacts):
+        raise ValueError('Invalid cost receipt inventory entry')
     return [a for a in artifacts if re.fullmatch(
         r'(?:(?:image|security(?:-costs)?)-finite(?:-dev)?|qualification-phase-finite(?:-dev)?-(?:fresh|upgrade)|source-checks|payload-observations|reconciliation-costs)-'
         + str(run['runId']) + r'-[1-9][0-9]*', a.get('name', ''))]

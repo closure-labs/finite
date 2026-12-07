@@ -37,6 +37,11 @@ channel, plus decisions waiting beyond their monitoring window.
 channel moves before it finishes. For a legacy decision, rerun the whole audit
 so both legacy profiles have successful evidence in one attempt. Successful
 Native scopes reach the review process independently of the other channels.
+Scheduled decision reconciliation can recover a missed audit callback. It checks
+the newest successful audit attempt per review scope within the evidence age
+limit and records completed collection on the decision journal. If collection
+fails, the next scheduled run can retry. For an explicit recheck, supply the
+audit run ID to **Reconcile maintainer decisions**.
 
 The [implementation status](ci-maintainer-decisions.md#bootstrap-and-cutover)
 tracks the one-time activation and release transition. The baseline was approved
