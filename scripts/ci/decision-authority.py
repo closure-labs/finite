@@ -14,7 +14,7 @@ import sys
 from threading import RLock
 from urllib.parse import quote, urlsplit
 
-from github_api import GitHubReadError, get_json
+from github_api import GitHubReadError, read_decider_json
 from security_decisions import TechnicalError, canonical_hash, load_json
 
 SHA = re.compile(r'[0-9a-f]{40}')
@@ -80,7 +80,7 @@ def proposal_path(proposal):
 
 def github_api(endpoint):
     try:
-        return get_json(endpoint)
+        return read_decider_json(endpoint)
     except GitHubReadError as error:
         raise AuthorityError(str(error)) from error
 
