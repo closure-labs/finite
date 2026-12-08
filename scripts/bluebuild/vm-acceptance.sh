@@ -682,6 +682,8 @@ ensure_local_host_space
 host_disk_snapshot ready-initialize
 if [[ $gnome_validation == true ]]; then
   for script in start-vm-gnome.sh check-gnome-session.py check-gnome-home.sh check-gnome-portals.py gnome_portal_dialog.py; do
+    # Select the guest destination from the same fixed local filename list.
+    # shellcheck disable=SC2029
     ssh "${ssh_args[@]}" sudo tee "/var/lib/finite-vm/$script" \
       <"scripts/bluebuild/$script" >/dev/null
   done
