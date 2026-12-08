@@ -109,6 +109,7 @@ jobs:
         if: success() && steps.callback.outputs.needed == 'true'
         env:
           GH_TOKEN: ${{ steps.review-token.outputs.token }}
+          FINITE_DECIDER_ACTIONS_READ_TOKEN: ${{ github.token }}
           REGISTRY_TOKEN: ${{ github.token }}
           FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
           FINITE_REVIEW_APP_ID: ${{ vars.FINITE_REVIEW_APP_ID }}

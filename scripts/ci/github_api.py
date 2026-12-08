@@ -4,6 +4,7 @@ from contextvars import ContextVar
 from functools import wraps
 import json
 import math
+import os
 import re
 import subprocess
 import sys
@@ -11,6 +12,17 @@ import time
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from github_retry import RetryBudget, RetryDeadline, number, retry_after
+
+DECIDER_WORKFLOW_REFS = frozenset(
+    f'closure-labs/finite/.github/workflows/{name}.yml@refs/heads/main'
+    for name in ('decision-authority', 'decision-proposals')
+)
+DECIDER_ACTIONS_METADATA = re.compile(
+    r'repos/closure-labs/finite/actions/(?:'
+    r'runs/[1-9][0-9]*(?:/artifacts|/attempts/[1-9][0-9]*/jobs)?'
+    r'|workflows/(?:build|image-security)\.yml/runs)'
+    r'(?:\?[A-Za-z0-9_.%=&+,:@~-]+)?'
+)
 
 
 class GitHubReadError(RuntimeError):
@@ -131,6 +143,18 @@ def get_json(endpoint, *, environment=None, missing=False, public=False, deadlin
                                   transient=transient, rate_limited=limited, retry_at=budget.rate_limit_not_before)
         print(message + '; retrying fresh GET', file=sys.stderr)
     raise AssertionError('Unreachable retry state')
+
+
+def read_decider_json(endpoint):
+    """Use the hosted read token for Finite's Actions metadata inventory."""
+    token = os.environ.get('FINITE_DECIDER_ACTIONS_READ_TOKEN')
+    if (token and os.environ.get('GITHUB_ACTIONS') == 'true'
+            and os.environ.get('GITHUB_REPOSITORY') == 'closure-labs/finite'
+            and os.environ.get('GITHUB_REF') == 'refs/heads/main'
+            and os.environ.get('GITHUB_WORKFLOW_REF') in DECIDER_WORKFLOW_REFS
+            and DECIDER_ACTIONS_METADATA.fullmatch(endpoint)):
+        return get_json(endpoint, environment={**os.environ, 'GH_TOKEN': token})
+    return get_json(endpoint)
 
 
 class MetadataOperation:

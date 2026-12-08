@@ -5,6 +5,7 @@ from email.utils import format_datetime
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -32,6 +33,60 @@ def deterministic_clock(test):
     test.sleep = test.enterContext(patch.object(api.time, 'sleep', side_effect=test.clock.sleep))
     random = test.enterContext(patch.object(retry.random, 'SystemRandom'))
     random.return_value.uniform.return_value = .1
+
+
+class DeciderMetadataReads(unittest.TestCase):
+    env = {
+        'GITHUB_ACTIONS': 'true',
+        'GITHUB_REPOSITORY': 'closure-labs/finite',
+        'GITHUB_REF': 'refs/heads/main',
+        'GITHUB_WORKFLOW_REF': 'closure-labs/finite/.github/workflows/decision-authority.yml@refs/heads/main',
+        'GH_TOKEN': 'app-token',
+        'FINITE_DECIDER_ACTIONS_READ_TOKEN': 'workflow-token',
+    }
+    run_path = 'repos/closure-labs/finite/actions/runs/123'
+
+    def test_hosted_workers_use_workflow_token_only_for_actions_metadata(self):
+        actions = 'repos/closure-labs/finite/actions/'
+        paths = (self.run_path, self.run_path + '/attempts/1/jobs?per_page=100&page=2', self.run_path + '/artifacts',
+                 actions + 'workflows/build.yml/runs?branch=main&status=in_progress',
+                 actions + 'workflows/image-security.yml/runs?branch=main&created=%3E%3D2026-12-08T00:00:00Z')
+        for workflow in ('decision-authority', 'decision-proposals'):
+            env = {**self.env, 'GITHUB_WORKFLOW_REF': self.env['GITHUB_WORKFLOW_REF'].replace('decision-authority', workflow)}
+            for path in paths:
+                with self.subTest(workflow=workflow, path=path), patch.dict(os.environ, env, clear=True), \
+                        patch.object(api, 'get_json', return_value={'ok': True}) as get:
+                    self.assertEqual(api.read_decider_json(path), {'ok': True})
+                    get.assert_called_once_with(path, environment={**env, 'GH_TOKEN': 'workflow-token'})
+                    self.assertEqual(os.environ['GH_TOKEN'], 'app-token')
+
+    def test_no_workflow_token_for_forbidden_endpoints_or_contexts(self):
+        actions = 'repos/closure-labs/finite/actions/'
+        forbidden = (ENDPOINT, 'repos/closure-labs/finite/pulls/1/reviews',
+                     'repos/closure-labs/finite/git/trees/abc', 'orgs/closure-labs/teams/super-admins/memberships/user',
+                     'repos/closure-labs/finite/check-runs', self.run_path + '/logs',
+                     actions + 'artifacts/123/zip', actions + 'workflows/build.yml/dispatches',
+                     actions + 'workflows/other.yml/runs', self.run_path.replace('finite', 'elsewhere'),
+                     self.run_path + '/%2e%2e', self.run_path + '?page=2/artifacts/123/zip')
+        for path in forbidden:
+            with self.subTest(path=path), patch.dict(os.environ, self.env, clear=True), patch.object(api, 'get_json') as get:
+                api.read_decider_json(path)
+                get.assert_called_once_with(path)
+        for key, value in (('FINITE_DECIDER_ACTIONS_READ_TOKEN', ''), ('GITHUB_ACTIONS', 'false'),
+                           ('GITHUB_REPOSITORY', 'other/finite'), ('GITHUB_REF', 'refs/heads/topic'),
+                           ('GITHUB_WORKFLOW_REF', self.env['GITHUB_WORKFLOW_REF'].replace('decision-authority', 'build'))):
+            with self.subTest(key=key), patch.dict(os.environ, {**self.env, key: value}, clear=True), \
+                    patch.object(api, 'get_json') as get:
+                api.read_decider_json(self.run_path)
+                get.assert_called_once_with(self.run_path)
+
+    def test_workflow_token_read_failure_preserves_existing_error_without_app_retry(self):
+        error = api.GitHubReadError('HTTP 403')
+        with patch.dict(os.environ, self.env, clear=True), patch.object(api, 'get_json', side_effect=error) as get:
+            with self.assertRaises(api.GitHubReadError) as caught:
+                api.read_decider_json(self.run_path)
+            self.assertIs(caught.exception, error)
+            get.assert_called_once_with(self.run_path, environment={**self.env, 'GH_TOKEN': 'workflow-token'})
 
 
 class Reads(unittest.TestCase):
