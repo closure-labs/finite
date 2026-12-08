@@ -41,6 +41,10 @@ CHANNELS = ('stable', 'latest')
 TRANSIENT = re.compile(r'too many requests|429|50[0-9]|timeout|timed out|connection reset|connection refused|temporary failure|no such host|server misbehaving|network is unreachable|unexpected EOF|TLS handshake', re.I)
 
 
+class MissingPublisherSignature(RuntimeError):
+    """Cosign found no legacy publisher signature for the exact digest."""
+
+
 def digest(value):
     if not isinstance(value, str) or not DIGEST.fullmatch(value):
         raise ValueError(f'Invalid image digest: {value!r}')
@@ -120,7 +124,7 @@ def resolve(base, channel='stable'):
     return digest(resolved)
 
 
-def authenticate(base, image_digest, root=ROOT):
+def authenticate(base, image_digest, root=ROOT, *, detect_missing=False):
     """Authenticate the publisher separately from registry digest integrity."""
     policy = json.loads((root / 'sources/bluefin-trust.json').read_text())
     if (policy.get('schema') != 1 or policy.get('signatureFormat') != 'legacy'
@@ -132,8 +136,20 @@ def authenticate(base, image_digest, root=ROOT):
     if hashlib.sha256(key.read_bytes()).hexdigest() != policy['keySha256']:
         raise ValueError('Bluefin publisher key does not match reviewed fingerprint')
     reference = base + '@' + digest(image_digest)
-    subprocess.run(['cosign', 'verify', '--new-bundle-format=false', '--key', str(key), reference],
-                   check=True, stdout=subprocess.DEVNULL, timeout=150)
+    command = ['cosign', 'verify', '--new-bundle-format=false', '--key', str(key), reference]
+    options = {'check': True, 'stdout': subprocess.DEVNULL, 'timeout': 150}
+    if detect_missing:
+        options.update(stderr=subprocess.PIPE, text=True)
+    try:
+        result = subprocess.run(command, **options)
+    except subprocess.CalledProcessError as error:
+        if detect_missing and error.stderr:
+            if error.returncode == 10 and 'Error: no signatures found' in error.stderr.splitlines():
+                raise MissingPublisherSignature(f'No publisher signature found for {reference}') from error
+            sys.stderr.write(error.stderr)
+        raise
+    if detect_missing and result.stderr:
+        sys.stderr.write(result.stderr)
     return {'image': reference, 'keySha256': policy['keySha256'], 'signatureFormat': 'legacy'}
 
 
@@ -168,7 +184,7 @@ def resolve_bases(bases):
     return {base: resolve(base, channel) for base, channel in sorted(bases.items())}
 
 
-def update(root=ROOT, observed=None, *, write=True, recheck=False):
+def update(root=ROOT, observed=None, *, write=True, recheck=False, hold_unsigned=False):
     approved = recipes(root, include_native=True)
     # Complete every registry read before changing any file. Failures cannot
     # acknowledge a partially observed upstream update.
@@ -180,11 +196,26 @@ def update(root=ROOT, observed=None, *, write=True, recheck=False):
     observed = {base: digest(value) for base, value in observed.items()}
     if recheck and observed != resolve_bases(bases):
         raise ValueError('Bluefin inputs changed while their proposal was pending; observe again')
-    # Verify every observation, including values relayed between workflow jobs,
-    # before changing any recipe. Registry access alone cannot authorize a base.
-    verified = [authenticate(base, value, root) for base, value in sorted(observed.items())]
+    # Verify every digest selected for a recipe, including relayed observations.
+    # A vendor can push an alias before signing it. Keep the authenticated pin
+    # for that family while allowing the other signed family to advance.
+    pinned = {recipe['base']: recipe['digest'] for recipe in approved.values()}
+    verified, held = [], {}
+    for base, value in sorted(observed.items()):
+        try:
+            proof = (authenticate(base, value, root, detect_missing=True) if hold_unsigned
+                     else authenticate(base, value, root))
+        except MissingPublisherSignature:
+            if not hold_unsigned or pinned[base] == value:
+                raise
+            proof = authenticate(base, pinned[base], root)
+            held[base] = {'observed': value, 'retained': pinned[base]}
+            print(f'::warning::{base}@{value} has no publisher signature; retaining {pinned[base]}', file=sys.stderr)
+        verified.append(proof)
     changes = []
     for profile, recipe in approved.items():
+        if recipe['base'] in held:
+            continue
         new = observed[recipe['base']]
         if new != recipe['digest']:
             path = root / 'recipes' / f'{profile}.yml'
@@ -201,7 +232,7 @@ def update(root=ROOT, observed=None, *, write=True, recheck=False):
             temporary.write_text(content)
             temporary.replace(path)
     return {'checked_at': datetime.now(timezone.utc).isoformat(), 'observed': observed, 'verified': verified,
-            'changed': bool(changes), 'profiles': [p.stem for p, _ in changes]}
+            'held_for_signature': held, 'changed': bool(changes), 'profiles': [p.stem for p, _ in changes]}
 
 
 def payload_derivation(root):
@@ -351,7 +382,7 @@ def apply_observation(observed, root=ROOT, env=os.environ):
     if (env.get('GITHUB_REPOSITORY') != PROJECT or env.get('GITHUB_REF') != 'refs/heads/main'
             or not REVISION.fullmatch(revision) or main_revision() != revision):
         raise ValueError('Protected main changed since the Bluefin observation; observe again')
-    result = update(root, observed, recheck=True)
+    result = update(root, observed, recheck=True, hold_unsigned=True)
     if main_revision() != revision:
         raise ValueError('Protected main changed while rechecking the Bluefin observation; observe again')
     return result
@@ -405,10 +436,17 @@ def freshness(now=None):
         jobs = github(f"actions/runs/{run['id']}/jobs?filter=latest&per_page=100")['jobs']
         for job in jobs:
             if job['name'] == 'Resolve Bluefin upstream' and job['conclusion'] == 'success':
+                steps = {step['name']: step['conclusion'] for step in job['steps']}
+                # Older runs used the strict resolver and had no separate
+                # confirmation step. New runs can succeed with a family held.
+                complete = steps.get('Confirm both configured Bluefin signatures',
+                                     steps.get('Resolve configured Bluefin linux/amd64 digests'))
+                if complete != 'success':
+                    continue
                 checked = datetime.fromisoformat(job['completed_at'].replace('Z', '+00:00'))
                 if cutoff <= checked <= now:
                     return {'last_success': job['completed_at'], 'url': job['html_url']}
-    raise RuntimeError('No successful Bluefin digest check in the last 24 hours; inspect Update Bluefin upstream')
+    raise RuntimeError('No check verified both configured Bluefin signatures in the last 24 hours; inspect Update Bluefin upstream')
 
 
 def main():
@@ -423,7 +461,7 @@ def main():
     elif args.command == 'apply':
         result = apply_observation(json.loads(os.environ['OBSERVED_DIGESTS']))
     elif args.command == 'observe':
-        result = update(write=False)
+        result = update(write=False, hold_unsigned=True)
     elif args.command == 'stable-pilot':
         result = stable_pilot()
     else:
