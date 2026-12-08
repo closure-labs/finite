@@ -633,14 +633,15 @@ finish_functional() {
 verify_gnome_session() {
   local phase=$1
   begin_stage "$phase-gnome-session"
-  timeout 150s ssh "${ssh_args[@]}" bash -s -- "$gnome_revision" "$gnome_nar_hash" \
+  timeout 180s ssh "${ssh_args[@]}" bash -s -- "$gnome_revision" "$gnome_nar_hash" \
     >"$state/$phase-gnome-session.json" <<'GNOME'
 set -euo pipefail
 export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 deadline=$((SECONDS + 120))
 while ((SECONDS < deadline)); do
-  if result=$(timeout 20s systemd-run --user --wait --pipe --collect --quiet -- \
+  if result=$(timeout 33s systemd-run --user --wait --pipe --collect --quiet \
+      --property=RuntimeMaxSec=30s -- \
       /usr/bin/python3 /var/lib/finite-vm/check-gnome-session.py \
       --expected-rev "$1" --expected-nar-hash "$2"); then
     printf '%s\n' "$result"
@@ -654,6 +655,23 @@ GNOME
   jq -e '.status == "pass"' "$state/$phase-gnome-session.json" >/dev/null
   end_stage
 }
+verify_gnome_portals() {
+  begin_stage gnome-portal-transactions
+  if ! timeout 135s ssh "${ssh_args[@]}" bash -s >"$state/gnome-portals.json" 2>"$state/gnome-portals.log" <<'PORTALS'
+set -euo pipefail
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+exec systemd-run --user --wait --pipe --collect --quiet --property=RuntimeMaxSec=110s -- \
+  /usr/bin/python3 /var/lib/finite-vm/check-gnome-portals.py
+PORTALS
+  then
+    tail -c 8192 "$state/gnome-portals.log" >&2
+    return 1
+  fi
+  jq -e '.status == "pass" and .client == "host" and .fileChooser == "saved-uri" and
+    .screenCast == "pipewire-frame" and .appearance.colorScheme == 1' "$state/gnome-portals.json" >/dev/null
+  end_stage
+}
 activation_started=$(monotonic_seconds)
 if [[ -n $native_predecessor ]]; then
   poweroff_vm
@@ -663,7 +681,7 @@ host_disk_snapshot before-initialize
 ensure_local_host_space
 host_disk_snapshot ready-initialize
 if [[ $gnome_validation == true ]]; then
-  for script in start-vm-gnome.sh check-gnome-session.py; do
+  for script in start-vm-gnome.sh check-gnome-session.py check-gnome-home.sh check-gnome-portals.py gnome_portal_dialog.py; do
     ssh "${ssh_args[@]}" sudo tee "/var/lib/finite-vm/$script" \
       <"scripts/bluebuild/$script" >/dev/null
   done
@@ -675,14 +693,31 @@ record_duration home-activation "$(($(monotonic_seconds) - activation_started))"
 if [[ -z $target ]]; then
   if [[ $gnome_validation == true && $functional_status == 0 ]]; then
     verify_gnome_session first-boot
+    begin_stage gnome-home-lifecycle
+    timeout 20m ssh "${ssh_args[@]}" bash /var/lib/finite-vm/check-gnome-home.sh \
+      >"$state/gnome-home-lifecycle.json" 2>"$state/gnome-home-lifecycle.log" || {
+        tail -c 8192 "$state/gnome-home-lifecycle.log" >&2
+        exit 1
+      }
+    jq -e '.status == "pass"' "$state/gnome-home-lifecycle.json" >/dev/null
+    end_stage
+    verify_gnome_session post-home-rollback
+    jq -e --slurpfile home "$state/gnome-home-lifecycle.json" \
+      '.foundation.generation == $home[0].rolledBack.generation and
+       .desktop.gnomeAppearance["accent-color"] == "\u0027teal\u0027"' \
+      "$state/post-home-rollback-gnome-session.json" >/dev/null
+    verify_gnome_portals
+    timeout 15s ssh "${ssh_args[@]}" sudo journalctl -k -b -n 100 --no-pager --grep='avc:.*denied' \
+      >"$state/gnome-selinux-avc.log" 2>&1 || true
     poweroff_vm
     boot_vm graphical-reboot
     ssh "${ssh_args[@]}" sudo bootc status --json >"$state/graphical-reboot.json"
     jq -e --arg digest "$installed_digest" '.status.booted.image.imageDigest == $digest' \
       "$state/graphical-reboot.json" >/dev/null
     verify_gnome_session graphical-reboot
-    jq -e --slurpfile first "$state/first-boot-gnome-session.json" \
-      '.bootId != $first[0].bootId and .foundation.generation == $first[0].foundation.generation' \
+    jq -e --slurpfile first "$state/post-home-rollback-gnome-session.json" \
+      '.bootId != $first[0].bootId and .foundation.generation == $first[0].foundation.generation and
+       .desktop.gnomeAppearance == $first[0].desktop.gnomeAppearance' \
       "$state/graphical-reboot-gnome-session.json" >/dev/null
   fi
   poweroff_vm

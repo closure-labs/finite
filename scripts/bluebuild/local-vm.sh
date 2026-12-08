@@ -28,6 +28,16 @@ image=$(docker inspect --format '{{.Id}}' "$reference")
   echo 'Local VM validation could not resolve the assembled image to a full Docker ID.' >&2
   exit 1
 }
+if [[ ${FINITE_GNOME_VALIDATION:-false} == true ]]; then
+  echo 'Checking the exact candidate for the graphical portal probe tools'
+  timeout 45s docker run --rm --network none --entrypoint /bin/bash "$image" -ec '
+    /usr/bin/python3 -c "from gi.repository import Gio, GLib"
+    command -v gst-launch-1.0 || { echo "Missing GST launcher: gst-launch-1.0" >&2; exit 1; }
+    for element in pipewiresrc fdsink; do
+      gst-inspect-1.0 "$element" >/dev/null || { echo "Missing GStreamer element: $element" >&2; exit 1; }
+    done
+  '
+fi
 tag="v${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
 [[ $tag =~ ^v[0-9]+-[0-9]+$ ]]
 local_ref="localhost/finite-validation:$tag"

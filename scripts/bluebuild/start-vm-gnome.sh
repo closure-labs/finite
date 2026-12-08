@@ -39,10 +39,12 @@ sudo -n systemctl restart --no-block gdm.service
 
 unit=finite-home-first-login.service
 report() {
+    timeout 5s loginctl list-sessions --no-pager >&2 || true
     timeout 8s journalctl --user -b --unit="$unit" --lines=120 --no-pager --output=cat >&2 || true
     timeout 8s sudo -n journalctl -b -u gdm.service --lines=60 --no-pager --output=cat >&2 || true
 }
 trap report EXIT
+startup_deadline=$((SECONDS + 180))
 deadline=$((SECONDS + 3000))
 while ((SECONDS < deadline)); do
     result=$(timeout 5s systemctl --user show "$unit" --property=ActiveState \
@@ -50,6 +52,10 @@ while ((SECONDS < deadline)); do
         --property=ExecMainExitTimestampMonotonic --property=ExecMainStatus)
     if grep -Fxq 'ActiveState=failed' <<<"$result"; then
         echo 'The graphical first-login service failed.' >&2
+        exit 1
+    fi
+    if ((SECONDS >= startup_deadline)) && ! grep -Eq '^ExecMainStartTimestampMonotonic=[1-9][0-9]*$' <<<"$result"; then
+        echo 'GDM did not start the graphical first-login service within three minutes.' >&2
         exit 1
     fi
     if grep -Eq '^ExecMainExitTimestampMonotonic=[1-9][0-9]*$' <<<"$result"; then
