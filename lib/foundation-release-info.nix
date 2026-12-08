@@ -14,7 +14,8 @@
   number = "(0|[1-9][0-9]*)";
   series = builtins.match "(${number}[.]${number})[.]${number}" sourceInfo.version;
   qualifiedCI = workflow:
-    (ci.workflow or null) == workflow
+    (ci.workflow or null)
+    == workflow
     && builtins.isInt (ci.runId or null)
     && ci.runId > 0
     && builtins.isInt (ci.runAttempt or null)
@@ -32,7 +33,8 @@ in
   if tag == null && branch == null && declared == "github:${repository}/main"
   then sourceInfo
   else if
-    tag == null
+    tag
+    == null
     && !(receipt ? upstreamRelease)
     && series != null
     && branch == "release-${builtins.head series}"
