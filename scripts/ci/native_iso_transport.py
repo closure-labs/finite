@@ -1,6 +1,7 @@
 """Carry the exact qualified Native stable ISO as ciphertext across Actions jobs."""
 import argparse
 from datetime import datetime
+from functools import partial
 import hashlib
 import json
 import os
@@ -12,6 +13,7 @@ import tempfile
 import zipfile
 
 import archive_read
+import github_api
 from github_api import get_metadata, metadata_operation
 
 
@@ -97,17 +99,21 @@ def artifact_metadata(artifact_id):
     return get_metadata(f'repos/{REPOSITORY}/actions/artifacts/{artifact_id}')
 
 
-def require_main_only_environment():
+def require_main_only_environment(*, public=False):
     endpoint = f'repos/{REPOSITORY}/environments/{ENVIRONMENT}'
-    with metadata_operation(total=30, max_reads=3):
-        environment = get_metadata(endpoint)
-        listing = get_metadata(endpoint + '/deployment-branch-policies?per_page=2')
+    with metadata_operation(total=30, max_reads=2) as operation:
+        read = operation.read
+        if public:
+            read = partial(github_api.get_json, public=True, missing=True, deadline=operation.deadline)
+        environment = read(endpoint)
+        if (not isinstance(environment, dict) or environment.get('name') != ENVIRONMENT
+                or environment.get('can_admins_bypass') is not False
+                or environment.get('deployment_branch_policy') != {
+                    'protected_branches': False, 'custom_branch_policies': True}):
+            raise ValueError('Native ISO publication requires the dedicated main-only environment')
+        listing = read(endpoint + '/deployment-branch-policies?per_page=2')
     policies = listing.get('branch_policies') if isinstance(listing, dict) else None
-    if (not isinstance(environment, dict) or environment.get('name') != ENVIRONMENT
-            or environment.get('can_admins_bypass') is not False
-            or environment.get('deployment_branch_policy') != {
-                'protected_branches': False, 'custom_branch_policies': True}
-            or not isinstance(policies, list) or len(policies) != 1
+    if (not isinstance(policies, list) or len(policies) != 1
             or type(listing.get('total_count')) is not int or listing['total_count'] != 1
             or not isinstance(policies[0], dict) or not positive(policies[0].get('id'))
             or (policies[0].get('name'), policies[0].get('type')) != ('main', 'branch')):
@@ -228,7 +234,7 @@ def decrypt(intent, evidence, output, identity):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=('check-recipient', 'encrypt', 'decrypt'))
+    parser.add_argument('operation', choices=('check-readiness', 'check-recipient', 'encrypt', 'decrypt'))
     parser.add_argument('--evidence', type=Path, default=Path('.bluebuild/native-production-evidence'))
     parser.add_argument('--media', type=Path, default=Path('.bluebuild/native-iso'))
     parser.add_argument('--output', type=Path)
@@ -240,7 +246,9 @@ def main():
     else:
         recipient = os.environ.get('FINITE_NATIVE_ISO_AGE_RECIPIENT')
         validate_recipient(recipient)
-        if args.operation == 'encrypt':
+        if args.operation == 'check-readiness':
+            require_main_only_environment(public=True)
+        elif args.operation == 'encrypt':
             proof = json.loads((args.evidence / 'production-acceptance.json').read_bytes())
             encrypt(args.media, args.output, recipient, proof['isoSha256'])
 

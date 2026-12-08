@@ -3,6 +3,7 @@
 from contextlib import nullcontext
 import hashlib
 from io import BytesIO
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -22,6 +23,22 @@ import native_iso_transport as transport
 
 
 class NativeIsoTransport(unittest.TestCase):
+    def test_readiness_precedes_native_stable_build_work(self):
+        jobs = yaml.safe_load((ROOT / '.github/workflows/build.yml').read_text())['jobs']
+        steps = jobs['checks']['steps']
+        readiness = next(step for step in steps if step.get('name') == 'Check Native stable ISO publication readiness')
+        self.assertEqual(readiness['if'], "github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && "
+                         "github.event_name == 'workflow_dispatch' && inputs.target == 'finite-native'")
+        self.assertEqual(readiness['env'], {'FINITE_NATIVE_ISO_AGE_RECIPIENT': '${{ vars.FINITE_NATIVE_ISO_AGE_RECIPIENT }}'})
+        self.assertIn('nix shell --file lib/native-iso-age.nix', readiness['run'])
+        self.assertTrue(readiness['run'].endswith(' check-readiness'))
+        self.assertLess(steps.index(readiness), next(index for index, step in enumerate(steps)
+                                                   if step.get('run') == 'python3 scripts/ci/nix-checks.py'))
+        for name in ('payload', 'native-tools', 'native-root', 'native-seal', 'native-exact-media'):
+            with self.subTest(job=name):
+                needs = jobs[name]['needs']
+                self.assertIn('checks', needs if isinstance(needs, list) else [needs])
+
     def test_stable_publication_is_the_first_stable_plaintext_upload(self):
         jobs = yaml.safe_load((ROOT / '.github/workflows/build.yml').read_text())['jobs']
         media = jobs['native-exact-media']
@@ -61,6 +78,34 @@ class NativeIsoTransport(unittest.TestCase):
             with self.subTest(rules=rules), patch.object(github_api, 'get_json', side_effect=[environment, rules]), \
                     self.assertRaisesRegex(ValueError, 'dedicated main-only environment'):
                 transport.require_main_only_environment()
+
+    def test_readiness_uses_only_public_metadata_and_stops_on_missing_or_unprotected_environment(self):
+        def response(code, data):
+            return subprocess.CompletedProcess([], 0 if code == 200 else 22, f'HTTP/2 {code}\n\n{json.dumps(data)}')
+
+        environment = {'name': transport.ENVIRONMENT, 'can_admins_bypass': False,
+                       'deployment_branch_policy': {'protected_branches': False, 'custom_branch_policies': True}}
+        listing = {'total_count': 1, 'branch_policies': [{'id': 42, 'name': 'main', 'type': 'branch'}]}
+        with patch.object(github_api, 'public_response', side_effect=[response(200, environment), response(200, listing)]) as request:
+            transport.require_main_only_environment(public=True)
+        endpoint = f'repos/{transport.REPOSITORY}/environments/{transport.ENVIRONMENT}'
+        self.assertEqual([call.args[0] for call in request.call_args_list],
+                         [endpoint, endpoint + '/deployment-branch-policies?per_page=2'])
+        self.assertTrue(all(0 < call.kwargs['timeout'] <= 30 for call in request.call_args_list))
+        for bad in (response(404, {}), response(200, {**environment, 'can_admins_bypass': True})):
+            with patch.object(github_api, 'public_response', return_value=bad) as request, \
+                    self.assertRaisesRegex(ValueError, 'dedicated main-only environment'):
+                transport.require_main_only_environment(public=True)
+            request.assert_called_once()
+
+    def test_readiness_rejects_a_missing_or_malformed_recipient_before_requests(self):
+        with patch.object(sys, 'argv', ['native_iso_transport.py', 'check-readiness']), \
+                patch.object(transport, 'require_main_only_environment') as check:
+            for recipient in ('', 'age1malformed'):
+                with patch.dict(transport.os.environ, {'FINITE_NATIVE_ISO_AGE_RECIPIENT': recipient}), \
+                        self.assertRaisesRegex(ValueError, 'dedicated Native stable ISO age recipient'):
+                    transport.main()
+            check.assert_not_called()
 
     @unittest.skipUnless(shutil.which('age') and shutil.which('age-keygen'), 'age tools unavailable')
     def test_real_age_roundtrip_binds_exact_bytes_and_recipient(self):

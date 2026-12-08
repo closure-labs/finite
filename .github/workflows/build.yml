@@ -225,6 +225,14 @@ jobs:
       - uses: $/.github/actions/setup-nix
         with:
           job-profile: checks
+      - name: Check Native stable ISO publication readiness
+        if: >-
+          github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
+          github.event_name == 'workflow_dispatch' && inputs.target == 'finite-native'
+        timeout-minutes: 4
+        env:
+          FINITE_NATIVE_ISO_AGE_RECIPIENT: ${{ vars.FINITE_NATIVE_ISO_AGE_RECIPIENT }}
+        run: nix shell --file lib/native-iso-age.nix --command python3 scripts/ci/native_iso_transport.py check-readiness
       - name: Build checks, retrying transient fetch failures
         env:
           # Only native main pushes look up producer evidence. Keep this
