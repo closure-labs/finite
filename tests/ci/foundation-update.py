@@ -17,6 +17,7 @@ updater = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(updater)
 REV = 'a' * 40
 OLD = 'b' * 40
+LINE_HEAD = 'c' * 40
 HASH = 'sha256-' + 'A' * 43 + '='
 LOCKED = {'type': 'github', 'owner': 'closure-labs', 'repo': 'foundation',
           'rev': REV, 'narHash': HASH, 'lastModified': 100}
@@ -28,6 +29,7 @@ RUN = {'id': 42, 'run_number': 10, 'run_attempt': 2, 'workflow_id': 7,
        'status': 'completed', 'conclusion': 'success'}
 GATE = {'name': 'CI gate', 'head_sha': REV, 'status': 'completed', 'conclusion': 'success'}
 TAG = 'v0.6.0'
+LINE = 'release-0.6'
 RELEASE = {'id': 81, 'tag_name': TAG, 'draft': False, 'prerelease': False,
            'immutable': True, 'published_at': '2026-12-05T12:00:00Z', 'html_url': updater.release_url(TAG)}
 SELECTION = {'tag': TAG, 'rev': REV, 'id': RELEASE['id'], 'url': RELEASE['html_url']}
@@ -51,7 +53,7 @@ class Qualification(unittest.TestCase):
             with self.subTest(value=value), patch.dict(os.environ, {'FINITE_FOUNDATION_PUBLIC_API': value}), \
                     patch.object(updater, 'get_json', return_value={}) as get:
                 updater.api('git/ref/heads/main')
-                get.assert_called_once_with('repos/closure-labs/foundation/git/ref/heads/main', public=expected)
+            get.assert_called_once_with('repos/closure-labs/foundation/git/ref/heads/main', missing=False, public=expected)
 
     def test_exact_push_success_and_attempt_specific_gate(self):
         result, api = self.check()
@@ -134,6 +136,41 @@ class Qualification(unittest.TestCase):
                 updater.release_selection(TAG)
             api.assert_called_once()
 
+    def test_discovery_skips_unpublished_immutable_pending_and_unstable_tags(self):
+        for release in (None, {**RELEASE, 'draft': True}, {**RELEASE, 'prerelease': True}, {**RELEASE, 'immutable': False}):
+            with self.subTest(release=release), patch.object(updater, 'api', return_value=release) as api:
+                self.assertIsNone(updater.release_selection(TAG, discover=True))
+                api.assert_called_once_with(f'releases/tags/{TAG}', missing=True)
+
+
+class ReleaseLine(unittest.TestCase):
+    def test_discovery_ranks_numeric_versions_on_the_line_and_uses_published_tags(self):
+        tags = [{'ref': f'refs/tags/{tag}'} for tag in ('v0.6.2', 'v0.6.10', 'v0.6.11', 'v0.7.0', 'v0.6.12-rc1')]
+        published = {**SELECTION, 'tag': 'v0.6.10'}
+        branch = {'ref': f'refs/heads/{LINE}', 'object': {'type': 'commit', 'sha': LINE_HEAD}}
+        comparison = {'status': 'ahead', 'base_commit': {'sha': REV}, 'merge_base_commit': {'sha': REV}}
+        with (patch.object(updater, 'api', side_effect=[branch, tags, comparison]) as api,
+              patch.object(updater, 'release_selection', side_effect=[None, published]) as release):
+            self.assertEqual(updater.tracked_release(LINE, METADATA), published)
+        self.assertEqual([args.args[0] for args in release.call_args_list], ['v0.6.11', 'v0.6.10'])
+        self.assertEqual([args.args[0] for args in api.call_args_list],
+                         [f'git/ref/heads/{LINE}', 'git/matching-refs/tags/v0.6.', f'compare/{REV}...{LINE_HEAD}'])
+
+    def test_older_line_does_not_override_a_newer_explicit_selection(self):
+        current = {**METADATA, 'version': '0.7.0', 'releaseTag': 'v0.7.0'}
+        with (patch.object(updater, 'branch_revision', return_value=LINE_HEAD),
+              patch.object(updater, 'api', return_value=[{'ref': 'refs/tags/v0.6.11'}]),
+              patch.object(updater, 'release_selection') as release):
+            self.assertIsNone(updater.tracked_release(LINE, current))
+        release.assert_not_called()
+
+    def test_highest_published_tag_outside_the_line_fails_closed(self):
+        with (patch.object(updater, 'branch_revision', return_value=LINE_HEAD),
+              patch.object(updater, 'api', side_effect=[[{'ref': 'refs/tags/v0.6.0'}], {'status': 'diverged'}]),
+              patch.object(updater, 'release_selection', return_value=SELECTION),
+              self.assertRaisesRegex(ValueError, 'release is not on release-0.6')):
+            updater.tracked_release(LINE, METADATA)
+
 
 class Transaction(unittest.TestCase):
     def setUp(self):
@@ -149,8 +186,14 @@ class Transaction(unittest.TestCase):
                      'foundation': {**LOCKED, 'rev': OLD}, 'other': {'rev': 'c' * 40}}
         (self.root / updater.LOCK).write_text(json.dumps(self.lock))
         (self.root / updater.RECEIPT).write_text(json.dumps({**METADATA, 'rev': OLD}))
+        (self.root / updater.TRACK).write_text('main\n')
         self.before = {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
         self.evidence = {'workflow': updater.WORKFLOW, 'runId': 42, 'runAttempt': 2, 'url': 'https://github.com/closure-labs/foundation/actions/runs/42'}
+
+    def track_line(self):
+        path = self.root / updater.TRACK
+        path.write_text(LINE + '\n')
+        self.before[path] = path.read_bytes()
 
     def execute(self, metadata=None, main=REV, evidence=None, comparison=None, pin=None, check=False,
                 during_resolution=None):
@@ -179,15 +222,17 @@ class Transaction(unittest.TestCase):
         for path, before in self.before.items():
             self.assertEqual(path.read_bytes(), before, str(path))
 
-    def release_proposal(self, *, selection=SELECTION, source=None, evidence=None, comparison=None, check=False):
+    def release_proposal(self, *, selection=SELECTION, source=None, evidence=None, comparison=None, check=False,
+                         track=None, branch_rev=REV):
         evidence = evidence or {**self.evidence, 'workflow': updater.RELEASE_WORKFLOW}
         comparison = comparison or {'status': 'ahead', 'base_commit': {'sha': OLD}, 'merge_base_commit': {'sha': OLD}}
         with patch.object(updater, 'exact_source', return_value=(LOCKED, source or {**METADATA, 'version': TAG[1:]})), \
                 patch.object(updater, 'api', return_value=comparison), \
                 patch.object(updater, 'release_selection', return_value=selection), \
+                patch.object(updater, 'branch_revision', return_value=branch_rev), \
                 patch.object(updater, 'qualification', return_value=evidence), \
                 patch.object(updater, 'main_revision') as main:
-            result = updater.update(self.root, REV, evidence, check=check, release=SELECTION)
+            result = updater.update(self.root, REV, evidence, check=check, release=SELECTION, track=track)
             main.assert_not_called()
             return result
 
@@ -308,6 +353,17 @@ class Transaction(unittest.TestCase):
                 self.release_proposal(**options)
             self.assert_unchanged()
 
+    def test_tracked_release_rechecks_branch_and_policy_before_any_write(self):
+        self.track_line()
+        with self.assertRaisesRegex(ValueError, 'release is not on release-0.6'):
+            self.release_proposal(track=LINE, branch_rev=None)
+        self.assert_unchanged()
+        with self.assertRaisesRegex(ValueError, 'policy changed'):
+            self.release_proposal(track='release-0.7')
+        self.assert_unchanged()
+        self.assertEqual(self.release_proposal(track=LINE, check=True)['releaseTag'], TAG)
+        self.assert_unchanged()
+
     def test_release_receipt_write_failure_restores_manifest_and_lock(self):
         replace = updater.replace
 
@@ -331,10 +387,38 @@ class Transaction(unittest.TestCase):
         release.assert_not_called()
         main.assert_not_called()
 
+    def test_missing_tracked_branch_retains_legacy_pin_without_trying_main(self):
+        self.track_line()
+        with (patch.dict(os.environ, {'FINITE_SOURCE_ROOT': str(self.root)}),
+              patch.object(updater, 'api', return_value=None) as api,
+              redirect_stdout(StringIO()) as output):
+            updater.main([])
+        api.assert_called_once_with(f'git/ref/heads/{LINE}', missing=True)
+        self.assertIn('status=waiting-for-release\n', output.getvalue())
+        self.assert_unchanged()
+
+    def test_tracked_release_distinguishes_pending_ci_from_qualified_proposal(self):
+        self.track_line()
+        evidence = {**self.evidence, 'workflow': updater.RELEASE_WORKFLOW}
+        with (patch.dict(os.environ, {'FINITE_SOURCE_ROOT': str(self.root)}),
+              patch.object(updater, 'tracked_release', return_value=SELECTION),
+              patch.object(updater, 'qualification', side_effect=[None, evidence]),
+              patch.object(updater, 'update', return_value={**METADATA, 'version': TAG[1:]}) as update):
+            with redirect_stdout(StringIO()) as output:
+                updater.main([])
+            self.assertIn('status=waiting-for-release-ci\n', output.getvalue())
+            update.assert_not_called()
+            with redirect_stdout(StringIO()) as output:
+                updater.main([])
+            self.assertIn('status=qualified-release-line\n', output.getvalue())
+            update.assert_called_once_with(self.root, REV, evidence, check=False, release=SELECTION, track=LINE)
+
     def test_cli_release_uses_qualified_exact_version_and_rejects_malformed_tag(self):
+        (self.root / updater.TRACK).write_text('release-0.7\n')
         evidence = {**self.evidence, 'workflow': updater.RELEASE_WORKFLOW}
         with (patch.dict(os.environ, {'FINITE_SOURCE_ROOT': str(self.root)}),
               patch.object(updater, 'release_selection', return_value=SELECTION) as selection,
+              patch.object(updater, 'tracked_release') as tracked,
               patch.object(updater, 'qualification', return_value=evidence) as qualify,
               patch.object(updater, 'update', return_value={**METADATA, 'version': TAG[1:]}) as update):
             for bad in ['main', 'latest', 'v0.6.0-rc1', '0.6.0', 'v00.6.0', '../v0.6.0']:
@@ -344,8 +428,9 @@ class Transaction(unittest.TestCase):
             with redirect_stdout(StringIO()) as output:
                 updater.main(['--version', TAG])
             selection.assert_called_once_with(TAG)
+            tracked.assert_not_called()
             qualify.assert_called_once_with(REV, tag=TAG)
-            update.assert_called_once_with(self.root, REV, evidence, check=False, release=SELECTION)
+            update.assert_called_once_with(self.root, REV, evidence, check=False, release=SELECTION, track=None)
             self.assertIn('status=qualified-release\n', output.getvalue())
 
 

@@ -109,9 +109,10 @@ it and runs a container from its sealed Kiri CLI with networking disabled.
 The Home Manager implementation lives in `closure-labs/foundation`. Finite
 consumes its constructor, catalog, template and helpers through the immutable
 Foundation pin in `.tack/pins.lock.json`. Change Home Manager behavior in
-Foundation and pass its canonical main CI first. Then use the Foundation updater
-to propose a new Tack pin and matching source provenance. Foundation owns its
-dependency pins. [Foundation delivery](foundation-delivery.md)
+Foundation and qualify it on the relevant release line. Once the release is
+published, the Foundation updater can propose its exact tag, Tack lock and
+source provenance. Foundation owns its dependency pins.
+[Foundation delivery](foundation-delivery.md)
 
 Finite retains image profiles, host compatibility, Nix provisioning and cloud-init
 adapters. Image payloads include an offline-ready consumer flake and the exact

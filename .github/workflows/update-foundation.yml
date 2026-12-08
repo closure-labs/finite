@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Exact published Foundation tag (vX.Y.Z). Leave empty to keep the configured update policy.
+        description: Exact published Foundation tag (vX.Y.Z). Leave empty to follow the configured release line.
         required: false
         type: string
 
@@ -110,10 +110,10 @@ jobs:
           author: ${{ steps.pr-identity.outputs.name }} <${{ steps.pr-identity.outputs.email }}>
           committer: ${{ steps.pr-identity.outputs.name }} <${{ steps.pr-identity.outputs.email }}>
           base: main
-          branch: ${{ steps.release.outputs.status == 'qualified-release' && 'automation/foundation-version' || 'automation/foundation-release' }}
+          branch: ${{ steps.release.outputs.status == 'qualified-release-line' && 'automation/foundation-release-line' || steps.release.outputs.status == 'qualified-release' && 'automation/foundation-version' || 'automation/foundation-release' }}
           delete-branch: true
           commit-message: "inputs: update Foundation to ${{ steps.release.outputs.revision }}"
-          title: "inputs: update Foundation to ${{ steps.release.outputs.status == 'qualified-release' && format('v{0}', steps.release.outputs.release) || steps.release.outputs.revision }}"
+          title: "inputs: update Foundation to ${{ startsWith(steps.release.outputs.status, 'qualified-release') && format('v{0}', steps.release.outputs.release) || steps.release.outputs.revision }}"
           add-paths: |
             .tack/pins.toml
             .tack/pins.lock.json

@@ -111,8 +111,8 @@ class Preflight(unittest.TestCase):
         self.event['merge_group']['head_sha'] = HEAD
         with self.assertRaisesRegex(ValueError, 'exact single-PR'): self.check()
 
-    def test_foundation_pin_and_receipt_keep_the_governed_tree_requirement(self):
-        for path in ('.tack/pins.toml', '.tack/pins.lock.json', 'sources/foundation.json'):
+    def test_foundation_pin_receipt_and_update_policy_require_a_governed_tree(self):
+        for path in ('.tack/pins.toml', '.tack/pins.lock.json', 'sources/foundation.json', 'sources/foundation-release-line'):
             self.files[0]['filename'] = self.reviewed[0]['path'] = self.target[0]['path'] = path
             self.target[0]['sha'] = 'd' * 40
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'governed content differs'):
