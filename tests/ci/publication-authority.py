@@ -97,6 +97,22 @@ class PublicationAuthority(unittest.TestCase):
         self.assertLess(signer.index(step('sign', 'Generate short-lived read-only authority token')),
                         signer.index(step('sign', 'Sign the independently scanned immutable digest')))
 
+    def test_signing_artifact_transport_does_not_use_the_authority_token(self):
+        signer = JOBS['sign']['steps']
+        download = step('sign', 'Download current-run security evidence for signing')
+        verify = step('sign', 'Authenticate native evidence and human admission before signing credentials')
+        self.assertEqual(JOBS['sign']['permissions']['actions'], 'read')
+        self.assertEqual(download['env'], {'GH_TOKEN': '${{ github.token }}',
+                                           'SECURITY_ARTIFACT': '${{ needs.security.outputs.evidence }}'})
+        self.assertIn('gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$SECURITY_ARTIFACT"',
+                      download['run'])
+        self.assertNotIn('gh run download', verify['run'])
+        self.assertEqual(verify['env']['GH_TOKEN'], TOKEN)
+        self.assertNotIn('continue-on-error', download)
+        self.assertNotIn('continue-on-error', verify)
+        self.assertLess(signer.index(download), signer.index(verify))
+        self.assertLess(signer.index(verify), signer.index(step('sign', 'Prepare pinned scoped credential resolver')))
+
     def test_reusable_secrets_are_optional_for_legacy_and_forwarded_from_build(self):
         # YAML 1.1 parses GitHub's `on` key as True.
         secrets = WORKFLOW.get('on', WORKFLOW.get(True))['workflow_call']['secrets']
