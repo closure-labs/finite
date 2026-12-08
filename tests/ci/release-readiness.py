@@ -375,6 +375,16 @@ class DeliveryHistory(unittest.TestCase):
         self.jobs[number] = [{'name': f'Publish ({channel}) / {suffix}', 'conclusion': 'success',
                              'completed_at': (self.now - timedelta(hours=age)).isoformat()}
                             for channel in channels for suffix in ('qualification / aggregate', 'promote')]
+        return self.runs[-1]
+
+    def add_native_job(self, run, name, conclusion='success', *, age=1, status='completed'):
+        jobs = self.jobs[run['id']]
+        job = {'name': f'Native production / {name}', 'id': run['id'] * 100 + len(jobs) + 1,
+               'status': status, 'conclusion': conclusion, 'head_sha': run['head_sha'],
+               'run_id': run['id'], 'run_attempt': run['run_attempt'],
+               'completed_at': (self.now - timedelta(hours=age)).isoformat()}
+        jobs.append(job)
+        return job
 
     def api(self, endpoint):
         self.requests.append(endpoint)
@@ -411,6 +421,81 @@ class DeliveryHistory(unittest.TestCase):
         self.assertTrue(report['healthy'])
         for channel in ready.CHANNELS:
             self.assertEqual(report['channels'][channel]['promoted']['runId'], 1)
+
+    def test_records_native_attempts_for_both_profiles_and_keeps_legacy_healthy(self):
+        stable = self.add_run(3)
+        stable.update(path='.github/workflows/build.yml', repository={'full_name': ready.REPOSITORY},
+                      event='workflow_dispatch', display_title='Build Finite', run_attempt=2)
+        self.add_native_job(stable, 'Verify exact production image and boot its ISO', age=80)
+        stable_promotion = self.add_native_job(stable, 'Publish the verified native stable update channel', age=79)
+        self.add_native_job(stable, 'Publish the verified native developer update channel', conclusion='skipped')
+        dev = self.add_run(2, ready.CHANNELS)
+        dev.update(path=stable['path'], repository=stable['repository'], event='schedule')
+        dev_qualification = self.add_native_job(dev, 'Verify exact production image and boot its ISO')
+        self.add_native_job(dev, 'Publish the verified native developer update channel')
+
+        report = self.inspect()
+        self.assertTrue(report['healthy'])
+        self.assertEqual(report['channels']['finite']['promoted']['runId'], 2)
+        self.assertEqual(report['channels']['finite-native']['promoted'], {
+            'runId': 3, 'runAttempt': 2, 'revision': stable['head_sha'],
+            'completedAt': stable_promotion['completed_at'], 'jobId': stable_promotion['id']})
+        self.assertEqual(report['channels']['finite-native-dev']['qualified']['jobId'], dev_qualification['id'])
+        self.assertIn('/actions/runs/3/attempts/2', delivery.summary(report))
+        self.assertIn('Current public tag digests are verified separately', delivery.summary(report))
+        self.assertEqual(len(self.requests), 3)
+
+    def test_failed_new_source_attempt_and_skipped_jobs_preserve_older_native_evidence(self):
+        newer = self.add_run(3, ready.CHANNELS, conclusion='failure')
+        newer.update(path='.github/workflows/build.yml', repository={'full_name': ready.REPOSITORY},
+                     event='workflow_dispatch', display_title='Build Finite [target:finite-native-dev]', head_sha='c' * 40)
+        seal = self.add_native_job(newer, 'Seal the exact native root in the protected environment', conclusion='failure')
+        seal['steps'] = [{'name': 'Upload verified sealed candidate without signing credentials', 'conclusion': 'failure'}]
+        self.add_native_job(newer, 'Verify exact production image and boot its ISO', conclusion='skipped')
+        self.add_native_job(newer, 'Publish the verified native developer update channel', conclusion='skipped')
+        older = self.add_run(2)
+        older.update(path=newer['path'], repository=newer['repository'], event='schedule', run_attempt=4)
+        self.add_native_job(older, 'Verify exact production image and boot its ISO', age=22)
+        self.add_native_job(older, 'Publish the verified native developer update channel', age=20)
+        irrelevant = self.add_run(1)
+        irrelevant.update(path=newer['path'], repository=newer['repository'])
+        self.add_native_job(irrelevant, 'Verify exact production image and boot its ISO', conclusion='skipped')
+
+        report = self.inspect()
+        dev = report['channels']['finite-native-dev']
+        self.assertEqual(dev['latestAttempt'], {'runId': 3, 'runAttempt': 1, 'revision': 'c' * 40,
+                                               'state': 'failure', 'qualified': 'skipped', 'promoted': 'skipped'})
+        self.assertEqual(dev['promoted']['runAttempt'], 4)
+        self.assertEqual(dev['qualified']['runId'], 2)
+        self.assertEqual(report['channels']['finite-native'], {'qualified': None, 'promoted': None, 'latestAttempt': None})
+        self.assertIn('source differs from this health run', delivery.summary({**report, 'snapshot': {'revision': SHA}}))
+        self.assertIn('qualification skipped, promotion skipped', delivery.summary(report))
+
+    def test_conflicting_channel_and_wrong_attempt_cannot_claim_native_receipts(self):
+        wrong_channel = self.add_run(3, ready.CHANNELS)
+        wrong_channel.update(path='.github/workflows/build.yml', repository={'full_name': ready.REPOSITORY},
+                             event='workflow_dispatch', display_title='Build Finite [target:finite-native]')
+        self.add_native_job(wrong_channel, 'Verify exact production image and boot its ISO')
+        self.add_native_job(wrong_channel, 'Publish the verified native developer update channel')
+        wrong_attempt = self.add_run(2)
+        wrong_attempt.update(path=wrong_channel['path'], repository=wrong_channel['repository'],
+                             event='workflow_dispatch', display_title='Build Finite [target:finite-native]', run_attempt=2)
+        qualification = self.add_native_job(wrong_attempt, 'Verify exact production image and boot its ISO')
+        qualification['run_attempt'] = 1
+        promotion = self.add_native_job(wrong_attempt, 'Publish the verified native stable update channel')
+        promotion['head_sha'] = 'a' * 40
+        wrong_workflow = self.add_run(1)
+        wrong_workflow.update(path='.github/workflows/unrelated.yml', repository=wrong_channel['repository'])
+        self.add_native_job(wrong_workflow, 'Verify exact production image and boot its ISO')
+
+        report = self.inspect()
+        self.assertTrue(report['healthy'])
+        self.assertIsNone(report['channels']['finite-native-dev']['latestAttempt'])
+        stable = report['channels']['finite-native']
+        self.assertIsNone(stable['promoted'])
+        self.assertIsNone(stable['qualified'])
+        self.assertEqual(stable['latestAttempt']['runId'], 2)
+        self.assertEqual(stable['latestAttempt']['promoted'], 'unobserved')
 
     def test_native_completion_controls_exact_freshness_boundary(self):
         for hours, healthy in ((35.999, True), (36, False), (37, False)):
