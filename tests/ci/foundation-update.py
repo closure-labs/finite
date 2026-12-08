@@ -36,7 +36,7 @@ SELECTION = {'tag': TAG, 'rev': REV, 'id': RELEASE['id'], 'url': RELEASE['html_u
 
 
 class Qualification(unittest.TestCase):
-    def check(self, run=None, gates=None, runs=None, tag=None):
+    def check(self, run=None, gates=None, runs=None, tag=None, branch='main'):
         inventory = [RUN] if runs is None else runs
         workflow = updater.RELEASE_WORKFLOW if tag else updater.WORKFLOW
         responses = [{'id': 7, 'path': workflow, 'state': 'active'},
@@ -45,7 +45,7 @@ class Qualification(unittest.TestCase):
                      {'total_count': len(gates if gates is not None else [GATE]),
                       'jobs': gates if gates is not None else [GATE]}, run or RUN]
         with patch.object(updater, 'api', side_effect=responses) as api:
-            result = updater.qualification(REV, tag=tag)
+            result = updater.qualification(REV, tag=tag, branch=branch)
             return result, api
 
     def test_public_transport_requires_explicit_opt_in(self):
@@ -60,6 +60,16 @@ class Qualification(unittest.TestCase):
         self.assertEqual(result['runId'], 42)
         self.assertEqual(result['runAttempt'], 2)
         self.assertIn('attempts/2/jobs', api.call_args_list[-2].args[0])
+
+    def test_maintenance_branch_requires_its_own_exact_push(self):
+        run = {**RUN, 'head_branch': LINE}
+        result, api = self.check(run=run, branch=LINE)
+        self.assertEqual(result['runId'], run['id'])
+        self.assertEqual(api.call_args_list[1].args[0],
+                         f'actions/workflows/7/runs?branch={LINE}&event=push&head_sha={REV}&per_page=100')
+        for invalid in (RUN, {**run, 'head_branch': 'release-0.7'}, {**run, 'event': 'workflow_dispatch'}):
+            with self.subTest(run=invalid), self.assertRaisesRegex(ValueError, 'canonical push'):
+                self.check(run=invalid, branch=LINE)
 
     def test_no_canonical_run_waits_without_fetching_jobs(self):
         result, api = self.check(runs=[])
@@ -136,40 +146,18 @@ class Qualification(unittest.TestCase):
                 updater.release_selection(TAG)
             api.assert_called_once()
 
-    def test_discovery_skips_unpublished_immutable_pending_and_unstable_tags(self):
-        for release in (None, {**RELEASE, 'draft': True}, {**RELEASE, 'prerelease': True}, {**RELEASE, 'immutable': False}):
-            with self.subTest(release=release), patch.object(updater, 'api', return_value=release) as api:
-                self.assertIsNone(updater.release_selection(TAG, discover=True))
-                api.assert_called_once_with(f'releases/tags/{TAG}', missing=True)
-
-
 class ReleaseLine(unittest.TestCase):
-    def test_discovery_ranks_numeric_versions_on_the_line_and_uses_published_tags(self):
-        tags = [{'ref': f'refs/tags/{tag}'} for tag in ('v0.6.2', 'v0.6.10', 'v0.6.11', 'v0.7.0', 'v0.6.12-rc1')]
-        published = {**SELECTION, 'tag': 'v0.6.10'}
+    def test_resolves_only_the_named_branch_commit(self):
         branch = {'ref': f'refs/heads/{LINE}', 'object': {'type': 'commit', 'sha': LINE_HEAD}}
-        comparison = {'status': 'ahead', 'base_commit': {'sha': REV}, 'merge_base_commit': {'sha': REV}}
-        with (patch.object(updater, 'api', side_effect=[branch, tags, comparison]) as api,
-              patch.object(updater, 'release_selection', side_effect=[None, published]) as release):
-            self.assertEqual(updater.tracked_release(LINE, METADATA), published)
-        self.assertEqual([args.args[0] for args in release.call_args_list], ['v0.6.11', 'v0.6.10'])
-        self.assertEqual([args.args[0] for args in api.call_args_list],
-                         [f'git/ref/heads/{LINE}', 'git/matching-refs/tags/v0.6.', f'compare/{REV}...{LINE_HEAD}'])
-
-    def test_older_line_does_not_override_a_newer_explicit_selection(self):
-        current = {**METADATA, 'version': '0.7.0', 'releaseTag': 'v0.7.0'}
-        with (patch.object(updater, 'branch_revision', return_value=LINE_HEAD),
-              patch.object(updater, 'api', return_value=[{'ref': 'refs/tags/v0.6.11'}]),
-              patch.object(updater, 'release_selection') as release):
-            self.assertIsNone(updater.tracked_release(LINE, current))
-        release.assert_not_called()
-
-    def test_highest_published_tag_outside_the_line_fails_closed(self):
-        with (patch.object(updater, 'branch_revision', return_value=LINE_HEAD),
-              patch.object(updater, 'api', side_effect=[[{'ref': 'refs/tags/v0.6.0'}], {'status': 'diverged'}]),
-              patch.object(updater, 'release_selection', return_value=SELECTION),
-              self.assertRaisesRegex(ValueError, 'release is not on release-0.6')):
-            updater.tracked_release(LINE, METADATA)
+        with patch.object(updater, 'api', return_value=branch) as api:
+            self.assertEqual(updater.branch_revision(LINE, missing=True), LINE_HEAD)
+        api.assert_called_once_with(f'git/ref/heads/{LINE}', missing=True)
+        for invalid in ({**branch, 'ref': 'refs/heads/main'},
+                        {**branch, 'object': {'type': 'tag', 'sha': LINE_HEAD}},
+                        {**branch, 'object': {'type': 'commit', 'sha': LINE_HEAD[:7]}}):
+            with self.subTest(branch=invalid), patch.object(updater, 'api', return_value=invalid), \
+                    self.assertRaisesRegex(ValueError, 'Unexpected Foundation branch ref'):
+                updater.branch_revision(LINE)
 
 
 class Transaction(unittest.TestCase):
@@ -196,7 +184,7 @@ class Transaction(unittest.TestCase):
         self.before[path] = path.read_bytes()
 
     def execute(self, metadata=None, main=REV, evidence=None, comparison=None, pin=None, check=False,
-                during_resolution=None):
+                during_resolution=None, branch='main', live_refs=None):
         comparison = comparison or {'status': 'ahead', 'base_commit': {'sha': OLD},
                                     'merge_base_commit': {'sha': OLD}}
 
@@ -214,26 +202,24 @@ class Transaction(unittest.TestCase):
 
         with patch.object(updater, 'api', return_value=comparison), \
                 patch.object(updater, 'capture', side_effect=capture), \
-                patch.object(updater, 'main_revision', return_value=main), \
+                patch.object(updater, 'branch_revision', return_value=main, side_effect=live_refs), \
                 patch.object(updater, 'qualification', return_value=evidence or self.evidence):
-            return updater.update(self.root, REV, self.evidence, check=check)
+            return updater.update(self.root, REV, self.evidence, check=check, branch=branch)
 
     def assert_unchanged(self):
         for path, before in self.before.items():
             self.assertEqual(path.read_bytes(), before, str(path))
 
-    def release_proposal(self, *, selection=SELECTION, source=None, evidence=None, comparison=None, check=False,
-                         track=None, branch_rev=REV):
+    def release_proposal(self, *, selection=SELECTION, source=None, evidence=None, comparison=None, check=False):
         evidence = evidence or {**self.evidence, 'workflow': updater.RELEASE_WORKFLOW}
         comparison = comparison or {'status': 'ahead', 'base_commit': {'sha': OLD}, 'merge_base_commit': {'sha': OLD}}
         with patch.object(updater, 'exact_source', return_value=(LOCKED, source or {**METADATA, 'version': TAG[1:]})), \
                 patch.object(updater, 'api', return_value=comparison), \
                 patch.object(updater, 'release_selection', return_value=selection), \
-                patch.object(updater, 'branch_revision', return_value=branch_rev), \
                 patch.object(updater, 'qualification', return_value=evidence), \
-                patch.object(updater, 'main_revision') as main:
-            result = updater.update(self.root, REV, evidence, check=check, release=SELECTION, track=track)
-            main.assert_not_called()
+                patch.object(updater, 'branch_revision') as branch:
+            result = updater.update(self.root, REV, evidence, check=check, release=SELECTION)
+            branch.assert_not_called()
             return result
 
     def test_same_version_new_revision_with_provenance(self):
@@ -318,19 +304,19 @@ class Transaction(unittest.TestCase):
     def test_cli_check_and_github_output_contract(self):
         github_output = self.root / 'github-output'
         with patch.dict(os.environ, {'FINITE_SOURCE_ROOT': str(self.root)}), \
-                patch.object(updater, 'main_revision', return_value=REV), \
+                patch.object(updater, 'branch_revision', return_value=REV), \
                 patch.object(updater, 'qualification', return_value=self.evidence), \
                 patch.object(updater, 'update', return_value=METADATA) as update:
             with redirect_stdout(StringIO()) as displayed:
                 updater.main(['--check'])
             self.assertIn('changed=false\n', displayed.getvalue())
             self.assertIn('status=update-available\n', displayed.getvalue())
-            update.assert_called_once_with(self.root, REV, self.evidence, check=True)
+            update.assert_called_once_with(self.root, REV, self.evidence, check=True, branch='main')
 
             updater.main([str(github_output)])
             self.assertEqual(github_output.read_text(),
                              f'changed=true\nrelease=0.5.1\nrevision={REV}\nstatus=qualified-main\n')
-            update.assert_called_with(self.root, REV, self.evidence, check=False)
+            update.assert_called_with(self.root, REV, self.evidence, check=False, branch='main')
 
     def test_release_proposal_keeps_exact_tack_declaration_pin_and_evidence(self):
         self.assertEqual(self.release_proposal(check=True)['releaseTag'], TAG)
@@ -353,15 +339,60 @@ class Transaction(unittest.TestCase):
                 self.release_proposal(**options)
             self.assert_unchanged()
 
-    def test_tracked_release_rechecks_branch_and_policy_before_any_write(self):
+    def test_tracked_branch_pin_declares_branch_and_records_push_evidence(self):
         self.track_line()
-        with self.assertRaisesRegex(ValueError, 'release is not on release-0.6'):
-            self.release_proposal(track=LINE, branch_rev=None)
+        source = {**METADATA, 'version': '0.6.0'}
+        self.assertEqual(self.execute(metadata=source, branch=LINE, check=True)['upstreamBranch'], LINE)
         self.assert_unchanged()
-        with self.assertRaisesRegex(ValueError, 'policy changed'):
-            self.release_proposal(track='release-0.7')
-        self.assert_unchanged()
-        self.assertEqual(self.release_proposal(track=LINE, check=True)['releaseTag'], TAG)
+        metadata = self.execute(metadata=source, branch=LINE)
+        url = updater.REFERENCE + LINE
+        _, lock, receipt = updater.snapshot(self.root)
+        self.assertEqual(lock, {**self.lock, '$declared': {**self.lock['$declared'], 'foundation': url}, 'foundation': LOCKED})
+        self.assertEqual(receipt, {**metadata, 'upstreamCI': self.evidence})
+        self.assertEqual(receipt['upstreamBranch'], LINE)
+        self.assertNotIn('releaseTag', receipt)
+        self.assertEqual((self.root / updater.PINS).read_bytes(),
+                         self.before[self.root / updater.PINS].replace(updater.MAIN.encode(), url.encode()))
+
+    def test_tracked_branch_rechecks_tip_attempt_version_and_config_before_writing(self):
+        self.track_line()
+        source = {**METADATA, 'version': '0.6.0'}
+        options = (
+            ({'branch': 'release-0.7'}, 'policy changed'),
+            ({'live_refs': [REV, LINE_HEAD]}, 'qualification changed'),
+            ({'main': LINE_HEAD}, 'qualification changed'),
+            ({'evidence': {**self.evidence, 'runAttempt': 3}}, 'qualification changed'),
+            ({'metadata': {**source, 'version': '0.7.0'}}, 'does not match'),
+            ({'metadata': {**source, 'releaseTag': TAG}}, 'updater-owned provenance'),
+        )
+        for overrides, message in options:
+            args = {'metadata': source, 'branch': LINE, **overrides}
+            with self.subTest(options=overrides), self.assertRaisesRegex(ValueError, message):
+                self.execute(**args)
+            self.assert_unchanged()
+
+    def test_branch_receipt_rejects_mixed_tag_wrong_series_or_tag_ci(self):
+        self.track_line()
+        self.execute(metadata={**METADATA, 'version': '0.6.0'}, branch=LINE)
+        receipt_path = self.root / updater.RECEIPT
+        receipt = json.loads(receipt_path.read_text())
+        for change in ({'releaseTag': TAG}, {'upstreamRelease': {}}, {'upstreamBranch': 'release-0.7'},
+                       {'upstreamCI': {**self.evidence, 'workflow': updater.RELEASE_WORKFLOW}}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'Foundation .* receipt'):
+                receipt_path.write_text(json.dumps({**receipt, **change}))
+                updater.snapshot(self.root)
+
+    def test_branch_ref_update_rolls_back_when_receipt_write_fails(self):
+        self.track_line()
+        replace = updater.replace
+
+        def fail_receipt(path, content):
+            if path == self.root / updater.RECEIPT:
+                raise OSError('receipt write failed')
+            replace(path, content)
+
+        with patch.object(updater, 'replace', side_effect=fail_receipt), self.assertRaises(OSError):
+            self.execute(metadata={**METADATA, 'version': '0.6.0'}, branch=LINE)
         self.assert_unchanged()
 
     def test_release_receipt_write_failure_restores_manifest_and_lock(self):
@@ -380,12 +411,12 @@ class Transaction(unittest.TestCase):
         self.release_proposal()
         with (patch.dict(os.environ, {'FINITE_SOURCE_ROOT': str(self.root)}),
               patch.object(updater, 'release_selection') as release,
-              patch.object(updater, 'main_revision') as main,
+              patch.object(updater, 'branch_revision') as branch,
               redirect_stdout(StringIO()) as output):
             updater.main([])
         self.assertEqual(output.getvalue(), f'changed=false\nrelease=0.6.0\nrevision={REV}\nstatus=current\n')
         release.assert_not_called()
-        main.assert_not_called()
+        branch.assert_not_called()
 
     def test_missing_tracked_branch_retains_legacy_pin_without_trying_main(self):
         self.track_line()
@@ -394,31 +425,35 @@ class Transaction(unittest.TestCase):
               redirect_stdout(StringIO()) as output):
             updater.main([])
         api.assert_called_once_with(f'git/ref/heads/{LINE}', missing=True)
-        self.assertIn('status=waiting-for-release\n', output.getvalue())
+        self.assertIn('status=waiting-for-release-branch\n', output.getvalue())
         self.assert_unchanged()
 
-    def test_tracked_release_distinguishes_pending_ci_from_qualified_proposal(self):
+    def test_tracked_branch_distinguishes_pending_ci_from_qualified_proposal_without_tags(self):
         self.track_line()
-        evidence = {**self.evidence, 'workflow': updater.RELEASE_WORKFLOW}
         with (patch.dict(os.environ, {'FINITE_SOURCE_ROOT': str(self.root)}),
-              patch.object(updater, 'tracked_release', return_value=SELECTION),
-              patch.object(updater, 'qualification', side_effect=[None, evidence]),
+              patch.object(updater, 'branch_revision', return_value=REV) as branch,
+              patch.object(updater, 'release_selection') as release,
+              patch.object(updater, 'qualification', side_effect=[None, self.evidence]) as qualification,
               patch.object(updater, 'update', return_value={**METADATA, 'version': TAG[1:]}) as update):
             with redirect_stdout(StringIO()) as output:
                 updater.main([])
-            self.assertIn('status=waiting-for-release-ci\n', output.getvalue())
+            self.assertIn('status=waiting-for-release-branch-ci\n', output.getvalue())
             update.assert_not_called()
             with redirect_stdout(StringIO()) as output:
                 updater.main([])
-            self.assertIn('status=qualified-release-line\n', output.getvalue())
-            update.assert_called_once_with(self.root, REV, evidence, check=False, release=SELECTION, track=LINE)
+            self.assertIn('status=qualified-release-branch\n', output.getvalue())
+            update.assert_called_once_with(self.root, REV, self.evidence, check=False, branch=LINE)
+        release.assert_not_called()
+        self.assertEqual(branch.call_count, 2)
+        branch.assert_called_with(LINE, missing=True)
+        qualification.assert_called_with(REV, branch=LINE)
 
     def test_cli_release_uses_qualified_exact_version_and_rejects_malformed_tag(self):
         (self.root / updater.TRACK).write_text('release-0.7\n')
         evidence = {**self.evidence, 'workflow': updater.RELEASE_WORKFLOW}
         with (patch.dict(os.environ, {'FINITE_SOURCE_ROOT': str(self.root)}),
               patch.object(updater, 'release_selection', return_value=SELECTION) as selection,
-              patch.object(updater, 'tracked_release') as tracked,
+              patch.object(updater, 'branch_revision') as branch,
               patch.object(updater, 'qualification', return_value=evidence) as qualify,
               patch.object(updater, 'update', return_value={**METADATA, 'version': TAG[1:]}) as update):
             for bad in ['main', 'latest', 'v0.6.0-rc1', '0.6.0', 'v00.6.0', '../v0.6.0']:
@@ -428,9 +463,9 @@ class Transaction(unittest.TestCase):
             with redirect_stdout(StringIO()) as output:
                 updater.main(['--version', TAG])
             selection.assert_called_once_with(TAG)
-            tracked.assert_not_called()
+            branch.assert_not_called()
             qualify.assert_called_once_with(REV, tag=TAG)
-            update.assert_called_once_with(self.root, REV, evidence, check=False, release=SELECTION, track=None)
+            update.assert_called_once_with(self.root, REV, evidence, check=False, release=SELECTION)
             self.assertIn('status=qualified-release\n', output.getvalue())
 
 

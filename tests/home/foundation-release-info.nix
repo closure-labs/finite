@@ -32,6 +32,18 @@ let
   badPin = builtins.tryEval (resolve {tackLock = mainLock;});
   missingTag = builtins.tryEval (resolve {receipt = mainReceipt;});
   badHash = builtins.tryEval (resolve {receipt = receipt // {narHash = "invalid";};});
+  branchSource = sourceInfo // {version = "0.6.1";};
+  branchReceipt = {
+    inherit (branchSource) rev narHash version;
+    upstreamBranch = "release-0.6";
+    upstreamCI = receipt.upstreamCI // {workflow = ".github/workflows/check.yml";};
+  };
+  branchArgs = {
+    foundation.lib.sourceInfo = branchSource;
+    receipt = branchReceipt;
+    tackLock = tackLock // {"$declared".foundation = "github:closure-labs/foundation/release-0.6";};
+  };
+  rejectsBranch = overrides: !(builtins.tryEval (resolve (branchArgs // overrides))).success;
 in
   assert resolve {
     receipt = mainReceipt;
@@ -39,6 +51,11 @@ in
   }
   == sourceInfo;
   assert resolve {} == sourceInfo // {inherit (receipt) releaseTag upstreamCI upstreamRelease;};
+  assert resolve branchArgs == branchSource // {inherit (branchReceipt) upstreamBranch upstreamCI;};
+  assert rejectsBranch {tackLock = mainLock;};
+  assert rejectsBranch {receipt = branchReceipt // {version = "0.7.1";};};
+  assert rejectsBranch {receipt = branchReceipt // {inherit (receipt) upstreamCI;};};
+  assert rejectsBranch {receipt = branchReceipt // {inherit (receipt) releaseTag;};};
   assert !badPin.success;
   assert !missingTag.success;
   assert !badHash.success; true

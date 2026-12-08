@@ -99,11 +99,31 @@ class Contract(unittest.TestCase):
             (root / 'sources/foundation.json').write_text(json.dumps(source))
             self.assertEqual(prepare.foundation_source(root), expected)
             lock = json.loads(lock_path.read_text())
+            lock['$declared']['foundation'] = 'github:closure-labs/foundation/release-0.6'
+            lock_path.write_text(json.dumps(lock))
+            source.pop('releaseTag', None)
+            source.pop('upstreamRelease', None)
+            branch_ci = {'workflow': '.github/workflows/check.yml', 'runId': 42, 'runAttempt': 1,
+                         'url': 'https://github.com/closure-labs/foundation/actions/runs/42'}
+            source.update(version='0.6.0', upstreamBranch='release-0.6', upstreamCI=branch_ci)
+            (root / 'sources/foundation.json').write_text(json.dumps(source))
+            base = {key: value for key, value in expected.items() if key not in
+                    ('releaseTag', 'upstreamRelease', 'upstreamBranch', 'upstreamCI')}
+            self.assertEqual(prepare.foundation_source(root),
+                             {**base, 'version': '0.6.0', 'upstreamBranch': 'release-0.6', 'upstreamCI': branch_ci})
+            source.update(upstreamBranch='release-0.7')
+            (root / 'sources/foundation.json').write_text(json.dumps(source))
+            with self.assertRaisesRegex(ValueError, 'Unexpected Foundation maintenance branch'):
+                prepare.foundation_source(root)
+            del source['upstreamBranch']
             lock['$declared']['foundation'] = 'github:closure-labs/foundation/v0.6.0'
             lock_path.write_text(json.dumps(lock))
-            source.update(version='0.6.0', releaseTag='v0.6.0')
+            release_ci = {**branch_ci, 'workflow': '.github/workflows/release.yml'}
+            release = {'id': 9, 'url': 'https://github.com/closure-labs/foundation/releases/tag/v0.6.0'}
+            source.update(version='0.6.0', releaseTag='v0.6.0', upstreamCI=release_ci, upstreamRelease=release)
             (root / 'sources/foundation.json').write_text(json.dumps(source))
-            self.assertEqual(prepare.foundation_source(root), {**expected, 'version': '0.6.0'})
+            self.assertEqual(prepare.foundation_source(root), {**base, 'version': '0.6.0', 'releaseTag': 'v0.6.0',
+                                                               'upstreamCI': release_ci, 'upstreamRelease': release})
             source['rev'] = 'a' * 40
             (root / 'sources/foundation.json').write_text(json.dumps(source))
             with self.assertRaisesRegex(ValueError, 'differs from the lock'):

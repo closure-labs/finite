@@ -7,6 +7,9 @@ import re
 import subprocess
 
 ALL = {'home-manager', 'homebrew', 'nix-lifecycle'}
+VERSION_NUMBER = r'(?:0|[1-9][0-9]*)'
+FOUNDATION_REF = (rf'github:closure-labs/foundation/(?:main|release-{VERSION_NUMBER}\.{VERSION_NUMBER}'
+                  rf'|v{VERSION_NUMBER}\.{VERSION_NUMBER}\.{VERSION_NUMBER})')
 
 def git(repo, *args):
     return subprocess.check_output(['git', '-C', str(repo), *args], timeout=30)
@@ -44,8 +47,7 @@ def snapshot(lock, tack=None):
     if tack is not None:
         foundation = tack['foundation']
         if ('foundation' in result
-                or not re.fullmatch(r'github:closure-labs/foundation/(?:main|v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))',
-                                    tack['$declared']['foundation'])
+                or not re.fullmatch(FOUNDATION_REF, tack['$declared']['foundation'])
                 or (foundation.get('type'), foundation.get('owner'), foundation.get('repo'))
                 != ('github', 'closure-labs', 'foundation')
                 or not re.fullmatch(r'[0-9a-f]{40}', foundation.get('rev', ''))
