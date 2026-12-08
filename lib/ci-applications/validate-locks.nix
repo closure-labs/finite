@@ -35,23 +35,35 @@ pkgs.writeShellApplication {
 
     source = json.loads(Path("sources/foundation.json").read_text())
     tag = source.get("releaseTag")
+    branch = source.get("upstreamBranch")
+    ci = source.get("upstreamCI")
     ref = "main"
+
+    def positive_int(value):
+        return type(value) is int and value > 0
+
+    def qualified_ci(workflow):
+        return (isinstance(ci, dict) and ci.get("workflow") == workflow
+                and positive_int(ci.get("runId")) and positive_int(ci.get("runAttempt"))
+                and ci.get("url") == f"https://github.com/closure-labs/foundation/actions/runs/{ci['runId']}")
+
     if tag is not None:
         release = source.get("upstreamRelease")
-        ci = source.get("upstreamCI")
-
-        def positive_int(value):
-            return type(value) is int and value > 0
-
-        if (not isinstance(tag, str) or not re.fullmatch(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", tag)
+        if (branch is not None or not isinstance(tag, str)
+                or not re.fullmatch(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", tag)
                 or tag[1:] != source.get("version")
                 or not isinstance(release, dict) or not positive_int(release.get("id"))
                 or release.get("url") != f"https://github.com/closure-labs/foundation/releases/tag/{tag}"
-                or not isinstance(ci, dict) or ci.get("workflow") != ".github/workflows/release.yml"
-                or not positive_int(ci.get("runId")) or not positive_int(ci.get("runAttempt"))
-                or ci.get("url") != f"https://github.com/closure-labs/foundation/actions/runs/{ci.get('runId')}"):
+                or not qualified_ci(".github/workflows/release.yml")):
             raise SystemExit("Unexpected Foundation release receipt")
         ref = tag
+    elif branch is not None:
+        number = r"(?:0|[1-9][0-9]*)"
+        version = re.fullmatch(rf"({number}\.{number})\.{number}", source.get("version", ""))
+        if (version is None or branch != "release-" + version[1] or "upstreamRelease" in source
+                or not qualified_ci(".github/workflows/check.yml")):
+            raise SystemExit("Unexpected Foundation branch receipt")
+        ref = branch
     url = "github:closure-labs/foundation/" + ref
     declarations = tomllib.loads(Path(".tack/pins.toml").read_text())
     if declarations != {"inputs": {"foundation": {"url": url}}}:

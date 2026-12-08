@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Propose a Tack pin for a qualified Foundation commit or maintenance release."""
+"""Propose a Tack pin for a qualified Foundation branch commit or published release."""
 import argparse
 import json
 import os
@@ -52,14 +52,10 @@ def branch_revision(branch, *, missing=False):
     return obj["sha"]
 
 
-def main_revision():
-    return branch_revision("main")
-
-
-def qualification(rev, *, tag=None):
+def qualification(rev, *, branch="main", tag=None):
     """No stale-success fallback: the latest canonical run/attempt must pass."""
     path, ref, gate_name = ((RELEASE_WORKFLOW, tag, "Release validation / CI gate")
-                            if tag else (WORKFLOW, "main", "CI gate"))
+                            if tag else (WORKFLOW, branch, "CI gate"))
     workflow = api("actions/workflows/" + path.rsplit("/", 1)[-1])
     if (type(workflow.get("id")) is not int or workflow["id"] <= 0
             or workflow.get("path") != path or workflow.get("state") != "active"):
@@ -111,12 +107,8 @@ def release_url(tag):
     return f"https://github.com/{REPOSITORY}/releases/tag/{tag}"
 
 
-def release_selection(tag, *, discover=False):
-    path = f"releases/tags/{tag}"
-    release = api(path, missing=True) if discover else api(path)
-    if discover and (release is None or isinstance(release, dict) and (
-            release.get("draft") is True or release.get("prerelease") is True or release.get("immutable") is False)):
-        return None
+def release_selection(tag):
+    release = api(f"releases/tags/{tag}")
     if (not isinstance(release, dict) or release.get("tag_name") != tag or not positive_int(release.get("id"))
             or release.get("draft") is not False or release.get("prerelease") is not False
             or release.get("immutable") is not True
@@ -142,8 +134,8 @@ def version_key(version):
     return tuple(map(int, version.split(".")))
 
 
-def line_tag_prefix(line):
-    return "v" + line.removeprefix("release-") + "."
+def branch_version_matches(branch, version):
+    return matches(RELEASE_LINE, branch) and version.rsplit(".", 1)[0] == branch.removeprefix("release-")
 
 
 def is_forward_descendant(base, rev):
@@ -151,32 +143,6 @@ def is_forward_descendant(base, rev):
     return (comparison.get("status") == "ahead"
             and comparison.get("base_commit", {}).get("sha") == base
             and comparison.get("merge_base_commit", {}).get("sha") == base)
-
-
-def check_line_membership(line, rev, tip):
-    if tip is None or (tip != rev and not is_forward_descendant(rev, tip)):
-        raise ValueError(f"Foundation release is not on {line}")
-
-
-def tracked_release(line, current):
-    tip = branch_revision(line, missing=True)
-    if tip is None:
-        return None
-    prefix = line_tag_prefix(line)
-    refs = api(f"git/matching-refs/tags/{prefix}")
-    if not isinstance(refs, list) or any(not isinstance(ref, dict) or not isinstance(ref.get("ref"), str) for ref in refs):
-        raise ValueError(f"Unexpected Foundation tag inventory for {line}")
-    tags = {ref["ref"].removeprefix("refs/tags/") for ref in refs if ref["ref"].startswith("refs/tags/" + prefix)}
-    versions = sorted((tag[1:] for tag in tags if matches(TAG, tag)), key=version_key, reverse=True)
-    for version in versions:
-        tag = "v" + version
-        if version_key(version) < version_key(current["version"]) or tag == current.get("releaseTag"):
-            break
-        release = release_selection(tag, discover=True)
-        if release is not None:
-            check_line_membership(line, release["rev"], tip)
-            return release
-    return None
 
 
 def validate_metadata(metadata):
@@ -196,23 +162,33 @@ def validate_pin(pin, rev):
         raise ValueError("Foundation Tack pin differs from its immutable source")
 
 
+def valid_ci_receipt(ci, workflow):
+    return (isinstance(ci, dict) and ci.get("workflow") == workflow
+            and positive_int(ci.get("runId")) and positive_int(ci.get("runAttempt"))
+            and ci.get("url") == f"https://github.com/{REPOSITORY}/actions/runs/{ci['runId']}")
+
+
 def snapshot(root):
     before = {path: (root / path).read_bytes() for path in (PINS, LOCK, RECEIPT, TRACK)}
     pins = tomllib.loads(before[PINS].decode())
     current = json.loads(before[RECEIPT])
     validate_metadata(current)
     tag = current.get("releaseTag")
+    branch = current.get("upstreamBranch")
+    ci = current.get("upstreamCI")
     url = MAIN
     if tag is not None:
         release = current.get("upstreamRelease", {})
-        ci = current.get("upstreamCI", {})
-        if (tag != "v" + current["version"] or not isinstance(release, dict) or not isinstance(ci, dict)
+        if (branch is not None or tag != "v" + current["version"] or not isinstance(release, dict)
                 or not positive_int(release.get("id")) or release.get("url") != release_url(tag)
-                or ci.get("workflow") != RELEASE_WORKFLOW or not positive_int(ci.get("runId"))
-                or not positive_int(ci.get("runAttempt"))
-                or ci.get("url") != f"https://github.com/{REPOSITORY}/actions/runs/{ci.get('runId')}"):
+                or not valid_ci_receipt(ci, RELEASE_WORKFLOW)):
             raise ValueError("Foundation release receipt differs from its selected version")
         url = REFERENCE + tag
+    elif branch is not None:
+        if ("upstreamRelease" in current or not branch_version_matches(branch, current["version"])
+                or not valid_ci_receipt(ci, WORKFLOW)):
+            raise ValueError("Foundation branch receipt differs from its selected version")
+        url = REFERENCE + branch
     if (pins["inputs"].get("foundation") != {"url": url}
             or pins.get("tack", {}).get("type", "flake") != "flake"):
         raise ValueError("Expected the Foundation flake pin declared by its receipt in the Tack manifest")
@@ -259,12 +235,14 @@ def replace(path, content):
             temporary.unlink(missing_ok=True)
 
 
-def update(root, rev, evidence, *, check=False, release=None, track=None):
+def update(root, rev, evidence, *, check=False, release=None, branch="main"):
     before, lock, current = snapshot(root)
     line = configured_track(before)
-    if (track is not None and track != line) or (release is None and line != "main"):
+    if release is None and branch != line:
         raise ValueError("Foundation update policy changed while selecting the candidate")
     locked, metadata = exact_source(rev)
+    if {"releaseTag", "upstreamRelease", "upstreamBranch", "upstreamCI"} & metadata.keys():
+        raise ValueError("Foundation source metadata contains updater-owned provenance")
     if version_key(metadata["version"]) < version_key(current["version"]):
         raise ValueError("Foundation milestone version would move backwards")
     if current["rev"] != rev:
@@ -274,12 +252,28 @@ def update(root, rev, evidence, *, check=False, release=None, track=None):
         raise ValueError("Foundation source identity changed for the current commit")
     lock["foundation"] = locked
     after = {}
+    ref = branch
     if release is not None:
         tag = release["tag"]
         if tag != "v" + metadata["version"]:
             raise ValueError(f"Foundation sources at {tag} declare version {metadata['version']}")
-        old_url = lock["$declared"]["foundation"]
-        new_url = REFERENCE + tag
+        ref = tag
+        metadata = {**metadata, "releaseTag": tag,
+                    "upstreamRelease": {"id": release["id"], "url": release["url"]}}
+        still_qualified = release_selection(tag) == release and qualification(rev, tag=tag) == evidence
+    else:
+        if branch != "main":
+            if not branch_version_matches(branch, metadata["version"]):
+                raise ValueError(f"Foundation source version {metadata['version']} does not match {branch}")
+            metadata["upstreamBranch"] = branch
+        still_qualified = (branch_revision(branch) == rev and qualification(rev, branch=branch) == evidence
+                           and branch_revision(branch) == rev)
+    if not still_qualified:
+        raise ValueError("Foundation qualification changed while preparing the proposal")
+
+    old_url = lock["$declared"]["foundation"]
+    new_url = REFERENCE + ref
+    if new_url != old_url:
         declaration, count = re.subn(
             rb"""(^[ \t]*url[ \t]*=[ \t]*)(["'])""" + re.escape(old_url.encode()) + rb"\2",
             lambda match: match[1] + match[2] + new_url.encode() + match[2],
@@ -289,15 +283,6 @@ def update(root, rev, evidence, *, check=False, release=None, track=None):
             raise ValueError("Cannot update the Foundation URL in the Tack manifest")
         after[PINS] = declaration
         lock["$declared"]["foundation"] = new_url
-        metadata = {**metadata, "releaseTag": tag,
-                    "upstreamRelease": {"id": release["id"], "url": release["url"]}}
-        if track is not None:
-            check_line_membership(track, rev, branch_revision(track, missing=True))
-        still_qualified = release_selection(tag) == release and qualification(rev, tag=tag) == evidence
-    else:
-        still_qualified = main_revision() == rev and qualification(rev) == evidence
-    if not still_qualified:
-        raise ValueError("Foundation qualification changed while preparing the proposal")
     for path, value in ((LOCK, lock), (RECEIPT, {**metadata, "upstreamCI": evidence})):
         after[path] = (json.dumps(value, indent=2, sort_keys=True) + "\n").encode()
     if any((root / path).read_bytes() != data for path, data in before.items()):
@@ -334,16 +319,8 @@ def main(argv=None):
     changed = False
     status = "current"
     tag = current.get("releaseTag")
-    release = None
-    track = None
     if args.version:
         release = release_selection(args.version)
-    elif policy != "main":
-        track = policy
-        release = tracked_release(track, current)
-        if tag is None or not tag.startswith(line_tag_prefix(track)):
-            status = "waiting-for-release"
-    if release is not None:
         candidate = release["tag"]
         rev = release["rev"]
         if candidate == tag:
@@ -351,25 +328,23 @@ def main(argv=None):
                 raise ValueError(f"Published Foundation release {tag} differs from the selected receipt")
         else:
             evidence = qualification(rev, tag=candidate)
-            if evidence is not None:
-                current = update(root, rev, evidence, check=args.check, release=release, track=track)
-                changed = not args.check
-                status = "qualified-release-line" if track else "qualified-release"
-                if args.check:
-                    status = "update-available"
-            elif args.version:
+            if evidence is None:
                 raise ValueError(f"Foundation {candidate} has no successful canonical release validation")
-            else:
-                status = "waiting-for-release-ci"
-    elif policy == "main" and tag is None:
-        rev = main_revision()
-        if rev != current["rev"]:
-            evidence = qualification(rev)
-            status = "waiting-for-main-ci"
+            current = update(root, rev, evidence, check=args.check, release=release)
+            changed = not args.check
+            status = "qualified-release" if changed else "update-available"
+    elif policy != "main" or (tag is None and current.get("upstreamBranch") is None):
+        track_branch = policy != "main"
+        rev = branch_revision(policy, missing=track_branch)
+        if rev is None:
+            status = "waiting-for-release-branch"
+        elif rev != current["rev"]:
+            evidence = qualification(rev, branch=policy)
+            status = "waiting-for-release-branch-ci" if track_branch else "waiting-for-main-ci"
             if evidence is not None:
-                current = update(root, rev, evidence, check=args.check)
+                current = update(root, rev, evidence, check=args.check, branch=policy)
                 changed = not args.check
-                status = "qualified-main" if changed else "update-available"
+                status = ("qualified-release-branch" if track_branch else "qualified-main") if changed else "update-available"
     output = (f"changed={str(changed).lower()}\nrelease={current['version']}\n"
               f"revision={current['rev']}\nstatus={status}\n")
     if args.output is not None:

@@ -39,11 +39,13 @@ class Selection(unittest.TestCase):
         changed['foundation']['narHash'] = None
         self.assertEqual(set(m.select([], after, after, tack_before=pin, tack_after=changed)['suites']), m.ALL)
 
-    def test_tack_release_declaration_keeps_the_immutable_source_visible(self):
+    def test_tack_branch_and_release_declarations_keep_the_immutable_source_visible(self):
         current = json.loads((ROOT / 'flake.lock').read_text())
         tack = json.loads((ROOT / '.tack/pins.lock.json').read_text())
-        tack['$declared']['foundation'] = 'github:closure-labs/foundation/v0.6.0'
-        self.assertEqual(m.snapshot(current, tack)['foundation'], tack['foundation'])
+        for ref in ('release-0.6', 'v0.6.0'):
+            with self.subTest(ref=ref):
+                tack['$declared']['foundation'] = 'github:closure-labs/foundation/' + ref
+                self.assertEqual(m.snapshot(current, tack)['foundation'], tack['foundation'])
         tack['$declared']['foundation'] = 'github:closure-labs/foundation/latest'
         with self.assertRaisesRegex(ValueError, 'Unexpected Foundation Tack source'):
             m.snapshot(current, tack)

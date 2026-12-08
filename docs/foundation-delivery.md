@@ -2,35 +2,37 @@
 
 Finite tracks the Foundation maintenance branch in
 [`sources/foundation-release-line`](../sources/foundation-release-line), starting
-with `release-0.6`. It builds the published tag at the exact revision and content
+with `release-0.6`. It builds the exact source revision and content
 hash in [its Tack lock](../.tack/pins.lock.json). The resolver evaluates Foundation
 with its own pinned Home Manager dependencies. Finite's `flake.lock` covers
 Finite's remaining Nix tools.
 
 ## Finite's acceptance policy
 
-The scheduled updater selects the highest published, immutable stable tag in
-the configured series. For `release-0.6`, it considers `v0.6.x` tags and verifies
-that the selected commit is on that maintenance branch. It keeps the existing
-pin while the branch or publication is pending. An explicit tag can select a
-forward release from another series.
+The scheduled updater selects the exact tip of the configured maintenance
+branch, including commits ahead of its latest tag. It requires a successful
+`CI gate` in the latest attempt of Foundation's canonical
+`.github/workflows/check.yml` push run for that branch and commit. The declared
+source version must belong to the configured series. It keeps the existing pin
+while the branch or its CI is pending.
 
-Every release selection requires matching source version metadata and a
+An explicit tagged release requires matching source version metadata and a
 successful `Release validation / CI gate` in the latest attempt of Foundation's
 canonical `.github/workflows/release.yml` tag-push run for that exact revision.
 A pending or failed qualification leaves the current pin in place. Drafts,
 prereleases, and manual workflow runs cannot qualify a release.
 
 Development consumers can set the tracking file to `main`. An existing main
-pin then follows the exact canonical main push with a successful `CI gate` in
-`.github/workflows/check.yml`. An existing release pin stays fixed in that mode
-unless a maintainer explicitly selects a newer release.
+pin follows the exact canonical main push with a successful `CI gate`.
+An existing release pin stays fixed in that mode unless a maintainer explicitly
+selects a newer release.
 
 The updater verifies the immutable source, forward ancestry and a nondecreasing
 version. It rechecks the selected ref and its CI attempt before writing.
 Every proposal updates `.tack/pins.lock.json` and `sources/foundation.json`.
-A release proposal writes the exact published tag URL to `.tack/pins.toml` and
-records its release ID and CI attempt in the receipt. The hashed Foundation tree
+A branch proposal writes the maintenance branch URL to `.tack/pins.toml` and
+records the branch and CI attempt in the receipt. A tagged proposal records the
+exact tag URL, release ID, and tag-push CI attempt. The hashed Foundation tree
 includes the lock for its Home Manager dependencies.
 
 The workflow opens or refreshes a proposal with the scoped Decider identity
@@ -78,8 +80,11 @@ The image includes the exact locked Foundation source. Boot and first login do
 not resolve a moving branch, and an OS update does not rewrite an existing
 personal configuration. Personal updates are explicit, staged operations owned
 by Foundation. Its generated consumer and status, update and rollback commands
-use the personal `flake.lock`. A future personal Tack migration needs support
-across those commands and compatibility with existing user configurations.
+use the personal `flake.lock`. Finite's maintenance-branch setting controls
+the source shipped in the OS. Foundation's manual `finite-home-update` keeps
+its own source-selection and ancestry checks. A future personal Tack migration
+needs support across those commands and compatibility with existing user
+configurations.
 
 For a selected release, the image and the exported initializer and scaffold pass
 the release tag and qualification receipt to Foundation. With a release-aware

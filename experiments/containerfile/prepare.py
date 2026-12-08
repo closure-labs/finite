@@ -94,18 +94,29 @@ def foundation_source(root=ROOT):
     node = lock['foundation']
     source = json.loads((root / 'sources/foundation.json').read_text())
     tag = source.get('releaseTag')
-    if tag is not None and (not isinstance(tag, str)
-                            or not re.fullmatch(r'v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)', tag)
-                            or tag[1:] != source.get('version')):
+    branch = source.get('upstreamBranch')
+    number = r'(?:0|[1-9][0-9]*)'
+    source_version = source.get('version')
+    version = re.fullmatch(rf'({number}\.{number})\.{number}', source_version) if isinstance(source_version, str) else None
+    if tag is not None and (branch is not None or version is None or tag != 'v' + version[0]):
         raise ValueError('Unexpected Foundation release version')
-    if (lock['$declared'].get('foundation') != 'github:closure-labs/foundation/' + (tag or 'main')
+    if branch is not None and (version is None or branch != 'release-' + version[1] or 'upstreamRelease' in source):
+        raise ValueError('Unexpected Foundation maintenance branch')
+    if (lock['$declared'].get('foundation') != 'github:closure-labs/foundation/' + (tag or branch or 'main')
             or (node.get('type'), node.get('owner'), node.get('repo')) != ('github', 'closure-labs', 'foundation')):
         raise ValueError('Unexpected Foundation lock source')
     if (not re.fullmatch('[a-f0-9]{40}', node.get('rev', ''))
             or any(source.get(key) != node.get(key) for key in ('rev', 'narHash'))):
         raise ValueError('Foundation release metadata differs from the lock')
-    return {key: source[key] for key in ('schema', 'compatibility', 'version', 'rev', 'narHash')} | {
-        'lastModified': node['lastModified']}
+    metadata = {key: source[key] for key in ('schema', 'compatibility', 'version', 'rev', 'narHash')}
+    metadata['lastModified'] = node['lastModified']
+    if 'releasePins' in source:
+        metadata['releasePins'] = source['releasePins']
+    if tag is not None:
+        metadata.update(releaseTag=tag, upstreamCI=source['upstreamCI'], upstreamRelease=source['upstreamRelease'])
+    elif branch is not None:
+        metadata.update(upstreamBranch=branch, upstreamCI=source['upstreamCI'])
+    return metadata
 
 
 def prepare(profile, root=ROOT):
