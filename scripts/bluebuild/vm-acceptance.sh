@@ -677,9 +677,6 @@ if [[ -n $native_predecessor ]]; then
   poweroff_vm
   boot_vm native-nix-reboot
 fi
-host_disk_snapshot before-initialize
-ensure_local_host_space
-host_disk_snapshot ready-initialize
 if [[ $gnome_validation == true ]]; then
   for script in start-vm-gnome.sh check-gnome-session.py check-gnome-home.sh check-gnome-portals.py gnome_portal_dialog.py; do
     # Select the guest destination from the same fixed local filename list.
@@ -688,6 +685,9 @@ if [[ $gnome_validation == true ]]; then
       <"scripts/bluebuild/$script" >/dev/null
   done
 fi
+host_disk_snapshot before-initialize
+ensure_local_host_space
+host_disk_snapshot ready-initialize
 run_functional initialize
 host_disk_snapshot after-initialize
 disk_after_initialize=true
