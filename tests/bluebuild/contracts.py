@@ -242,10 +242,33 @@ class BlueBuildContracts(unittest.TestCase):
             self.assertIn("github.ref == 'refs/heads/main'", job['if'])
             self.assertIn("github.repository == 'closure-labs/finite'", job['if'])
         pr = next(step for step in update['steps'] if step.get('uses', '').startswith('peter-evans/'))
-        self.assertEqual(pr['with']['branch'], 'automation/update-bluefin')
+        self.assertEqual(pr['with']['branch'], '${{ steps.pr-identity.outputs.branch }}')
         self.assertEqual(pr['with']['add-paths'], 'recipes/finite*.yml')
         health = read('.github/workflows/upstream-health.yml')
         self.assertEqual(health['permissions'], {'contents': 'read', 'actions': 'read'})
+
+    def test_bluefin_proposals_use_the_app_and_keep_native_queue_credentials_separate(self):
+        update = read('.github/workflows/update-bluefin.yml')['jobs']['update']
+        steps = update['steps']
+        by_id = {step.get('id'): step for step in steps}
+        mint, identify, create, credentials = (by_id[name] for name in
+                                               ('bluefin-pr-token', 'pr-identity', 'update', 'queue-credentials'))
+        self.assertEqual(mint['uses'], '$/.github/actions/review-app-token')
+        self.assertEqual(yaml.safe_load(mint['with']['permissions']), {'contents': 'write', 'pull-requests': 'write'})
+        self.assertEqual(identify['env']['APP_SLUG'], '${{ steps.bluefin-pr-token.outputs.app-slug }}')
+        self.assertEqual(identify['env']['EXPECTED_BOT'], '${{ vars.FINITE_REVIEW_BOT_LOGIN }}')
+        self.assertEqual([step['if'] for step in (mint, identify, create)], ["steps.apply.outputs.changed == 'true'"] * 3)
+        self.assertEqual(create['with']['token'], '${{ steps.bluefin-pr-token.outputs.token }}')
+        self.assertEqual(create['with']['base'], 'main')
+        for key in ('author', 'committer'):
+            self.assertEqual(create['with'][key], '${{ steps.pr-identity.outputs.name }} <${{ steps.pr-identity.outputs.email }}>')
+        queue = next(step for step in steps if step.get('name') == 'Validate and enable auto-merge')
+        self.assertEqual(queue['env']['EXPECTED_AUTHOR'], '${{ steps.pr-identity.outputs.pr-author }}')
+        self.assertEqual(queue['env']['EXPECTED_BRANCH'], create['with']['branch'])
+        self.assertEqual(queue['env']['GH_TOKEN'], '${{ env.MERGE_QUEUE_TOKEN }}')
+        self.assertEqual(credentials['env']['GITHUB_ACTIONS_MERGE_QUEUE_TOKEN'], '${{ secrets.MERGE_QUEUE_PAT }}')
+        order = [steps.index(step) for step in (by_id['apply'], mint, identify, create, credentials, queue)]
+        self.assertEqual(order, sorted(order))
 
     def test_runtime_catalog_has_no_build_graph(self):
         source = (ROOT / 'lib/image-payload.nix').read_text()

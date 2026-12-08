@@ -28,6 +28,7 @@ def load(name, path):
 
 upstream = load('upstream', 'scripts/ci/bluefin-upstream.py')
 publication = load('publication', 'scripts/bluebuild/publication.py')
+app_identity = load('bluefin_pr_identity', 'scripts/ci/bluefin-pr-identity.py')
 identity_module = load('identity_cache_contract', 'scripts/ci/image_identity.py')
 NEW = 'sha256:' + 'a' * 64
 IMAGE = 'sha256:' + 'b' * 64
@@ -35,6 +36,54 @@ IDENTITY = 'v1:' + 'c' * 64
 PAYLOAD = '/nix/store/fixture.drv'
 REVISION = 'f' * 40
 RECOVERY_ENV = {'GITHUB_SHA': REVISION, 'GITHUB_REPOSITORY': upstream.PROJECT, 'GITHUB_REF': 'refs/heads/main'}
+
+
+class BluefinProposalIdentity(unittest.TestCase):
+    bot = {'id': 42, 'login': 'cl-decider[bot]', 'type': 'Bot'}
+    expected_branch = 'automation/decider-update-bluefin'
+
+    def proposal(self):
+        repo = {'full_name': upstream.PROJECT}
+        return {'state': 'open', 'title': 'sources: update Bluefin base digests', 'user': self.bot,
+                'head': {'ref': self.expected_branch, 'repo': repo}, 'base': {'ref': 'main', 'repo': repo}}
+
+    def test_bot_identity_matches_live_github_account_and_reserved_branch(self):
+        for inventory in ([], [self.proposal()]):
+            with (self.subTest(inventory=inventory),
+                  patch.object(app_identity.subprocess, 'check_output', return_value=json.dumps(self.bot)) as account,
+                  patch.object(app_identity, 'get_json', return_value=inventory) as pulls):
+                self.assertEqual(app_identity.identity('cl-decider', 'cl-decider[bot]'), {
+                    'name': 'cl-decider[bot]', 'email': '42+cl-decider[bot]@users.noreply.github.com',
+                    'pr-author': 'app/cl-decider', 'branch': self.expected_branch})
+                account.assert_called_once_with(['gh', 'api', 'users/cl-decider%5Bbot%5D'], text=True, timeout=30)
+                pulls.assert_called_once_with('repos/closure-labs/finite/pulls?state=open&'
+                                              'head=closure-labs%3Aautomation%2Fdecider-update-bluefin&per_page=2')
+
+    def test_wrong_app_or_invalid_live_bot_identity_fails_before_branch_checks(self):
+        with patch.object(app_identity.subprocess, 'check_output') as account:
+            with self.assertRaisesRegex(ValueError, 'configured Decider'):
+                app_identity.identity('other-app', 'cl-decider[bot]')
+            account.assert_not_called()
+        for record in ({**self.bot, 'type': 'User'}, {**self.bot, 'id': True}, {**self.bot, 'login': 'other[bot]'}):
+            with (patch.object(app_identity.subprocess, 'check_output', return_value=json.dumps(record)),
+                  patch.object(app_identity, 'get_json') as pulls):
+                with self.assertRaisesRegex(ValueError, 'did not authenticate'):
+                    app_identity.identity('cl-decider', 'cl-decider[bot]')
+                pulls.assert_not_called()
+
+    def test_proposal_conflicts_fail_before_opening_or_updating_a_pr(self):
+        pull = self.proposal()
+        for inventory in (
+                [{**pull, 'user': {'id': 43, 'login': 'declarative-dale', 'type': 'User'}}],
+                [{**pull, 'user': {**self.bot, 'id': 43}}],
+                [{**pull, 'head': {**pull['head'], 'ref': 'automation/update-bluefin'}}],
+                [{**pull, 'base': {**pull['base'], 'ref': 'topic'}}],
+                [pull, pull]):
+            with (self.subTest(inventory=inventory),
+                  patch.object(app_identity.subprocess, 'check_output', return_value=json.dumps(self.bot)),
+                  patch.object(app_identity, 'get_json', return_value=inventory)):
+                with self.assertRaisesRegex(ValueError, 'Bluefin proposal'):
+                    app_identity.identity('cl-decider', 'cl-decider[bot]')
 
 
 class BluefinTests(unittest.TestCase):
