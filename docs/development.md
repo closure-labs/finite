@@ -145,11 +145,14 @@ Add `-f gnome_wayland=true` to the Finite Dev dispatch to qualify a normal
 user's local GDM Wayland session. The disposable guest uses the shipped first-login
 service with a provisioned Developer selection. It activates Home Manager,
 reapplies from SSH, checks the live Wayland compositor and portal interfaces,
-then reboots the same deployment and verifies the retained generation.
-The `image-*` artifact includes `gnome-qualification-context.json` and the first
-boot and reboot `*-gnome-session.json` receipts under `vm-local-fresh/`.
-This check records portal availability and GNOME appearance settings. Portal
-dialogs, screen sharing and application window rendering need separate exercise.
+and switches between two managed GNOME themes while the graphical login stays
+active. It rolls back the Home Manager generation, checks its SELinux directory
+labels, and launches Ghostty as a Wayland client. It then reboots the same
+deployment and verifies the retained generation and appearance.
+Look in `vm-local-fresh/` of the `image-*` artifact for the qualification context,
+session receipts, generation changes, and SELinux diagnostics. The desktop
+portal receipts show a completed Save File dialog, a PipeWire frame received
+from a monitor screen cast, and the appearance portal's dark color scheme.
 
 Dispatch [Test ISO in UEFI VM](https://github.com/closure-labs/finite/actions/workflows/vm-acceptance.yml)
 with a successful ISO run ID. The hosted test verifies the artifact and
