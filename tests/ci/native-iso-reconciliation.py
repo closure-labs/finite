@@ -166,7 +166,8 @@ class NativeIsoFallback(unittest.TestCase):
         self.intent.update(kind='native-stable-iso-intent', installationSha256='6' * 64, ciphertextArtifactId=16,
                            ciphertextArtifactDigest='sha256:' + '5' * 64, previousDigest='', recipient='age1' + 'q' * 58)
         self.repo = {'id': recovery.transport.REPOSITORY_ID, 'full_name': REPOSITORY}
-        self.run = {**RUN, 'run_attempt': 1, 'repository': self.repo, 'head_repository': self.repo}
+        self.run = {**RUN, 'run_attempt': 1, 'repository': self.repo, 'head_repository': self.repo,
+                    'run_started_at': '2026-12-07T12:00:00Z'}
         origin = {**ARTIFACT['workflow_run'], 'repository_id': self.repo['id'], 'head_repository_id': self.repo['id']}
         self.intent_archive = {**ARTIFACT, 'id': 22, 'name': 'native-stable-iso-intent-42-1', 'workflow_run': origin}
         self.exact_media = {**ARTIFACT, 'created_at': '2026-12-07T12:02:01Z', 'workflow_run': origin}
@@ -175,6 +176,7 @@ class NativeIsoFallback(unittest.TestCase):
                          self.step(recovery.UPLOAD_STEP, 2)]
         self.recording = [self.step(worker.TAG_STEP, 10), self.step(worker.RECORD_STEP, 12),
                           self.step(worker.RECEIPT_STEP, 13)]
+        self.job_conclusions = {}
         self.archives = {self.intent_archive['name']: [self.intent_archive], ARTIFACT['name']: [self.exact_media]}
         for attribute, target, method, kwargs in (
             ('api', worker.decisions, 'api', {'side_effect': self.run_api}),
@@ -196,13 +198,107 @@ class NativeIsoFallback(unittest.TestCase):
     def run_api(self, endpoint):
         if endpoint.endswith('/attempts/1'):
             return self.run
-        return {**self.run, 'run_attempt': 2}
+        return {**self.run, 'run_attempt': 2, 'run_started_at': '2026-12-07T12:09:00Z'}
 
     def collection_api(self, endpoint, key):
         if key == 'jobs':
             attempt = int(endpoint.split('/')[-2])
-            return [{**JOB, 'run_attempt': attempt, 'steps': self.original if attempt == 1 else self.recording}]
+            return [{**JOB, 'run_attempt': attempt, 'conclusion': self.job_conclusions.get(attempt, 'success'),
+                     'steps': self.original if attempt == 1 else self.recording}]
         return self.archives.get(endpoint.split('?name=')[1], [])
+
+    def interrupt_receipt(self, attempt, conclusion):
+        self.job_conclusions[attempt] = conclusion
+        if attempt == 1:
+            self.original[3:] = [self.step(worker.RECORD_STEP, 3), self.step(worker.RECEIPT_STEP, 4, conclusion)]
+            artifact = {**self.record_archive, 'name': 'native-stable-iso-publication-42-1',
+                        'created_at': '2026-12-07T12:04:01Z'}
+        else:
+            self.recording[2] = {**self.recording[2], 'conclusion': conclusion}
+            artifact = self.record_archive
+        self.archives[artifact['name']] = [artifact]
+        return artifact
+
+    def test_interrupted_final_receipt_only_corroborates_original_official_media(self):
+        for conclusion in ('failure', 'cancelled'):
+            with self.subTest(conclusion=conclusion):
+                self.interrupt_receipt(1, conclusion)
+                self.verify_archive.reset_mock()
+                self.assertIsInstance(worker.publication_for(42, 1), worker.InterruptedReceipt)
+                self.assertEqual(worker.publication_or_recovery(42, 1, verify_media=False), (self.payload, self.run))
+                self.verify_archive.assert_not_called()
+                self.assertEqual(worker.publication_or_recovery(42, 1), (self.payload, self.run))
+                self.verify_archive.assert_called_once_with(self.exact_media, self.intent)
+
+    def test_interrupted_recording_of_recovered_media_follows_original_promotion(self):
+        self.interrupt_receipt(2, 'failure')
+        self.original[2] = {**self.original[2], 'conclusion': 'failure'}
+        self.assertEqual(worker.publication_or_recovery(42, 2), (self.payload, self.run))
+        self.verify_archive.assert_called_once_with(self.exact_media, self.intent)
+
+    def test_publisher_retries_only_the_original_verified_upload(self):
+        self.interrupt_receipt(1, 'failure')
+        current = {**self.intent, 'promotionAttempt': 2}
+        self.assertEqual(recovery.find_official(current, current_attempt=2), {
+            'status': 'uploaded', 'artifact': self.exact_media, 'artifactAttempt': 1, 'prior_intent': True})
+        self.verify_archive.assert_called_once_with(self.exact_media, self.intent)
+        with self.assertRaisesRegex(ValueError, 'intent differs from the retry'):
+            recovery.find_official({**current, 'previousDigest': 'sha256:' + 'c' * 64}, current_attempt=2)
+        self.archives.pop(ARTIFACT['name'])
+        self.assertEqual(recovery.find_official(current, current_attempt=2), {
+            'status': 'unavailable', 'prior_intent': True})
+
+    def test_rejects_interrupted_receipts_outside_the_bound_attempt_or_protected_steps(self):
+        artifact = self.interrupt_receipt(1, 'failure')
+        for change in ({'created_at': '2026-12-07T12:05:01Z'}, {'expired': True},
+                       {'size_in_bytes': worker.RECEIPT_LIMIT + 1},
+                       {'workflow_run': {**artifact['workflow_run'], 'head_sha': '9' * 40}}):
+            with self.subTest(change=change):
+                self.archives[artifact['name']] = [{**artifact, **change}]
+                with self.assertRaisesRegex(ValueError, 'does not match the protected publication upload'):
+                    worker.publication_or_recovery(42, 1)
+        self.archives[artifact['name']] = [artifact, {**artifact, 'id': 29}]
+        with self.assertRaisesRegex(ValueError, 'Ambiguous Native stable ISO publication receipts'):
+            worker.publication_or_recovery(42, 1)
+        self.archives[artifact['name']] = [artifact]
+        self.run['run_started_at'] = '2026-12-07T12:04:01Z'
+        with self.assertRaisesRegex(ValueError, 'predates its recording attempt'):
+            worker.publication_or_recovery(42, 1)
+        self.run['run_started_at'] = '2026-12-07T12:00:00Z'
+        for position in (1, 2, 3):
+            step = self.original[position]
+            self.original[position] = {**step, 'conclusion': 'failure'}
+            with self.subTest(step=step['name']), self.assertRaisesRegex(ValueError, 'lacks its'):
+                worker.publication_or_recovery(42, 1)
+            self.original[position] = step
+        self.verify_archive.assert_not_called()
+
+    def test_interrupted_receipt_rejects_conflicts_and_cannot_restore_unavailable_media(self):
+        self.interrupt_receipt(1, 'failure')
+        self.receipt.return_value = {**self.payload, 'artifactDigest': 'sha256:' + 'b' * 64}
+        with self.assertRaisesRegex(ValueError, 'differs from the original protected media'):
+            worker.publication_or_recovery(42, 1)
+        self.receipt.return_value = self.payload
+        self.archives.pop(self.intent_archive['name'])
+        with self.assertRaisesRegex(ValueError, 'lacks its original protected upload'):
+            worker.publication_or_recovery(42, 1)
+        self.archives[self.intent_archive['name']] = [self.intent_archive]
+        self.verify_archive.side_effect = ValueError('fixture ISO checksum mismatch')
+        with self.assertRaisesRegex(ValueError, 'ISO checksum mismatch'):
+            worker.publication_or_recovery(42, 1)
+        self.verify_archive.side_effect = None
+        self.verify_archive.reset_mock()
+        self.media.side_effect = [self.exact_media, {**self.exact_media, 'expired': True}]
+        with self.assertRaisesRegex(ValueError, 'changed during archive verification'):
+            worker.publication_or_recovery(42, 1)
+        self.media.side_effect = None
+        self.verify_archive.reset_mock()
+        self.archives.pop(ARTIFACT['name'])
+        self.media.return_value = None
+        self.assertIsNone(worker.publication_or_recovery(42, 1))
+        self.assertEqual(worker.publication_or_recovery(42, 1, approved_withdrawal=self.payload),
+                         (self.payload, self.run))
+        self.verify_archive.assert_not_called()
 
     def test_discovery_checks_provenance_then_proposal_hashes_the_original_iso(self):
         self.assertEqual(worker.publication_or_recovery(42, 1, verify_media=False), (self.payload, self.run))
@@ -258,7 +354,7 @@ class NativeIsoFallback(unittest.TestCase):
         self.archives.pop(ARTIFACT['name'])
         self.media.return_value = None
         self.original[2] = {**self.original[2], 'conclusion': 'failure'}
-        final = (self.payload, {**self.run, 'run_attempt': 2})
+        final = (self.payload, self.run_api('/attempts/2'))
         self.assertEqual(worker.publication_for(42, 2), final)
         self.assertEqual(worker.publication_or_recovery(42, 1, approved_withdrawal=self.payload), final)
         self.original[1] = {**self.original[1], 'conclusion': 'failure'}
