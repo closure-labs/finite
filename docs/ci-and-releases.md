@@ -274,7 +274,12 @@ polls GHCR every four hours at minute 43 and supports manual dispatch. It resolv
 the configured Classic and DX references to immutable Linux amd64 manifests,
 validates their platforms, and compares them with the committed recipe digests. For an OCI index,
 it selects the unique Linux amd64 child so unrelated architecture updates do not
-trigger builds. Both lookups must succeed before any recipe is changed.
+trigger builds. Both lookups must succeed before any recipe is changed. If Cosign
+reports that the vendor published a new digest without a signature, the updater
+re-verifies and retains the approved pin for that family. The other family can
+advance when its exact digest verifies. The check evidence records each held
+digest and the retained pin. Other signature, registry and metadata failures
+stop the proposal.
 
 Changed digests produce one `automation/update-bluefin` PR. The active profile for each
 changed foundation uses the new digest. Existing change selection builds only
@@ -287,7 +292,7 @@ digests and protected main before editing recipe pins, so queued work can stop
 when its observation becomes stale.
 
 A separate job checks all four profiles against the approved image inputs on
-main after upstream resolution and PR validation, including failed runs. It
+main independently of upstream observation and PR validation. It
 reports missing or mismatched tags and divergent `finite`/`latest` aliases.
 It dispatches per-profile recovery for `finite`, `finite-dev`, and
 `finite-native-dev` when that profile has no matching active publication.
@@ -299,7 +304,7 @@ and does not trigger an automatic replacement. The status describes the signed
 public image observed in GHCR. Promotion receipts remain the record of how it
 was published.
 Each dispatch records the main revision it observed. Native stable drift is
-reported as awaiting attended qualification. Failed post-merge publication can
+reported as `awaiting-protected-qualification`. Failed post-merge publication can
 be retried on the next poll. Ordinary code changes and floating dependencies
 retain the daily full-build safety net.
 
@@ -318,9 +323,10 @@ nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-u
 ```
 
 [Bluefin upstream check freshness](https://github.com/closure-labs/finite/actions/workflows/upstream-health.yml)
-runs daily at 07:11 UTC and fails if no resolution job succeeded in 24 hours.
-It checks the resolution job rather than the parent workflow, so an unrelated
-failed PR validation does not hide a successful poll. GitHub can delay scheduled
+runs daily at 07:11 UTC and fails if no poll verified both configured signatures in
+24 hours. It checks the confirmation step in the short resolution job, so a
+partial poll does not hide an unsigned family and an unrelated PR validation
+failure does not hide a complete poll. GitHub can delay scheduled
 workflows; this monitor exposes stale checks when it runs but cannot guarantee
 alerts during a platform-wide Actions outage. The daily full build remains at
 08:17 UTC.

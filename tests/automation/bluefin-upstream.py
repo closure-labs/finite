@@ -133,6 +133,8 @@ class BluefinTests(unittest.TestCase):
         self.assertNotEqual(proposal['concurrency']['group'], recovery['concurrency']['group'])
         self.assertEqual(proposal['needs'], 'check')
         self.assertTrue(any(step.get('run', '').endswith('bluefin-upstream.py observe') for step in observer['steps']))
+        confirms = next(step for step in observer['steps'] if step.get('name') == 'Confirm both configured Bluefin signatures')
+        self.assertEqual(confirms['if'], "steps.resolve.outputs.held_for_signature == '{}'")
 
     def test_stable_pilot_compares_only_authenticated_classic_subjects(self):
         before = self.snapshot()
@@ -214,6 +216,43 @@ class BluefinTests(unittest.TestCase):
             result = upstream.update(self.root, self.observed)
         self.assertEqual(verify.call_count, 2)
         self.assertEqual(len(result['verified']), 2)
+
+    def test_proposal_advances_the_signed_family_and_retains_the_other_pin(self):
+        classic = self.approved['finite']['base']
+        dx = self.approved['finite-dev']['base']
+        observed = {classic: NEW, dx: IMAGE}
+        before = self.snapshot()
+
+        def verify(base, value, root, *, detect_missing=False):
+            if (base, value) == (dx, IMAGE):
+                self.assertTrue(detect_missing)
+                raise upstream.MissingPublisherSignature('unsigned DX digest')
+            return {'image': base + '@' + value}
+
+        with (patch.object(upstream, 'resolve_bases', return_value=observed),
+              patch.object(upstream, 'main_revision', return_value=REVISION),
+              patch.object(upstream, 'authenticate', side_effect=verify), patch('sys.stderr')):
+            result = upstream.update(self.root, write=False, hold_unsigned=True)
+            self.assertEqual(self.snapshot(), before)
+            self.assertEqual(upstream.apply_observation(result['observed'], self.root, RECOVERY_ENV)['profiles'],
+                             ['finite', 'finite-native'])
+        self.assertEqual(result['held_for_signature'], {dx: {'observed': IMAGE, 'retained': self.observed[dx]}})
+        self.assertEqual({proof['image'] for proof in result['verified']}, {classic + '@' + NEW, dx + '@' + self.observed[dx]})
+        self.assertEqual(result['observed'], observed)
+        self.assertEqual(upstream.recipe('finite-native', self.root)['digest'], NEW)
+        for profile in ('finite-dev', 'finite-native-dev'):
+            self.assertEqual(self.snapshot()[profile + '.yml'], before[profile + '.yml'])
+
+    def test_missing_signature_on_approved_pin_cannot_be_held(self):
+        before = self.snapshot()
+        classic, dx = 'ghcr.io/ublue-os/bluefin', 'ghcr.io/ublue-os/bluefin-dx'
+        missing = upstream.MissingPublisherSignature('signature absent')
+        for dx_digest, failures in ((self.observed[dx], [missing]), (IMAGE, [missing, missing])):
+            with self.subTest(dx_digest=dx_digest), \
+                    patch.object(upstream, 'authenticate', side_effect=[{}, *failures]):
+                with self.assertRaises(upstream.MissingPublisherSignature):
+                    upstream.update(self.root, {classic: NEW, dx: dx_digest}, hold_unsigned=True)
+            self.assertEqual(self.snapshot(), before)
 
     def test_retired_profiles_are_rejected_before_reconciliation(self):
         self.assertEqual(set(upstream.PROFILES), {'finite', 'finite-dev'})
@@ -498,7 +537,9 @@ class BluefinTests(unittest.TestCase):
     def test_freshness_uses_successful_check_job_even_if_parent_failed(self):
         now = datetime(2026, 9, 7, 12, tzinfo=timezone.utc)
         run = {'id': 12, 'created_at': '2026-09-07T10:00:00Z', 'conclusion': 'failure'}
-        job = {'name': 'Resolve Bluefin upstream', 'conclusion': 'success', 'completed_at': '2026-09-07T10:05:00Z', 'html_url': 'https://github.com/check'}
+        job = {'name': 'Resolve Bluefin upstream', 'conclusion': 'success', 'completed_at': '2026-09-07T10:05:00Z',
+               'html_url': 'https://github.com/check', 'steps': [
+                   {'name': 'Resolve configured Bluefin linux/amd64 digests', 'conclusion': 'success'}]}
         with patch.object(upstream, 'github', side_effect=[{'workflow_runs': [run]}, {'jobs': [job]}]):
             self.assertEqual(upstream.freshness(now)['last_success'], job['completed_at'])
         job['conclusion'] = 'failure'
@@ -508,6 +549,23 @@ class BluefinTests(unittest.TestCase):
         with patch.object(upstream, 'github', return_value={'workflow_runs': []}):
             with self.assertRaises(RuntimeError):
                 upstream.freshness(now)
+
+    def test_freshness_does_not_count_a_successful_poll_with_an_unsigned_family(self):
+        now = datetime(2026, 9, 7, 12, tzinfo=timezone.utc)
+        run = {'id': 12, 'created_at': '2026-09-07T10:00:00Z'}
+        job = {'name': 'Resolve Bluefin upstream', 'conclusion': 'success', 'completed_at': '2026-09-07T10:05:00Z',
+               'html_url': 'https://github.com/check', 'steps': [
+                   {'name': 'Check configured Bluefin Classic and DX signatures', 'conclusion': 'success'}]}
+        for conclusion in (None, 'skipped', 'success'):
+            steps = job['steps'] + ([{'name': 'Confirm both configured Bluefin signatures', 'conclusion': conclusion}]
+                                    if conclusion is not None else [])
+            with self.subTest(conclusion=conclusion), patch.object(upstream, 'github', side_effect=[
+                    {'workflow_runs': [run]}, {'jobs': [{**job, 'steps': steps}]}]):
+                if conclusion == 'success':
+                    self.assertEqual(upstream.freshness(now)['last_success'], job['completed_at'])
+                else:
+                    with self.assertRaisesRegex(RuntimeError, 'both configured Bluefin signatures'):
+                        upstream.freshness(now)
 
     def prepare(self, publish=True):
         with patch.dict(os.environ, GITHUB_SHA='f' * 40), patch.object(publication.upstream, 'inspect', side_effect=self.published), patch.object(publication.subprocess, 'run'):
@@ -978,6 +1036,18 @@ class PublisherAuthentication(unittest.TestCase):
                 with self.assertRaises(type(error)):
                     upstream.update(self.root, observed)
             self.assertEqual(before, {p.name: p.read_bytes() for p in (self.root / 'recipes').glob('*.yml')})
+
+    def test_only_explicit_cosign_signature_absence_is_reported_as_a_hold(self):
+        for status, message, expected in (
+                (10, 'Error: no signatures found\nerror during command execution: no signatures found\n',
+                 upstream.MissingPublisherSignature),
+                (10, 'Error: no matching signatures\n', subprocess.CalledProcessError),
+                (1, 'Error: no signatures found\n', subprocess.CalledProcessError),
+                (1, 'Error: failed to read signature: unauthorized\n', subprocess.CalledProcessError)):
+            error = subprocess.CalledProcessError(status, 'cosign', stderr=message)
+            with (self.subTest(status=status, message=message), patch.object(upstream.subprocess, 'run', side_effect=error),
+                  patch('sys.stderr'), self.assertRaises(expected)):
+                upstream.authenticate(self.base, NEW, self.root, detect_missing=True)
 
     def test_verify_checks_both_approved_foundations(self):
         with patch.object(upstream.subprocess, 'run') as run:

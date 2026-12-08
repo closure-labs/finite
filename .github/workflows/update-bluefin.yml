@@ -31,7 +31,7 @@ jobs:
       - uses: $/.github/actions/setup-nix
         with:
           job-profile: controller
-      - name: Resolve configured Bluefin linux/amd64 digests
+      - name: Check configured Bluefin Classic and DX signatures
         id: resolve
         run: nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py observe
       - name: Save successful check evidence
@@ -41,6 +41,9 @@ jobs:
           path: .bluebuild/upstream-check.json
           include-hidden-files: true
           retention-days: 14
+      - name: Confirm both configured Bluefin signatures
+        if: steps.resolve.outputs.held_for_signature == '{}'
+        run: echo 'Both upstream digests have authenticated publisher signatures.'
 
   update:
     name: Propose and validate approved digest changes

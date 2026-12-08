@@ -25,7 +25,7 @@ jobs:
       - uses: $/.github/actions/setup-nix
         with:
           job-profile: controller
-      - name: Require a successful digest check in the last 24 hours
+      - name: Require both configured signatures to have passed in the last 24 hours
         env:
           GH_TOKEN: ${{ github.token }}
         run: nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py freshness
