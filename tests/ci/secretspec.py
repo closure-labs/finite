@@ -133,15 +133,10 @@ class Manifest(unittest.TestCase):
             setups = [step for step in steps if step.get('uses') == '$/.github/actions/setup-nix'
                       and 'merge-queue-token' in step.get('with', {})]
             with self.subTest(updater=name):
-                if name == 'update-bluefin':
-                    self.assertEqual(len(setups), 1)
-                    setup = setups[0]
-                    self.assertEqual(setup['with']['merge-queue-token'], pat)
-                    self.assertEqual(setup['with']['require-merge-queue-token'], 'true')
-                else:
-                    self.assertEqual(setups, [])
-                    mapping = next(step for step in steps if step.get('id') == 'queue-credentials')
-                    self.assertEqual(mapping['env']['GITHUB_ACTIONS_MERGE_QUEUE_TOKEN'], pat)
+                self.assertEqual(setups, [])
+                mapping = next(step for step in steps if step.get('id') == 'queue-credentials')
+                self.assertEqual(mapping['env']['GITHUB_ACTIONS_MERGE_QUEUE_TOKEN'], pat)
+                self.assertEqual([step for step in steps if pat in json.dumps(step)], [mapping])
         foundation = (ROOT / '.github/workflows/update-foundation.yml').read_text()
         self.assertNotIn('MERGE_QUEUE_PAT', foundation)
         self.assertNotIn('MERGE_QUEUE_TOKEN', foundation)
