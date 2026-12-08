@@ -52,12 +52,19 @@ def validate_recovery_revision(env, target):
 
 def validate_branch_qualification(env, target):
     ref = env.get('GITHUB_REF', '')
-    if env.get('FORCE_QUALIFY') == 'true' and ref != 'refs/heads/main':
-        if (env.get('GITHUB_EVENT_NAME') != 'workflow_dispatch'
-                or env.get('GITHUB_REPOSITORY') != 'closure-labs/finite'
-                or not ref.startswith('refs/heads/') or len(ref) == len('refs/heads/')
-                or target not in CHANNELS):
+    branch = (env.get('GITHUB_EVENT_NAME') == 'workflow_dispatch'
+              and env.get('GITHUB_REPOSITORY') == 'closure-labs/finite'
+              and ref.startswith('refs/heads/') and len(ref) > len('refs/heads/')
+              and ref != 'refs/heads/main')
+    qualify = env.get('FORCE_QUALIFY') == 'true'
+    if qualify and ref != 'refs/heads/main':
+        if not branch or target not in CHANNELS:
             raise ValueError('Branch VM qualification requires one explicit finite or finite-dev channel on a repository branch')
+    gnome = env.get('GNOME_WAYLAND', 'false')
+    if gnome not in ('true', 'false'):
+        raise ValueError('GNOME Wayland qualification must be true or false')
+    if gnome == 'true' and not (branch and qualify and target == 'finite-dev'):
+        raise ValueError('GNOME Wayland qualification requires a non-main Finite Dev branch dispatch with qualify=true')
 
 
 def select(event_name, target, reconcile):

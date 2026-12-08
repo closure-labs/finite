@@ -23,6 +23,13 @@ separate_functional=${FINITE_SEPARATE_FUNCTIONAL:-false}
 [[ $separate_functional == true || $separate_functional == false ]]
 local_validation=${FINITE_LOCAL_VM_VALIDATION:-false}
 [[ $local_validation == true || $local_validation == false ]]
+gnome_validation=${FINITE_GNOME_VALIDATION:-false}
+[[ $gnome_validation == true || $gnome_validation == false ]]
+if [[ $gnome_validation == true ]]; then
+  [[ $local_validation == true && $phase_name == fresh && $pilot == false && $separate_functional == false &&
+     $GITHUB_EVENT_NAME == workflow_dispatch && $GITHUB_REF == refs/heads/?* && $GITHUB_REF != refs/heads/main &&
+     ${FINITE_SECURE_BOOT:-false} == true ]]
+fi
 native_predecessor=${FINITE_NATIVE_NIX_PREDECESSOR:-}
 if [[ -n $native_predecessor ]]; then
   [[ $local_validation == true && $phase_name == fresh && $pilot == false ]]
@@ -152,6 +159,18 @@ skopeo inspect --raw "docker://$source" >"$state/source-manifest.json"
 fi
 mapfile -t isos < <(find "$artifact" -maxdepth 1 -name '*.iso' -type f)
 [[ ${#isos[@]} == 1 ]]
+if [[ $gnome_validation == true ]]; then
+  [[ $profile == finite-dev && -z $native_predecessor && -z $target ]]
+  gnome_revision=$(jq -er '.rev | select(test("^[0-9a-f]{40}$"))' sources/foundation.json)
+  gnome_nar_hash=$(jq -er '.narHash | select(test("^sha256-[A-Za-z0-9+/]{43}=$"))' sources/foundation.json)
+  read -r iso_hash _ < <(grep -E '^[0-9a-f]{64}  [^/]+\.iso$' "$artifact/SHA256SUMS")
+  jq -n --arg source "$source" --arg profile "$profile" --arg iso "$iso_hash" \
+    --arg revision "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+    --arg rev "$gnome_revision" --arg hash "$gnome_nar_hash" \
+    '{schema:1,validationOnly:true,source:$source,profile:$profile,isoSha256:$iso,
+      sourceRevision:$revision,runId:$run,runAttempt:$attempt,foundation:{rev:$rev,narHash:$hash}}' \
+    >"$state/gnome-qualification-context.json"
+fi
 firmware_root=${FINITE_VM_FIRMWARE_DIR:-/usr/share/OVMF}
 firmware=$firmware_root/OVMF_CODE_4M.fd
 variables=$firmware_root/OVMF_VARS_4M.fd
@@ -357,8 +376,15 @@ NOCLOUD
 xorriso -as mkisofs -quiet -V cidata -J -R -o "$state/nocloud.iso" \
   "$state/nocloud/user-data" "$state/nocloud/meta-data"
 
+guest_resources=(-smp 2 -m 4096)
+guest_graphics=()
+if [[ $gnome_validation == true ]]; then
+  guest_resources=(-smp 4 -m 6144)
+  guest_graphics=(-vga none -device virtio-vga)
+fi
 qemu_args=(
-  -enable-kvm -machine 'q35,smm=on' -cpu host -smp 2 -m 4096 -display none -no-reboot
+  -enable-kvm -machine 'q35,smm=on' -cpu host "${guest_resources[@]}" -display none -no-reboot
+  "${guest_graphics[@]}"
   "${secure_args[@]}"
   -drive "if=pflash,format=raw,readonly=on,file=$firmware"
   -drive "if=pflash,format=raw,file=$state/OVMF_VARS.fd"
@@ -604,10 +630,60 @@ finish_functional() {
     exit 1
   fi
 }
+verify_gnome_session() {
+  local phase=$1
+  begin_stage "$phase-gnome-session"
+  timeout 180s ssh "${ssh_args[@]}" bash -s -- "$gnome_revision" "$gnome_nar_hash" \
+    >"$state/$phase-gnome-session.json" <<'GNOME'
+set -euo pipefail
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+deadline=$((SECONDS + 120))
+while ((SECONDS < deadline)); do
+  if result=$(timeout 33s systemd-run --user --wait --pipe --collect --quiet \
+      --property=RuntimeMaxSec=30s -- \
+      /usr/bin/python3 /var/lib/finite-vm/check-gnome-session.py \
+      --expected-rev "$1" --expected-nar-hash "$2"); then
+    printf '%s\n' "$result"
+    exit 0
+  fi
+  sleep 5
+done
+printf '%s\n' "$result"
+exit 1
+GNOME
+  jq -e '.status == "pass"' "$state/$phase-gnome-session.json" >/dev/null
+  end_stage
+}
+verify_gnome_portals() {
+  begin_stage gnome-portal-transactions
+  if ! timeout 135s ssh "${ssh_args[@]}" bash -s >"$state/gnome-portals.json" 2>"$state/gnome-portals.log" <<'PORTALS'
+set -euo pipefail
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+exec systemd-run --user --wait --pipe --collect --quiet --property=RuntimeMaxSec=110s -- \
+  /usr/bin/python3 /var/lib/finite-vm/check-gnome-portals.py
+PORTALS
+  then
+    tail -c 8192 "$state/gnome-portals.log" >&2
+    return 1
+  fi
+  jq -e '.status == "pass" and .client == "host" and .fileChooser == "saved-uri" and
+    .screenCast == "pipewire-frame" and .appearance.colorScheme == 1' "$state/gnome-portals.json" >/dev/null
+  end_stage
+}
 activation_started=$(monotonic_seconds)
 if [[ -n $native_predecessor ]]; then
   poweroff_vm
   boot_vm native-nix-reboot
+fi
+if [[ $gnome_validation == true ]]; then
+  for script in start-vm-gnome.sh check-gnome-session.py check-gnome-home.sh check-gnome-portals.py gnome_portal_dialog.py; do
+    # Select the guest destination from the same fixed local filename list.
+    # shellcheck disable=SC2029
+    ssh "${ssh_args[@]}" sudo tee "/var/lib/finite-vm/$script" \
+      <"scripts/bluebuild/$script" >/dev/null
+  done
 fi
 host_disk_snapshot before-initialize
 ensure_local_host_space
@@ -617,6 +693,35 @@ host_disk_snapshot after-initialize
 disk_after_initialize=true
 record_duration home-activation "$(($(monotonic_seconds) - activation_started))" "$functional_status"
 if [[ -z $target ]]; then
+  if [[ $gnome_validation == true && $functional_status == 0 ]]; then
+    verify_gnome_session first-boot
+    begin_stage gnome-home-lifecycle
+    timeout 20m ssh "${ssh_args[@]}" bash /var/lib/finite-vm/check-gnome-home.sh \
+      >"$state/gnome-home-lifecycle.json" 2>"$state/gnome-home-lifecycle.log" || {
+        tail -c 8192 "$state/gnome-home-lifecycle.log" >&2
+        exit 1
+      }
+    jq -e '.status == "pass"' "$state/gnome-home-lifecycle.json" >/dev/null
+    end_stage
+    verify_gnome_session post-home-rollback
+    jq -e --slurpfile home "$state/gnome-home-lifecycle.json" \
+      '.foundation.generation == $home[0].rolledBack.generation and
+       .desktop.gnomeAppearance["accent-color"] == "\u0027teal\u0027"' \
+      "$state/post-home-rollback-gnome-session.json" >/dev/null
+    verify_gnome_portals
+    timeout 15s ssh "${ssh_args[@]}" sudo journalctl -k -b -n 100 --no-pager --grep='avc:.*denied' \
+      >"$state/gnome-selinux-avc.log" 2>&1 || true
+    poweroff_vm
+    boot_vm graphical-reboot
+    ssh "${ssh_args[@]}" sudo bootc status --json >"$state/graphical-reboot.json"
+    jq -e --arg digest "$installed_digest" '.status.booted.image.imageDigest == $digest' \
+      "$state/graphical-reboot.json" >/dev/null
+    verify_gnome_session graphical-reboot
+    jq -e --slurpfile first "$state/post-home-rollback-gnome-session.json" \
+      '.bootId != $first[0].bootId and .foundation.generation == $first[0].foundation.generation and
+       .desktop.gnomeAppearance == $first[0].desktop.gnomeAppearance' \
+      "$state/graphical-reboot-gnome-session.json" >/dev/null
+  fi
   poweroff_vm
   finish_functional
   jq -n --arg source "$source" --arg profile "$profile" \

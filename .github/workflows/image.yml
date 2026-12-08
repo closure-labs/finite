@@ -14,6 +14,9 @@ on:
       vm_validation:
         type: boolean
         default: false
+      gnome_wayland:
+        type: boolean
+        default: false
       force_qualification:
         type: boolean
         default: false
@@ -92,15 +95,20 @@ jobs:
         with:
           egress-policy: audit
       - name: Validate diagnostic boundary
-        if: inputs.diagnostic_security
+        if: inputs.diagnostic_security || inputs.gnome_wayland
         env:
           PUBLISH: ${{ inputs.publish }}
           RESUME_RUN: ${{ inputs.resume_run }}
           RESUME_DIGEST: ${{ inputs.resume_digest }}
+          GNOME_WAYLAND: ${{ inputs.gnome_wayland }}
+          VM_VALIDATION: ${{ inputs.vm_validation }}
         run: |
           [[ $GITHUB_EVENT_NAME == workflow_dispatch && $GITHUB_REPOSITORY == closure-labs/finite ]]
           [[ $GITHUB_REF != refs/heads/main && $GITHUB_REF == refs/heads/* ]]
           [[ $PUBLISH == false && -z $RESUME_RUN && -z $RESUME_DIGEST ]]
+          if [[ $GNOME_WAYLAND == true ]]; then
+            [[ $VM_VALIDATION == true && $FORCE_QUALIFICATION == true && $PROFILE == finite-dev ]]
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -288,6 +296,8 @@ jobs:
         uses: $/.github/actions/setup-vm-tools
       - name: Boot the exact local candidate without publication credentials
         if: inputs.vm_validation && !inputs.publish
+        env:
+          FINITE_GNOME_VALIDATION: ${{ inputs.gnome_wayland }}
         run: bash scripts/bluebuild/local-vm.sh "$PROFILE"
       - name: Save build evidence
         if: always()

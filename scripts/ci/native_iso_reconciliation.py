@@ -1,5 +1,6 @@
 """Propose withdrawal of a published Native stable ISO and apply an approved withdrawal."""
 import argparse
+from dataclasses import dataclass
 from datetime import datetime
 import json
 import os
@@ -30,6 +31,13 @@ SHA = re.compile(r'[0-9a-f]{40}')
 DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
 IMAGE = re.compile(re.escape('ghcr.io/' + REPOSITORY) + r'@sha256:[0-9a-f]{64}')
 RECEIPT_LIMIT = 32 * 1024
+
+
+@dataclass(frozen=True)
+class InterruptedReceipt:
+    """An exact receipt whose upload acknowledgment did not complete successfully."""
+
+    payload: dict
 
 
 def positive(value):
@@ -91,6 +99,8 @@ def publication_for(run_id, attempt):
     artifacts = decisions.collection(base + '/artifacts?name=' + name, 'artifacts')
     if not artifacts:
         return None
+    if len(artifacts) != 1:
+        raise ValueError('Ambiguous Native stable ISO publication receipts')
     run = decisions.api(base + f'/attempts/{attempt}')
     repository = run.get('repository') or {}
     head_repository = run.get('head_repository') or {}
@@ -106,20 +116,39 @@ def publication_for(run_id, attempt):
     uploads = [step for step in publisher.get('steps', []) if step.get('name') == RECEIPT_STEP]
     if (publisher.get('run_id') != run_id or publisher.get('run_attempt') != attempt
             or publisher.get('head_sha') != run['head_sha'] or publisher.get('status') != 'completed'
-            or publisher.get('conclusion') != 'success' or len(uploads) != 1
-            or uploads[0].get('status') != 'completed' or uploads[0].get('conclusion') != 'success'):
+            or len(uploads) != 1 or uploads[0].get('status') != 'completed'):
         raise ValueError('An original completed stable publication and receipt upload are required')
+    step = uploads[0]
+    interrupted = (publisher.get('conclusion') in ('failure', 'cancelled')
+                   and step.get('conclusion') in ('failure', 'cancelled'))
+    if not interrupted and (publisher.get('conclusion') != 'success' or step.get('conclusion') != 'success'):
+        raise ValueError('An original completed stable publication and receipt upload are required')
+    if interrupted:
+        tagged, recorded = verify_recording_steps(publisher, step)
+        if timestamp(tagged['started_at']) < timestamp(run['run_started_at']):
+            raise ValueError('Interrupted Native stable ISO receipt predates its recording attempt')
     artifact, = artifacts
     if (artifact.get('name') != name or artifact.get('expired') is not False or not artifact_origin(artifact, run)
-            or not timestamp(uploads[0]['started_at']) <= timestamp(artifact['created_at'])
-            <= timestamp(uploads[0]['completed_at'])):
+            or artifact['size_in_bytes'] > RECEIPT_LIMIT
+            or not timestamp(step['started_at']) <= timestamp(artifact['created_at'])
+            <= timestamp(step['completed_at'])):
         raise ValueError('ISO publication archive does not match the protected publication upload')
     payload = read_receipt(artifact)
     if (payload['producerRun'] != run_id or payload['promotionAttempt'] > attempt
             or payload['sourceRevision'] != run['head_sha']):
         raise ValueError('ISO publication receipt belongs to a different producer')
     if payload['promotionAttempt'] < attempt:
-        verify_recovered_receipt(payload, attempt, publisher, uploads[0])
+        verify_recovered_receipt(payload, attempt, publisher, step)
+    elif interrupted:
+        import native_iso_recovery as recovery
+
+        upload = recovery.completed_step(publisher, recovery.UPLOAD_STEP)
+        if (not upload or upload.get('conclusion') != 'success'
+                or not timestamp(tagged['completed_at']) <= timestamp(upload['started_at']) <= timestamp(upload['completed_at'])
+                <= timestamp(recorded['started_at'])):
+            raise ValueError('Interrupted Native stable ISO receipt lacks its completed media upload')
+    if interrupted:
+        return InterruptedReceipt(payload)
     return payload, run
 
 
@@ -167,17 +196,25 @@ def intent_fields(intent):
     return {key: intent[key] for key in (*recovery.IDENTITY_FIELDS, 'schema', 'promotionAttempt')}
 
 
+def verify_recording_steps(publisher, receipt_step):
+    import native_iso_recovery as recovery
+
+    tagged = recovery.completed_step(publisher, TAG_STEP)
+    recorded = recovery.completed_step(publisher, RECORD_STEP)
+    if (not tagged or not recorded or tagged.get('conclusion') != 'success' or recorded.get('conclusion') != 'success'
+            or not timestamp(tagged['started_at']) <= timestamp(tagged['completed_at']) <= timestamp(recorded['started_at'])
+            <= timestamp(recorded['completed_at']) <= timestamp(receipt_step['started_at'])):
+        raise ValueError('Native stable ISO recovery receipt lacks its protected recording steps')
+    return tagged, recorded
+
+
 def verify_recovered_receipt(payload, recording_attempt, publisher, receipt_step):
     import native_iso_recovery as recovery
 
     original_attempt = payload['promotionAttempt']
-    tagged = recovery.completed_step(publisher, TAG_STEP)
-    recorded = recovery.completed_step(publisher, RECORD_STEP)
-    if (recording_attempt - original_attempt >= recovery.MAX_ATTEMPTS or not tagged or not recorded
-            or tagged.get('conclusion') != 'success' or recorded.get('conclusion') != 'success'
-            or not timestamp(tagged['completed_at']) <= timestamp(recorded['started_at'])
-            <= timestamp(recorded['completed_at']) <= timestamp(receipt_step['started_at'])):
-        raise ValueError('Native stable ISO recovery receipt lacks its protected recording steps')
+    if recording_attempt - original_attempt >= recovery.MAX_ATTEMPTS:
+        raise ValueError('Native stable ISO recovery receipt exceeds the bounded attempts')
+    verify_recording_steps(publisher, receipt_step)
     original = original_upload(payload['producerRun'], original_attempt)
     if original is None:
         raise ValueError('Native stable ISO recovery receipt lacks its original protected upload')
@@ -202,6 +239,10 @@ def later_receipt(run, payload):
     for attempt in range(original_attempt + 1, min(latest['run_attempt'] + 1,
                                                    original_attempt + recovery.MAX_ATTEMPTS)):
         publication = publication_for(run['id'], attempt)
+        if isinstance(publication, InterruptedReceipt):
+            if publication.payload['promotionAttempt'] == original_attempt and publication.payload != payload:
+                raise ValueError('Later interrupted Native stable ISO receipt conflicts with the approved withdrawal')
+            continue
         if publication and publication[0]['promotionAttempt'] == original_attempt:
             if publication[0] != payload:
                 raise ValueError('Later Native stable ISO receipt conflicts with the approved withdrawal')
@@ -212,17 +253,37 @@ def later_receipt(run, payload):
 def publication_or_recovery(run_id, attempt, *, verify_media=True, approved_withdrawal=None):
     """Recover a completed original publication that lost its small final receipt."""
     publication = publication_for(run_id, attempt)
+    interrupted = None
+    if isinstance(publication, InterruptedReceipt):
+        interrupted = publication.payload
+        attempt = interrupted['promotionAttempt']
+        publication = None
     if publication is not None:
         return publication
+    recovered = recover_original_upload(run_id, attempt, verify_media=verify_media,
+                                        approved_withdrawal=approved_withdrawal, interrupted=interrupted)
+    return recovered[:2] if recovered is not None else None
+
+
+def recover_original_upload(run_id, attempt, *, verify_media=True, approved_withdrawal=None,
+                            interrupted=None, expected_intent=None):
+    """Authenticate the original upload and return its publication, run and media metadata."""
     original = original_upload(run_id, attempt)
     if original is None:
+        if interrupted is not None:
+            raise ValueError('Interrupted Native stable ISO receipt lacks its original protected upload')
         return None
     intent, run, upload = original
+    if expected_intent is not None and intent != {**expected_intent, 'promotionAttempt': attempt}:
+        raise ValueError('Original Native stable ISO intent differs from the retry')
 
     import native_iso_recovery as recovery
 
     base = f'repos/{REPOSITORY}/actions/runs/{run_id}'
     payload = intent_fields(intent)
+    if interrupted is not None and (any(interrupted[key] != value for key, value in payload.items())
+                                    or approved_withdrawal is not None and interrupted != approved_withdrawal):
+        raise ValueError('Interrupted Native stable ISO receipt differs from its protected intent or withdrawal')
     listed = decisions.collection(base + '/artifacts?name=' + intent['artifactName'], 'artifacts')
     if len(listed) > 1:
         raise ValueError('Ambiguous original Native stable ISO media')
@@ -234,7 +295,7 @@ def publication_or_recovery(run_id, attempt, *, verify_media=True, approved_with
         # merged response identifies it, and this branch can only report absence.
         approved_withdrawal = validate_publication(approved_withdrawal)
         if later := later_receipt(run, approved_withdrawal):
-            return later
+            return (*later, None)
         if upload['conclusion'] != 'success':
             return None
         if any(approved_withdrawal[key] != value for key, value in payload.items()):
@@ -242,23 +303,25 @@ def publication_or_recovery(run_id, attempt, *, verify_media=True, approved_with
         media = media_metadata(client, approved_withdrawal, run)
         if media is not None and (not media['expired'] or not recovery.in_upload_window(media, run, upload)):
             raise ValueError('Native stable ISO metadata changed during unavailable-media verification')
-        return approved_withdrawal, run
+        return approved_withdrawal, run, None
 
     listed_media, = listed
     payload = validate_publication({**payload, 'artifactId': listed_media['id'],
                                     'artifactDigest': listed_media['digest']})
+    if interrupted is not None and payload != interrupted:
+        raise ValueError('Interrupted Native stable ISO receipt differs from the original protected media')
     media = media_metadata(client, payload, run)
     if (media is None or any(media.get(key) != listed_media.get(key) for key in recovery.ARTIFACT_FIELDS)
             or not 0 < media['size_in_bytes'] <= recovery.transport.LIMIT
             or not recovery.in_upload_window(media, run, upload)):
         raise ValueError('Recovered Native stable ISO differs from its original protected upload')
     if media['expired']:
-        return (payload, run) if approved_withdrawal == payload else None
+        return (payload, run, None) if approved_withdrawal == payload else None
     if verify_media:
         recovery.verify_archive(media, intent)
         if media_metadata(client, payload, run) != media:
             raise ValueError('Recovered Native stable ISO changed during archive verification')
-    return payload, run
+    return payload, run, media
 
 
 def media_metadata(client, payload, run):

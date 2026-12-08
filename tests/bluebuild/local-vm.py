@@ -38,7 +38,12 @@ if name == 'docker':
     elif args[0] == 'tag':
         assert args[1] == 'sha256:' + 'a' * 64
     elif args[0] == 'run' and '--entrypoint' in args:
-        print('44')
+        if '--network' in args:
+            assert args[:7] == ['run', '--rm', '--network', 'none', '--entrypoint', '/bin/bash', 'sha256:' + 'a' * 64]
+            assert all(name in args[-1] for name in ('Gio, GLib', 'gst-launch-1.0', 'pipewiresrc', 'fdsink'))
+            pathlib.Path('gnome-preflight').touch()
+        else:
+            print('44')
     else:
         assert 'IMAGE_SIGNED=false' in args
         assert any(arg.startswith('IMAGE_SRC=oci-archive:') for arg in args)
@@ -70,6 +75,7 @@ class LocalVM(unittest.TestCase):
                 self.exercise(event_name)
         self.exercise('merge_group', profile='finite-dev')
         self.exercise('workflow_dispatch', profile='finite-dev')
+        self.exercise('workflow_dispatch', profile='finite-dev', gnome=True)
 
     def test_premerge_or_explicit_manual_branch_context_is_required(self):
         preamble = (ROOT / 'scripts/bluebuild/local-vm.sh').read_text().split('work=$(mktemp', 1)[0]
@@ -86,7 +92,7 @@ class LocalVM(unittest.TestCase):
                         expected |= event == 'workflow_dispatch' and ref == 'refs/heads/test-validation' and force == 'true'
                         self.assertEqual(result.returncode == 0, expected)
 
-    def exercise(self, event_name, profile='finite'):
+    def exercise(self, event_name, profile='finite', gnome=False):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / 'bin').mkdir()
@@ -127,10 +133,12 @@ fi
             env = {**os.environ, 'PATH': str(root / 'bin') + ':' + os.environ['PATH'],
                    'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': 'closure-labs/finite',
                    'GITHUB_EVENT_NAME': event_name, 'GITHUB_REF': refs[event_name], 'FORCE_QUALIFICATION': 'true',
+                   'FINITE_GNOME_VALIDATION': str(gnome).lower(),
                    'GITHUB_SHA': 'a' * 40, 'GITHUB_RUN_ID': '5', 'GITHUB_RUN_ATTEMPT': '1'}
             result = subprocess.run(['bash', 'scripts/bluebuild/local-vm.sh', profile], cwd=root,
                                     env=env, capture_output=True, text=True, timeout=15)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual((root / 'gnome-preflight').exists(), gnome)
             document = json.loads((root / 'result.json').read_text())
             self.assertTrue(document['localValidation'])
             self.assertTrue(document['image'].startswith('local-image@sha256:'))

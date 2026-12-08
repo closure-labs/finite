@@ -90,6 +90,21 @@ class ReleaseSelection(unittest.TestCase):
             self.assertEqual(selection.select('push', 'automatic', False) or automatic,
                              impact.classify(paths))
 
+    def test_gnome_qualification_stays_on_an_unpublished_finite_dev_dispatch(self):
+        allowed = {'FORCE_QUALIFY': 'true', 'GNOME_WAYLAND': 'true',
+                   'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_REPOSITORY': 'closure-labs/finite',
+                   'GITHUB_REF': 'refs/heads/qualification/foundation', 'RELEASE_TARGET': 'finite-dev'}
+        result, output, _ = self.invoke(**allowed)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('profiles=["finite-dev"]', output)
+        for key, value in (('GITHUB_REF', 'refs/heads/main'), ('GITHUB_REF', 'refs/tags/v1'),
+                           ('GITHUB_EVENT_NAME', 'pull_request'), ('GITHUB_REPOSITORY', 'fork/finite'),
+                           ('FORCE_QUALIFY', 'false'), ('RELEASE_TARGET', 'finite')):
+            with self.subTest(key=key, value=value):
+                result, output, _ = self.invoke(**{**allowed, key: value})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(output, '')
+
     def test_nonmanual_events_cannot_narrow_required_checks(self):
         for event in ('push', 'pull_request', 'merge_group', 'schedule', 'unknown'):
             for channel in selection.CHANNELS:

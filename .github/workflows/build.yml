@@ -46,6 +46,10 @@ on:
         description: Force fresh Secure Boot tests on main, or boot one unpublished channel in a branch VM
         type: boolean
         default: false
+      gnome_wayland:
+        description: Exercise a real GNOME Wayland login in a Finite Dev branch qualification VM
+        type: boolean
+        default: false
       decision_request:
         description: Internal immutable maintainer-decision dispatch identity
         type: string
@@ -145,6 +149,7 @@ jobs:
           RESUME_RUN: ${{ inputs.resume_run || '' }}
           RESUME_DIGEST: ${{ inputs.resume_digest || '' }}
           DIAGNOSTIC_SECURITY: ${{ inputs.diagnostic_security || false }}
+          GNOME_WAYLAND: ${{ inputs.gnome_wayland || false }}
         run: python3 scripts/ci/release-selection.py
       - id: impact
         if: ${{ !inputs.reconcile && steps.target.outputs.selected != 'true' }}
@@ -340,6 +345,7 @@ jobs:
       channel: ${{ matrix.channel }}
       publish: false
       vm_validation: ${{ github.repository == 'closure-labs/finite' && startsWith(github.ref, 'refs/heads/') && inputs.qualify && inputs.target == matrix.channel }}
+      gnome_wayland: ${{ inputs.gnome_wayland || false }}
       force_qualification: ${{ inputs.qualify || false }}
       diagnostic_security: ${{ inputs.diagnostic_security || false }}
       payload_artifact_id: ${{ needs.payload.outputs.artifact_id }}

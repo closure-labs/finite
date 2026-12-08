@@ -105,6 +105,23 @@ class NativeIsoRecovery(unittest.TestCase):
             self.find()
         self.collection.assert_not_called()
 
+    def test_interrupted_final_receipt_requires_verified_official_archive_on_retry(self):
+        self.publication.return_value = worker.reconciliation.InterruptedReceipt(PUBLICATION)
+        with patch.object(worker.reconciliation, 'recover_original_upload',
+                          return_value=(PUBLICATION, RUN, ARTIFACT)) as recover:
+            self.assertEqual(self.find(), {'status': 'uploaded', 'artifact': ARTIFACT,
+                                           'artifactAttempt': 1, 'prior_intent': True})
+            recover.assert_called_once_with(42, 1, interrupted=PUBLICATION, expected_intent=INTENT)
+            recover.return_value = None
+            self.assertEqual(self.find(), {'status': 'unavailable', 'prior_intent': True})
+
+    def test_conflicting_interrupted_and_terminal_receipts_stop_retry(self):
+        self.publication.side_effect = [worker.reconciliation.InterruptedReceipt(PUBLICATION),
+                                        ({**PUBLICATION, 'artifactId': 89}, RUN)]
+        with self.assertRaisesRegex(ValueError, 'Conflicting prior Native stable ISO publications'):
+            self.find(qualified={**INTENT, 'promotionAttempt': 3}, current_attempt=3)
+        self.collection.assert_not_called()
+
     def test_authenticates_prior_intent_provenance_before_marking_it_established(self):
         self.intent_artifacts = [INTENT_ARTIFACT]
         self.steps = STEPS[:1]

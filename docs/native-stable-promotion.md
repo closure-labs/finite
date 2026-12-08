@@ -113,8 +113,11 @@ To recover a missed event, dispatch **Reconcile native stable ISO** on `main`.
 If the official archive was uploaded and its final receipt was lost, use the
 original archive upload attempt for `promotion_attempt`. The reconciler reads
 the original protected intent and verifies the uploaded bytes before proposing
-withdrawal. If the failure happened before the archive upload, retry the
-original protected publication while its source and digest remain eligible.
+withdrawal. If GitHub retained the final receipt but reported its upload as
+failed or cancelled, use that receipt's attempt. The reconciler checks the
+receipt against the original intent and verifies the official archive before
+reusing it. If the failure happened before the archive upload, retry the original
+protected publication while its source and digest remain eligible.
 
 Deletion permanently removes the hosted download. Copies already saved can
 still be used offline with their original signatures. Installed systems keep

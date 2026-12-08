@@ -798,7 +798,12 @@ state. Unexpected file types fail with a named diagnostic.
 **Delivery and decision pipeline health** runs every six hours and on demand.
 Its read-only publisher monitor and its separate issue reporter run independently.
 The summary links the latest recorded qualification and promotion for
-each channel, reports failing jobs, and flags promotions at least 36 hours old.
+all four channels, reports failing jobs, and flags legacy promotions at least
+36 hours old. Native Stable and Native Dev report observed VM and promotion jobs
+from the same bounded main build history, with links to exact run attempts. The
+latest run's phase states appear alongside older successful observations, so a
+skipped phase remains separate from the last recorded success. Check the
+published-image audit for public tag digests.
 Publisher identity artifacts bind each execution to its merged proposal, payload,
 version and native run attempt before preparation transfers. Health verifies the
 native artifact binding, SHA-256 and bounded JSON before reporting queued,

@@ -16,6 +16,21 @@ from github_api import get_json
 from release_readiness import CHANNELS, PREFIX, REPOSITORY, eligible_build, release_status, root_version
 
 
+NATIVE_PREFIX = 'Native production / '
+NATIVE_QUALIFICATION = NATIVE_PREFIX + 'Verify exact production image and boot its ISO'
+NATIVE_PHASES = {
+    'finite-native': ('Scan the exact sealed native stable image',
+                      'Sign the qualified native stable digest for bootc',
+                      'Publish the verified native stable update channel'),
+    'finite-native-dev': ('Scan the exact sealed native developer image',
+                          'Sign the qualified native developer digest for bootc',
+                          'Publish the verified native developer update channel'),
+}
+NATIVE_DISPATCH = re.compile(r'Build Finite \[target:(finite(?:-native)?(?:-dev)?)\]')
+ACTIVE_BUILD_STATES = ('queued', 'in_progress', 'waiting', 'pending', 'requested')
+JOB_CONCLUSIONS = ('success', 'failure', 'skipped', 'cancelled', 'timed_out', 'action_required', 'startup_failure')
+
+
 def snapshot_identity(env=os.environ):
     identity = {'schema': 1, 'repository': env.get('GITHUB_REPOSITORY'),
                 'revision': env.get('GITHUB_SHA'), 'runId': env.get('GITHUB_RUN_ID'),
@@ -203,6 +218,60 @@ def completed_at(job, now):
     return value
 
 
+def native_observation(run, jobs, now):
+    # The shared VM job has no channel in its name. Use only a native workflow
+    # dispatch target, a channel-specific job, or the trusted push/schedule lane.
+    if (run.get('path') != '.github/workflows/build.yml'
+            or (run.get('repository') or {}).get('full_name') != REPOSITORY):
+        return None
+    bound = [job for job in jobs if job['name'].startswith(NATIVE_PREFIX)
+             and type(job.get('run_id')) is int and job['run_id'] == run['id']
+             and type(job.get('run_attempt')) is int and job['run_attempt'] == run['run_attempt']
+             and job.get('head_sha') == run['head_sha'] and type(job.get('id')) is int and job['id'] > 0]
+    names = {job['name'].removeprefix(NATIVE_PREFIX) for job in bound if job.get('conclusion') != 'skipped'}
+    indicated = {channel for channel, phases in NATIVE_PHASES.items() if names.intersection(phases)}
+    title = run.get('display_title')
+    target = NATIVE_DISPATCH.fullmatch(title) if isinstance(title, str) and run['event'] == 'workflow_dispatch' else None
+    if target:
+        channel = target[1]
+    elif run['event'] in ('push', 'schedule') and names:
+        channel = 'finite-native-dev'
+    elif len(indicated) == 1:
+        channel = next(iter(indicated))
+    else:
+        return None
+    if channel not in NATIVE_PHASES or indicated - {channel}:
+        return None
+
+    identity = {'runId': run['id'], 'runAttempt': run['run_attempt'], 'revision': run['head_sha']}
+    outcome = run.get('conclusion') if run['status'] == 'completed' else run['status']
+    attempt = {**identity, 'state': outcome if outcome in JOB_CONCLUSIONS + ACTIVE_BUILD_STATES else 'unobserved',
+               'qualified': 'unobserved', 'promoted': 'unobserved'}
+    receipts = {}
+    for phase, name in [('qualified', NATIVE_QUALIFICATION), ('promoted', NATIVE_PREFIX + NATIVE_PHASES[channel][-1])]:
+        matching = [job for job in bound if job['name'] == name]
+        if len(matching) != 1:
+            if matching:
+                attempt[phase] = 'ambiguous'
+            continue
+        job = matching[0]
+        if job.get('status') != 'completed':
+            if job.get('status') in ACTIVE_BUILD_STATES:
+                attempt[phase] = job['status']
+            continue
+        conclusion = job.get('conclusion')
+        if conclusion in JOB_CONCLUSIONS:
+            attempt[phase] = conclusion
+        if conclusion == 'success':
+            try:
+                completion = completed_at(job, now)
+            except ValueError:
+                attempt[phase] = 'unobserved'
+                continue
+            receipts[phase] = {**identity, 'jobId': job['id'], 'completedAt': completion}
+    return channel, attempt, receipts
+
+
 def inspect_history(revision, version, bot, api, now, observe):
     now = now or datetime.now(timezone.utc)
     runs, history = build_history(observe, observe.deadline)
@@ -211,30 +280,41 @@ def inspect_history(revision, version, bot, api, now, observe):
             and run.get('event') in ('push', 'schedule', 'workflow_dispatch')]
     active, active_problems, active_blockers = [], [], []
     channels = {channel: {'qualified': None, 'promoted': None} for channel in CHANNELS}
+    channels.update({channel: {'qualified': None, 'promoted': None, 'latestAttempt': None} for channel in NATIVE_PHASES})
     latest_failed_build, selected, completed_index = None, None, 0
     routed_publishers = []
     for run, jobs in job_inventories(runs, observe):
         if any(job.get('name') == 'Publish release / prepare' and job.get('conclusion') != 'skipped'
                for job in jobs['jobs']):
             routed_publishers.append(run)
-        if run.get('status') != 'completed':
-            if run.get('status') not in ('queued', 'in_progress', 'waiting', 'pending', 'requested'):
-                raise ValueError('Unknown active build status')
-            run_id, attempt = run.get('id'), run.get('run_attempt')
-            if type(run_id) is not int or type(attempt) is not int or not re.fullmatch('[0-9a-f]{40}', run.get('head_sha', '')):
-                raise ValueError('Invalid active build identity')
+        status = run.get('status')
+        if status != 'completed' and status not in ACTIVE_BUILD_STATES:
+            raise ValueError('Unknown active build status')
+        run_id, attempt = run.get('id'), run.get('run_attempt')
+        if type(run_id) is not int or type(attempt) is not int or not re.fullmatch('[0-9a-f]{40}', run.get('head_sha', '')):
+            raise ValueError('Invalid trusted build identity' if status == 'completed' else 'Invalid active build identity')
+        observation = native_observation(run, jobs['jobs'], now)
+        if observation:
+            channel, native_attempt, receipts = observation
+            states = channels[channel]
+            if states['latestAttempt'] is None:
+                # The native run inventory is ordered by run creation.
+                states['latestAttempt'] = native_attempt
+            for phase, receipt in receipts.items():
+                previous = states[phase]
+                if previous is None or (datetime.fromisoformat(receipt['completedAt'])
+                                        > datetime.fromisoformat(previous['completedAt'])):
+                    states[phase] = receipt
+        if status != 'completed':
             failed = failed_phases(jobs['jobs'])
             running = [job['name'] for job in jobs['jobs'] if job.get('status') == 'in_progress']
             active.append({'runId': run_id, 'runAttempt': attempt, 'revision': run['head_sha'],
-                           'status': run.get('status'), 'failedPhases': failed, 'runningPhases': running})
+                           'status': status, 'failedPhases': failed, 'runningPhases': running})
             if failed:
                 active_problems.append('Active main run ' + str(run_id) + ' has failed phases: ' + ', '.join(failed))
-            if run.get('status') == 'waiting':
+            if status == 'waiting':
                 active_blockers.append('Main run ' + str(run_id) + ' is waiting; inspect its approval or environment gate.')
             continue
-        run_id, attempt = run.get('id'), run.get('run_attempt')
-        if type(run_id) is not int or type(attempt) is not int or not re.fullmatch('[0-9a-f]{40}', run.get('head_sha', '')):
-            raise ValueError('Invalid trusted build identity')
         index = completed_index
         completed_index += 1
         successful = {job['name']: job for job in jobs['jobs'] if job.get('conclusion') == 'success'}
@@ -266,7 +346,8 @@ def inspect_history(revision, version, bot, api, now, observe):
     problems = active_problems
     if latest_failed_build:
         problems.append('Latest main build failed: ' + ', '.join(latest_failed_build['failedPhases']))
-    for channel, states in channels.items():
+    for channel in CHANNELS:
+        states = channels[channel]
         promoted = states['promoted']
         if promoted is None:
             reason = ('promotion evidence unavailable within the bounded build history'
@@ -312,11 +393,24 @@ def inspect_history(revision, version, bot, api, now, observe):
 
 def summary(report):
     lines = ['### Delivery health', '', '| Channel | Latest recorded qualification | Latest recorded promotion |', '| --- | --- | --- |']
-    def link(receipt):
-        return (f'[{receipt["revision"][:12]}](https://github.com/closure-labs/finite/actions/runs/{receipt["runId"]})'
-                if receipt else 'Unavailable in recent runs')
+    def link(run):
+        url = f'https://github.com/{REPOSITORY}/actions/runs/{run["runId"]}'
+        if 'runAttempt' in run:
+            url += f'/attempts/{run["runAttempt"]}'
+        return f'[{run["revision"][:12]}]({url})'
+    def describe(receipt):
+        return f'{link(receipt)} · {receipt["completedAt"][:10]}' if receipt else 'Unobserved in available history'
     for channel, state in report['channels'].items():
-        lines.append(f'| {channel} | {link(state["qualified"])} | {link(state["promoted"])} |')
+        lines.append(f'| {channel} | {describe(state["qualified"])} | {describe(state["promoted"])} |')
+    if any(channel in report['channels'] for channel in NATIVE_PHASES):
+        lines += ['', 'Native results describe observed workflow jobs. Current public tag digests are verified separately.']
+    revision = report.get('snapshot', {}).get('revision')
+    for channel in NATIVE_PHASES:
+        if attempt := report['channels'].get(channel, {}).get('latestAttempt'):
+            source = ' · source differs from this health run' if revision and attempt['revision'] != revision else ''
+            lines.append(f'- `{channel}` latest run {link(attempt)}'
+                         f' — {attempt["state"]}, qualification {attempt["qualified"]}, '
+                         f'promotion {attempt["promoted"]}{source}.')
     for run in report.get('activeBuilds', []):
         url = 'https://github.com/closure-labs/finite/actions/runs/' + str(run['runId'])
         lines += ['', f'Active main run [{run["runId"]}]({url}): {run["status"]}.']

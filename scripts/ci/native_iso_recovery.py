@@ -105,20 +105,24 @@ def in_upload_window(artifact, run, step):
 
 
 def prior_publication(intent, attempts):
-    records = []
+    records, interrupted = [], []
     for attempt in attempts:
         result = reconciliation.publication_for(intent['producerRun'], attempt)
         if result is None:
             continue
-        record, _ = result
+        record = result.payload if isinstance(result, reconciliation.InterruptedReceipt) else result[0]
         if record['qualificationAttempt'] != intent['qualificationAttempt']:
             continue
         if any(record.get(key) != intent[key] for key in IDENTITY_FIELDS):
             raise ValueError('Prior Native stable ISO publication differs from the current intent')
-        records.append(record)
-    if len({(record['artifactId'], record['artifactDigest']) for record in records}) > 1:
+        if isinstance(result, reconciliation.InterruptedReceipt):
+            interrupted.append(record)
+        else:
+            records.append(record)
+    if len({(record['promotionAttempt'], record['artifactId'], record['artifactDigest'])
+            for record in records + interrupted}) > 1:
         raise ValueError('Conflicting prior Native stable ISO publications')
-    return records[0] if records else None
+    return (records[0] if records else None), (interrupted[0] if interrupted else None)
 
 
 def load_intent(artifact):
@@ -160,8 +164,17 @@ def find_official(intent, *, current_attempt):
     """Find a terminal receipt or verify an exact upload from an earlier attempt."""
     validate_intent(intent, current_attempt)
     attempts = range(intent['qualificationAttempt'], current_attempt)
-    if record := prior_publication(intent, attempts):
+    record, interrupted = prior_publication(intent, attempts)
+    if record is not None:
         return {'status': 'recorded', 'publication': record, 'prior_intent': True}
+    if interrupted is not None:
+        original_attempt = interrupted['promotionAttempt']
+        recovered = reconciliation.recover_original_upload(intent['producerRun'], original_attempt,
+                                                           interrupted=interrupted, expected_intent=intent)
+        if recovered is None:
+            return {'status': 'unavailable', 'prior_intent': True}
+        return {'status': 'uploaded', 'artifact': recovered[2], 'artifactAttempt': original_attempt,
+                'prior_intent': True}
 
     base = f'repos/{REPOSITORY}/actions/runs/{intent["producerRun"]}'
     publishers = {}
