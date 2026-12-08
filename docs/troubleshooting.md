@@ -75,6 +75,12 @@ To force a relabel after manual changes or suspected label damage, run
 `sudo restorecon -RFI /var/home/nix/store`. Expect a full scan.
 [restorecon reference](https://github.com/SELinuxProject/selinux/blob/main/policycoreutils/setfiles/restorecon.8)
 
+Finite prepares the standard Home Manager user-unit directory with per-user
+tmpfiles at login. The service uses the desktop account and applies labels from
+the installed SELinux policy. For label diagnostics, run
+`journalctl --user -b -u systemd-tmpfiles-setup.service`
+and `matchpathcon -V "$(realpath -e "$HOME/.config/systemd/user")"`.
+
 ## Nix apps need GPU setup
 
 If Ghostty reports `Failed to create EGL display` and `/run/opengl-driver` is
