@@ -2,7 +2,7 @@
 """Native timing includes failed work and reused jobs without double charging."""
 from copy import deepcopy
 import contextlib
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib.util
 from io import BytesIO
@@ -1534,6 +1534,86 @@ class ReportingWindowsAndBudgets(unittest.TestCase):
         self.assertEqual([run['runId'] for run in report['runs']], [2, 3])
         with self.assertRaisesRegex(ValueError, 'future'):
             costs.collect(now=self.now, rollout=costs.timestamp('2026-11-07T00:00:00Z'))
+
+    def test_capped_day_is_partitioned_before_paginating_and_reported_without_duplicates(self):
+        from urllib.parse import parse_qs
+        start = self.now - timedelta(days=1)
+        midpoint = start + timedelta(hours=12)
+        samples = (564 * [start + timedelta(hours=1)] + [midpoint] +
+                   562 * [midpoint + timedelta(hours=1)] + [self.now])
+        native = [{'id': index, 'created_at': value.isoformat()} for index, value in enumerate(samples, 1)]
+
+        def observe(run, api, now):
+            return {'repository': costs.REPOSITORY, 'runId': run['id'], 'createdAt': run['created_at'],
+                    'workflow': '.github/workflows/build.yml', 'event': 'push',
+                    'status': 'completed', 'sourceRevision': 'a' * 40, 'jobs': []}
+
+        for cap_total in (1000, len(samples)):
+            calls = []
+            def read(endpoint):
+                query = parse_qs(endpoint.split('?', 1)[1])
+                left, right = map(costs.timestamp, query['created'][0].split('..'))
+                page = int(query['page'][0])
+                calls.append((left, right, page))
+                rows = [run for run, when in zip(native, samples) if left <= when <= right]
+                count = cap_total if (left, right) == (start, self.now) else len(rows)
+                return {'total_count': count, 'workflow_runs': rows[(page - 1) * 100:page * 100]}
+
+            with self.subTest(cap_total=cap_total), patch.object(costs, 'observe', side_effect=observe):
+                report = costs.collect(api=read, now=self.now)
+                self.assertEqual({run['runId'] for run in report['runs']}, set(range(1, 1128)))
+                self.assertEqual(len(report['runs']), 1127)
+                self.assertEqual([p for left, right, p in calls if (left, right) == (start, self.now)], [1])
+                self.assertIn((start, midpoint, 6), calls)
+                self.assertIn((midpoint, self.now, 6), calls)
+
+    def test_invalid_cap_pages_and_irreducible_or_uncovered_windows_fail_closed(self):
+        start = self.now - timedelta(days=1)
+        rows = [{'id': index, 'created_at': start.isoformat()} for index in range(1, 101)]
+        cases = (
+            ({'total_count': 1100, 'workflow_runs': rows[:-1]}, 'Incomplete or oversized'),
+            ({'total_count': 1100, 'workflow_runs': [rows[0]] * 100}, 'duplicate native workflow run'),
+            ({'total_count': 1100, 'workflow_runs': [{**rows[0], 'created_at': 'invalid'}, *rows[1:]]}, 'Invalid isoformat'),
+        )
+        for response, expected in cases:
+            with self.subTest(expected=expected), patch.object(costs, 'get_json', return_value=response) as read:
+                with self.assertRaisesRegex(ValueError, expected):
+                    costs.workflow_runs_in_window(read, start, self.now)
+                read.assert_called_once()
+
+        cap = {'total_count': 1100, 'workflow_runs': rows}
+        with patch.object(costs, 'get_json', return_value=cap) as read:
+            with self.assertRaisesRegex(ValueError, 'timestamp resolution'):
+                costs.workflow_runs_in_window(read, start, start + timedelta(seconds=1))
+            read.assert_called_once()
+        with patch.object(costs, 'get_json', return_value=cap) as read, \
+                patch.object(costs, 'RUN_SEARCH_WINDOWS_PER_DAY', 1):
+            with self.assertRaisesRegex(ValueError, 'partition budget'):
+                costs.workflow_runs_in_window(read, start, self.now)
+            read.assert_called_once()
+        empty = {'total_count': 0, 'workflow_runs': []}
+        with patch.object(costs, 'get_json', side_effect=[cap, empty, empty]) as read:
+            with self.assertRaisesRegex(ValueError, 'do not cover'):
+                costs.workflow_runs_in_window(read, start, self.now)
+            self.assertEqual(read.call_count, 3)
+        repeated = {'total_count': 1, 'workflow_runs': [rows[0]]}
+        with patch.object(costs, 'get_json', side_effect=[cap, repeated, repeated]) as read:
+            with self.assertRaisesRegex(ValueError, 'outside their shared boundary'):
+                costs.workflow_runs_in_window(read, start, self.now)
+            self.assertEqual(read.call_count, 3)
+
+    def test_uncapped_run_pages_still_reject_count_changes_and_duplicate_ids(self):
+        start = self.now - timedelta(days=1)
+        rows = [{'id': index, 'created_at': start.isoformat()} for index in range(1, 101)]
+        first = {'total_count': 101, 'workflow_runs': rows}
+        for second, expected in (
+                ({'total_count': 102, 'workflow_runs': [rows[0]]}, 'changed while collecting'),
+                ({'total_count': 101, 'workflow_runs': [rows[0]]}, 'duplicate native workflow run'),
+                ({'total_count': 101, 'workflow_runs': []}, 'Incomplete native workflow_runs pagination')):
+            with self.subTest(expected=expected), patch.object(costs, 'get_json', side_effect=[first, second]) as read:
+                with self.assertRaisesRegex(ValueError, expected):
+                    costs.workflow_runs_in_window(read, start, self.now)
+                self.assertEqual(read.call_count, 2)
 
     def test_schedule_and_manual_window_selection(self):
         import yaml

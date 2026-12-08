@@ -29,6 +29,8 @@ NATIVE_ROLES = {
     'Publish the verified native developer update channel': 'promote',
 }
 OBSERVATION_ENDPOINT = '2026-10-30T05:01:17Z'
+RUN_SEARCH_LIMIT = 1000
+RUN_SEARCH_WINDOWS_PER_DAY = 64
 RECEIPT_ARCHIVE_LIMIT = 40
 # Above the retained 159-run census: unrelated callbacks must not consume a
 # smaller metadata cap before its older production run. Still bound the search
@@ -38,6 +40,15 @@ RECEIPT_INVENTORY_LIMIT = 256
 
 class ReceiptInventoryBudgetReached(Exception):
     """Stop receipt-only metadata reads without losing native job accounting."""
+
+
+class CappedRunSearch(Exception):
+    """The first page of a filtered run search reached GitHub's search cap."""
+
+    def __init__(self, count, run_ids):
+        super().__init__(count)
+        self.count = count
+        self.run_ids = run_ids
 
 
 def timestamp(value):
@@ -56,17 +67,31 @@ def seconds(start, end):
     return value
 
 
-def inventory(api, endpoint, key, limit=10000):
+def inventory(api, endpoint, key, limit=10000, *, split_run_search=False):
     items, total = [], None
+    run_ids = set()
     for page in range(1, limit // 100 + 1):
         document = api(endpoint + ('&' if '?' in endpoint else '?') + f'per_page=100&page={page}')
         if not isinstance(document, dict):
             raise ValueError('Invalid native ' + key + ' inventory')
         count, values = document.get('total_count'), document.get(key)
-        if type(count) is not int or not isinstance(values, list) or len(values) > 100 or not 0 <= count <= limit:
+        if type(count) is not int or not isinstance(values, list) or len(values) > 100 or count < 0:
             raise ValueError('Incomplete or oversized native ' + key + ' inventory')
         if total is not None and count != total:
             raise ValueError('Native inventory changed while collecting; repeat observation')
+        if split_run_search:
+            for run in values:
+                run_id = run.get('id') if isinstance(run, dict) else None
+                if type(run_id) is not int or run_id < 1 or run_id in run_ids:
+                    raise ValueError('Invalid or duplicate native workflow run identity')
+                timestamp(run.get('created_at'))
+                run_ids.add(run_id)
+            if count >= limit:
+                if page == 1 and len(values) == 100:
+                    raise CappedRunSearch(count, run_ids)
+                raise ValueError('Incomplete or oversized native ' + key + ' inventory')
+        if count > limit:
+            raise ValueError('Incomplete or oversized native ' + key + ' inventory')
         total = count
         items.extend(values)
         if len(items) == total:
@@ -74,6 +99,38 @@ def inventory(api, endpoint, key, limit=10000):
         if len(items) > total or len(values) < 100:
             break
     raise ValueError('Incomplete native ' + key + ' pagination')
+
+
+def workflow_runs_in_window(api, start, end):
+    """Partition only capped searches, keeping every complete native run."""
+    remaining = RUN_SEARCH_WINDOWS_PER_DAY
+
+    def search(left, right):
+        nonlocal remaining
+        if not remaining:
+            raise ValueError('Workflow run search exhausted its daily partition budget')
+        remaining -= 1
+        query = left.strftime('%Y-%m-%dT%H:%M:%SZ') + '..' + right.strftime('%Y-%m-%dT%H:%M:%SZ')
+        endpoint = f'repos/{REPOSITORY}/actions/runs?created={query}'
+        try:
+            rows = inventory(api, endpoint, 'workflow_runs', limit=RUN_SEARCH_LIMIT, split_run_search=True)
+        except CappedRunSearch as cap:
+            midpoint = (left + (right - left) / 2).replace(microsecond=0)
+            if not left < midpoint < right:
+                raise ValueError('Workflow run search reached the GitHub cap at timestamp resolution') from cap
+            # GitHub's range ends are inclusive. Preserve the shared second
+            # across searches, then deduplicate only that boundary.
+            earlier, later = search(left, midpoint), search(midpoint, right)
+            for run_id in earlier.keys() & later.keys():
+                if any(timestamp(partition[run_id]['created_at']) != midpoint for partition in (earlier, later)):
+                    raise ValueError('Workflow run appeared in both partitions outside their shared boundary') from cap
+            combined = later | earlier
+            if len(combined) < cap.count or not cap.run_ids <= combined.keys():
+                raise ValueError('Workflow run partitions do not cover the capped search') from cap
+            return combined
+        return {row['id']: row for row in rows}
+
+    return search(start.replace(microsecond=0), end.replace(microsecond=0)).values()
 
 
 def category(run, jobs):
@@ -599,16 +656,11 @@ def collect(api=get_json, now=None, rollout=None, *, receipts=False):
     start, finish = anchor - timedelta(days=14), min(now, anchor + timedelta(days=7))
     runs, seen = [], set()
     day = start
-    # GitHub caps a filtered search at 1,000 runs. Daily bounded searches fail
-    # explicitly at that limit rather than silently dropping busy cohorts.
+    # Keep daily windows for normal histories and subdivide busy searches.
     while day < finish:
         end = min(day + timedelta(days=1), finish)
-        query = day.strftime('%Y-%m-%dT%H:%M:%SZ') + '..' + end.strftime('%Y-%m-%dT%H:%M:%SZ')
-        values = inventory(api, f'repos/{REPOSITORY}/actions/runs?created={query}', 'workflow_runs', limit=1000)
-        if len(values) >= 1000:
-            raise ValueError('Daily run search reached GitHub search limit')
         selected = []
-        for run in values:
+        for run in workflow_runs_in_window(api, day, end):
             created = timestamp(run['created_at'])
             if run['id'] not in seen and start <= created < finish:
                 seen.add(run['id'])
