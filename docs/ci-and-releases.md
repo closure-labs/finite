@@ -106,8 +106,8 @@ flake-provided devenv package and reviewed weekly update workflow.
 Foundation owns the Home Manager modules, catalog and tested dependency lock.
 Finite pins a CI-qualified Foundation source with Tack and includes its source
 and an offline-ready personal consumer in the image. The update workflow
-follows the configured Foundation maintenance branch and proposes the exact
-published tag, Tack lock and source provenance for review. Foundation's CI
+follows the configured Foundation maintenance branch and proposes its exact
+CI-qualified commit, Tack lock and source provenance for review. Foundation's CI
 validates its default profile and role/package combinations. Finite validates
 its OS integration. [Foundation delivery](foundation-delivery.md)
 
@@ -670,10 +670,11 @@ credential remains separate for protected native auto-merge/queue requests. Exis
 cannot be changed; supersede a personal-authored PR with the reviewed bot PR
 that retains its changes.
 
-Foundation release proposals use the same authenticated Decider commit identity,
+Foundation update proposals use the same authenticated Decider commit identity,
 with only Contents/PR write on this repository. The main-only updater resolves
-published release metadata and validates locks/text before issuing its fresh
-token, then clears the App key before PR creation. It receives no publishing
+the configured branch's CI-qualified tip or an explicit tagged release. It
+validates the locks and text before issuing its fresh token and clears the App
+key before PR creation. It receives no publishing
 PAT and grants no merge or release approval. Existing protected review,
 qualification and publication requirements still apply.
 
