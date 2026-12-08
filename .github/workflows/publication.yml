@@ -300,14 +300,17 @@ jobs:
             pull-requests: read
             administration: read
             members: read
+      - name: Download current-run security evidence for signing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SECURITY_ARTIFACT: ${{ needs.security.outputs.evidence }}
+        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$SECURITY_ARTIFACT" --dir .bluebuild/signing-security
       - name: Authenticate native evidence and human admission before signing credentials
         env:
           GH_TOKEN: ${{ steps.review-token.outputs.token || github.token }}
-          SECURITY_ARTIFACT: ${{ needs.security.outputs.evidence }}
           CANDIDATE_DIGEST: ${{ needs.security.outputs.digest }}
           FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
         run: |
-          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$SECURITY_ARTIFACT" --dir .bluebuild/signing-security
           python3 scripts/ci/verify-security-admission.py --directory .bluebuild/signing-security \
             --image "ghcr.io/closure-labs/finite@$CANDIDATE_DIGEST"
       - name: Prepare pinned scoped credential resolver
