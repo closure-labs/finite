@@ -643,6 +643,7 @@ class Gate(unittest.TestCase):
         self.assertEqual(create['with']['author'], '${{ steps.pr-identity.outputs.name }} <${{ steps.pr-identity.outputs.email }}>')
         self.assertEqual(create['with']['committer'], create['with']['author'])
         self.assertEqual(create['with']['add-paths'].splitlines(), ['.tack/pins.toml', '.tack/pins.lock.json', 'sources/foundation.json'])
+        self.assertIn("'qualified-release-line' && 'automation/foundation-release-line'", create['with']['branch'])
         self.assertIn("'automation/foundation-version' || 'automation/foundation-release'", create['with']['branch'])
         resolve = next(step for step in steps if step.get('id') == 'release')
         self.assertEqual(resolve['env']['FOUNDATION_VERSION'], '${{ inputs.version }}')

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Propose a CI-qualified Foundation main commit or published release."""
+"""Propose a Tack pin for a qualified Foundation commit or maintenance release."""
 import argparse
 import json
 import os
@@ -18,11 +18,15 @@ RELEASE_WORKFLOW = ".github/workflows/release.yml"
 ORIGIN = {"type": "github", "owner": "closure-labs", "repo": "foundation"}
 REFERENCE = "github:" + REPOSITORY + "/"
 MAIN = REFERENCE + "main"
-VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+NUMBER = r"(?:0|[1-9][0-9]*)"
+SERIES = rf"{NUMBER}\.{NUMBER}"
+VERSION = rf"{SERIES}\.{NUMBER}"
 TAG = "v" + VERSION
+RELEASE_LINE = "release-" + SERIES
 PINS = Path(".tack/pins.toml")
 LOCK = Path(".tack/pins.lock.json")
 RECEIPT = Path("sources/foundation.json")
+TRACK = Path("sources/foundation-release-line")
 
 
 def capture(command, **kwargs):
@@ -30,17 +34,26 @@ def capture(command, **kwargs):
                           timeout=600, **kwargs).stdout
 
 
-def api(path):
+def api(path, *, missing=False):
     return get_json("repos/" + REPOSITORY + "/" + path,
+                    missing=missing,
                     public=os.environ.get("FINITE_FOUNDATION_PUBLIC_API") == "1")
 
 
-def main_revision():
-    value = api("git/ref/heads/main")
-    obj = value.get("object", {})
-    if value.get("ref") != "refs/heads/main" or obj.get("type") != "commit" or not re.fullmatch(r"[a-f0-9]{40}", obj.get("sha", "")):
-        raise ValueError("Foundation main is not an immutable commit")
+def branch_revision(branch, *, missing=False):
+    ref = f"refs/heads/{branch}"
+    value = api(f"git/ref/heads/{branch}", missing=missing)
+    if value is None and missing:
+        return None
+    obj = value.get("object") if isinstance(value, dict) else None
+    if (not isinstance(obj, dict) or value.get("ref") != ref
+            or obj.get("type") != "commit" or not matches(r"[a-f0-9]{40}", obj.get("sha"))):
+        raise ValueError(f"Unexpected Foundation branch ref for {branch}")
     return obj["sha"]
+
+
+def main_revision():
+    return branch_revision("main")
 
 
 def qualification(rev, *, tag=None):
@@ -98,8 +111,12 @@ def release_url(tag):
     return f"https://github.com/{REPOSITORY}/releases/tag/{tag}"
 
 
-def release_selection(tag):
-    release = api(f"releases/tags/{tag}")
+def release_selection(tag, *, discover=False):
+    path = f"releases/tags/{tag}"
+    release = api(path, missing=True) if discover else api(path)
+    if discover and (release is None or isinstance(release, dict) and (
+            release.get("draft") is True or release.get("prerelease") is True or release.get("immutable") is False)):
+        return None
     if (not isinstance(release, dict) or release.get("tag_name") != tag or not positive_int(release.get("id"))
             or release.get("draft") is not False or release.get("prerelease") is not False
             or release.get("immutable") is not True
@@ -121,6 +138,47 @@ def release_selection(tag):
     return {"tag": tag, "rev": target["sha"], "id": release["id"], "url": release["html_url"]}
 
 
+def version_key(version):
+    return tuple(map(int, version.split(".")))
+
+
+def line_tag_prefix(line):
+    return "v" + line.removeprefix("release-") + "."
+
+
+def is_forward_descendant(base, rev):
+    comparison = api(f"compare/{base}...{rev}")
+    return (comparison.get("status") == "ahead"
+            and comparison.get("base_commit", {}).get("sha") == base
+            and comparison.get("merge_base_commit", {}).get("sha") == base)
+
+
+def check_line_membership(line, rev, tip):
+    if tip is None or (tip != rev and not is_forward_descendant(rev, tip)):
+        raise ValueError(f"Foundation release is not on {line}")
+
+
+def tracked_release(line, current):
+    tip = branch_revision(line, missing=True)
+    if tip is None:
+        return None
+    prefix = line_tag_prefix(line)
+    refs = api(f"git/matching-refs/tags/{prefix}")
+    if not isinstance(refs, list) or any(not isinstance(ref, dict) or not isinstance(ref.get("ref"), str) for ref in refs):
+        raise ValueError(f"Unexpected Foundation tag inventory for {line}")
+    tags = {ref["ref"].removeprefix("refs/tags/") for ref in refs if ref["ref"].startswith("refs/tags/" + prefix)}
+    versions = sorted((tag[1:] for tag in tags if matches(TAG, tag)), key=version_key, reverse=True)
+    for version in versions:
+        tag = "v" + version
+        if version_key(version) < version_key(current["version"]) or tag == current.get("releaseTag"):
+            break
+        release = release_selection(tag, discover=True)
+        if release is not None:
+            check_line_membership(line, release["rev"], tip)
+            return release
+    return None
+
+
 def validate_metadata(metadata):
     if (not isinstance(metadata, dict)
             or type(metadata.get("schema")) is not int or metadata["schema"] != 1
@@ -139,7 +197,7 @@ def validate_pin(pin, rev):
 
 
 def snapshot(root):
-    before = {path: (root / path).read_bytes() for path in (PINS, LOCK, RECEIPT)}
+    before = {path: (root / path).read_bytes() for path in (PINS, LOCK, RECEIPT, TRACK)}
     pins = tomllib.loads(before[PINS].decode())
     current = json.loads(before[RECEIPT])
     validate_metadata(current)
@@ -163,6 +221,13 @@ def snapshot(root):
     if lock["$declared"].get("foundation") != url or lock["foundation"]["narHash"] != current.get("narHash"):
         raise ValueError("Foundation Tack lock differs from its manifest or CI receipt")
     return before, lock, current
+
+
+def configured_track(before):
+    line = before[TRACK].decode().strip()
+    if line != "main" and not matches(RELEASE_LINE, line):
+        raise ValueError(f"{TRACK} must contain main or release-MAJOR.MINOR")
+    return line
 
 
 def exact_source(rev):
@@ -194,16 +259,16 @@ def replace(path, content):
             temporary.unlink(missing_ok=True)
 
 
-def update(root, rev, evidence, *, check=False, release=None):
+def update(root, rev, evidence, *, check=False, release=None, track=None):
     before, lock, current = snapshot(root)
+    line = configured_track(before)
+    if (track is not None and track != line) or (release is None and line != "main"):
+        raise ValueError("Foundation update policy changed while selecting the candidate")
     locked, metadata = exact_source(rev)
-    if tuple(map(int, metadata["version"].split("."))) < tuple(map(int, current["version"].split("."))):
+    if version_key(metadata["version"]) < version_key(current["version"]):
         raise ValueError("Foundation milestone version would move backwards")
     if current["rev"] != rev:
-        comparison = api(f"compare/{current['rev']}...{rev}")
-        if (comparison.get("status") != "ahead"
-                or comparison.get("base_commit", {}).get("sha") != current["rev"]
-                or comparison.get("merge_base_commit", {}).get("sha") != current["rev"]):
+        if not is_forward_descendant(current["rev"], rev):
             raise ValueError("Foundation update is not a forward descendant of the current pin")
     elif locked != lock["foundation"]:
         raise ValueError("Foundation source identity changed for the current commit")
@@ -226,6 +291,8 @@ def update(root, rev, evidence, *, check=False, release=None):
         lock["$declared"]["foundation"] = new_url
         metadata = {**metadata, "releaseTag": tag,
                     "upstreamRelease": {"id": release["id"], "url": release["url"]}}
+        if track is not None:
+            check_line_membership(track, rev, branch_revision(track, missing=True))
         still_qualified = release_selection(tag) == release and qualification(rev, tag=tag) == evidence
     else:
         still_qualified = main_revision() == rev and qualification(rev) == evidence
@@ -234,7 +301,7 @@ def update(root, rev, evidence, *, check=False, release=None):
     for path, value in ((LOCK, lock), (RECEIPT, {**metadata, "upstreamCI": evidence})):
         after[path] = (json.dumps(value, indent=2, sort_keys=True) + "\n").encode()
     if any((root / path).read_bytes() != data for path, data in before.items()):
-        raise ValueError("Foundation pins or CI receipt changed while preparing the proposal")
+        raise ValueError("Foundation pins, CI receipt or update policy changed while preparing the proposal")
     if check:
         return metadata
 
@@ -262,24 +329,39 @@ def main(argv=None):
     if args.version is not None and not matches(TAG, args.version):
         parser.error("--version must be an exact Foundation tag in vX.Y.Z form")
     root = Path(os.environ.get("FINITE_SOURCE_ROOT", Path.cwd()))
-    _, _, current = snapshot(root)
+    before, _, current = snapshot(root)
+    policy = configured_track(before)
     changed = False
     status = "current"
     tag = current.get("releaseTag")
+    release = None
+    track = None
     if args.version:
         release = release_selection(args.version)
+    elif policy != "main":
+        track = policy
+        release = tracked_release(track, current)
+        if tag is None or not tag.startswith(line_tag_prefix(track)):
+            status = "waiting-for-release"
+    if release is not None:
+        candidate = release["tag"]
         rev = release["rev"]
-        if args.version == tag:
+        if candidate == tag:
             if rev != current["rev"] or release["id"] != current["upstreamRelease"]["id"]:
                 raise ValueError(f"Published Foundation release {tag} differs from the selected receipt")
         else:
-            evidence = qualification(rev, tag=args.version)
-            if evidence is None:
-                raise ValueError(f"Foundation {args.version} has no successful canonical release validation")
-            current = update(root, rev, evidence, check=args.check, release=release)
-            changed = not args.check
-            status = "qualified-release" if changed else "update-available"
-    elif tag is None:
+            evidence = qualification(rev, tag=candidate)
+            if evidence is not None:
+                current = update(root, rev, evidence, check=args.check, release=release, track=track)
+                changed = not args.check
+                status = "qualified-release-line" if track else "qualified-release"
+                if args.check:
+                    status = "update-available"
+            elif args.version:
+                raise ValueError(f"Foundation {candidate} has no successful canonical release validation")
+            else:
+                status = "waiting-for-release-ci"
+    elif policy == "main" and tag is None:
         rev = main_revision()
         if rev != current["rev"]:
             evidence = qualification(rev)

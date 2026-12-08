@@ -104,11 +104,12 @@ does not evaluate Den or Home Manager. The lock updater retains its exact
 flake-provided devenv package and reviewed weekly update workflow.
 
 Foundation owns the Home Manager modules, catalog and tested dependency lock.
-Finite pins a CI-qualified Foundation main commit with Tack and includes its
-source and an offline-ready personal consumer in the image. The Foundation
-update workflow proposes changes to the Tack lock and source provenance for
-review. Foundation's CI validates its default profile and role/package
-combinations. Finite validates its OS integration.
+Finite pins a CI-qualified Foundation source with Tack and includes its source
+and an offline-ready personal consumer in the image. The update workflow
+follows the configured Foundation maintenance branch and proposes the exact
+published tag, Tack lock and source provenance for review. Foundation's CI
+validates its default profile and role/package combinations. Finite validates
+its OS integration. [Foundation delivery](foundation-delivery.md)
 
 Finite still pins Den and its gen hub for repository module orchestration. These
 tooling dependencies do not override Foundation's independent Home Manager pins.
