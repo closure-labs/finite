@@ -98,7 +98,11 @@ class Evidence(unittest.TestCase):
             self.assertEqual(upload['if'], 'always()')
             self.assertIn('.bluebuild/*-vm-host.json', upload['with']['path'].splitlines())
         guest = (ROOT / 'scripts/bluebuild/vm-acceptance.sh').read_text()
-        self.assertIn("-enable-kvm -machine 'q35,smm=on' -cpu host -smp 2 -m 4096", guest)
+        self.assertIn('''-enable-kvm -machine 'q35,smm=on' -cpu host "${guest_resources[@]}"''', guest)
+        self.assertIn('guest_resources=(-smp 2 -m 4096)', guest)
+        self.assertIn('if [[ $gnome_validation == true ]]; then\n'
+                      '  guest_resources=(-smp 4 -m 6144)\n'
+                      '  guest_graphics=(-vga none -device virtio-vga)', guest)
 
     def test_probe_changes_require_vm_validation_and_invalidate_qualification_reuse(self):
         sys.path.insert(0, str(ROOT / 'scripts/ci'))

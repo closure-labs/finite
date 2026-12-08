@@ -141,6 +141,19 @@ hash actually installed in the guest. These branch receipts cover fresh
 installation and the configured headless checks. They carry validation-only
 provenance and leave public image tags and release evidence untouched.
 
+Add `-f gnome_wayland=true` to the Finite Dev dispatch to qualify a normal
+user's local GDM Wayland session. The disposable guest uses the shipped first-login
+service with a provisioned Developer selection. It activates Home Manager,
+reapplies from SSH, checks the live Wayland compositor and portal interfaces,
+and switches between two managed GNOME themes while the graphical login stays
+active. It rolls back the Home Manager generation, checks its SELinux directory
+labels, and launches Ghostty as a Wayland client. It then reboots the same
+deployment and verifies the retained generation and appearance.
+Look in `vm-local-fresh/` of the `image-*` artifact for the qualification context,
+session receipts, generation changes, and SELinux diagnostics. The desktop
+portal receipts show a completed Save File dialog, a PipeWire frame received
+from a monitor screen cast, and the appearance portal's dark color scheme.
+
 Dispatch [Test ISO in UEFI VM](https://github.com/closure-labs/finite/actions/workflows/vm-acceptance.yml)
 with a successful ISO run ID. The hosted test verifies the artifact and
 signature, installs in a disposable UEFI VM, activates Home Manager, tests

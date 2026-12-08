@@ -12,6 +12,11 @@ case ${GITHUB_EVENT_NAME:-} in
   workflow_dispatch) [[ ${FORCE_QUALIFICATION:-} == true && ${GITHUB_REF:-} == refs/heads/?* ]] ;;
   *) exit 2 ;;
 esac
+case ${FINITE_GNOME_VALIDATION:-false} in
+  false) ;;
+  true) [[ $GITHUB_EVENT_NAME == workflow_dispatch && $profile == finite-dev ]] ;;
+  *) exit 2 ;;
+esac
 [[ ${GITHUB_SHA:-} =~ ^[0-9a-f]{40}$ ]]
 work=$(mktemp -d /tmp/finite-local-vm.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
@@ -23,6 +28,18 @@ image=$(docker inspect --format '{{.Id}}' "$reference")
   echo 'Local VM validation could not resolve the assembled image to a full Docker ID.' >&2
   exit 1
 }
+if [[ ${FINITE_GNOME_VALIDATION:-false} == true ]]; then
+  echo 'Checking the exact candidate for the graphical portal probe tools'
+  # Expand the loop variable inside the candidate container.
+  # shellcheck disable=SC2016
+  timeout 45s docker run --rm --network none --entrypoint /bin/bash "$image" -ec '
+    /usr/bin/python3 -c "from gi.repository import Gio, GLib"
+    command -v gst-launch-1.0 || { echo "Missing GST launcher: gst-launch-1.0" >&2; exit 1; }
+    for element in pipewiresrc fdsink; do
+      gst-inspect-1.0 "$element" >/dev/null || { echo "Missing GStreamer element: $element" >&2; exit 1; }
+    done
+  '
+fi
 tag="v${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
 [[ $tag =~ ^v[0-9]+-[0-9]+$ ]]
 local_ref="localhost/finite-validation:$tag"
