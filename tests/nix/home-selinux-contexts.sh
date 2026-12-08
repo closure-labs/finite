@@ -20,7 +20,10 @@ cmp "$contexts/file_contexts.subs_dist" "$temporary/original"
 printf '/var/home/[^/]+/.+ unconfined_u:object_r:user_home_t:s0\n' >"$contexts/file_contexts.homedirs"
 bash "$script" "$contexts"
 grep -qxF '/home /var/home' "$contexts/file_contexts.subs_dist"
-! grep -qxF '/var/home /home' "$contexts/file_contexts.subs_dist"
+if grep -qxF '/var/home /home' "$contexts/file_contexts.subs_dist"; then
+  echo 'The obsolete SELinux home substitution is still present.' >&2
+  exit 1
+fi
 grep -qxF '/var/roothome /root' "$contexts/file_contexts.subs_dist"
 grep -qxF '/var/home/nix /nix' "$contexts/file_contexts.subs"
 cp "$contexts/file_contexts.subs_dist" "$temporary/corrected"
@@ -33,6 +36,31 @@ if bash "$script" "$contexts" >/dev/null 2>&1; then
   exit 1
 fi
 cmp "$contexts/file_contexts.subs_dist" "$temporary/corrected"
+
+# Exercise the image's user-tmpfiles rules in a disposable root. Use a literal
+# fixture home because systemd-tmpfiles does not combine --user with --root.
+fixture_root="$temporary/root"
+fixture_home=/var/home/finite-test
+mkdir -p "$fixture_root$fixture_home"
+rules=files/system/usr/share/user-tmpfiles.d/finite-home-manager.conf
+sed "s@%h@$fixture_home@g" "$rules" >"$temporary/home-manager.conf"
+systemd-tmpfiles --root="$fixture_root" --create "$temporary/home-manager.conf"
+units="$fixture_root$fixture_home/.config/systemd/user"
+for path in "$units" "${units%/*}" "${units%/systemd/user}"; do
+  test "$(stat -c '%a' "$path")" = 700
+done
+
+chmod 0750 "$units"
+printf 'existing unit\n' >"$units/existing.service"
+systemd-tmpfiles --root="$fixture_root" --create "$temporary/home-manager.conf"
+test "$(stat -c '%a' "$units")" = 750
+grep -qxF 'existing unit' "$units/existing.service"
+
+mv "$units" "$fixture_root$fixture_home/other-units"
+ln -s ../../other-units "$units"
+systemd-tmpfiles --root="$fixture_root" --create "$temporary/home-manager.conf"
+test "$(readlink "$units")" = ../../other-units
+test "$(stat -c '%a' "$fixture_root$fixture_home/other-units")" = 750
 
 # matchpathcon can accept default_t when the lookup policy itself is broken.
 # The VM prerequisite must additionally verify the expected object types.
