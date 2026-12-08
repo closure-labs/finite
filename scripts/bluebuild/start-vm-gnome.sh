@@ -38,12 +38,13 @@ sudo -n systemctl set-default graphical.target
 sudo -n systemctl restart --no-block gdm.service
 
 unit=finite-home-first-login.service
+# shellcheck disable=SC2329 # Called by the EXIT trap.
 report() {
     timeout 5s loginctl list-sessions --no-pager >&2 || true
     timeout 8s journalctl --user -b --unit="$unit" --lines=120 --no-pager --output=cat >&2 || true
     timeout 8s sudo -n journalctl -b -u gdm.service --lines=60 --no-pager --output=cat >&2 || true
 }
-trap report EXIT
+trap 'report' EXIT
 startup_deadline=$((SECONDS + 180))
 deadline=$((SECONDS + 3000))
 while ((SECONDS < deadline)); do

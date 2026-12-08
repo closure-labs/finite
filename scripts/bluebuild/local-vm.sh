@@ -30,6 +30,8 @@ image=$(docker inspect --format '{{.Id}}' "$reference")
 }
 if [[ ${FINITE_GNOME_VALIDATION:-false} == true ]]; then
   echo 'Checking the exact candidate for the graphical portal probe tools'
+  # Expand the loop variable inside the candidate container.
+  # shellcheck disable=SC2016
   timeout 45s docker run --rm --network none --entrypoint /bin/bash "$image" -ec '
     /usr/bin/python3 -c "from gi.repository import Gio, GLib"
     command -v gst-launch-1.0 || { echo "Missing GST launcher: gst-launch-1.0" >&2; exit 1; }

@@ -2,11 +2,13 @@
 # Exercise generation changes while the ordinary test user is logged in to GNOME.
 set -euo pipefail
 [[ $(id -un) == finite-test && $(getenforce) == Enforcing ]]
-export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export XDG_RUNTIME_DIR
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 export FOUNDATION_TIMINGS=0
-export NIX_CONFIG="${NIX_CONFIG:-}
+NIX_CONFIG="${NIX_CONFIG:-}
 $(python3 /var/lib/finite-vm/nix-resources.py --config)"
+export NIX_CONFIG
 configuration=${XDG_CONFIG_HOME:-$HOME/.config}/home-manager
 root=${XDG_STATE_HOME:-$HOME/.local/state}/home-manager/gcroots/current-home
 original=$configuration/finite-vm-original-customize.nix
