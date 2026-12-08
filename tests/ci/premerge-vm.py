@@ -164,7 +164,7 @@ class Premerge(unittest.TestCase):
         self.assertIn('timeout 20s python3 scripts/ci/vm-host.py', kvm['run'])
         self.assertLess(steps.index(kvm), next(i for i, step in enumerate(steps) if step.get('name') == 'Build with BlueBuild'))
         self.assertEqual(vm['if'], 'inputs.vm_validation && !inputs.publish')
-        self.assertNotIn('env', vm)
+        self.assertEqual(vm['env'], {'FINITE_GNOME_VALIDATION': '${{ inputs.gnome_wayland }}'})
         self.assertLess(steps.index(vm), next(i for i, step in enumerate(steps) if step.get('name') == 'Save build evidence'))
 
     def test_release_and_health_keep_human_boundaries(self):

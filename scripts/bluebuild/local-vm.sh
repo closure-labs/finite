@@ -12,6 +12,11 @@ case ${GITHUB_EVENT_NAME:-} in
   workflow_dispatch) [[ ${FORCE_QUALIFICATION:-} == true && ${GITHUB_REF:-} == refs/heads/?* ]] ;;
   *) exit 2 ;;
 esac
+case ${FINITE_GNOME_VALIDATION:-false} in
+  false) ;;
+  true) [[ $GITHUB_EVENT_NAME == workflow_dispatch && $profile == finite-dev ]] ;;
+  *) exit 2 ;;
+esac
 [[ ${GITHUB_SHA:-} =~ ^[0-9a-f]{40}$ ]]
 work=$(mktemp -d /tmp/finite-local-vm.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT

@@ -207,6 +207,7 @@ in {
     python3 tests/bluebuild/security-remediation.py
     python3 tests/bluebuild/tailscale-security.py
     python3 tests/bluebuild/desktop-qualification.py
+    python3 tests/bluebuild/gnome-session.py
     python3 tests/bluebuild/reliability.py
     python3 tests/bluebuild/publication-current.py
     python3 tests/ci/reuse-candidate-security.py
