@@ -16,10 +16,13 @@ until any pending publication or withdrawal drill finishes before rotating the
 pair. Use separate identities for ISO transport and signing.
 
 Dispatch Build Finite on protected main with target `finite-native`. The run
-binds the signed UKI, registry image digest, independently imported composefs
-root, kernel, and ISO checksum to the same source revision and producer.
-It verifies graphical recovery unlock and Escape-to-details, stages the exact
-candidate against the signed stable predecessor, checks `/etc`, `/var`, and
+checks the public recipient and main-only environment policy before building the
+shared payload or Native root. It checks the private identity at publication.
+
+Qualification binds the signed UKI, registry image digest, independently
+imported composefs root, kernel, and ISO checksum to the same source revision
+and producer. It verifies graphical recovery unlock and Escape-to-details,
+stages the exact candidate against the signed stable predecessor, checks `/etc`, `/var`, and
 `/nix` through rollback, and rehearses the workstation Btrfs layout with the
 exact production ISO. Review the retained `migration-acceptance.json` and
 `verity-stress.json` alongside the fresh install and lifecycle reports.
