@@ -282,10 +282,13 @@ advance when its exact digest verifies. The check evidence records each held
 digest and the retained pin. Other signature, registry and metadata failures
 stop the proposal.
 
-Changed digests produce one `automation/update-bluefin` PR. The active profile for each
-changed foundation uses the new digest. Existing change selection builds only
-those profiles, and the trusted updater waits for validation before enabling
-protected merge-queue integration. A successful short resolution job records the
+Changed digests produce one `automation/decider-update-bluefin` PR. The
+configured Decider App opens it and supplies the commit author and committer
+identity. The dedicated branch keeps earlier human-authored
+`automation/update-bluefin` PRs intact. A separate queue credential requests
+native auto-merge on the exact current App-authored PR head. Required checks
+and maintainer authority still apply. Existing change selection builds only the
+profiles whose foundation digest changed. A successful short resolution job records the
 observed digests and check time in its summary and a 14-day evidence artifact,
 independently of the longer PR validation job. Observation, proposal validation,
 and recovery use independent concurrency groups. A proposal rechecks the observed
