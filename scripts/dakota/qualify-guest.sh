@@ -60,6 +60,8 @@ if [[ -e $marker ]]; then
   initial=false
 fi
 
+user_service=(systemd-run --quiet --wait --pipe --collect)
+
 qualify_home_user() {
   local selection=$1 user=$2 expected_uid=$3 home
   home=$(getent passwd "$user" | cut -d: -f6)
@@ -68,7 +70,8 @@ qualify_home_user() {
   local config=$home/.config/home-manager session=/run/user/$expected_uid
   local generation zsh
   local -a roles=()
-  local -a user_session=(runuser -u "$user" -- env -i "HOME=$home" "USER=$user" PATH=/usr/bin:/bin
+  local -a user_session=("${user_service[@]}" --uid="$user" --gid="$user" env -i
+    "HOME=$home" "USER=$user" PATH=/usr/bin:/bin
     "LOGNAME=$user" "XDG_RUNTIME_DIR=$session"
     "DBUS_SESSION_BUS_ADDRESS=unix:path=$session/bus")
   if [[ $selection == developer ]]; then roles=(developer); fi
@@ -145,7 +148,9 @@ for index in "${!accounts[@]}"; do
   [[ $(id -nG "$user") == "$user" ]]
   home=/var/home/$user
   install -d -o "$user" -g "$user" -m 0700 "$home"
-  run_as_user=(runuser -u "$user" -- env -i "HOME=$home" "USER=$user" PATH=/usr/bin:/bin)
+  run_as_user=("${user_service[@]}" --uid="$user" --gid="$user" env -i
+    "HOME=$home" "USER=$user" PATH=/usr/bin:/bin)
+  [[ $("${run_as_user[@]}" id -u) == "$expected_uid" ]]
   [[ $("${run_as_user[@]}" bash -c 'command -v nix') == /usr/bin/nix ]]
   # No cache access or flakes are needed for this handshake.
   "${run_as_user[@]}" timeout 60 nix store ping --store daemon
