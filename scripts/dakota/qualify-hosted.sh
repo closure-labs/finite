@@ -28,18 +28,27 @@ bootstrap_image=localhost/finite-dakota-bootstrap-base:${bootstrap_id#sha256:}
 docker tag "$bootstrap_id" "$bootstrap_image"
 
 nix_args=(--no-link --print-out-paths --max-jobs 1 --cores 2)
-payload=$(nix build "${nix_args[@]}" --impure --no-update-lock-file --no-write-lock-file --file lib/ci-payload.nix payload)
+preview_args=(--argstr dakotaRuntime successor)
+fixture=--gnome
+scope=${FINITE_DAKOTA_SCOPE:-fresh}
+case "$scope" in
+	fresh) payload_args=("${preview_args[@]}") ;;
+	version-transition) payload_args=(); fixture=--extended ;;
+	*) printf 'Unknown Dakota qualification scope: %s\n' "$scope" >&2; exit 2 ;;
+esac
+payload=$(nix build "${nix_args[@]}" --impure --no-update-lock-file --no-write-lock-file \
+	--file lib/ci-payload.nix "${payload_args[@]}" payload)
 
 jq -e '.foundations | has("bluefin-gnomeos")' "$payload/home-profile-catalog.json" >/dev/null
 home_tools=$(nix build "${nix_args[@]}" --impure --no-update-lock-file --no-write-lock-file --file scripts/dakota/home-tools.nix)
-jq -n --arg revision "$GITHUB_SHA" \
+jq -n --arg revision "$GITHUB_SHA" --arg scope "$scope" \
 	--slurpfile foundation "$payload/foundation-source.json" \
-	'{schema: 1, scope: "gnome-and-runtime-lifecycle", sourceRevision: $revision, foundation: $foundation[0]}' >"$evidence/inputs.json"
+	'{schema: 1, scope: $scope, sourceRevision: $revision, foundation: $foundation[0]}' >"$evidence/inputs.json"
 samples=$(bash scripts/dakota/qualify-cache-samples.sh "$payload" "$home_tools")
 mapfile -t cache_paths <<<"$samples"
 [[ ${#cache_paths[@]} == 2 ]]
 printf 'Selected signed Dakota cache samples: %s\n' "${cache_paths[@]}"
-bash scripts/dakota/qualify-prepare.sh "$work/overlay" "${cache_paths[@]}" --extended
+bash scripts/dakota/qualify-prepare.sh "$work/overlay" "${cache_paths[@]}" "$fixture"
 
 bash scripts/dakota/build.sh --home-payload "$payload" --home-tools "$home_tools" \
 	--qualification-overlay "$work/overlay" --output "$work/raw.oci.tar"
@@ -57,36 +66,44 @@ bash scripts/dakota/seal.sh --source "$work/raw.oci.tar" --output "$work/sealed.
 cp -- "$work/seal/integrity.json" "$evidence/"
 rm -- "$work/raw.oci.tar"
 
-update_payload=$(nix build "${nix_args[@]}" --impure --no-update-lock-file --no-write-lock-file \
-	--file lib/ci-payload.nix --argstr dakotaRuntime successor payload)
-cmp -- "$payload/foundation-source.json" "$update_payload/foundation-source.json"
-cmp -- "$payload/home-profile-catalog.json" "$update_payload/home-profile-catalog.json"
 base_runtime=$(jq -er .runtime "$payload/nix-runtime/runtime.json")
-update_runtime=$(jq -er .runtime "$update_payload/nix-runtime/runtime.json")
-[[ $base_runtime != "$update_runtime" ]]
-printf 'Dakota Determinate runtime transition %s -> %s\n' "$base_runtime" "$update_runtime"
-bash scripts/dakota/build.sh --home-payload "$update_payload" --home-tools "$home_tools" \
-	--qualification-overlay "$work/overlay" --output "$work/update.raw.oci.tar"
-bash scripts/dakota/seal.sh --source "$work/update.raw.oci.tar" --output "$work/update.sealed.oci.tar" \
-	--work "$work/update-seal" --tools "$tools" --certificate "$work/vm.pem" --key "$work/vm.key" \
-	--validation-importer-sha256 "$importer_sha"
-cp -- "$work/update-seal/integrity.json" "$evidence/update-integrity.json"
-rm -- "$work/update.raw.oci.tar"
+pilot_payload=$payload
+update_flags=()
+if [[ $scope == version-transition ]]; then
+	pilot_payload=$(nix build "${nix_args[@]}" --impure --no-update-lock-file --no-write-lock-file \
+		--file lib/ci-payload.nix "${preview_args[@]}" payload)
+	cmp -- "$payload/foundation-source.json" "$pilot_payload/foundation-source.json"
+	cmp -- "$payload/home-profile-catalog.json" "$pilot_payload/home-profile-catalog.json"
+	update_runtime=$(jq -er .runtime "$pilot_payload/nix-runtime/runtime.json")
+	[[ $base_runtime != "$update_runtime" ]]
+	printf 'Dakota Determinate runtime transition %s -> %s\n' "$base_runtime" "$update_runtime"
+	bash scripts/dakota/build.sh --home-payload "$pilot_payload" --home-tools "$home_tools" \
+		--qualification-overlay "$work/overlay" --output "$work/update.raw.oci.tar"
+	bash scripts/dakota/seal.sh --source "$work/update.raw.oci.tar" --output "$work/update.sealed.oci.tar" \
+		--work "$work/update-seal" --tools "$tools" --certificate "$work/vm.pem" --key "$work/vm.key" \
+		--validation-importer-sha256 "$importer_sha"
+	cp -- "$work/update-seal/integrity.json" "$evidence/update-integrity.json"
+	rm -- "$work/update.raw.oci.tar"
+	update_flags=(--update-archive "$work/update.sealed.oci.tar" \
+		--update-integrity "$evidence/update-integrity.json" --update-runtime "$update_runtime")
+fi
+pilot_runtime=$(jq -er .runtime "$pilot_payload/nix-runtime/runtime.json")
+[[ $pilot_runtime =~ ^/nix/store/[0-9a-z]{32}-determinate-nix-3\.24\.5$ ]]
 python3 scripts/dakota/qualify.py --archive "$work/sealed.oci.tar" \
 	--integrity "$evidence/integrity.json" --certificate "$work/vm.pem" --key "$work/vm.key" \
 	--state "$work/vm" --evidence "$evidence/vm" --bootstrap-image "$bootstrap_image" \
-	--home "$payload/foundation-source.json" --update-archive "$work/update.sealed.oci.tar" \
-	--update-integrity "$evidence/update-integrity.json" --base-runtime "$base_runtime" --update-runtime "$update_runtime"
+	--home "$payload/foundation-source.json" --live-gnome --base-runtime "$base_runtime" "${update_flags[@]}"
 
 # Assemble the fixture-free pilot only after hosted acceptance and use a
 # dedicated certificate for the pilot machine's own enrollment.
-rm -- "$work/sealed.oci.tar" "$work/update.sealed.oci.tar"
+rm -- "$work/sealed.oci.tar"
+if [[ $scope == version-transition ]]; then rm -- "$work/update.sealed.oci.tar"; fi
 pilot="$work/pilot"
 mkdir "$pilot"
 openssl req -new -newkey rsa:3072 -nodes -x509 -sha256 -days 30 \
 	-subj '/CN=Finite Dakota physical pilot/' -keyout "$work/pilot.key" -out "$pilot/pilot.pem" \
 	2>"$work/pilot-keygen.log"
-bash scripts/dakota/build.sh --home-payload "$update_payload" --home-tools "$home_tools" \
+bash scripts/dakota/build.sh --home-payload "$pilot_payload" --home-tools "$home_tools" \
 	--output "$work/pilot.raw.oci.tar"
 bash scripts/dakota/seal.sh --source "$work/pilot.raw.oci.tar" --output "$pilot/finite-gnomeos.oci.tar" \
 	--work "$work/pilot-seal" --tools "$tools" --certificate "$pilot/pilot.pem" --key "$work/pilot.key" \
@@ -97,7 +114,7 @@ cp -- "$work/pilot-seal/integrity.json" "$pilot/integrity.json"
 cp -- "$evidence/inputs.json" "$pilot/inputs.json"
 cp -- "$evidence/vm/qualification.json" "$pilot/hosted-qualification.json"
 cp -- docs/dakota-physical-pilot.md "$pilot/README.md"
-jq -n --arg runtime "$update_runtime" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+jq -n --arg runtime "$pilot_runtime" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
 	--arg manifest "$(skopeo inspect --format '{{.Digest}}' "oci-archive:$pilot/finite-gnomeos.oci.tar")" \
 	'{schema:1,signing:"physical-pilot",runtime:$runtime,runId:$run,runAttempt:$attempt,manifestDigest:$manifest}' \
 	> "$pilot/pilot.json"

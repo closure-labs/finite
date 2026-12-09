@@ -23,9 +23,9 @@ marker=$work/persistence
 provider=$(cat "$payload/provider")
 runtime=$(cat "$payload/runtime")
 phase=standard
-if [[ -x /usr/libexec/finite/dakota-qualify-lifecycle ]]; then
+if [[ -x /usr/libexec/finite/dakota-qualify-gnome ]]; then
   read -r serial < /sys/class/dmi/id/product_serial
-  [[ $serial =~ ^finite-dakota-(baseline|stage|updated|rolled-back)$ ]]
+  [[ $serial =~ ^finite-dakota-(baseline|reboot|stage|updated|rolled-back)$ ]]
   phase=${BASH_REMATCH[1]}
 fi
 [[ $provider == determinate ]]

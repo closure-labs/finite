@@ -1,8 +1,8 @@
 # Finite GNOME OS physical pilot
 
-The hosted workflow prepares the pilot kit after the live GNOME and Determinate
-update and rollback checks pass. Download the `dakota-physical-pilot` artifact
-from that successful run. The kit contains the fixture-free OCI archive, its
+The hosted workflow prepares the pilot kit after live GNOME and an offline
+reboot pass on a fresh Determinate Nix 3.24.5 install. Download the
+`dakota-physical-pilot` artifact from that successful run. The kit contains the fixture-free OCI archive, its
 integrity receipt, the public pilot certificate, and the hosted qualification
 receipt. The pilot uses a 30-day certificate dedicated to the selected test
 machine. Use a spare x86-64 UEFI machine or a blank removable test disk, and
@@ -13,7 +13,7 @@ prepare trusted rescue media before starting.
 From the extracted kit, verify the image and certificate against the hosted
 receipt. Compare the manifest against `pilot.json`. The source revision in
 `inputs.json` must match the successful workflow's checkout, and the runtime and
-Foundation pin must match its successful update receipt.
+Foundation pin must match its successful VM receipt.
 
 ```bash
 set -euo pipefail

@@ -90,12 +90,14 @@ CONFIG
 	if [[ -e $qualification/usr/libexec/finite/dakota-qualify-gnome ]]; then
 		fixture+=(
 			usr/libexec/finite/dakota-qualify-gnome
-			usr/libexec/finite/dakota-qualify-lifecycle
 			usr/lib/finite/dakota-qualification/qualify-gnome.py
 			usr/lib/finite/dakota-qualification/check-gnome-session.py
 			usr/lib/finite/dakota-qualification/check-gnome-portals.py
 			usr/lib/finite/dakota-qualification/gnome_portal_dialog.py
 		)
+	fi
+	if [[ -e $qualification/usr/libexec/finite/dakota-qualify-lifecycle ]]; then
+		fixture+=(usr/libexec/finite/dakota-qualify-lifecycle)
 	fi
 	for path in "${fixture[@]}"; do
 		[[ -f $qualification/$path && $(realpath -- "$qualification/$path") == "$qualification/$path" ]]

@@ -240,6 +240,7 @@ def qualify(args):
     verity = boot_inputs(archive, args.integrity, certificate)
     home = expected_home_metadata(args.home)
     extended = args.update_archive is not None
+    graphical = args.live_gnome or extended
     if extended:
         update_archive = args.update_archive.resolve(strict=True)
         update_verity = boot_inputs(update_archive, args.update_integrity, certificate)
@@ -277,20 +278,21 @@ def qualify(args):
     installer.unlink()
     source.unlink()
 
-    memory = 6144 if extended else 4096 if home else 3072
+    memory = 6144 if graphical else 4096 if home else 3072
     if iso["available_mib"]() < memory + iso["RESERVE_MIB"]:
         raise RuntimeError(f"Insufficient memory for the {memory} MiB Dakota guest plus the host reserve")
-    boot = [*base_settings(memory, 4 if extended else 2), "-global", "driver=cfi.pflash01,property=secure,value=on",
+    boot = [*base_settings(memory, 4 if graphical else 2), "-global", "driver=cfi.pflash01,property=secure,value=on",
             "-drive", f"if=pflash,format=raw,readonly=on,file={firmware / 'OVMF_CODE_4M.secboot.fd'}",
             "-drive", f"if=pflash,format=raw,file={variables}",
             *drive(target)]
     receipts = []
-    phases = ("baseline", "stage", "updated", "rolled-back") if extended else ("first", "reboot")
+    phases = ("baseline", "stage", "updated", "rolled-back") if extended else (
+        "baseline" if graphical else "first", "reboot")
     for index, name in enumerate(phases):
         first = index == 0
-        graphics = ["-vga", "none", "-device", "virtio-vga"] if extended and first else []
+        graphics = ["-vga", "none", "-device", "virtio-vga"] if graphical and first else []
         smbios = ["-smbios", "type=1,product=Finite Dakota Qualification"
-                  + (f",serial=finite-dakota-{name}" if extended else "")]
+                  + (f",serial=finite-dakota-{name}" if graphical else "")]
         media = []
         if name == "stage":
             disk = readonly_media(iso, state, update_archive, name="update", label="FINITEUPDATE",
@@ -305,7 +307,7 @@ def qualify(args):
             expected_verity = update_verity if name == "updated" else verity
             if not valid_receipt(facts, expected_verity, first, home):
                 raise RuntimeError(f"Malformed or incomplete Dakota {name} boot evidence")
-            if extended:
+            if graphical:
                 expected_runtime = args.update_runtime if name == "updated" else args.base_runtime
                 if facts.get("phase") != name or facts["runtime"] != expected_runtime:
                     raise RuntimeError(f"Dakota {name} boot did not select its exact runtime and phase")
@@ -328,8 +330,12 @@ def qualify(args):
     elif receipts[0]["runtime"] != receipts[1]["runtime"]:
         raise RuntimeError("Dakota did not reboot with the same runtime")
     (evidence / "qualification.json").write_text(json.dumps(record, indent=2) + "\n")
-    print("Qualified the live GNOME session and Determinate update and rollback" if extended else
-          "Determinate first boot and store persistence qualified in a disposable VM")
+    if extended:
+        print("Qualified the live GNOME session and Determinate update and rollback")
+    elif graphical:
+        print("Qualified live GNOME and the direct Determinate install with an offline reboot")
+    else:
+        print("Determinate first boot and store persistence qualified in a disposable VM")
 
 
 if __name__ == "__main__":
@@ -339,6 +345,7 @@ if __name__ == "__main__":
     parser.add_argument("--bootstrap-image", required=True, metavar="LOCAL_IMAGE")
     parser.add_argument("--home", type=Path, metavar="FOUNDATION_SOURCE_JSON",
                         help="require real minimal and developer initialization and offline persistence")
+    parser.add_argument("--live-gnome", action="store_true", help="require a live GNOME session on first boot")
     parser.add_argument("--update-archive", type=Path, help="exercise live GNOME and the sealed upgrade and rollback")
     parser.add_argument("--update-integrity", type=Path)
     parser.add_argument("--base-runtime")
@@ -346,4 +353,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.update_archive and not all((args.update_integrity, args.base_runtime, args.update_runtime, args.home)):
         parser.error("An extended preview requires both runtime paths, the update integrity receipt, and Foundation")
+    if args.live_gnome and not all((args.base_runtime, args.home)):
+        parser.error("Live GNOME qualification requires an expected runtime and Foundation pin")
     qualify(args)
