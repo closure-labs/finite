@@ -50,6 +50,83 @@ if [[ -e $marker ]]; then
   initial=false
 fi
 
+qualify_home_user() {
+  local selection=$1 user=$2 expected_uid=$3 home
+  home=$(getent passwd "$user" | cut -d: -f6)
+  [[ $home == "/var/home/$user" ]]
+  local profile=$work/$user.profile.json
+  local config=$home/.config/home-manager session=/run/user/$expected_uid
+  local generation zsh
+  local -a roles=()
+  local -a user_session=(runuser -u "$user" -- env -i "HOME=$home" "USER=$user" PATH=/usr/bin:/bin
+    "LOGNAME=$user" "XDG_RUNTIME_DIR=$session"
+    "DBUS_SESSION_BUS_ADDRESS=unix:path=$session/bus")
+  if [[ $selection == developer ]]; then roles=(developer); fi
+  local role_json
+  role_json=$(jq -cn '$ARGS.positional' --args "${roles[@]}")
+
+  if [[ $initial == true ]]; then
+    [[ ! -e $config && ! -L $config ]]
+    jq -n --argjson roles "$role_json" \
+      '{schema:3,foundation:"bluefin-gnomeos",hardware:"generic-x86_64",roles:$roles,packages:[],capabilities:[],identity:{}}' > "$profile"
+    chmod 0644 "$profile"
+
+    # The initializer runs a real systemd user scope. Enable a test account's
+    # user manager for this boot without setting GDM or altering login policy.
+    systemctl start "user@$expected_uid.service"
+    # The wait shell receives the runtime directory as its first argument.
+    # shellcheck disable=SC2016
+    timeout 30 bash -c 'until [[ -S $1/bus ]]; do sleep 1; done' -- "$session"
+    "${user_session[@]}" systemctl --user show-environment > /dev/null
+    "${user_session[@]}" "FINITE_PROVISIONED_PROFILE_PATH=$profile" FINITE_NIX_PROVIDER=dakota \
+      FOUNDATION_TIMINGS=1 FOUNDATION_BUILD_MEMORY_MAX=3G \
+      timeout --kill-after=30 3900 /usr/libexec/finite/home-first-login < /dev/null >&2
+  fi
+
+  for name in flake.nix flake.lock profile.json customize.nix; do
+    [[ -f $config/$name && $(stat -c %u "$config/$name") == "$expected_uid" ]]
+  done
+  cmp -- "$config/profile.json" "$home/.config/finite/profile.json"
+  jq -e --argjson roles "$role_json" --arg name "$user" --arg home "$home" '
+    .schema == 3 and .foundation == "bluefin-gnomeos" and .roles == $roles
+    and .identity.username == $name and .identity.homeDirectory == $home
+  ' "$config/profile.json" > /dev/null
+  jq -e --arg rev "$foundation_rev" --arg hash "$foundation_hash" '
+    . as $lock | $lock.nodes[$lock.nodes[$lock.root].inputs.foundation].locked
+    | .owner == "closure-labs" and .repo == "foundation" and .rev == $rev and .narHash == $hash
+  ' "$config/flake.lock" > /dev/null
+
+  generation=$(readlink -e "$home/.local/state/home-manager/gcroots/current-home")
+  [[ $generation =~ ^/nix/store/[0-9a-z]{32}-[[:alnum:]._+-]+$ && -x $generation/activate ]]
+  [[ -x $generation/home-path/bin/foundation ]]
+  grep -Fxq 'UnsetEnvironment=GDK_BACKEND' \
+    "$home/.config/systemd/user/xdg-desktop-portal-gnome.service.d/20-display-backend.conf"
+  if [[ $selection == developer ]]; then
+    [[ -x /usr/bin/ghostty && ! -e $generation/home-path/bin/ghostty ]]
+    zsh=$(sed -nE 's/^command[[:space:]]*=[[:space:]]*(\/nix\/store\/[a-z0-9]{32}-[^[:space:]]+\/bin\/zsh)[[:space:]]*$/\1/p' \
+      "$home/.config/ghostty/config.ghostty")
+    [[ -n $zsh && -x $zsh ]]
+  fi
+
+  jq -cn --arg selection "$selection" --arg account "$user" --arg generation "$generation" \
+    --arg profile "$(sha256sum "$config/profile.json" | cut -d' ' -f1)" \
+    --arg lock "$(sha256sum "$config/flake.lock" | cut -d' ' -f1)" \
+    --arg customization "$(sha256sum "$config/customize.nix" | cut -d' ' -f1)" \
+    '{selection:$selection,account:$account,generation:$generation,profileSha256:$profile,
+      lockSha256:$lock,customizationSha256:$customization,portalConfiguration:true}'
+}
+
+home_evidence=null
+if [[ -e /usr/share/finite/profile.json ]]; then
+  jq -e '.schema == 1 and .profile == "finite-gnomeos" and .foundation == "bluefin-gnomeos"' \
+    /usr/share/finite/profile.json > /dev/null
+  metadata=/usr/share/finite/foundation-source.json
+  foundation_rev=$(jq -er '.rev | select(test("^[0-9a-f]{40}$"))' "$metadata")
+  foundation_hash=$(jq -er '.narHash | select(test("^sha256-[A-Za-z0-9+/]{43}=$"))' "$metadata")
+  home_evidence=$(jq -cn --arg rev "$foundation_rev" --arg hash "$foundation_hash" \
+    '{revision:$rev,narHash:$hash,graphicalSession:"not-assessed",users:[]}')
+fi
+
 accounts=(finite-qa-a finite-qa-b)
 for index in "${!accounts[@]}"; do
   user=${accounts[$index]}
@@ -96,15 +173,27 @@ EXPR
   fi
   read -r output < "$build_result"
   [[ $(cat "$output") =~ ^300(0[1-9]|10)$ ]]
+
 done
+
+if [[ $home_evidence != null ]]; then
+  # Both cold cache probes must complete before the first Home Manager
+  # generation has a chance to fetch either sample as a dependency.
+  qualify_home_user minimal finite-qa-a 39901 > "$work/minimal.evidence.json"
+  qualify_home_user developer finite-qa-b 39902 > "$work/developer.evidence.json"
+  home_evidence=$(jq -c --slurpfile minimal "$work/minimal.evidence.json" \
+    --slurpfile developer "$work/developer.evidence.json" '.users = [$minimal[0],$developer[0]]' <<< "$home_evidence")
+fi
 
 if [[ $initial == true ]]; then
   cat /proc/sys/kernel/random/boot_id > "$marker"
 fi
 receipt=$(jq -cn --arg provider "$provider" --arg runtime "$runtime" --arg verity "$booted" \
   --arg bootID "$(cat /proc/sys/kernel/random/boot_id)" --argjson initial "$initial" \
+  --argjson home "$home_evidence" \
   '{marker:"FINITE_DAKOTA_QUALIFICATION",value:{schema:1,provider:$provider,runtime:$runtime,rootVerity:$verity,
-    bootID:$bootID,firstBoot:$initial,secureBoot:true,persistentStore:true,ordinaryUsers:2,coldSubstitutions:$initial,sandboxBuilds:$initial}}')
+    bootID:$bootID,firstBoot:$initial,secureBoot:true,persistentStore:true,ordinaryUsers:2,coldSubstitutions:$initial,sandboxBuilds:$initial}}
+    | if $home == null then . else .value.home = $home end')
 printf '%s\n' "$receipt" > /dev/virtio-ports/org.finite.qualification
 echo FINITE_DAKOTA_QUALIFICATION_COMPLETE
 systemctl --no-block poweroff

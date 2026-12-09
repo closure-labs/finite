@@ -2,10 +2,12 @@
 # This overlay is exclusively for an isolated disposable VM candidate.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-output=${1:?usage: qualify-prepare.sh <new-overlay-directory> <bash-store-path> <second-store-path>}
+output=${1:?usage: qualify-prepare.sh <new-overlay-directory> <bash-store-path> <second-store-path> [--home]}
 bash_path=${2:?signed Bash cache path required}
 second_path=${3:?second signed cache path required}
-[[ $# == 3 && ! -e $output && ! -L $output ]]
+[[ ( $# == 3 || ( $# == 4 && $4 == --home ) ) && ! -e $output && ! -L $output ]]
+timeout=35min
+if [[ ${4:-} == --home ]]; then timeout=150min; fi
 [[ $bash_path =~ ^/nix/store/[0-9a-z]{32}-bash-[[:alnum:].+-]+$ ]]
 [[ $second_path =~ ^/nix/store/[0-9a-z]{32}-[[:alnum:].+-]+$ && $second_path != "$bash_path" ]]
 mkdir -m 0700 -- "$output"
@@ -19,7 +21,7 @@ cat > "$output/usr/lib/sysusers.d/finite-dakota-qualification.conf" <<'CONFIG'
 u finite-qa-a 39901 "Disposable Finite qualification user A" /var/home/finite-qa-a /usr/bin/bash
 u finite-qa-b 39902 "Disposable Finite qualification user B" /var/home/finite-qa-b /usr/bin/bash
 CONFIG
-cat > "$output/usr/lib/systemd/system/finite-dakota-qualification.service" <<'UNIT'
+cat > "$output/usr/lib/systemd/system/finite-dakota-qualification.service" <<UNIT
 [Unit]
 Description=Collect disposable Dakota qualification evidence
 ConditionVirtualization=vm
@@ -30,7 +32,7 @@ After=nix-daemon.socket network-online.target systemd-sysusers.service
 [Service]
 Type=oneshot
 ExecStart=/usr/libexec/finite/dakota-qualify
-TimeoutStartSec=35min
+TimeoutStartSec=$timeout
 StandardOutput=journal+console
 StandardError=journal+console
 UNIT

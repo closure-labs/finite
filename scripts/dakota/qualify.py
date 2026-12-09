@@ -87,8 +87,8 @@ def build_installer(state, key, certificate):
     return installer_disk, kernels[0]
 
 
-def base_settings():
-    return ["-enable-kvm", "-machine", "q35,smm=on", "-cpu", "host", "-smp", "2", "-m", "3072",
+def base_settings(memory=3072):
+    return ["-enable-kvm", "-machine", "q35,smm=on", "-cpu", "host", "-smp", "2", "-m", str(memory),
             "-display", "none", "-serial", "stdio", "-monitor", "none", "-no-reboot"]
 
 
@@ -99,14 +99,45 @@ def drive(path, *, fmt="raw", readonly=False):
     return ["-drive", value + (",readonly=on" if readonly else "")]
 
 
-def valid_receipt(value, verity, first):
+def expected_home_metadata(path):
+    if path is None:
+        return None
+    source = json.loads(path.read_text())
+    if (source.get("schema") != 1 or source.get("compatibility") != 1
+            or not re.fullmatch(r"[0-9a-f]{40}", source.get("rev") or "")
+            or not re.fullmatch(r"sha256-[A-Za-z0-9+/]{43}=", source.get("narHash") or "")):
+        raise ValueError("Preview home qualification needs the immutable Foundation payload identity")
+    return {"revision": source["rev"], "narHash": source["narHash"]}
+
+
+def valid_home_receipt(value, expected):
+    if expected is None:
+        return "home" not in value
+    observed = value.get("home")
+    if (not isinstance(observed, dict) or observed.get("graphicalSession") != "not-assessed"
+            or any(observed.get(key) != val for key, val in expected.items())):
+        return False
+    users = observed.get("users")
+    profiles = [("minimal", "finite-qa-a"), ("developer", "finite-qa-b")]
+    if not isinstance(users, list) or len(users) != len(profiles):
+        return False
+    return all(isinstance(row, dict) and (row.get("selection"), row.get("account")) == profile
+               and row.get("portalConfiguration") is True
+               and re.fullmatch(r"/nix/store/[0-9a-z]{32}-[\w.+-]+", row.get("generation") or "")
+               and all(re.fullmatch(r"[0-9a-f]{64}", row.get(key) or "")
+                       for key in ("profileSha256", "lockSha256", "customizationSha256"))
+               for row, profile in zip(users, profiles))
+
+
+def valid_receipt(value, verity, first, home=None):
     return (value.get("schema") == 1 and value.get("provider") == "determinate"
             and value.get("rootVerity") == verity and value.get("firstBoot") is first
             and value.get("secureBoot") is True and value.get("persistentStore") is True
             and value.get("ordinaryUsers") == 2 and value.get("coldSubstitutions") is first
             and value.get("sandboxBuilds") is first
             and re.fullmatch(r"/nix/store/[0-9a-z]{32}-determinate-nix-[\w.+-]+", value.get("runtime", ""))
-            and re.fullmatch(r"[0-9a-f-]{36}", value.get("bootID", "")))
+            and re.fullmatch(r"[0-9a-f-]{36}", value.get("bootID", ""))
+            and valid_home_receipt(value, home))
 
 
 def qualify(args):
@@ -117,6 +148,7 @@ def qualify(args):
         raise ValueError("VM scratch and uploaded evidence directories must be independent")
     archive, key, certificate = (path.resolve(strict=True) for path in (args.archive, args.key, args.certificate))
     verity = boot_inputs(archive, args.integrity, certificate)
+    home = expected_home_metadata(args.home)
     state.mkdir(mode=0o700, parents=True)
     evidence.mkdir(mode=0o700, parents=True)
     sys.path.insert(0, str(NATIVE_INSTALLER))
@@ -154,7 +186,10 @@ def qualify(args):
     installer.unlink()
     source.unlink()
 
-    boot = [*base_settings(), "-global", "driver=cfi.pflash01,property=secure,value=on",
+    memory = 4096 if home else 3072
+    if iso["available_mib"]() < memory + iso["RESERVE_MIB"]:
+        raise RuntimeError(f"Insufficient memory for the {memory} MiB Dakota guest plus the host reserve")
+    boot = [*base_settings(memory), "-global", "driver=cfi.pflash01,property=secure,value=on",
             "-drive", f"if=pflash,format=raw,readonly=on,file={firmware / 'OVMF_CODE_4M.secboot.fd'}",
             "-drive", f"if=pflash,format=raw,file={variables}",
             "-smbios", "type=1,product=Finite Dakota Qualification",
@@ -162,15 +197,18 @@ def qualify(args):
     receipts = []
     for name, first in (("first", True), ("reboot", False)):
         network = ["-nic", "user,model=virtio-net-pci" if first else "none"]
-        with (evidence / f"{name}-serial.log").open("xb") as log, iso["Guest"](boot + network, log, 2400) as guest:
+        timeout = 9300 if first and home else 2400
+        with (evidence / f"{name}-serial.log").open("xb") as log, iso["Guest"](boot + network, log, timeout) as guest:
             facts = guest.record("FINITE_DAKOTA_QUALIFICATION")
-            if not valid_receipt(facts, verity, first):
+            if not valid_receipt(facts, verity, first, home):
                 raise RuntimeError(f"Malformed or incomplete Dakota {name} boot evidence")
             guest.expect(rb"FINITE_DAKOTA_QUALIFICATION_COMPLETE")
             guest.shutdown()
             receipts.append(facts)
     if receipts[0]["bootID"] == receipts[1]["bootID"] or receipts[0]["runtime"] != receipts[1]["runtime"]:
         raise RuntimeError("Dakota reboot did not prove persistence on the same runtime")
+    if home and receipts[0]["home"] != receipts[1]["home"]:
+        raise RuntimeError("Dakota offline reboot did not preserve both initialized homes")
     record = {"schema": 1, "validationOnly": True, "archiveSha256": sha256(archive), "boots": receipts}
     (evidence / "qualification.json").write_text(json.dumps(record, indent=2) + "\n")
     print("Determinate first boot and store persistence qualified in a disposable VM")
@@ -180,4 +218,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("archive", "integrity", "certificate", "key", "state", "evidence"):
         parser.add_argument("--" + arg, type=Path, required=True)
+    parser.add_argument("--home", type=Path, metavar="FOUNDATION_SOURCE_JSON",
+                        help="require real minimal and developer initialization and offline persistence")
     qualify(parser.parse_args())

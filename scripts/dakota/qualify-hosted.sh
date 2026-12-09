@@ -16,12 +16,16 @@ importer=$(nix build "${nix_args[@]}" --file lib/ci-tools.nix native-bootc)
 export PATH="$importer/bin:$PATH"
 
 home_flags=(--storage-only)
+fixture_flags=()
+qualification_flags=()
 home_tools="$work/no-home-tools"
 mkdir -p "$home_tools/store"
 scope=storage
 if jq -e '.foundations | has("bluefin-gnomeos")' "$payload/home-profile-catalog.json" >/dev/null; then
 	home_tools=$(nix build "${nix_args[@]}" --impure --no-update-lock-file --no-write-lock-file --file scripts/dakota/home-tools.nix)
 	home_flags=(--home-tools "$home_tools")
+	fixture_flags=(--home)
+	qualification_flags=(--home "$payload/foundation-source.json")
 	scope=preview
 fi
 jq -n --arg scope "$scope" --arg revision "$GITHUB_SHA" \
@@ -30,7 +34,7 @@ jq -n --arg scope "$scope" --arg revision "$GITHUB_SHA" \
 samples=$(bash scripts/dakota/qualify-cache-samples.sh "$payload" "$home_tools")
 mapfile -t cache_paths <<<"$samples"
 [[ ${#cache_paths[@]} == 2 ]]
-bash scripts/dakota/qualify-prepare.sh "$work/overlay" "${cache_paths[@]}"
+bash scripts/dakota/qualify-prepare.sh "$work/overlay" "${cache_paths[@]}" "${fixture_flags[@]}"
 
 bash scripts/dakota/build.sh --home-payload "$payload" "${home_flags[@]}" \
 	--qualification-overlay "$work/overlay" --output "$work/raw.oci.tar"
@@ -45,4 +49,4 @@ cp -- "$work/seal/integrity.json" "$evidence/"
 rm -- "$work/raw.oci.tar"
 python3 scripts/dakota/qualify.py --archive "$work/sealed.oci.tar" \
 	--integrity "$evidence/integrity.json" --certificate "$work/vm.pem" --key "$work/vm.key" \
-	--state "$work/vm" --evidence "$evidence/vm"
+	--state "$work/vm" --evidence "$evidence/vm" "${qualification_flags[@]}"
