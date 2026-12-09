@@ -7,14 +7,15 @@
   foundation,
   inputs,
   releaseInfo,
+  determinatePinFile ? ../sources/determinate-nix.json,
 }: let
-  determinate = builtins.fromJSON (builtins.readFile ../sources/determinate-nix.json);
+  determinate = builtins.fromJSON (builtins.readFile determinatePinFile);
   # sources/determinate-nix.json owns the switch: an object keeps the patched
   # runtime, null retires it. Nix is lazy and `native` is referenced only from
   # nativeRuntime below, so a retired payload never imports the backport and
   # never evaluates or builds the native-nix input.
   native = import ./native-nix-backport.nix {
-    inherit inputs;
+    inherit inputs determinatePinFile;
     system = pkgs.stdenv.hostPlatform.system;
   };
   nativeRuntime = lib.optionalString (determinate.nativeBackport != null) ''
@@ -33,7 +34,7 @@
       "library": "${native.library}/lib/libnixstore.so",
       "librarySha256": digest("${native.library}/lib/libnixstore.so"),
       "sourceRevision": "${native.revision}",
-      "patchedSourceSha256": "0f7106c425f195a69f31a602670231b14fc0fa2c0b31bc89506004764e276432",
+      "patchedSourceSha256": "${native.patchedSourceSha256}",
       "patchSha256": digest("${native.patch}")
     }, indent=2) + "\n")
     PY
@@ -54,7 +55,7 @@
     cp -R ${foundation}/. "$out/foundation/"
     cp ${pkgs.writeText "foundation-source.json" (builtins.toJSON releaseInfo)} "$out/foundation-source.json"
     cp ${../VERSION} "$out/version"
-    cp ${../sources/determinate-nix.json} "$out/determinate-nix.json"
+    cp ${determinatePinFile} "$out/determinate-nix.json"
     cp ${fetch determinate.installer} "$out/determinate-nix-installer"
     cp ${fetch determinate.selinuxPolicy} "$out/determinate-nix.pp"
     cp ${fetch determinate.selinuxFileContexts} "$out/nix.fc"

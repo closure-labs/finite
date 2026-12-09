@@ -22,6 +22,12 @@ work=/var/lib/finite/dakota-qualification
 marker=$work/persistence
 provider=$(cat "$payload/provider")
 runtime=$(cat "$payload/runtime")
+phase=standard
+if [[ -x /usr/libexec/finite/dakota-qualify-lifecycle ]]; then
+  read -r serial < /sys/class/dmi/id/product_serial
+  [[ $serial =~ ^finite-dakota-(baseline|stage|updated|rolled-back)$ ]]
+  phase=${BASH_REMATCH[1]}
+fi
 [[ $provider == determinate ]]
 [[ $runtime =~ ^/nix/store/[0-9a-z]{32}-determinate-nix-[[:alnum:].+-]+$ ]]
 secure_boot=/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c
@@ -59,6 +65,9 @@ if [[ -e $marker ]]; then
   [[ $earlier_boot =~ ^[0-9a-f-]{36}$ && $earlier_boot != "$(cat /proc/sys/kernel/random/boot_id)" ]]
   initial=false
 fi
+if [[ $phase != standard ]]; then
+  [[ ( $phase == baseline && $initial == true ) || ( $phase != baseline && $initial == false ) ]]
+fi
 
 # The sandboxed build passes a Nix expression containing literal dollar signs.
 user_service=(systemd-run --quiet --wait --pipe --collect --expand-environment=no)
@@ -79,7 +88,7 @@ qualify_home_user() {
   local role_json
   role_json=$(jq -cn '$ARGS.positional' --args "${roles[@]}")
 
-  if [[ $initial == true ]]; then
+  if [[ $initial == true && ( $phase != baseline || $selection != minimal ) ]]; then
     [[ ! -e $config && ! -L $config ]]
     jq -n --argjson roles "$role_json" \
       '{schema:3,foundation:"bluefin-gnomeos",hardware:"generic-x86_64",roles:$roles,packages:[],capabilities:[],identity:{}}' > "$profile"
@@ -138,7 +147,7 @@ if [[ -e /usr/share/finite/profile.json ]]; then
   foundation_rev=$(jq -er '.rev | select(test("^[0-9a-f]{40}$"))' "$metadata")
   foundation_hash=$(jq -er '.narHash | select(test("^sha256-[A-Za-z0-9+/]{43}=$"))' "$metadata")
   home_evidence=$(jq -cn --arg rev "$foundation_rev" --arg hash "$foundation_hash" \
-    '{revision:$rev,narHash:$hash,graphicalSession:"not-assessed",users:[]}')
+    '{revision:$rev,narHash:$hash,users:[]}')
 fi
 
 accounts=(finite-qa-a finite-qa-b)
@@ -203,24 +212,39 @@ EXPR
 
 done
 
+gnome_evidence=null
 if [[ $home_evidence != null ]]; then
   # Both cold cache probes must complete before the first Home Manager
   # generation has a chance to fetch either sample as a dependency.
+  if [[ $phase == baseline ]]; then
+    gnome_evidence=$(/usr/libexec/finite/dakota-qualify-gnome initialize)
+  fi
   qualify_home_user minimal finite-qa-a 39901 > "$work/minimal.evidence.json"
   qualify_home_user developer finite-qa-b 39902 > "$work/developer.evidence.json"
   home_evidence=$(jq -c --slurpfile minimal "$work/minimal.evidence.json" \
     --slurpfile developer "$work/developer.evidence.json" '.users = [$minimal[0],$developer[0]]' <<< "$home_evidence")
 fi
 
+lifecycle_evidence=null
+case "$phase" in
+  stage|updated|rolled-back)
+    lifecycle_evidence=$(/usr/libexec/finite/dakota-qualify-lifecycle "$phase")
+    ;;
+esac
+
 if [[ $initial == true ]]; then
   cat /proc/sys/kernel/random/boot_id > "$marker"
 fi
 receipt=$(jq -cn --arg provider "$provider" --arg runtime "$runtime" --arg verity "$booted" \
   --arg bootID "$(cat /proc/sys/kernel/random/boot_id)" --argjson initial "$initial" \
-  --argjson home "$home_evidence" \
+  --arg phase "$phase" --argjson home "$home_evidence" --argjson gnome "$gnome_evidence" \
+  --argjson lifecycle "$lifecycle_evidence" \
   '{marker:"FINITE_DAKOTA_QUALIFICATION",value:{schema:1,provider:$provider,runtime:$runtime,rootVerity:$verity,
     bootID:$bootID,firstBoot:$initial,secureBoot:true,persistentStore:true,ordinaryUsers:2,coldSubstitutions:$initial,sandboxBuilds:$initial}}
-    | if $home == null then . else .value.home = $home end')
+    | if $home == null then . else .value.home = $home end
+    | if $phase == "standard" then . else .value.phase = $phase end
+    | if $gnome == null then . else .value.gnome = $gnome end
+    | if $lifecycle == null then . else .value.lifecycle = $lifecycle end')
 printf '%s\n' "$receipt" > /dev/virtio-ports/org.finite.qualification
 echo FINITE_DAKOTA_QUALIFICATION_COMPLETE
 systemctl --no-block poweroff

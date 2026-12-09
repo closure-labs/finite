@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install and boot a sealed Dakota validation image twice on the hosted runner."""
+"""Install and qualify signed Dakota images on a disposable hosted runner."""
 import argparse
 import hashlib
 import json
@@ -101,16 +101,33 @@ def build_installer(state, key, certificate, bootstrap_image):
     return installer_disk, kernels[0]
 
 
-def base_settings(memory=3072):
-    return ["-enable-kvm", "-machine", "q35,smm=on", "-cpu", "host", "-smp", "2", "-m", str(memory),
+def base_settings(memory=3072, cpus=2):
+    return ["-enable-kvm", "-machine", "q35,smm=on", "-cpu", "host", "-smp", str(cpus), "-m", str(memory),
             "-display", "none", "-serial", "stdio", "-monitor", "none", "-no-reboot"]
 
 
-def drive(path, *, fmt="raw", readonly=False):
+def drive(path, *, fmt="raw", readonly=False, serial=None):
     if "," in str(path):
         raise ValueError("VM disk paths must not contain commas")
     value = f"file={path},format={fmt},if=virtio"
-    return ["-drive", value + (",readonly=on" if readonly else "")]
+    return ["-drive", value + (",readonly=on" if readonly else "") + (f",serial={serial}" if serial else "")]
+
+
+def readonly_media(iso, state, archive, *, name, label, metadata=None):
+    payload = state / f"{name}-files"
+    payload.mkdir()
+    staged = payload / ("update.oci.tar" if metadata else "base.oci.tar")
+    try:
+        os.link(archive, staged)
+    except OSError:
+        shutil.copyfile(archive, staged)
+    if metadata:
+        (payload / "update.json").write_text(json.dumps(metadata) + "\n")
+    disk = state / f"{name}.raw"
+    iso["prepare_readonly_inputs"](disk, payload, staged.stat().st_size)
+    run("e2label", disk, label, timeout=30)
+    shutil.rmtree(payload)
+    return disk
 
 
 def expected_home_metadata(path):
@@ -128,8 +145,7 @@ def valid_home_receipt(value, expected):
     if expected is None:
         return "home" not in value
     observed = value.get("home")
-    if (not isinstance(observed, dict) or observed.get("graphicalSession") != "not-assessed"
-            or any(observed.get(key) != val for key, val in expected.items())):
+    if not isinstance(observed, dict) or any(observed.get(key) != val for key, val in expected.items()):
         return False
     users = observed.get("users")
     profiles = [("minimal", "finite-qa-a"), ("developer", "finite-qa-b")]
@@ -154,6 +170,66 @@ def valid_receipt(value, verity, first, home=None):
             and valid_home_receipt(value, home))
 
 
+def valid_gnome(value, home):
+    session = value.get("session", {})
+    terminal = value.get("terminal", {})
+    portals = value.get("portals", {})
+    foundation = value.get("foundation", {})
+    return (value.get("schema") == 1 and value.get("status") == "pass"
+            and session.get("Type") == "wayland" and session.get("Service") == "gdm-autologin"
+            and session.get("clientRoundTrip") is True
+            and terminal.get("application") == "Ghostty" and terminal.get("executable") == "/usr/bin/ghostty"
+            and terminal.get("nix") == "/usr/bin/nix" and terminal.get("daemon") is True
+            and terminal.get("waylandWindowBuffer") is True
+            and portals.get("fileChooser") == "saved-uri" and portals.get("screenCast") == "pipewire-frame"
+            and foundation.get("role") == "minimal" and foundation.get("firstLogin") == "gnome-user-service"
+            and foundation.get("selection") == "role-picker"
+            and foundation.get("revision") == home["revision"] and foundation.get("narHash") == home["narHash"]
+            and foundation.get("generation") == home["users"][0]["generation"])
+
+
+def validate_transitions(receipts, update_identity):
+    baseline, stage, updated, rolled_back = receipts
+    base = baseline["rootVerity"]
+    update = update_identity["bootableRootDigest"]
+    generations = [user["generation"] for user in baseline["home"]["users"]]
+    pending, active, restored = (boot.get("lifecycle", {}) for boot in receipts[1:])
+    binary_hashes = ("runtimeSha256", "librarySha256", "nixdSha256")
+    sha256_pattern = re.compile(r"[0-9a-f]{64}")
+    store_path = re.compile(r"/nix/store/[0-9a-z]{32}-[A-Za-z0-9+._?=-]+")
+    probes = pending.get("retainedProbePaths", [])
+    if len(probes) != 4 or len(set(probes)) != 4 or not all(store_path.fullmatch(path) for path in probes):
+        raise RuntimeError("Dakota did not retain both signed cache paths and both sandbox results")
+    for boot, facts in zip((stage, updated, rolled_back), (pending, active, restored)):
+        if (facts.get("phase") != boot["phase"] or facts.get("bootedRootVerity") != boot["rootVerity"]
+                or facts.get("runtime") != boot["runtime"]
+                or facts.get("version") != boot["runtime"].rsplit("-", 1)[-1]
+                or facts.get("daemonExecutable") != boot["runtime"] + "/bin/nix"
+                or not all(sha256_pattern.fullmatch(facts.get(key, "")) for key in binary_hashes)
+                or facts.get("retainedGenerations") != generations or facts.get("retainedProbePaths") != probes):
+            raise RuntimeError(f"Incomplete active-daemon or store evidence for Dakota {boot['phase']}")
+    runtimes = [baseline["runtime"], update_identity["runtimePath"]]
+    if (pending.get("stagedRootVerity") != update
+            or pending.get("stagedManifestDigest") != update_identity["manifestDigest"]
+            or pending.get("retainedRuntimes") != runtimes[:1]
+            or active.get("rollbackRootVerity") != base or active.get("rollbackQueued") is not True
+            or active.get("retainedRuntimes") != runtimes or active.get("garbageCollected") is not True
+            or restored.get("rollbackRootVerity") != update or restored.get("rollbackQueued") is not False
+            or restored.get("retainedRuntimes") != runtimes):
+        raise RuntimeError("Dakota update, garbage collection, or rollback evidence differs from its signed inputs")
+    witness = active.get("upgradeWitness", "")
+    if (not store_path.fullmatch(witness) or restored.get("upgradeWitness") != witness
+            or any(pending[key] != restored[key] or pending[key] == active[key] for key in binary_hashes)):
+        raise RuntimeError("Rolled-back Determinate daemon did not preserve the updated store registration")
+
+
+def image_manifest(archive):
+    digest = output("skopeo", "inspect", "--format", "{{.Digest}}", f"oci-archive:{archive}")
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise ValueError("Invalid manifest digest for sealed Dakota archive")
+    return digest
+
+
 def qualify(args):
     if not os.access("/dev/kvm", os.R_OK | os.W_OK):
         raise RuntimeError("Hosted Dakota qualification requires accessible KVM")
@@ -163,6 +239,17 @@ def qualify(args):
     archive, key, certificate = (path.resolve(strict=True) for path in (args.archive, args.key, args.certificate))
     verity = boot_inputs(archive, args.integrity, certificate)
     home = expected_home_metadata(args.home)
+    extended = args.update_archive is not None
+    if extended:
+        update_archive = args.update_archive.resolve(strict=True)
+        update_verity = boot_inputs(update_archive, args.update_integrity, certificate)
+        runtime_pattern = re.compile(r"/nix/store/[0-9a-z]{32}-determinate-nix-([0-9]+\.[0-9]+\.[0-9]+)")
+        versions = [runtime_pattern.fullmatch(path) for path in (args.base_runtime, args.update_runtime)]
+        if (not all(versions) or tuple(map(int, versions[0][1].split('.'))) >= tuple(map(int, versions[1][1].split('.')))
+                or update_verity == verity):
+            raise ValueError("Lifecycle qualification requires a newer Determinate version and a distinct sealed root")
+        update_identity = {"archiveSha256": sha256(update_archive), "bootableRootDigest": update_verity,
+                           "manifestDigest": image_manifest(update_archive), "runtimePath": args.update_runtime}
     state.mkdir(mode=0o700, parents=True)
     evidence.mkdir(mode=0o700, parents=True)
     sys.path.insert(0, str(NATIVE_INSTALLER))
@@ -173,17 +260,7 @@ def qualify(args):
         "--add-db", "49bc8d48-6a60-4e4d-83e7-2b3b25f6e96a", certificate, "--sb", timeout=30)
 
     installer, kernel = build_installer(state, key, certificate, args.bootstrap_image)
-    payload = state / "payload"
-    payload.mkdir()
-    staged = payload / "base.oci.tar"
-    try:
-        os.link(archive, staged)
-    except OSError:
-        shutil.copyfile(archive, staged)
-    source = state / "source.raw"
-    iso["prepare_readonly_inputs"](source, payload, staged.stat().st_size)
-    run("e2label", source, "FINITEINPUTS", timeout=30)
-    staged.unlink()
+    source = readonly_media(iso, state, archive, name="source", label="FINITEINPUTS")
     target = state / "target.raw"
     run("qemu-img", "create", "-f", "raw", target, "64G", timeout=30)
 
@@ -200,32 +277,59 @@ def qualify(args):
     installer.unlink()
     source.unlink()
 
-    memory = 4096 if home else 3072
+    memory = 6144 if extended else 4096 if home else 3072
     if iso["available_mib"]() < memory + iso["RESERVE_MIB"]:
         raise RuntimeError(f"Insufficient memory for the {memory} MiB Dakota guest plus the host reserve")
-    boot = [*base_settings(memory), "-global", "driver=cfi.pflash01,property=secure,value=on",
+    boot = [*base_settings(memory, 4 if extended else 2), "-global", "driver=cfi.pflash01,property=secure,value=on",
             "-drive", f"if=pflash,format=raw,readonly=on,file={firmware / 'OVMF_CODE_4M.secboot.fd'}",
             "-drive", f"if=pflash,format=raw,file={variables}",
-            "-smbios", "type=1,product=Finite Dakota Qualification",
             *drive(target)]
     receipts = []
-    for name, first in (("first", True), ("reboot", False)):
+    phases = ("baseline", "stage", "updated", "rolled-back") if extended else ("first", "reboot")
+    for index, name in enumerate(phases):
+        first = index == 0
+        graphics = ["-vga", "none", "-device", "virtio-vga"] if extended and first else []
+        smbios = ["-smbios", "type=1,product=Finite Dakota Qualification"
+                  + (f",serial=finite-dakota-{name}" if extended else "")]
+        media = []
+        if name == "stage":
+            disk = readonly_media(iso, state, update_archive, name="update", label="FINITEUPDATE",
+                                  metadata=update_identity)
+            media = drive(disk, readonly=True, serial="FINITEUPDATE")
         network = ["-nic", "user,model=virtio-net-pci" if first else "none"]
         timeout = 9300 if first and home else 2400
-        with (evidence / f"{name}-serial.log").open("xb") as log, iso["Guest"](boot + network, log, timeout) as guest:
+        print(f"Dakota VM boot {name}", flush=True)
+        with (evidence / f"{name}-serial.log").open("xb") as log, \
+                iso["Guest"](boot + smbios + graphics + media + network, log, timeout) as guest:
             facts = guest.record("FINITE_DAKOTA_QUALIFICATION")
-            if not valid_receipt(facts, verity, first, home):
+            expected_verity = update_verity if name == "updated" else verity
+            if not valid_receipt(facts, expected_verity, first, home):
                 raise RuntimeError(f"Malformed or incomplete Dakota {name} boot evidence")
+            if extended:
+                expected_runtime = args.update_runtime if name == "updated" else args.base_runtime
+                if facts.get("phase") != name or facts["runtime"] != expected_runtime:
+                    raise RuntimeError(f"Dakota {name} boot did not select its exact runtime and phase")
+                if first and not valid_gnome(facts.get("gnome", {}), facts["home"]):
+                    raise RuntimeError("Dakota baseline did not prove the live GNOME session")
             guest.expect(rb"FINITE_DAKOTA_QUALIFICATION_COMPLETE")
             guest.shutdown()
             receipts.append(facts)
-    if receipts[0]["bootID"] == receipts[1]["bootID"] or receipts[0]["runtime"] != receipts[1]["runtime"]:
-        raise RuntimeError("Dakota reboot did not prove persistence on the same runtime")
-    if home and receipts[0]["home"] != receipts[1]["home"]:
-        raise RuntimeError("Dakota offline reboot did not preserve both initialized homes")
+        if media:
+            disk.unlink()
+        print(f"Verified Dakota VM boot {name}", flush=True)
+    if len({receipt["bootID"] for receipt in receipts}) != len(phases):
+        raise RuntimeError("Dakota did not return distinct boot identities")
+    if home and any(receipt["home"] != receipts[0]["home"] for receipt in receipts[1:]):
+        raise RuntimeError("Dakota did not preserve both initialized homes")
     record = {"schema": 1, "validationOnly": True, "archiveSha256": sha256(archive), "boots": receipts}
+    if extended:
+        validate_transitions(receipts, update_identity)
+        record["update"] = update_identity
+    elif receipts[0]["runtime"] != receipts[1]["runtime"]:
+        raise RuntimeError("Dakota did not reboot with the same runtime")
     (evidence / "qualification.json").write_text(json.dumps(record, indent=2) + "\n")
-    print("Determinate first boot and store persistence qualified in a disposable VM")
+    print("Qualified the live GNOME session and Determinate update and rollback" if extended else
+          "Determinate first boot and store persistence qualified in a disposable VM")
 
 
 if __name__ == "__main__":
@@ -235,4 +339,11 @@ if __name__ == "__main__":
     parser.add_argument("--bootstrap-image", required=True, metavar="LOCAL_IMAGE")
     parser.add_argument("--home", type=Path, metavar="FOUNDATION_SOURCE_JSON",
                         help="require real minimal and developer initialization and offline persistence")
-    qualify(parser.parse_args())
+    parser.add_argument("--update-archive", type=Path, help="exercise live GNOME and the sealed upgrade and rollback")
+    parser.add_argument("--update-integrity", type=Path)
+    parser.add_argument("--base-runtime")
+    parser.add_argument("--update-runtime")
+    args = parser.parse_args()
+    if args.update_archive and not all((args.update_integrity, args.base_runtime, args.update_runtime, args.home)):
+        parser.error("An extended preview requires both runtime paths, the update integrity receipt, and Foundation")
+    qualify(args)

@@ -41,7 +41,7 @@ jobs:
         run: |
           bash tests/dakota/runtime.sh
           python3 tests/home/first-login.py
-      - name: Build, seal, install, and reboot the candidate
+      - name: Qualify live GNOME and the Determinate runtime lifecycle
         run: python3 scripts/native-installer/watch-memory.py bash scripts/dakota/qualify-hosted.sh
       - name: Retain qualification evidence
         if: always()
@@ -51,3 +51,11 @@ jobs:
           path: ${{ runner.temp }}/finite-dakota-evidence/
           if-no-files-found: warn
           retention-days: 7
+      - name: Retain the separately signed physical pilot kit
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dakota-physical-pilot-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/finite-dakota-pilot/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
