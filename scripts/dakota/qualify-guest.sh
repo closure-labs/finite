@@ -27,9 +27,15 @@ runtime=$(cat "$payload/runtime")
 secure_boot=/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c
 # Read from the start of the efivarfs pseudo-file. Its first four bytes
 # describe the EFI attributes and the fifth is the Secure Boot flag.
-efi_bytes=$(od -An -tu1 -N5 < "$secure_boot")
-read -r _ _ _ _ secure_boot_flag <<< "$efi_bytes"
-[[ $secure_boot_flag == 1 ]]
+if efi_bytes=$(od -An -tu1 -N5 < "$secure_boot") &&
+    read -r _ _ _ _ secure_boot_flag <<< "$efi_bytes" && [[ -n $secure_boot_flag ]]; then
+  [[ $secure_boot_flag == 1 ]]
+else
+  # The x86 kernel records the EFI Secure Boot state passed at boot, even
+  # when runtime firmware variable reads are unavailable.
+  kernel_log=$(journalctl -k -b --no-pager -o cat)
+  grep -Fxq 'Secure boot enabled' <<< "$kernel_log"
+fi
 grep -Eq '\[(integrity|confidentiality)\]' /sys/kernel/security/lockdown
 
 status=$(bootc status --json)
