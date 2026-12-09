@@ -11,16 +11,50 @@ import time
 import zipfile
 
 import decision_packets
+from github_retry import RetryBudget, RetryDeadline
 
 MAXIMUM = 64 * 1024**3
 
 
-@contextmanager
-def single_archive_reader(artifact, repository, *, max_bytes, timeout):
-    """Authenticate one uncached transfer with explicit caller-owned limits.
+class ArchiveUnavailable(RuntimeError):
+    """An optional archive could not be transferred within its read budget."""
 
-    Small resume evidence must not inherit release transport's retry or
-    90-minute budget. Native producer/run/attempt checks remain with the caller.
+
+def download_optional_archive(archive, artifact, repository, *, max_bytes, timeout):
+    command = ['gh', 'api', f'repos/{repository}/actions/artifacts/{artifact["id"]}/zip']
+    budget = RetryBudget(total=timeout, attempts=2)
+    try:
+        for attempt in range(1, budget.attempts + 1):
+            archive.seek(0)
+            archive.truncate()
+            try:
+                subprocess.run(command, stdout=archive, stderr=subprocess.PIPE, check=True,
+                               timeout=budget.remaining(cap=timeout),
+                               preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (max_bytes, max_bytes)))
+            except subprocess.CalledProcessError as error:
+                match = re.fullmatch(rb'gh: (?:HTTP ([0-9]{3})|[^\r\n]+ \(HTTP ([0-9]{3})\))',
+                                     (error.stderr or b'').strip())
+                if error.returncode != 1 or not match:
+                    raise
+                status = int(match[1] or match[2])
+                if status not in (408, 410, 429, 500, 502, 503, 504):
+                    raise
+                # A removed archive will not recover. Do not retry a rate-limit
+                # response without access to the server's retry headers.
+                if status in (410, 429) or not budget.wait(attempt, status):
+                    raise ArchiveUnavailable(f'Optional Actions archive {artifact["id"]} unavailable: HTTP {status}') from error
+            else:
+                return
+    except (RetryDeadline, subprocess.TimeoutExpired) as error:
+        raise ArchiveUnavailable(f'Optional Actions archive {artifact["id"]} exceeded its transfer budget') from error
+
+
+@contextmanager
+def single_archive_reader(artifact, repository, *, max_bytes, timeout, optional=False):
+    """Authenticate an uncached transfer with explicit caller-owned limits.
+
+    Required evidence uses one transfer. Callers can opt into bounded retry
+    and an unavailable result only for optional artifacts.
     """
     if (not isinstance(artifact, dict)
             or type(max_bytes) is not int or not 0 < max_bytes <= MAXIMUM
@@ -32,9 +66,12 @@ def single_archive_reader(artifact, repository, *, max_bytes, timeout):
             or not re.fullmatch(r'sha256:[0-9a-f]{64}', artifact['digest'])):
         raise ValueError('Invalid bounded single-transfer archive metadata or limits')
     with tempfile.TemporaryFile() as archive:
-        subprocess.run(['gh', 'api', f'repos/{repository}/actions/artifacts/{artifact["id"]}/zip'],
-                       stdout=archive, check=True, timeout=timeout,
-                       preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (max_bytes, max_bytes)))
+        if optional:
+            download_optional_archive(archive, artifact, repository, max_bytes=max_bytes, timeout=timeout)
+        else:
+            subprocess.run(['gh', 'api', f'repos/{repository}/actions/artifacts/{artifact["id"]}/zip'],
+                           stdout=archive, check=True, timeout=timeout,
+                           preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (max_bytes, max_bytes)))
         authenticate(archive, artifact)
         yield archive
 
