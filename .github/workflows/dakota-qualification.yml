@@ -7,7 +7,7 @@ permissions:
   contents: read
 concurrency:
   group: finite-dakota-qualification
-  cancel-in-progress: true
+  cancel-in-progress: false
 env:
   FINITE_CI_VARS: ${{ toJSON(vars) }}
 jobs:
