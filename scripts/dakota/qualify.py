@@ -64,7 +64,7 @@ def make_installer_disk(archive, installer_disk):
         mountpoint.rmdir()
 
 
-def build_installer(state, key, certificate):
+def build_installer(state, key, certificate, bootstrap_image):
     context = state / "installer-context"
     context.mkdir()
     for name in ("Containerfile", "install.sh", "provision.sh", "finite-vm-install.service", "finite-vm-provision.service"):
@@ -79,7 +79,8 @@ def build_installer(state, key, certificate):
     # The bootstrap boots directly, bypassing its Secure Boot loader. The
     # same isolated build interface still validates both signing inputs.
     image_tag = f"finite-dakota-bootstrap:{os.getpid()}"
-    run(docker, "build", "--target", "rootfs", "-t", image_tag,
+    run(docker, "build", "--pull=false", "--target", "rootfs", "-t", image_tag,
+        "--build-arg", f"BASE_IMAGE={bootstrap_image}",
         "--secret", f"id=secureboot_key,src={key}", "--secret", f"id=secureboot_cert,src={certificate}",
         "-f", context / "Containerfile", context)
     container = output(docker, "create", image_tag, "/bin/true")
@@ -171,7 +172,7 @@ def qualify(args):
     run("virt-fw-vars", "--input", firmware / "OVMF_VARS_4M.ms.fd", "--output", variables,
         "--add-db", "49bc8d48-6a60-4e4d-83e7-2b3b25f6e96a", certificate, "--sb", timeout=30)
 
-    installer, kernel = build_installer(state, key, certificate)
+    installer, kernel = build_installer(state, key, certificate, args.bootstrap_image)
     payload = state / "payload"
     payload.mkdir()
     staged = payload / "base.oci.tar"
@@ -231,6 +232,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("archive", "integrity", "certificate", "key", "state", "evidence"):
         parser.add_argument("--" + arg, type=Path, required=True)
+    parser.add_argument("--bootstrap-image", required=True, metavar="LOCAL_IMAGE")
     parser.add_argument("--home", type=Path, metavar="FOUNDATION_SOURCE_JSON",
                         help="require real minimal and developer initialization and offline persistence")
     qualify(parser.parse_args())

@@ -1,5 +1,5 @@
 # Disposable native-composefs fixture. This does not change production recipes.
-ARG BASE_IMAGE=quay.io/fedora/fedora-bootc@sha256:b8c5ea11170d834a00923dac8768fa1914102b57edae3f58d2140fd0bac171cf
+ARG BASE_IMAGE=quay.io/fedora/fedora-bootc@sha256:cdffd4ab758b30ab3323dfe8c9acabf699191a608eff42b8752c18be9c881a44
 ARG ROOTFS_IMAGE=localhost/finite-composefs-rootfs:base
 FROM ${BASE_IMAGE} AS rootfs
 ARG REVISION=base

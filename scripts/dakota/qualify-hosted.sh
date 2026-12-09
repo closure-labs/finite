@@ -4,16 +4,28 @@ trap 'printf "Dakota qualification stopped at line %s (%s)\n" "$LINENO" "$BASH_C
 [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REPOSITORY:-} == closure-labs/finite ]]
 [[ ${GITHUB_REF:-} == refs/heads/qualification/dakota && $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
 
-# Detect a retired bootstrap manifest before building the Nix payload or sealing.
-bootstrap=$(sed -n 's/^ARG BASE_IMAGE=//p' scripts/vm-composefs/Containerfile)
-[[ $bootstrap =~ ^quay\.io/fedora/fedora-bootc@sha256:[0-9a-f]{64}$ ]]
-skopeo inspect --raw "docker://$bootstrap" > /dev/null
-
 umask 077
 work=$(mktemp -d "$RUNNER_TEMP/finite-dakota.XXXXXXXX")
 trap 'rm -rf --one-file-system -- "$work"' EXIT
 evidence="$RUNNER_TEMP/finite-dakota-evidence"
 mkdir "$evidence"
+
+# Quay retires old Fedora fixture digests when it publishes the next build.
+# Pull the official amd64 bootstrap once and retain its exact bytes locally
+# before building the payload.
+bootstrap_channel=quay.io/fedora/fedora-bootc:44-x86_64
+docker pull --platform linux/amd64 "$bootstrap_channel"
+docker image inspect "$bootstrap_channel" | jq -ce --arg channel "$bootstrap_channel" '
+  .[0]
+  | select(.Os == "linux" and .Architecture == "amd64"
+      and .Config.Labels["containers.bootc"] == "1")
+  | {channel: $channel, imageId: .Id, version: .Config.Labels["org.opencontainers.image.version"],
+     manifests: [.RepoDigests[] | select(test("^quay\\.io/fedora/fedora-bootc@sha256:[0-9a-f]{64}$"))]}
+  | select((.imageId | test("^sha256:[0-9a-f]{64}$")) and (.manifests | length == 1)
+      and (.version | test("^44\\.[0-9]{8}\\.[0-9]+$")))' >"$evidence/installer-base.json"
+bootstrap_id=$(jq -er .imageId "$evidence/installer-base.json")
+bootstrap_image=localhost/finite-dakota-bootstrap-base:${bootstrap_id#sha256:}
+docker tag "$bootstrap_id" "$bootstrap_image"
 
 nix_args=(--no-link --print-out-paths --max-jobs 1 --cores 2)
 payload=$(nix build "${nix_args[@]}" --impure --no-update-lock-file --no-write-lock-file --file lib/ci-payload.nix payload)
@@ -57,4 +69,4 @@ cp -- "$work/seal/integrity.json" "$evidence/"
 rm -- "$work/raw.oci.tar"
 python3 scripts/dakota/qualify.py --archive "$work/sealed.oci.tar" \
 	--integrity "$evidence/integrity.json" --certificate "$work/vm.pem" --key "$work/vm.key" \
-	--state "$work/vm" --evidence "$evidence/vm" "${qualification_flags[@]}"
+	--state "$work/vm" --evidence "$evidence/vm" --bootstrap-image "$bootstrap_image" "${qualification_flags[@]}"
