@@ -30,7 +30,12 @@ base=$(bash "$root/scripts/dakota/upstream.sh")
 [[ $base == ghcr.io/projectbluefin/dakota@sha256:* ]]
 
 context=$(mktemp -d "${output%/*}/dakota-build.XXXXXX")
-trap 'rm -rf -- "$context"' EXIT
+cleanup() {
+	# The disposable copy preserves read-only Nix directory modes for export.
+	find "$context" -type d -exec chmod u+w -- {} +
+	rm -rf -- "$context"
+}
+trap cleanup EXIT
 stage=$context/rootfs
 mkdir -p -- "$stage/nix"
 cp -a -- "$root/files/dakota/common/." "$root/files/dakota/determinate/." "$stage/"
