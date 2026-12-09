@@ -11,9 +11,6 @@ mkdir "$evidence"
 
 nix_args=(--no-link --print-out-paths --max-jobs 1 --cores 2)
 payload=$(nix build "${nix_args[@]}" --impure --no-update-lock-file --no-write-lock-file --file lib/ci-payload.nix payload)
-tools=$(nix build "${nix_args[@]}" --file lib/ci-tools.nix native-boot-tools)
-importer=$(nix build "${nix_args[@]}" --file lib/ci-tools.nix native-bootc)
-export PATH="$importer/bin:$PATH"
 
 home_flags=(--storage-only)
 fixture_flags=()
@@ -38,6 +35,9 @@ bash scripts/dakota/qualify-prepare.sh "$work/overlay" "${cache_paths[@]}" "${fi
 
 bash scripts/dakota/build.sh --home-payload "$payload" "${home_flags[@]}" \
 	--qualification-overlay "$work/overlay" --output "$work/raw.oci.tar"
+tools=$(nix build "${nix_args[@]}" --file lib/ci-tools.nix native-boot-tools)
+importer=$(nix build "${nix_args[@]}" --file lib/ci-tools.nix native-bootc)
+export PATH="$importer/bin:$PATH"
 openssl req -new -newkey rsa:3072 -nodes -x509 -sha256 -days 7 \
 	-subj '/CN=Finite Dakota hosted qualification/' -keyout "$work/vm.key" -out "$work/vm.pem" \
 	2>"$work/keygen.log"

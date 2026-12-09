@@ -30,6 +30,9 @@ base=$(bash "$root/scripts/dakota/upstream.sh")
 [[ $base == ghcr.io/projectbluefin/dakota@sha256:* ]]
 
 context=$(mktemp -d "${output%/*}/dakota-build.XXXXXX")
+# Keep the outer scratch directory private and give generated image files
+# their normal system permissions, independent of the signing job's umask.
+umask 022
 cleanup() {
 	# The disposable copy preserves read-only Nix directory modes for export.
 	find "$context" -type d -exec chmod u+w -- {} +

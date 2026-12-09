@@ -1,6 +1,6 @@
 #!/usr/bin/bash
 # Runs only in the dedicated VM, never in a release image or on the runner.
-set -euo pipefail
+set -Eeuo pipefail
 [[ $(systemd-detect-virt --vm) =~ ^(qemu|kvm)$ ]]
 [[ $(cat /sys/class/dmi/id/product_name) == 'Finite Dakota Qualification' ]]
 grep -qw 'finite.dakota.qualify=1' /proc/cmdline
