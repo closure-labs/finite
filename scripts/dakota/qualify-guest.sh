@@ -155,7 +155,14 @@ let
   bash = builtins.storePath "${samples[0]}";
   check = builtins.toFile "finite-dakota-sandbox-check.sh" ''
     test ! -e "\$hostSentinel" || exit 91
-    printf '%s\n' "\$EUID" > "\$out"
+    # Nix maps the sandbox UID to its allocated build user on the host.
+    while read -r inside outside count; do
+      if (( EUID >= inside && EUID - inside < count )); then
+        printf '%s\n' "\$((outside + EUID - inside))" > "\$out"
+        exit 0
+      fi
+    done < /proc/self/uid_map
+    exit 92
   '';
 in derivation {
   name = "finite-dakota-qualification-$user";
@@ -172,7 +179,11 @@ EXPR
     printf '%s\n' "$output" > "$build_result"
   fi
   read -r output < "$build_result"
-  [[ $(cat "$output") =~ ^300(0[1-9]|10)$ ]]
+  read -r builder_uid < "$output"
+  if [[ ! $builder_uid =~ ^300(0[1-9]|10)$ ]]; then
+    printf 'Sandbox build for %s used unexpected host UID %s\n' "$user" "$builder_uid" >&2
+    exit 1
+  fi
 
 done
 
