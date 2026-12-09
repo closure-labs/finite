@@ -71,6 +71,14 @@ if [[ $storage_only == false ]]; then
 fi
 
 if [[ -n $qualification ]]; then
+	# Large NAR transfers over QEMU's user-mode network encountered HTTP/2
+	# stream errors. Use HTTP/1.1 and allow more retries in the disposable VM.
+	cat >> "$stage/usr/lib/finite/dakota-nix/host.conf" <<'CONFIG'
+http2 = false
+http-connections = 8
+max-substitution-jobs = 8
+filetransfer-retry-attempts = 10
+CONFIG
 	fixture=(
 		usr/lib/bootc/kargs.d/99-finite-dakota-qualification.toml
 		usr/lib/finite/dakota-qualification/cache-paths

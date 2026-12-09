@@ -93,7 +93,7 @@ qualify_home_user() {
     timeout 30 bash -c 'until [[ -S $1/bus ]]; do sleep 1; done' -- "$session"
     "${user_session[@]}" systemctl --user show-environment > /dev/null
     "${user_session[@]}" "FINITE_PROVISIONED_PROFILE_PATH=$profile" FINITE_NIX_PROVIDER=dakota \
-      FOUNDATION_TIMINGS=1 FOUNDATION_BUILD_MEMORY_MAX=3G \
+      FOUNDATION_BUILD_MEMORY_MAX=3G \
       timeout --kill-after=30 3900 /usr/libexec/finite/home-first-login < /dev/null >&2
   fi
 
