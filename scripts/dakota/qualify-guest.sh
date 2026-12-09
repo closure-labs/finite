@@ -25,7 +25,11 @@ runtime=$(cat "$payload/runtime")
 [[ $provider == determinate ]]
 [[ $runtime =~ ^/nix/store/[0-9a-z]{32}-determinate-nix-[[:alnum:].+-]+$ ]]
 secure_boot=/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c
-[[ $(od -An -tu1 -j4 -N1 "$secure_boot" | tr -d '[:space:]') == 1 ]]
+# Read from the start of the efivarfs pseudo-file. Its first four bytes
+# describe the EFI attributes and the fifth is the Secure Boot flag.
+efi_bytes=$(od -An -tu1 -N5 < "$secure_boot")
+read -r _ _ _ _ secure_boot_flag <<< "$efi_bytes"
+[[ $secure_boot_flag == 1 ]]
 grep -Eq '\[(integrity|confidentiality)\]' /sys/kernel/security/lockdown
 
 status=$(bootc status --json)
