@@ -112,7 +112,7 @@ def file_chooser(bus, dialogs):
             raise ValueError("The file chooser returned a different fixture file")
 
 
-def screen_cast(bus, dialogs):
+def screen_cast(bus, dialogs, *, target_selector=None, caps=None):
     result = request(
         bus, SCREENCAST, "CreateSession", "(a{sv})", (),
         {"session_handle_token": GLib.Variant("s", "finite_" + uuid.uuid4().hex)},
@@ -132,7 +132,8 @@ def screen_cast(bus, dialogs):
         streams = result.get("streams", [])
         if len(streams) != 1 or streams[0][0] <= 0:
             raise ValueError("The screen-cast portal did not return one PipeWire node")
-        node = streams[0][0]
+        node, properties = streams[0]
+        target = target_selector(node, properties) if target_selector else f"path={node}"
         reply, descriptors = bus.call_with_unix_fd_list_sync(
             PORTAL, PORTAL_PATH, SCREENCAST, "OpenPipeWireRemote",
             GLib.Variant("(oa{sv})", (path, {})), GLib.VariantType.new("(h)"),
@@ -144,11 +145,11 @@ def screen_cast(bus, dialogs):
             # memory until the probe closes the descriptor.
             frame = os.memfd_create("finite-portal-frame", os.MFD_CLOEXEC)
             try:
-                subprocess.run(
-                    ["gst-launch-1.0", "-q", "pipewiresrc", f"fd={fd}", f"path={node}",
-                     "num-buffers=1", "!", "fdsink", f"fd={frame}", "sync=false"],
-                    pass_fds=(fd, frame), check=True, timeout=15, stdout=subprocess.DEVNULL,
-                )
+                pipeline = ["gst-launch-1.0", "-q", "pipewiresrc", f"fd={fd}", target, "num-buffers=1", "!"]
+                if caps:
+                    pipeline.extend([caps, "!"])
+                pipeline.extend(["fdsink", f"fd={frame}", "sync=false"])
+                subprocess.run(pipeline, pass_fds=(fd, frame), check=True, timeout=15, stdout=subprocess.DEVNULL)
                 if os.fstat(frame).st_size == 0:
                     raise ValueError("PipeWire completed without delivering a frame")
             finally:

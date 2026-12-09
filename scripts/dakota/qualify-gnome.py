@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Drive the first-login picker and observe the live Dakota GNOME desktop."""
 
+from contextlib import suppress
 import json
 import os
 from pathlib import Path
@@ -132,15 +133,42 @@ def terminal():
         print(screen[-6000:], file=sys.stderr)
         print(ping[-2000:], file=sys.stderr)
         raise ValueError("Stock Ghostty did not attach a Wayland window buffer and ping the Nix daemon from its login shell")
+    print("Stock Ghostty attached a Wayland buffer and reached the Nix daemon from its login shell.", file=sys.stderr)
     return {"application": "Ghostty", "executable": executable, "nix": "/usr/bin/nix",
             "daemon": True, "waylandWindowBuffer": True}
+
+
+def pipewire_target(node, properties):
+    serial = properties.get("pipewire-serial")
+    if serial is None:
+        # GNOME's version-5 portal reports a node ID. Read that node's
+        # metadata to get its stable serial. Frame access still uses the
+        # restricted FD returned by OpenPipeWireRemote.
+        graph = json.loads(SESSION["command"]("/usr/bin/pw-dump", str(node)))
+        matches = [row["info"]["props"] for row in graph
+                   if row.get("id") == node and row.get("type") == "PipeWire:Interface:Node"]
+        if len(matches) != 1:
+            raise ValueError(f"Portal node {node} is missing from the PipeWire registry")
+        serial = matches[0].get("object.serial")
+    if not re.fullmatch(r"[1-9][0-9]{0,19}", str(serial)) or int(serial) >= 2**64:
+        raise ValueError(f"Portal node {node} has no valid PipeWire object serial")
+    print(f"Portal screencast selected PipeWire node {node}, serial {serial}.", file=sys.stderr)
+    return f"target-object={serial}"
 
 
 def portal_transactions(bus):
     # A completed screencast verifies the renderer through a PipeWire frame.
     dialogs = DialogChooser(bus)
     PORTALS["file_chooser"](bus, dialogs)
-    PORTALS["screen_cast"](bus, dialogs)
+    print("The GNOME file chooser portal returned the expected save URI.", file=sys.stderr)
+    try:
+        PORTALS["screen_cast"](bus, dialogs, target_selector=pipewire_target, caps="video/x-raw")
+    except (GLib.Error, OSError, subprocess.SubprocessError, ValueError):
+        with suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(["journalctl", "--user", "-b", "--no-pager", "-n", "60",
+                            "-u", "pipewire.service", "-u", "wireplumber.service",
+                            "-u", "xdg-desktop-portal-gnome.service"], stdout=sys.stderr, timeout=10)
+        raise
     return {"fileChooser": "saved-uri", "screenCast": "pipewire-frame"}
 
 

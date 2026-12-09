@@ -2,9 +2,9 @@
 
 The hosted workflow prepares the pilot kit after live GNOME and an offline
 reboot pass on a fresh Determinate Nix 3.24.5 install. Download the
-`dakota-physical-pilot` artifact from that successful run. The kit contains the fixture-free OCI archive, its
-integrity receipt, the public pilot certificate, and the hosted qualification
-receipt. The pilot uses a 30-day certificate dedicated to the selected test
+`dakota-physical-pilot` artifact from that successful run. The kit contains the
+fixture-free OCI archive, its integrity receipt, the public pilot certificate,
+and the hosted qualification receipt. The pilot uses a 30-day certificate dedicated to the selected test
 machine. Use a spare x86-64 UEFI machine or a blank removable test disk, and
 prepare trusted rescue media before starting.
 
