@@ -34,6 +34,8 @@ trap 'rm -rf -- "$context"' EXIT
 stage=$context/rootfs
 mkdir -p -- "$stage/nix"
 cp -a -- "$root/files/dakota/common/." "$root/files/dakota/determinate/." "$stage/"
+install -d "$stage/usr/lib/bootc/kargs.d"
+printf 'kargs = ["rw"]\n' >"$stage/usr/lib/bootc/kargs.d/90-finite-dakota.toml"
 bash "$root/scripts/dakota/runtime-payload.sh" determinate "$stage" "$payload"
 
 if [[ $storage_only == false ]]; then

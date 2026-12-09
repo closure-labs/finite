@@ -6,10 +6,13 @@ USER 0
 
 # Dakota's own loader is signed by a different certificate. The preview
 # installs the separately signed Finite loader and UKI after assembly.
-RUN test -f /usr/lib/composefs/setup-root-conf.toml \
-    && test ! -e /nix && test ! -L /nix \
+RUN test ! -e /nix && test ! -L /nix \
     && test -z "$(find /boot/EFI/Linux -name '*.efi' -print -quit 2>/dev/null)" \
     && test -f /usr/lib/systemd/boot/efi/linuxx64.efi.stub \
+    && install -d /usr/lib/composefs \
+    && { test -f /usr/lib/composefs/setup-root-conf.toml \
+         || install -m 0644 /dev/null /usr/lib/composefs/setup-root-conf.toml; } \
+    && rm -f /usr/lib/ostree/prepare-root.conf /etc/ostree/prepare-root.conf \
     && rm -f /usr/lib/systemd/system/multi-user.target.wants/dakota-secure-boot-update.service
 COPY rootfs/ /
 RUN test -d /nix && test -z "$(ls -A /nix)" \
