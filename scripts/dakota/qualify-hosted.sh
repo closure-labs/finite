@@ -4,6 +4,11 @@ trap 'printf "Dakota qualification stopped at line %s (%s)\n" "$LINENO" "$BASH_C
 [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REPOSITORY:-} == closure-labs/finite ]]
 [[ ${GITHUB_REF:-} == refs/heads/qualification/dakota && $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
 
+# Detect a retired bootstrap manifest before building the Nix payload or sealing.
+bootstrap=$(sed -n 's/^ARG BASE_IMAGE=//p' scripts/vm-composefs/Containerfile)
+[[ $bootstrap =~ ^quay\.io/fedora/fedora-bootc@sha256:[0-9a-f]{64}$ ]]
+skopeo inspect --raw "docker://$bootstrap" > /dev/null
+
 umask 077
 work=$(mktemp -d "$RUNNER_TEMP/finite-dakota.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
