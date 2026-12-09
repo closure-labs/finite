@@ -413,12 +413,23 @@ class PromotionState(unittest.TestCase):
             pub.promotion_state(self.record)
         self.assertEqual(api.call_args_list[1].args[0], f'compare/{self.revision}...{"c" * 40}')
 
+    def test_bluefin_proposal_helper_advance_preserves_qualification(self):
+        advanced = {'ref': 'refs/heads/main', 'object': {'type': 'commit', 'sha': 'c' * 40}}
+        comparison = self.comparison(['scripts/ci/bluefin-pr-identity.py', 'tests/automation/bluefin-upstream.py',
+                                      'docs/ci-and-releases.md'])
+        with patch.object(pub, 'github', side_effect=[advanced, comparison, advanced]), \
+                patch.object(pub.upstream, 'inspect', return_value={'Digest': self.digest}):
+            pub.promotion_state(self.record)
+
     def test_release_inputs_still_require_requalification(self):
-        for path in ('VERSION', 'cosign.pub', 'recipes/finite.yml',
+        for path in ('VERSION', 'cosign.pub', 'recipes/finite.yml', 'sources/bluefin-trust.json',
                      'scripts/bluebuild/vm-upgrade.py', 'automation/security/image-policy.json',
-                     '.github/workflows/publication.yml', 'tests/bluebuild/resume.py'):
-            with self.subTest(path=path), patch.object(pub, 'github', return_value=self.comparison([path])):
-                self.assertFalse(pub.documentation_only_advance(self.revision, 'c' * 40))
+                     '.github/workflows/publication.yml', 'tests/bluebuild/resume.py',
+                     '.github/workflows/update-bluefin.yml', 'scripts/ci/bluefin-upstream.py',
+                     'scripts/ci/bluefin-proposal-sibling.py'):
+            comparison = self.comparison(['scripts/ci/bluefin-pr-identity.py', path])
+            with self.subTest(path=path), patch.object(pub, 'github', return_value=comparison):
+                self.assertFalse(pub.release_inputs_unchanged(self.revision, 'c' * 40))
 
     def test_unproven_comparisons_fail_closed(self):
         good = self.comparison(['docs/test.md'])
@@ -427,10 +438,12 @@ class PromotionState(unittest.TestCase):
                  self.comparison(['docs/file.md'] * 300),
                  self.comparison(['docs/../VERSION']),
                  {**good, 'files': [{'filename': 'docs/key.md', 'status': 'renamed',
-                                   'previous_filename': 'cosign.pub'}]}]
+                                   'previous_filename': 'cosign.pub'}]},
+                 {**good, 'files': [{'filename': 'scripts/ci/bluefin-pr-identity.py', 'status': 'renamed',
+                                   'previous_filename': 'scripts/ci/bluefin-upstream.py'}]}]
         for comparison in cases:
             with self.subTest(comparison=comparison), patch.object(pub, 'github', return_value=comparison):
-                self.assertFalse(pub.documentation_only_advance(self.revision, 'c' * 40))
+                self.assertFalse(pub.release_inputs_unchanged(self.revision, 'c' * 40))
 
     def test_main_moves_again_during_comparison(self):
         advanced = {'ref': 'refs/heads/main', 'object': {'type': 'commit', 'sha': 'c' * 40}}

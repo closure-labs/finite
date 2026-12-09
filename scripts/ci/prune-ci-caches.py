@@ -21,6 +21,7 @@ PATTERNS = {
     'checks': re.compile(r'nix-store-v2-' + PLATFORM + r'-[a-f0-9]{64}-[a-f0-9]{40}'),
     'legacy': re.compile(r'nix-store-v1-' + PLATFORM + r'-[a-f0-9]{64}'),
     'sources': re.compile(r'nix-sources-v1-' + PLATFORM + r'-[a-f0-9]{64}'),
+    'native-importer': re.compile(r'native-importer-v1-' + PLATFORM + r'-[a-z0-9]{32}-[a-f0-9]{64}'),
     'grype': re.compile(r'grype-db-v1-' + PLATFORM + r'-[a-f0-9]{64}-[1-9][0-9]*-[1-9][0-9]*'),
     'grype-benchmark': re.compile(r'grype-security-benchmark-v1-' + PLATFORM + r'-[a-f0-9]{64}-[1-9][0-9]*-[1-9][0-9]*'),
 }

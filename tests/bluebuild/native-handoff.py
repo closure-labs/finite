@@ -418,7 +418,7 @@ class NativePromotion(unittest.TestCase):
         record = {**self.record, 'tags': ['finite-native']}
         current = {'ref': 'refs/heads/main', 'object': {'type': 'commit', 'sha': self.revision}}
         changed = {**current, 'object': {**current['object'], 'sha': 'f' * 40}}
-        with patch.dict(promotion.__globals__, github=Mock(return_value=changed), documentation_only_advance=Mock(return_value=False)), \
+        with patch.dict(promotion.__globals__, github=Mock(return_value=changed), release_inputs_unchanged=Mock(return_value=False)), \
                 patch.object(self.module['publication'].upstream, 'inspect') as inspect:
             with self.assertRaisesRegex(ValueError, 'Main changed release inputs'):
                 promotion(record, recheck_main=True)

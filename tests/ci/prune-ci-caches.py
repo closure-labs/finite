@@ -20,6 +20,7 @@ def cache(identifier, kind='checks', platform='Linux-X64', ref='refs/heads/main'
     keys = {'checks': f'nix-store-v2-{platform}-{LOCK}-{identifier:040x}',
             'legacy': f'nix-store-v1-{platform}-{LOCK}',
             'sources': f'nix-sources-v1-{platform}-{LOCK}',
+            'native-importer': f'native-importer-v1-{platform}-{identifier:032x}-{LOCK}',
             'grype': f'grype-db-v1-{platform}-{LOCK}-{identifier}-1',
             'grype-benchmark': f'grype-security-benchmark-v1-{platform}-{LOCK}-{identifier}-1'}
     stamp = created or datetime(2026, 1, identifier, tzinfo=timezone.utc)
@@ -28,6 +29,12 @@ def cache(identifier, kind='checks', platform='Linux-X64', ref='refs/heads/main'
 
 
 class Retention(unittest.TestCase):
+    def test_importer_generations_are_limited_to_protected_main(self):
+        entries = [cache(number, 'native-importer') for number in (1, 2, 3)]
+        entries += [cache(4, 'native-importer', ref='refs/pull/4/merge'),
+                    dict(cache(5, 'native-importer'), key=cache(5, 'native-importer')['key'] + '-extra')]
+        self.assertEqual([item['id'] for item in prune.deletions(entries)], [1])
+
     def test_benchmark_databases_have_separate_two_generation_retention(self):
         entries = [cache(number, 'grype-benchmark') for number in (1, 2, 3, 4)]
         entries += [cache(5, 'grype'), cache(6, 'grype-benchmark', ref='refs/heads/topic'),
