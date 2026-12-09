@@ -36,8 +36,6 @@ jobs:
         run: |
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
           test -r /dev/kvm && test -w /dev/kvm
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libguestfs-tools linux-image-generic
       - name: Check daemon state and first-login contracts
         run: |
           bash tests/dakota/runtime.sh

@@ -42,7 +42,7 @@ systemctl is-active --quiet determinate-nixd.socket
 
 install -d -m 0755 "$work"
 mapfile -t samples < /usr/lib/finite/dakota-qualification/cache-paths
-[[ ${#samples[@]} == 2 && ${samples[0]} =~ ^/nix/store/[0-9a-z]{32}-bash-[[:alnum:].+-]+$ ]]
+[[ ${#samples[@]} == 2 && ${samples[0]} =~ ^/nix/store/[0-9a-z]{32}-bash-[A-Za-z0-9+._-]+$ ]]
 initial=true
 if [[ -e $marker ]]; then
   read -r earlier_boot < "$marker"
@@ -140,7 +140,7 @@ for index in "${!accounts[@]}"; do
   # No cache access or flakes are needed for this handshake.
   "${run_as_user[@]}" timeout 60 nix store ping --store daemon
   sample=${samples[$index]}
-  [[ $sample =~ ^/nix/store/[0-9a-z]{32}-[[:alnum:].+-]+$ ]]
+  [[ $sample =~ ^/nix/store/[0-9a-z]{32}-[A-Za-z0-9+._-]+$ ]]
   if [[ $initial == true ]]; then
     # A cold direct store request with zero build jobs must substitute. Keep
     # the shipped cache signature policy and default ordinary-user privileges.

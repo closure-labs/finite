@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+trap 'printf "Dakota qualification stopped at line %s (%s)\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
 [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REPOSITORY:-} == closure-labs/finite ]]
 [[ ${GITHUB_REF:-} == refs/heads/qualification/dakota && $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
 
@@ -31,13 +32,15 @@ jq -n --arg scope "$scope" --arg revision "$GITHUB_SHA" \
 samples=$(bash scripts/dakota/qualify-cache-samples.sh "$payload" "$home_tools")
 mapfile -t cache_paths <<<"$samples"
 [[ ${#cache_paths[@]} == 2 ]]
+printf 'Selected signed Dakota cache samples: %s\n' "${cache_paths[@]}"
 bash scripts/dakota/qualify-prepare.sh "$work/overlay" "${cache_paths[@]}" "${fixture_flags[@]}"
 
 bash scripts/dakota/build.sh --home-payload "$payload" "${home_flags[@]}" \
 	--qualification-overlay "$work/overlay" --output "$work/raw.oci.tar"
 tools=$(nix build "${nix_args[@]}" --file lib/ci-tools.nix native-boot-tools)
 importer=$(nix build "${nix_args[@]}" --file lib/ci-tools.nix native-bootc)
-export PATH="$importer/bin:$PATH"
+filesystem_tools=$(nix build "${nix_args[@]}" --file lib/ci-tools.nix dakota-filesystem-tools)
+export PATH="$filesystem_tools/bin:$importer/bin:$PATH"
 openssl req -new -newkey rsa:3072 -nodes -x509 -sha256 -days 7 \
 	-subj '/CN=Finite Dakota hosted qualification/' -keyout "$work/vm.key" -out "$work/vm.pem" \
 	2>"$work/keygen.log"

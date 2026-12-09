@@ -8,8 +8,12 @@ second_path=${3:?second signed cache path required}
 [[ ( $# == 3 || ( $# == 4 && $4 == --home ) ) && ! -e $output && ! -L $output ]]
 timeout=35min
 if [[ ${4:-} == --home ]]; then timeout=150min; fi
-[[ $bash_path =~ ^/nix/store/[0-9a-z]{32}-bash-[[:alnum:].+-]+$ ]]
-[[ $second_path =~ ^/nix/store/[0-9a-z]{32}-[[:alnum:].+-]+$ && $second_path != "$bash_path" ]]
+if [[ ! $bash_path =~ ^/nix/store/[0-9a-z]{32}-bash-[A-Za-z0-9+._-]+$ ||
+      ! $second_path =~ ^/nix/store/[0-9a-z]{32}-[A-Za-z0-9+._-]+$ ||
+      $second_path == "$bash_path" ]]; then
+  echo 'The Dakota fixture needs two distinct Nix store paths, with Bash first.' >&2
+  exit 2
+fi
 mkdir -m 0700 -- "$output"
 install -D -m 0755 "$root/qualify-guest.sh" "$output/usr/libexec/finite/dakota-qualify"
 install -d "$output/usr/lib/bootc/kargs.d" "$output/usr/lib/sysusers.d" \

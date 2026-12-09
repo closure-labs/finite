@@ -43,6 +43,29 @@ def boot_inputs(archive, integrity, certificate):
     return verity
 
 
+def make_installer_disk(archive, installer_disk):
+    markers = []
+    docker_markers = {".dockerenv", "run/.containerenv", "run/systemd/container"}
+    # Docker export writes file capabilities as SCHILY PAX xattrs. mke2fs's
+    # tar importer preserves them, but silently skips most other xattrs.
+    supported = {"SCHILY.xattr.security.capability", "LIBARCHIVE.xattr.security.capability"}
+    with tarfile.open(archive) as contents:
+        for member in contents:
+            if member.name.removeprefix("./").lstrip("/") in docker_markers:
+                markers.append(member.name)
+            for key in member.pax_headers:
+                if (key.startswith(("SCHILY.xattr.", "LIBARCHIVE.xattr.", "SCHILY.acl.", "RHT.security."))
+                        and key not in supported):
+                    raise ValueError(f"Cannot preserve bootstrap archive metadata {key} for {member.name}")
+    if markers:
+        run("tar", "--delete", "--file", archive, *markers)
+    # Budget bootc's temporary import space in the expendable guest root.
+    with installer_disk.open("xb") as stream:
+        stream.truncate(archive.stat().st_size + 18 * 1024**3)
+    run("mkfs.ext4", "-q", "-F", "-m", "0", "-E", "root_owner=0:0,root_perms=0755",
+        "-d", archive, installer_disk)
+
+
 def build_installer(state, key, certificate):
     context = state / "installer-context"
     context.mkdir()
@@ -70,16 +93,8 @@ def build_installer(state, key, certificate):
     finally:
         run(docker, "rm", container, timeout=90)
     run(docker, "image", "rm", image_tag, timeout=90)
-    with tarfile.open(archive) as contents:
-        markers = [member.name for member in contents
-                   if member.name.removeprefix("./").lstrip("/")
-                   in {".dockerenv", "run/.containerenv", "run/systemd/container"}]
-    if markers:
-        run("tar", "--delete", "--file", archive, *markers)
-    # Allow bootc's temporary import storage inside this expendable root.
     installer_disk = state / "installer.raw"
-    run("virt-make-fs", "--type=ext4", "--size=+18G", archive, installer_disk,
-        env=dict(os.environ, LIBGUESTFS_BACKEND="direct"))
+    make_installer_disk(archive, installer_disk)
     archive.unlink()
     kernels = list(modules.glob("*/vmlinuz"))
     if len(kernels) != 1 or not kernels[0].with_name("initramfs.img").is_file():
