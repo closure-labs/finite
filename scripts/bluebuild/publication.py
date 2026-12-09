@@ -101,12 +101,12 @@ def origin_metadata(run, jobs, artifacts, profile, run_id, native=None):
     return artifact, selected[seal_job if native else image_job]['id']
 
 
-def origin_files(artifact, profile, native=False):
+def origin_files(artifact, profile, native=False, *, optional=False):
     """Read only bounded named evidence files; never extract artifact paths."""
     names = (f'{profile}-publication.json', f'{profile}-image-ref.txt', f'{profile}.Containerfile')
     if native:
         names += (f'{profile}-native-seal.json',)
-    with single_archive_reader(artifact, REPOSITORY, max_bytes=64 * 1024**2, timeout=180) as archive:
+    with single_archive_reader(artifact, REPOSITORY, max_bytes=64 * 1024**2, timeout=180, optional=optional) as archive:
         with zipfile.ZipFile(archive) as zipped:
             entries = zipped.infolist()
             result = {}
