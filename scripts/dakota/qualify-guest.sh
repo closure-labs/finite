@@ -60,7 +60,8 @@ if [[ -e $marker ]]; then
   initial=false
 fi
 
-user_service=(systemd-run --quiet --wait --pipe --collect)
+# The sandboxed build passes a Nix expression containing literal dollar signs.
+user_service=(systemd-run --quiet --wait --pipe --collect --expand-environment=no)
 
 qualify_home_user() {
   local selection=$1 user=$2 expected_uid=$3 home
