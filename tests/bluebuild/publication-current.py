@@ -22,12 +22,12 @@ class Preflight(unittest.TestCase):
 
     def test_runtime_changes_stop_work(self):
         with patch.object(current.publication, 'github', return_value=reference('b' * 40)), \
-                patch.object(current.publication, 'documentation_only_advance', return_value=False), self.assertRaises(ValueError):
+                patch.object(current.publication, 'release_inputs_unchanged', return_value=False), self.assertRaises(ValueError):
             current.require_current('a' * 40)
 
     def test_docs_only_requires_a_stable_ref(self):
         with patch.object(current.publication, 'github', side_effect=[reference('b' * 40), reference('c' * 40)]), \
-                patch.object(current.publication, 'documentation_only_advance', return_value=True), self.assertRaises(ValueError):
+                patch.object(current.publication, 'release_inputs_unchanged', return_value=True), self.assertRaises(ValueError):
             current.require_current('a' * 40)
 
     def test_malformed_reference_is_fatal(self):

@@ -283,6 +283,14 @@ class Selection(unittest.TestCase):
         self.assertEqual(impact.classify(paths), {'checks': True, 'nix': False, 'profiles': []})
         self.assertEqual(impact.classify(paths + ['files/system/etc/changed.conf'])['profiles'], sorted(impact.PROFILES))
 
+    def test_bluefin_pr_identity_is_source_only(self):
+        helper = 'scripts/ci/bluefin-pr-identity.py'
+        self.assertEqual(impact.product_plan([helper]), {'checks': True, 'nix': False, 'profiles': []})
+        self.assertEqual(impact.product_plan([helper, 'recipes/finite-native.yml'])['profiles'], ['finite-native'])
+        for path in ('scripts/ci/bluefin-proposal-sibling.py', 'sources/bluefin-trust.json'):
+            with self.subTest(path=path):
+                self.assertEqual(impact.product_plan([helper, path])['profiles'], sorted(impact.PRODUCTS))
+
     def test_only_active_recipes_are_selected(self):
         for profile in impact.PROFILES:
             self.assertEqual(impact.classify(['recipes/' + profile + '.yml'])['profiles'], [profile])

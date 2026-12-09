@@ -22,7 +22,7 @@ def require_current(revision):
             or not isinstance(current, str) or not publication.SHA.fullmatch(current)):
         raise ValueError('Main reference is missing or malformed')
     if current != revision:
-        if not publication.documentation_only_advance(revision, current):
+        if not publication.release_inputs_unchanged(revision, current):
             raise ValueError('Main changed release inputs; stop obsolete qualification work')
         if publication.github('git/ref/heads/main') != reference:
             raise ValueError('Main changed during publication preflight')

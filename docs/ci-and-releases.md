@@ -295,6 +295,13 @@ and recovery use independent concurrency groups. A proposal rechecks the observe
 digests and protected main before editing recipe pins, so queued work can stop
 when its observation becomes stale.
 
+Edits to `scripts/ci/bluefin-pr-identity.py` run source checks without selecting
+images on their own. A proven protected-main advance limited to that helper,
+`tests/automation/bluefin-upstream.py`, and documentation can keep an in-flight
+qualification eligible. The updater workflow, resolver, recipe pins and trust
+policy remain release inputs for this check. Maintainer approval still covers
+the exact governed PR and merge-queue trees.
+
 A separate job checks all four profiles against the approved image inputs on
 main independently of upstream observation and PR validation. It
 reports missing or mismatched tags and divergent `finite`/`latest` aliases.
