@@ -111,6 +111,8 @@ printf 'registration\n' >"$payload/home-tools-registration"
 [[ "$(readlink "$roots/$tools")" == "/nix/store/$tools" ]]
 [[ "$(readlink "$roots/$second")" == "/nix/store/$second" ]]
 
+# Home Manager adds the directory of the resolved nix-env to its activation PATH.
+[[ $(dirname "$(readlink -m "$overlay/usr/bin/nix-env")") == "$overlay/usr/bin" ]]
 for tool in nix nix-env nix-build nix-store; do
 	env -u NIX_REMOTE "$overlay/usr/bin/$tool" --version
 done
