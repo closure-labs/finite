@@ -36,6 +36,7 @@ jobs:
         run: |
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
           test -r /dev/kvm && test -w /dev/kvm
+          sudo -n losetup --find >/dev/null
       - name: Check daemon state and first-login contracts
         run: |
           bash tests/dakota/runtime.sh

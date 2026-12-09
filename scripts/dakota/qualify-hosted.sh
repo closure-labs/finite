@@ -11,7 +11,7 @@ skopeo inspect --raw "docker://$bootstrap" > /dev/null
 
 umask 077
 work=$(mktemp -d "$RUNNER_TEMP/finite-dakota.XXXXXXXX")
-trap 'rm -rf -- "$work"' EXIT
+trap 'rm -rf --one-file-system -- "$work"' EXIT
 evidence="$RUNNER_TEMP/finite-dakota-evidence"
 mkdir "$evidence"
 

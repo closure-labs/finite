@@ -10,7 +10,6 @@ import runpy
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -44,26 +43,25 @@ def boot_inputs(archive, integrity, certificate):
 
 
 def make_installer_disk(archive, installer_disk):
-    markers = []
-    docker_markers = {".dockerenv", "run/.containerenv", "run/systemd/container"}
-    # Docker export writes file capabilities as SCHILY PAX xattrs. mke2fs's
-    # tar importer preserves them, but silently skips most other xattrs.
-    supported = {"SCHILY.xattr.security.capability", "LIBARCHIVE.xattr.security.capability"}
-    with tarfile.open(archive) as contents:
-        for member in contents:
-            if member.name.removeprefix("./").lstrip("/") in docker_markers:
-                markers.append(member.name)
-            for key in member.pax_headers:
-                if (key.startswith(("SCHILY.xattr.", "LIBARCHIVE.xattr.", "SCHILY.acl.", "RHT.security."))
-                        and key not in supported):
-                    raise ValueError(f"Cannot preserve bootstrap archive metadata {key} for {member.name}")
-    if markers:
-        run("tar", "--delete", "--file", archive, *markers)
     # Budget bootc's temporary import space in the expendable guest root.
     with installer_disk.open("xb") as stream:
         stream.truncate(archive.stat().st_size + 18 * 1024**3)
     run("mkfs.ext4", "-q", "-F", "-m", "0", "-E", "root_owner=0:0,root_perms=0755",
-        "-d", archive, installer_disk)
+        installer_disk)
+    markers = (".dockerenv", "run/.containerenv", "run/systemd/container")
+    exclusions = [f"--exclude={prefix}{marker}" for prefix in ("", "./") for marker in markers]
+    # Extract the original Docker export directly into the test disk. Keep
+    # numeric owners and file capabilities, and omit the container markers.
+    mountpoint = Path(tempfile.mkdtemp(dir=installer_disk.parent))
+    run("sudo", "-n", "mount", "-t", "ext4", "-o", "loop,nodev,nosuid,noexec",
+        "--", installer_disk, mountpoint, timeout=60)
+    try:
+        run("sudo", "-n", "tar", "--extract", "--file", archive, "--directory", mountpoint,
+            "--numeric-owner", "--same-owner", "--same-permissions", "--delay-directory-restore",
+            "--xattrs", "--xattrs-include=*", "--acls", "--selinux", "--anchored", *exclusions)
+    finally:
+        run("sudo", "-n", "umount", "--", mountpoint, timeout=60)
+        mountpoint.rmdir()
 
 
 def build_installer(state, key, certificate):
