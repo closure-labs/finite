@@ -57,6 +57,9 @@ if [[ $storage_only == false ]]; then
 		[[ -x $tools/store/${tools_root##*/}/bin/$binary ]]
 		ln -s -- "$tools_root/bin/$binary" "$stage/usr/bin/$binary"
 	done
+	# The copied runtime payload has a read-only store directory. Open only
+	# the staging parent so the desktop tool paths can keep their Nix modes.
+	chmod u+w -- "$data/store"
 	for path in "$tools/store/"*; do
 		[[ ${path##*/} =~ ^[0-9a-z]{32}-[0-9A-Za-z+._?=-]+$ ]]
 		if [[ ! -e "$data/store/${path##*/}" && ! -L "$data/store/${path##*/}" ]]; then
