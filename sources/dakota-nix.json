@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "community": {
+    "version": "2.36.0",
+    "runtime": "/nix/store/wmva6d5hsanyh2lbl08fcc5a3xhn1szq-nix-2.36.0",
+    "url": "https://releases.nixos.org/nix/nix-2.36.0/nix-2.36.0-x86_64-linux.tar.xz",
+    "sha256": "c4d1aed088f62aa729823cffa3269e880de6ce6102fecb8909f2821eedb2f2eb"
+  },
+  "determinateNixd": {
+    "version": "3.24.2",
+    "url": "https://install.determinate.systems/determinate-nixd/tag/v3.24.2/x86_64-linux",
+    "sha256": "6839ef27ec21f69a028163dcac9c516f4d8ec13512610d6a1c2de2786a5d6103"
+  }
+}

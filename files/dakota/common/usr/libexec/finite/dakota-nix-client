@@ -1,0 +1,18 @@
+#!/usr/bin/bash
+set -euo pipefail
+
+payload=${FINITE_DAKOTA_NIX_PAYLOAD:-/usr/lib/finite/dakota-nix/payload}
+root=${FINITE_DAKOTA_NIX_ROOT:-/nix}
+read -r runtime <"$payload/runtime"
+[[ "$runtime" =~ ^/nix/store/[0-9a-z]{32}-[0-9A-Za-z+._?=-]+$ ]]
+
+tool=${0##*/}
+binary="$root/store/${runtime##*/}/bin/$tool"
+if [[ ! -x "$binary" ]]; then
+	printf 'Finite Nix is unavailable. See journalctl -u finite-dakota-nix-runtime.service.\n' >&2
+	exit 1
+fi
+if [[ "$tool" != nix-daemon ]]; then
+	export NIX_REMOTE=${NIX_REMOTE:-daemon}
+fi
+exec "$binary" "$@"

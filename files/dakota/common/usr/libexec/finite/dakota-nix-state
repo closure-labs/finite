@@ -1,0 +1,37 @@
+#!/usr/bin/bash
+set -euo pipefail
+
+payload=${FINITE_DAKOTA_NIX_PAYLOAD:-/usr/lib/finite/dakota-nix/payload}
+state=${FINITE_DAKOTA_NIX_STATE:-/var/lib/finite/nix}
+provider_file="$state/.finite-provider"
+read -r provider <"$payload/provider"
+case "$provider" in
+	community|determinate) ;;
+	*) printf 'Unsupported Dakota Nix provider: %s\n' "$provider" >&2; exit 1 ;;
+esac
+
+if [[ -L "$state" || -L "$provider_file" ]]; then
+	printf 'Refusing to use a symlink for Dakota Nix state: %s\n' "$state" >&2
+	exit 1
+fi
+
+install -d -m 0755 "$state"
+if [[ -f "$provider_file" ]]; then
+	read -r existing_provider <"$provider_file"
+	if [[ "$existing_provider" != "$provider" ]]; then
+		printf 'Dakota Nix state belongs to %s, but this image uses %s.\n' "$existing_provider" "$provider" >&2
+		exit 1
+	fi
+else
+	shopt -s dotglob nullglob
+	entries=("$state"/*)
+	if ((${#entries[@]} != 0)); then
+		printf 'Refusing to claim an existing Dakota Nix tree without a provider marker: %s\n' "$state" >&2
+		exit 1
+	fi
+	stage=$(mktemp "${state%/*}/.finite-nix-provider.XXXXXX")
+	trap 'rm -f -- "$stage"' EXIT
+	printf '%s\n' "$provider" >"$stage"
+	chmod 0644 "$stage"
+	mv -T -- "$stage" "$provider_file"
+fi

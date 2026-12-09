@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REPOSITORY:-} == closure-labs/finite ]]
+[[ ${GITHUB_REF:-} == refs/heads/qualification/dakota && $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+
+umask 077
+work=$(mktemp -d "$RUNNER_TEMP/finite-dakota.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+evidence="$RUNNER_TEMP/finite-dakota-evidence"
+mkdir "$evidence"
+
+nix_args=(--no-link --print-out-paths --max-jobs 1 --cores 2)
+payload=$(nix build "${nix_args[@]}" --impure --no-update-lock-file --no-write-lock-file --file lib/ci-payload.nix payload)
+tools=$(nix build "${nix_args[@]}" --file lib/ci-tools.nix native-boot-tools)
+importer=$(nix build "${nix_args[@]}" --file lib/ci-tools.nix native-bootc)
+export PATH="$importer/bin:$PATH"
+
+home_flags=(--storage-only)
+home_tools="$work/no-home-tools"
+mkdir -p "$home_tools/store"
+scope=storage
+if jq -e '.foundations | has("bluefin-gnomeos")' "$payload/home-profile-catalog.json" >/dev/null; then
+	home_tools=$(nix build "${nix_args[@]}" --impure --no-update-lock-file --no-write-lock-file --file scripts/dakota/home-tools.nix)
+	home_flags=(--home-tools "$home_tools")
+	scope=preview
+fi
+jq -n --arg scope "$scope" --arg revision "$GITHUB_SHA" \
+	--slurpfile foundation "$payload/foundation-source.json" \
+	'{schema: 1, scope: $scope, sourceRevision: $revision, foundation: $foundation[0]}' >"$evidence/inputs.json"
+samples=$(bash scripts/dakota/qualify-cache-samples.sh "$payload" "$home_tools")
+mapfile -t cache_paths <<<"$samples"
+[[ ${#cache_paths[@]} == 2 ]]
+bash scripts/dakota/qualify-prepare.sh "$work/overlay" "${cache_paths[@]}"
+
+bash scripts/dakota/build.sh --home-payload "$payload" "${home_flags[@]}" \
+	--qualification-overlay "$work/overlay" --output "$work/raw.oci.tar"
+openssl req -new -newkey rsa:3072 -nodes -x509 -sha256 -days 7 \
+	-subj '/CN=Finite Dakota hosted qualification/' -keyout "$work/vm.key" -out "$work/vm.pem" \
+	2>"$work/keygen.log"
+importer_sha=$(sha256sum "$importer/bin/bootc" | cut -d' ' -f1)
+bash scripts/dakota/seal.sh --source "$work/raw.oci.tar" --output "$work/sealed.oci.tar" \
+	--work "$work/seal" --tools "$tools" --certificate "$work/vm.pem" --key "$work/vm.key" \
+	--validation-importer-sha256 "$importer_sha"
+cp -- "$work/seal/integrity.json" "$evidence/"
+rm -- "$work/raw.oci.tar"
+python3 scripts/dakota/qualify.py --archive "$work/sealed.oci.tar" \
+	--integrity "$evidence/integrity.json" --certificate "$work/vm.pem" --key "$work/vm.key" \
+	--state "$work/vm" --evidence "$evidence/vm"

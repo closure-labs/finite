@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the real login helper against systemctl's any-active semantics."""
+"""Run the login helper against the Classic sockets and the Dakota daemon."""
 import json
 import os
 from pathlib import Path
@@ -36,7 +36,17 @@ exit 3
 ''')
         executable('sleep', 'touch "$LOGIN_ROOT/slept" "$LOGIN_ROOT/ready"\n')
         executable('zenity', 'touch "$LOGIN_ROOT/diagnostic"\n')
-        nix = executable('nix', 'exit 0\n')
+        nix = executable('nix', '''
+printf '%s\\n' "$*" >>"$LOGIN_ROOT/nix.log"
+[[ "$*" == 'store ping --store daemon' ]]
+if [[ ${DAEMON:-ready} == stalled ]]; then
+  exec timeout 30 tail -f /dev/null
+fi
+if [[ ${DAEMON:-ready} != ready && ! -f $LOGIN_ROOT/ready ]]; then
+  echo 'Could not open the store database' >&2
+  exit 1
+fi
+''')
         home_init = executable('home-init', """
 if [[ ${1:-} == --capabilities ]]; then
   printf '%s\n' '{"schema":1,"initializeSchemas":[3],"normalizeSchemas":[3],"writeSchema":3,"catalogSchemas":[3]}'
@@ -92,6 +102,22 @@ printf '%s\\n' "$FINITE_NIX_COMMAND" >"$LOGIN_ROOT/nix-command"
                          ['is-active --quiet nix-daemon.socket'])
         self.assertEqual((self.root / 'nix-command').read_text().strip(), self.env['FINITE_NIX_COMMAND'])
         self.assertTrue((self.root / 'initialized').exists())
+
+    def test_dakota_uses_the_daemon_handshake_without_a_vendor_socket(self):
+        self.env.update(FINITE_NIX_PROVIDER='dakota', ACTIVE='neither', DAEMON='failed',
+                        FINITE_NIX_WAIT_SECONDS='5')
+        result = self.run_login()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / 'nix.log').read_text().splitlines(), ['store ping --store daemon'] * 2)
+        self.assertFalse((self.root / 'systemctl.log').exists())
+        self.assertTrue((self.root / 'initialized').exists())
+
+    def test_dakota_times_out_when_the_daemon_stalls(self):
+        self.env.update(FINITE_NIX_PROVIDER='dakota', DAEMON='stalled')
+        result = self.run_login()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('did not become ready within 0s', result.stderr)
+        self.assertFalse((self.root / 'initialized').exists())
 
     def test_fedora_requires_standard_socket_and_defaults_to_rpm_client(self):
         self.env.update(FINITE_NIX_PROVIDER='fedora', ACTIVE='determinate-nixd.socket')

@@ -1,0 +1,19 @@
+[Unit]
+Description=Nix daemon socket
+# Seeding requires local filesystems. Joining sockets.target would introduce
+# an ordering cycle through basic.target, the mount, and the seed service.
+DefaultDependencies=no
+Requires=finite-dakota-nix-runtime.service
+After=basic.target finite-dakota-nix-runtime.service
+Before=nix-daemon.service multi-user.target shutdown.target
+Conflicts=shutdown.target
+RequiresMountsFor=/nix
+
+[Socket]
+FileDescriptorName=nix-daemon.socket
+ListenStream=/nix/var/nix/daemon-socket/socket
+SocketMode=0666
+RemoveOnStop=true
+
+[Install]
+WantedBy=multi-user.target

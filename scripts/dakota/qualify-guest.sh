@@ -1,0 +1,110 @@
+#!/usr/bin/bash
+# Runs only in the dedicated VM, never in a release image or on the runner.
+set -euo pipefail
+[[ $(systemd-detect-virt --vm) =~ ^(qemu|kvm)$ ]]
+[[ $(cat /sys/class/dmi/id/product_name) == 'Finite Dakota Qualification' ]]
+grep -qw 'finite.dakota.qualify=1' /proc/cmdline
+
+failed() {
+  rc=$?
+  echo "FINITE_DAKOTA_QUALIFICATION_FAILED line=$1 status=$rc" >&2
+  journalctl -b --no-pager -n 120 -u nix.mount -u nix-daemon.socket \
+    -u determinate-nixd.socket -u nix-daemon.service -u finite-dakota-nix-state.service \
+    -u finite-dakota-nix-runtime.service >&2 || true
+  systemctl --no-block poweroff || true
+  exit "$rc"
+}
+trap 'failed "$LINENO"' ERR
+
+payload=/usr/lib/finite/dakota-nix/payload
+persistent=/var/lib/finite/nix
+work=/var/lib/finite/dakota-qualification
+marker=$work/persistence
+provider=$(cat "$payload/provider")
+runtime=$(cat "$payload/runtime")
+[[ $provider == determinate ]]
+[[ $runtime =~ ^/nix/store/[0-9a-z]{32}-determinate-nix-[[:alnum:].+-]+$ ]]
+secure_boot=/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c
+[[ $(od -An -tu1 -j4 -N1 "$secure_boot" | tr -d '[:space:]') == 1 ]]
+grep -Eq '\[(integrity|confidentiality)\]' /sys/kernel/security/lockdown
+
+status=$(bootc status --json)
+booted=$(jq -er '.status.booted.composefs | select(.bootloader == "systemd" and .bootType == "Uki" and .missingVerityAllowed == false).verity' <<< "$status")
+[[ $booted =~ ^[0-9a-f]{128}$ ]]
+grep -Fqw "composefs.digest=v1-sha512-12:$booted" /proc/cmdline
+mountpoint -q /nix
+[[ $(stat -c '%d:%i' /nix) == "$(stat -c '%d:%i' "$persistent")" ]]
+[[ $(stat -c '%u:%g' "$persistent") == 0:0 && $(cat /nix/.finite-provider) == "$provider" ]]
+[[ $(stat -c '%u:%G:%a' /nix/store) == 0:nixbld:1775 ]]
+[[ $(readlink "/nix/var/nix/gcroots/finite-dakota-runtimes/${runtime##*/}") == "$runtime" ]]
+systemctl is-active --quiet nix-daemon.socket
+systemctl is-active --quiet determinate-nixd.socket
+
+install -d -m 0755 "$work"
+mapfile -t samples < /usr/lib/finite/dakota-qualification/cache-paths
+[[ ${#samples[@]} == 2 && ${samples[0]} =~ ^/nix/store/[0-9a-z]{32}-bash-[[:alnum:].+-]+$ ]]
+initial=true
+if [[ -e $marker ]]; then
+  read -r earlier_boot < "$marker"
+  [[ $earlier_boot =~ ^[0-9a-f-]{36}$ && $earlier_boot != "$(cat /proc/sys/kernel/random/boot_id)" ]]
+  initial=false
+fi
+
+accounts=(finite-qa-a finite-qa-b)
+for index in "${!accounts[@]}"; do
+  user=${accounts[$index]}
+  expected_uid=$((39901 + index))
+  [[ $(id -u "$user") == "$expected_uid" ]]
+  [[ $(id -nG "$user") == "$user" ]]
+  home=/var/home/$user
+  install -d -o "$user" -g "$user" -m 0700 "$home"
+  run_as_user=(runuser -u "$user" -- env -i "HOME=$home" "USER=$user" PATH=/usr/bin:/bin)
+  [[ $("${run_as_user[@]}" bash -c 'command -v nix') == /usr/bin/nix ]]
+  # No cache access or flakes are needed for this handshake.
+  "${run_as_user[@]}" timeout 60 nix store ping --store daemon
+  sample=${samples[$index]}
+  [[ $sample =~ ^/nix/store/[0-9a-z]{32}-[[:alnum:].+-]+$ ]]
+  if [[ $initial == true ]]; then
+    # A cold direct store request with zero build jobs must substitute. Keep
+    # the shipped cache signature policy and default ordinary-user privileges.
+    [[ ! -e $sample ]]
+    "${run_as_user[@]}" timeout 300 nix-store --max-jobs 0 --realise "$sample"
+  fi
+  [[ -e $sample ]]
+  build_result=$work/$user.result
+  if [[ $initial == true ]]; then
+    expr=$(cat <<EXPR
+let
+  bash = builtins.storePath "${samples[0]}";
+  check = builtins.toFile "finite-dakota-sandbox-check.sh" ''
+    test ! -e "\$hostSentinel" || exit 91
+    printf '%s\n' "\$EUID" > "\$out"
+  '';
+in derivation {
+  name = "finite-dakota-qualification-$user";
+  system = builtins.currentSystem;
+  builder = "\${bash}/bin/bash";
+  args = [ check ];
+  hostSentinel = "$work/host-only";
+}
+EXPR
+)
+    touch "$work/host-only"
+    output=$("${run_as_user[@]}" timeout 300 nix build --print-out-paths --no-link --no-substitute --impure --expr "$expr")
+    [[ $output =~ ^/nix/store/[0-9a-z]{32}-finite-dakota-qualification-$user$ ]]
+    printf '%s\n' "$output" > "$build_result"
+  fi
+  read -r output < "$build_result"
+  [[ $(cat "$output") =~ ^300(0[1-9]|10)$ ]]
+done
+
+if [[ $initial == true ]]; then
+  cat /proc/sys/kernel/random/boot_id > "$marker"
+fi
+receipt=$(jq -cn --arg provider "$provider" --arg runtime "$runtime" --arg verity "$booted" \
+  --arg bootID "$(cat /proc/sys/kernel/random/boot_id)" --argjson initial "$initial" \
+  '{marker:"FINITE_DAKOTA_QUALIFICATION",value:{schema:1,provider:$provider,runtime:$runtime,rootVerity:$verity,
+    bootID:$bootID,firstBoot:$initial,secureBoot:true,persistentStore:true,ordinaryUsers:2,coldSubstitutions:$initial,sandboxBuilds:$initial}}')
+printf '%s\n' "$receipt" > /dev/virtio-ports/org.finite.qualification
+echo FINITE_DAKOTA_QUALIFICATION_COMPLETE
+systemctl --no-block poweroff

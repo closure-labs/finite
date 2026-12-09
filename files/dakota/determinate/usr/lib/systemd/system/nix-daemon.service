@@ -1,0 +1,12 @@
+[Unit]
+Description=Determinate Nix daemon
+Requires=nix-daemon.socket determinate-nixd.socket
+After=nix-daemon.socket determinate-nixd.socket
+RequiresMountsFor=/nix
+
+[Service]
+ExecStart=/usr/libexec/finite/dakota-determinate-daemon
+KillMode=process
+LimitNOFILE=1048576
+LimitSTACK=64M
+TasksMax=1048576

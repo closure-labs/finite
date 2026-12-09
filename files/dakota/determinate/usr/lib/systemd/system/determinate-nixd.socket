@@ -1,0 +1,17 @@
+[Unit]
+Description=Determinate Nixd companion socket
+DefaultDependencies=no
+Requires=finite-dakota-nix-runtime.service
+After=basic.target finite-dakota-nix-runtime.service
+Before=nix-daemon.service multi-user.target shutdown.target
+Conflicts=shutdown.target
+RequiresMountsFor=/nix
+
+[Socket]
+FileDescriptorName=determinate-nixd.socket
+ListenStream=/nix/var/determinate/determinate-nixd.socket
+Service=nix-daemon.service
+RemoveOnStop=true
+
+[Install]
+WantedBy=multi-user.target

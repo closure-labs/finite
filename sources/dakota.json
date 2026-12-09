@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "image": "ghcr.io/projectbluefin/dakota",
+  "digest": "sha256:5ff420cfd97c398f03665087e90dd6b66d9e6d271a31c1668c8dac1a7699456c",
+  "release": "stable-20261208",
+  "repository": "https://github.com/projectbluefin/dakota",
+  "revision": "4e72c01c2fa12198221a2f5e501c7e6545efec84",
+  "certificateIdentity": "https://github.com/projectbluefin/dakota/.github/workflows/publish.yml@refs/heads/testing",
+  "issuer": "https://token.actions.githubusercontent.com"
+}

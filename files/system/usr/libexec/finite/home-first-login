@@ -38,7 +38,7 @@ fi
 nix_provider=${FINITE_NIX_PROVIDER:-determinate}
 case "$nix_provider" in
 	determinate) nix="${FINITE_NIX_COMMAND:-/nix/var/nix/profiles/default/bin/nix}" ;;
-	fedora) nix="${FINITE_NIX_COMMAND:-/usr/bin/nix}" ;;
+	fedora|dakota) nix="${FINITE_NIX_COMMAND:-/usr/bin/nix}" ;;
 	*)
 		echo "Unsupported Finite Nix provider: $nix_provider" >&2
 		false
@@ -46,11 +46,25 @@ case "$nix_provider" in
 esac
 
 nix_deadline=$((SECONDS + nix_wait_seconds))
-until [[ -x "$nix" ]] &&
-	systemctl is-active --quiet nix-daemon.socket &&
-	{ [[ $nix_provider == fedora ]] || systemctl is-active --quiet determinate-nixd.socket; }; do
+probe=''
+nix_ready() {
+	[[ -x "$nix" ]] || return 1
+	if [[ $nix_provider == dakota ]]; then
+		# A listening socket can coexist with a daemon that fails to open the store.
+		local remaining=$((nix_deadline - SECONDS)) attempt=1
+		if ((remaining > 0)); then
+			attempt=$((remaining < 5 ? remaining : 5))
+		fi
+		probe=$(timeout --kill-after=1 "$attempt" "$nix" store ping --store daemon 2>&1)
+	else
+		systemctl is-active --quiet nix-daemon.socket &&
+			{ [[ $nix_provider == fedora ]] || systemctl is-active --quiet determinate-nixd.socket; }
+	fi
+}
+until nix_ready; do
 	if ((SECONDS >= nix_deadline)); then
 		echo "Finite Nix did not become ready within ${nix_wait_seconds}s: $nix" >&2
+		if [[ -n "$probe" ]]; then printf '%s\n' "$probe" >&2; fi
 		false
 	fi
 	sleep 1

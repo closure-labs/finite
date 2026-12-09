@@ -1,0 +1,94 @@
+#!/usr/bin/bash
+set -euo pipefail
+
+payload=${FINITE_DAKOTA_NIX_PAYLOAD:-/usr/lib/finite/dakota-nix/payload}
+root=${FINITE_DAKOTA_NIX_ROOT:-/nix}
+
+mountpoint -q -- "$root"
+read -r provider <"$payload/provider"
+read -r existing_provider <"$root/.finite-provider"
+[[ "$provider" == "$existing_provider" ]]
+read -r runtime <"$payload/runtime"
+[[ "$runtime" =~ ^/nix/store/[0-9a-z]{32}-[0-9A-Za-z+._?=-]+$ ]]
+runtime_name=${runtime##*/}
+
+gc_roots="$root/var/nix/gcroots/finite-dakota-runtimes"
+runtime_binary="$root/store/$runtime_name/bin/nix-store"
+socket_dir="$root/var/nix/daemon-socket"
+
+install -d -m 1775 -g nixbld "$root/store"
+install -d -m 0755 "$gc_roots" "$socket_dir"
+sockets=("$socket_dir/socket")
+if [[ "$provider" == determinate ]]; then
+	determinate_dir="$root/var/determinate"
+	install -d -m 0755 "$determinate_dir"
+	sockets+=("$determinate_dir/determinate-nixd.socket")
+fi
+for socket in "${sockets[@]}"; do
+	if [[ -L "$socket" ]]; then
+		printf 'Refusing to remove a symlink at Nix socket path %s\n' "$socket" >&2
+		exit 1
+	elif [[ -S "$socket" ]]; then
+		rm -- "$socket"
+	elif [[ -e "$socket" ]]; then
+		printf 'Unexpected file at Nix socket path %s\n' "$socket" >&2
+		exit 1
+	fi
+done
+
+roots=("$runtime")
+registrations=("$payload/registration")
+if [[ -f "$payload/home-tools-root" ]]; then
+	read -r home_tools <"$payload/home-tools-root"
+	[[ "$home_tools" =~ ^/nix/store/[0-9a-z]{32}-finite-dakota-home-tools$ ]]
+	[[ -s "$payload/home-tools-registration" ]]
+	roots+=("$home_tools")
+	registrations+=("$payload/home-tools-registration")
+fi
+
+database="$root/var/nix/db/db.sqlite"
+
+already_seeded=true
+for seed_root in "${roots[@]}"; do
+	name=${seed_root##*/}
+	gc_root="$gc_roots/$name"
+	if [[ -L "$gc_root" && ! -s "$database" ]]; then
+		printf 'Missing Nix store database for the provisioned path %s\n' "$seed_root" >&2
+		exit 1
+	fi
+	if [[ ! -e "$root/store/$name" || ! -L "$gc_root" || "$(readlink "$gc_root")" != "$seed_root" ]]; then
+		already_seeded=false
+	fi
+done
+if [[ $already_seeded == true && -x "$runtime_binary" ]]; then
+	exit 0
+fi
+
+[[ -s "$payload/registration" && -x "$payload/store/$runtime_name/bin/nix-store" ]]
+stage=$(mktemp -d "$root/.finite-seed.XXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+
+paths=()
+shopt -s nullglob
+for source in "$payload/store"/*; do
+	name=${source##*/}
+	[[ "$name" =~ ^[0-9a-z]{32}-[0-9A-Za-z+._?=-]+$ ]]
+	destination="$root/store/$name"
+	paths+=("/nix/store/$name")
+	# An earlier boot or a different deployment may already own this path.
+	if [[ ! -e "$destination" && ! -L "$destination" ]]; then
+		cp -a -- "$source" "$stage/$name"
+		mv -T -- "$stage/$name" "$destination"
+	fi
+done
+
+# Only the signed image provides closure contents and registration. Keep
+# network signature checks in force and verify payload paths before activation.
+for registration in "${registrations[@]}"; do
+	NIX_REMOTE=local "$runtime_binary" --load-db <"$registration"
+done
+NIX_REMOTE=local "$runtime_binary" --verify-path "${paths[@]}"
+for seed_root in "${roots[@]}"; do
+	ln -s -- "$seed_root" "$stage/gc-root"
+	mv -Tf -- "$stage/gc-root" "$gc_roots/${seed_root##*/}"
+done

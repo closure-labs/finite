@@ -26,7 +26,7 @@
           ++ (map (name: {
             inherit name;
             template = "home-${name}";
-          }) ["finite" "silverblue" "bazzite"]);
+          }) ["bluefin-gnomeos" "finite" "silverblue" "bazzite"]);
       };
   };
   legacy = project ((builtins.removeAttrs catalog ["classifications" "classificationsByName" "classificationNames"])
@@ -42,9 +42,10 @@
     (builtins.filter (role: (catalog.rolesByName.${role}.classification or null) == name) catalog.roleNames);
   }) (catalog.classificationsByName or {});
 in
-  assert builtins.attrNames expanded.foundationsByName == ["bluefin" "bluefin-dx" "finite"];
-  assert builtins.attrNames expanded.profilesByName == ["finite" "finite-dev"];
+  assert builtins.attrNames expanded.foundationsByName == ["bluefin" "bluefin-dx" "bluefin-gnomeos" "finite"];
+  assert builtins.attrNames expanded.profilesByName == ["finite" "finite-dev" "finite-gnomeos"];
   assert expanded.profilesByName.finite-dev.foundation == "bluefin-dx";
+  assert expanded.profilesByName.finite-gnomeos.foundation == "bluefin-gnomeos";
   assert expanded.foundationsByName.finite.profiles == {};
   assert current.classifications == expectedGroups;
   assert builtins.all (name: current.roles.${name}.classification == (catalog.rolesByName.${name}.classification or null)) catalog.roleNames;

@@ -9,6 +9,10 @@
       name = "finite-dev";
       order = 30;
     };
+    bluefin-gnomeos = {
+      name = "finite-gnomeos";
+      order = 20;
+    };
   };
   foundations = map (entry:
     entry

@@ -1,0 +1,24 @@
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+ARG BASE_DIGEST
+ARG FINITE_REVISION
+USER 0
+
+# Dakota's own loader is signed by a different certificate. The preview
+# installs the separately signed Finite loader and UKI after assembly.
+RUN test -f /usr/lib/composefs/setup-root-conf.toml \
+    && test ! -e /nix && test ! -L /nix \
+    && test -z "$(find /boot/EFI/Linux -name '*.efi' -print -quit 2>/dev/null)" \
+    && test -f /usr/lib/systemd/boot/efi/linuxx64.efi.stub \
+    && rm -f /usr/lib/systemd/system/multi-user.target.wants/dakota-secure-boot-update.service
+COPY rootfs/ /
+RUN test -d /nix && test -z "$(ls -A /nix)" \
+    && bootc container lint --fatal-warnings
+
+LABEL org.opencontainers.image.source="https://github.com/closure-labs/finite" \
+      org.opencontainers.image.revision="${FINITE_REVISION}" \
+      org.opencontainers.image.base.name="ghcr.io/projectbluefin/dakota" \
+      org.opencontainers.image.base.digest="${BASE_DIGEST}" \
+      org.opencontainers.image.ref.name="ghcr.io/closure-labs/finite:finite-gnomeos" \
+      io.finite.profile="finite-gnomeos" \
+      io.finite.boot-architecture="native-composefs"
