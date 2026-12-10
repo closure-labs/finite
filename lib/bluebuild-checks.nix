@@ -16,12 +16,14 @@
       ../experiments/containerfile
       ../experiments/native-nix
       ../recipes
+      ../files/dakota
       ../files/scripts
       ../files/installer
       ../files/system
       ../files/dnf
       ../scripts/bluebuild
       ../scripts/ci
+      ../scripts/dakota
       ../scripts/home
       ../scripts/native-installer
       ../scripts/vm-composefs
@@ -29,6 +31,7 @@
       ../tests
       ../modules/outputs.nix
       ../lib
+      ../patches/nix/completed-resume-416-determinate-3.24.5.patch
       ../sources
       ../cosign.pub
       ../VERSION
