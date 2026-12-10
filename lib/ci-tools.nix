@@ -23,6 +23,7 @@ in {
   };
   native-bootc = import ./native-bootc.nix {inherit system;};
   dakota-filesystem-tools = pkgs.e2fsprogs.bin;
+  dakota-iso-host-tools = pkgs.just;
   native-console-ocr = pkgs.tesseract;
   vm-tools = import ./vm-tools.nix {inherit pkgs;};
   oras = pkgs.oras;

@@ -112,4 +112,30 @@ jq -n --arg runtime "$pilot_runtime" --arg run "$GITHUB_RUN_ID" --arg attempt "$
 	--arg manifest "$manifest" \
 	'{schema:1,signing:"dakota-upstream",bootType:"Bls",runtime:$runtime,runId:$run,runAttempt:$attempt,manifestDigest:$manifest}' \
 	> "$pilot/pilot.json"
+# The ISO is built from the fixture-free image. The only test update adds
+# an immutable witness file, leaving Dakota's boot artifacts unchanged.
+origin=ghcr.io/closure-labs/finite:finite-gnome-iso-qualification
+bash scripts/dakota/build-dakota-iso.sh --archive "$pilot/finite-gnome.oci.tar" \
+	--integrity "$pilot/integrity.json" --origin "$origin" --output "$pilot/iso"
+python3 - "$pilot/finite-gnome.oci.tar" "$work/iso-update.oci.tar" <<'PYTHON'
+import sys
+from pathlib import Path
+
+sys.path.insert(0, "scripts/bluebuild")
+import native_oci
+
+native_oci.append(Path(sys.argv[1]), Path(sys.argv[2]), [
+    native_oci.File("usr/lib/finite/dakota-iso-update", b"Disposable Dakota update witness\n"),
+], existing_directories={"usr", "usr/lib", "usr/lib/finite"})
+PYTHON
+python3 scripts/dakota/type1-evidence.py --archive "$work/iso-update.oci.tar" \
+	--receipt "$evidence/iso-update-integrity.json" --certificate "$work/iso-update.pem" --scratch "$work"
+cmp -- "$pilot/pilot.pem" "$work/iso-update.pem"
+python3 scripts/dakota/qualify-dakota-iso.py --iso "$pilot/iso/dakota-live.iso" \
+	--iso-integrity "$pilot/iso/iso-integrity.json" \
+	--integrity "$pilot/integrity.json" --update "$work/iso-update.oci.tar" \
+	--update-integrity "$evidence/iso-update-integrity.json" --scratch "$work" \
+	--output "$evidence/dakota-iso-qualification.json"
+cp -- "$evidence/dakota-iso-qualification.json" "$pilot/"
+rm -- "$pilot/finite-gnome.oci.tar"
 mv -- "$pilot" "$RUNNER_TEMP/finite-dakota-pilot"

@@ -12,7 +12,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: finite-dakota-qualification
+  group: finite-dakota-qualification-${{ github.ref }}
   cancel-in-progress: false
 env:
   FINITE_CI_VARS: ${{ toJSON(vars) }}
@@ -46,18 +46,26 @@ jobs:
       - name: Prepare the disposable VM host
         run: |
           nix --version | grep -Eq 'Determinate Nix 3\.24\.5([ )]|$)'
-          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          sudo apt-get update
+          sudo apt-get install -y podman fuse-overlayfs uidmap swtpm tesseract-ocr tesseract-ocr-eng
+          sudo modprobe fuse
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm /dev/fuse
           test -r /dev/kvm && test -w /dev/kvm
           sudo -n losetup --find >/dev/null
       - name: Check daemon state and first-login contracts
         run: |
           bash tests/dakota/runtime.sh
           python3 tests/dakota/type1.py
+          python3 tests/dakota/iso.py
+          bash tests/dakota/iso-guest.sh
           python3 tests/home/first-login.py
       - name: Qualify Finite GNOME
         env:
           FINITE_DAKOTA_SCOPE: ${{ inputs.scope || 'fresh' }}
-        run: python3 scripts/native-installer/watch-memory.py bash scripts/dakota/qualify-hosted.sh
+        run: |
+          iso_tools=$(nix build --file lib/ci-tools.nix dakota-iso-host-tools --no-link --print-out-paths)
+          export PATH="$iso_tools/bin:$PATH"
+          python3 scripts/native-installer/watch-memory.py bash scripts/dakota/qualify-hosted.sh
       - name: Retain qualification evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

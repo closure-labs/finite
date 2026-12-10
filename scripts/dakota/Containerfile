@@ -5,7 +5,7 @@ ARG FINITE_REVISION
 USER 0
 
 # Keep Dakota's signed loader and kernel with the separate upstream initramfs.
-# The installer owns the ESP and the Type #1 boot entries.
+# Dakota owns the ESP, MOK enrollment and Type #1 boot entries.
 RUN test ! -e /nix && test ! -L /nix \
     && test -s /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed \
     && test -s /usr/lib/dakota/secure-boot/dakota-secure-boot.der \
@@ -16,7 +16,6 @@ RUN test ! -e /nix && test ! -L /nix \
     && { test -f /usr/lib/composefs/setup-root-conf.toml \
          || install -m 0644 /dev/null /usr/lib/composefs/setup-root-conf.toml; } \
     && rm -f /usr/lib/ostree/prepare-root.conf /etc/ostree/prepare-root.conf \
-    && rm -f /usr/lib/systemd/system/multi-user.target.wants/dakota-secure-boot-update.service \
     && rm -rf -- /tmp/.cache /tmp/.cmake \
     && awk -F: '$1 == "pulse-access" && $3 ~ /^[0-9]+$/ { print "g", $1, $3; found++ } END { exit (found != 1) }' \
         /etc/group > /usr/lib/sysusers.d/60-finite-dakota-pulse-access.conf

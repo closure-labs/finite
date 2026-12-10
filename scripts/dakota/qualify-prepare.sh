@@ -28,7 +28,7 @@ if [[ ${4:-} == --extended ]]; then
   install -m 0755 "$root/qualify-lifecycle.sh" "$output/usr/libexec/finite/dakota-qualify-lifecycle"
 fi
 cat > "$output/usr/lib/bootc/kargs.d/99-finite-dakota-qualification.toml" <<'CONFIG'
-kargs = ["console=ttyS0,115200n8", "finite.dakota.qualify=1", "rd.plymouth=0", "plymouth.enable=0", "systemd.unit=multi-user.target"]
+kargs = ["console=ttyS0,115200n8", "finite.dakota.qualify=1", "rd.plymouth=0", "plymouth.enable=0", "systemd.unit=multi-user.target", "systemd.mask=dakota-secure-boot-update.service"]
 CONFIG
 cat > "$output/usr/lib/sysusers.d/finite-dakota-qualification.conf" <<'CONFIG'
 u finite-qa-a 39901 "Disposable Finite qualification user A" /var/home/finite-qa-a /usr/bin/bash
