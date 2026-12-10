@@ -237,6 +237,12 @@ class DakotaIsoTests(unittest.TestCase):
         self.assertEqual(inspect(output, "recovery"), (stages, "phase-script-failed at line 12"))
         self.assertEqual(inspect(output + b"\x00\nDakota ISO guest failed at line 132\r\n", "begin"),
                          (stages, "observer-failed at line 132"))
+        observer_failure = output + b"\x00\nDakota ISO guest failed at line 7\r\n"
+        for fault in ("unavailable", "malformed"):
+            self.assertEqual(inspect(observer_failure + f"FINITE_DAKOTA_BOOT_EFI {fault}\r\n".encode(), "begin"),
+                             (stages, f"efi-variable-{fault}"))
+        self.assertEqual(inspect(observer_failure + b"FINITE_DAKOTA_BOOT_EFI private information\n", "begin"),
+                         (stages, "observer-failed at line 7"))
         self.assertEqual(inspect(b"qemu-system-x86_64: Could not open private-file\n", "begin"),
                          ((), "qemu-storage"))
 

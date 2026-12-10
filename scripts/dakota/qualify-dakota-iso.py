@@ -49,6 +49,7 @@ BOOT_STAGES = frozenset((
     "nix-kit-provisioned", "nix-daemon-verified", "receipt-ready",
 ))
 BOOT_STAGE = re.compile(rb"(?m)^FINITE_DAKOTA_BOOT_STAGE ([a-z-]{1,40})\r?$")
+EFI_READER_FAILURE = re.compile(rb"(?m)^FINITE_DAKOTA_BOOT_EFI (unavailable|malformed)\r?$")
 OBSERVER_FAILURE = re.compile(rb"(?m)^Dakota ISO guest failed at line ([1-9][0-9]{0,3})\r?$")
 BOOT_SCRIPT_FAILURE = re.compile(
     rb"(?m)^Dakota ISO boot phase ([a-z-]{1,20}) failed at line ([1-9][0-9]{0,3})\r?$"
@@ -133,6 +134,9 @@ def installed_diagnostics(console, phase):
     complete = console[:console.rfind(b"\n") + 1]
     signals = (match[1].decode("ascii") for match in BOOT_STAGE.finditer(complete))
     stages = tuple(dict.fromkeys(code for code in signals if code in BOOT_STAGES))
+    reader = EFI_READER_FAILURE.search(complete)
+    if reader:
+        return stages, "efi-variable-" + reader[1].decode("ascii")
     observer = OBSERVER_FAILURE.search(complete)
     if observer:
         return stages, f"observer-failed at line {int(observer[1])}"

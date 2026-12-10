@@ -2,8 +2,36 @@
 # Read installed Dakota boot and encryption evidence from the disposable ISO VM.
 
 efi_string() {
-  local file="/sys/firmware/efi/efivars/$1-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"
-  dd if="$file" bs=1 skip=4 status=none | iconv -f UTF-16LE -t UTF-8 | tr -d '\000'
+  local directory=${2:-/sys/firmware/efi/efivars}
+  /usr/bin/python3 - "$directory/$1-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f" <<'PY'
+import sys
+
+limit = 4096
+try:
+    with open(sys.argv[1], 'rb') as variable:
+        data = variable.read(limit + 1)
+except OSError:
+    sys.exit('FINITE_DAKOTA_BOOT_EFI unavailable')
+
+# efivarfs prepends four attribute bytes. systemd-boot writes exactly one
+# UTF-16 NUL after the string. Reject control bytes before Bash captures it.
+try:
+    if not 8 <= len(data) <= limit:
+        raise ValueError
+    text = data[4:].decode('utf-16-le')
+    value = text.removesuffix('\0')
+    if value == text or any(not ' ' <= char <= '~' for char in value):
+        raise ValueError
+except ValueError:
+    sys.exit('FINITE_DAKOTA_BOOT_EFI malformed')
+print(value)
+PY
+}
+
+check_esp_mount() {
+  local expected=$1 target=$2 source
+  source=$(findmnt --noheadings --raw --types vfat -o SOURCE --mountpoint "$target") || return
+  [[ $source -ef $expected ]]
 }
 
 luks_slots() {
@@ -122,13 +150,14 @@ esp_device=$(readlink -e "/dev/disk/by-partuuid/${esp_partuuid,,}")
 [[ -b $esp_device ]]
 [[ $(lsblk -dnro PARTTYPE "$esp_device") == c12a7328-f81f-11d2-ba4b-00a0c93ec93b ]]
 [[ $(blockdev --getsize64 "$esp_device") == 2147483648 ]]
-esp=$(findmnt --first-only --noheadings --raw -o TARGET --source "$esp_device" || true)
+esp=$(findmnt --first-only --noheadings --raw --types vfat -o TARGET --source "$esp_device" || true)
 if [[ -z $esp ]]; then
   esp=$(mktemp -d /run/dakota-iso-esp.XXXXXXXX)
   trap 'umount "$esp" && rmdir "$esp"' EXIT
   mount -t vfat -o ro,nodev,nosuid,noexec "$esp_device" "$esp"
 fi
-[[ $(findmnt --noheadings -o FSTYPE --mountpoint "$esp") == vfat ]]
+# An active systemd automount reports both autofs and the actual ESP.
+check_esp_mount "$esp_device" "$esp"
 cmp --silent "$esp/EFI/dakota/shimx64.efi" /usr/lib/dakota/secure-boot/shimx64.efi
 cmp --silent "$esp/EFI/dakota/grubx64.efi" /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed
 
