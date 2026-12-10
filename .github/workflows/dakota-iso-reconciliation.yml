@@ -1,0 +1,187 @@
+name: Publish or withdraw Finite GNOME ISO
+
+on:
+  push:
+    branches: [main]
+    paths: ['automation/decisions/dakota-iso/**']
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Publish a qualified pilot, recover its hardware PR, or retry an approved withdrawal
+        type: choice
+        options: [publish, propose, revoke]
+        required: true
+      qualification_run:
+        description: Exact successful Dakota qualification workflow run ID for publication
+        type: string
+      qualification_attempt:
+        description: Exact successful workflow attempt for publication
+        type: string
+        default: '1'
+      qualification_pr:
+        description: Merged PR containing the exact qualified Dakota revision
+        type: string
+      release_tag:
+        description: Dedicated Finite GNOME release tag for recovering a hardware PR
+        type: string
+      pull_request:
+        description: Exact merged hardware decision PR for withdrawal recovery
+        type: string
+
+permissions: {}
+env:
+  FINITE_CI_VARS: ${{ toJSON(vars) }}
+concurrency:
+  group: finite-gnome-publication
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' && inputs.operation == 'publish'
+    name: Publish the exact qualified Dakota ISO
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    environment: release
+    permissions:
+      actions: read
+      checks: read
+      pull-requests: read
+      contents: write
+      attestations: write
+      id-token: write
+    outputs:
+      tag: ${{ steps.published.outputs.tag }}
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: controller
+      - name: Verify qualification and stage the exact public assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QUALIFICATION_RUN: ${{ inputs.qualification_run }}
+          QUALIFICATION_ATTEMPT: ${{ inputs.qualification_attempt }}
+          QUALIFICATION_PR: ${{ inputs.qualification_pr }}
+        run: |
+          [[ $QUALIFICATION_RUN =~ ^[1-9][0-9]*$ && $QUALIFICATION_ATTEMPT =~ ^[1-9][0-9]*$ && $QUALIFICATION_PR =~ ^[1-9][0-9]*$ ]]
+          assets=$(mktemp -d "$RUNNER_TEMP/finite-gnome-release.XXXXXXXX")
+          nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_release_attestation.py stage \
+            --run "$QUALIFICATION_RUN" --attempt "$QUALIFICATION_ATTEMPT" --pr "$QUALIFICATION_PR" \
+            --assets "$assets/media" --receipt "$RUNNER_TEMP/finite-gnome-publication.json"
+      - name: Attest the exact publication receipt from protected main
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: ${{ runner.temp }}/finite-gnome-publication.json
+      - name: Mint read-only release policy token
+        uses: $/.github/actions/review-app-token
+        id: policy-token
+        with:
+          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
+          private-key: ${{ secrets.DECIDER_KEY }}
+          reason: Verify repository immutability before Finite GNOME publication
+          permissions: |
+            administration: read
+      - name: Verify receipt provenance and publish the immutable prerelease
+        id: published
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FINITE_DAKOTA_SETTINGS_TOKEN: ${{ steps.policy-token.outputs.token }}
+        run: |
+          nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_release_attestation.py publish \
+            --receipt "$RUNNER_TEMP/finite-gnome-publication.json"
+
+  hardware-review:
+    needs: publish
+    if: >-
+      !cancelled() && github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' &&
+      (needs.publish.result == 'success' || inputs.operation == 'propose')
+    name: Open the post-publication hardware check PR
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: controller
+      - uses: $/.github/actions/review-app-token
+        id: review-token
+        with:
+          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
+          private-key: ${{ secrets.DECIDER_KEY }}
+          reason: Open the exact Finite GNOME hardware and withdrawal proposal
+          permissions: |
+            contents: write
+            pull-requests: write
+            administration: read
+      - name: Open the hardware check against the attested public release
+        env:
+          GH_TOKEN: ${{ steps.review-token.outputs.token }}
+          FINITE_DAKOTA_ATTESTATION_TOKEN: ${{ github.token }}
+          FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
+          FINITE_REVIEW_APP_ID: ${{ vars.FINITE_REVIEW_APP_ID }}
+          RELEASE_TAG: ${{ needs.publish.outputs.tag || inputs.release_tag }}
+        run: |
+          nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_iso_reconciliation.py propose --tag "$RELEASE_TAG"
+
+  revoke:
+    if: >-
+      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'revoke'))
+    name: Withdraw the approved exact Finite GNOME release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: release
+    permissions:
+      contents: write
+      attestations: read
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: controller
+      - uses: $/.github/actions/review-app-token
+        id: review-token
+        with:
+          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
+          private-key: ${{ secrets.DECIDER_KEY }}
+          reason: Recheck the exact approved Finite GNOME withdrawal
+          permissions: |
+            contents: read
+            pull-requests: read
+            administration: read
+            members: read
+      - name: Recheck the merged human response and withdraw its exact release
+        env:
+          GH_TOKEN: ${{ steps.review-token.outputs.token }}
+          RELEASE_DELETE_TOKEN: ${{ github.token }}
+          FINITE_DAKOTA_ATTESTATION_TOKEN: ${{ github.token }}
+          FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
+          FINITE_REVIEW_APP_ID: ${{ vars.FINITE_REVIEW_APP_ID }}
+          PROPOSAL_PR: ${{ inputs.pull_request }}
+        run: |
+          if [[ $GITHUB_EVENT_NAME == push ]]; then
+            nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_iso_reconciliation.py revoke
+          else
+            nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_iso_reconciliation.py revoke --pr "$PROPOSAL_PR"
+          fi

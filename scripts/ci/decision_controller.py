@@ -637,6 +637,11 @@ def validate_proposal_packet(proposal):
         authority.proposal_path(proposal)
         validate_publication(proposal['payload'])
         return
+    if proposal.get('kind') == authority.DAKOTA_ISO_REVOCATION:
+        from dakota_release_transport import validate_publication
+        authority.proposal_path(proposal)
+        validate_publication(proposal['payload'])
+        return
     import security_admission
     security_admission.validate_proposal(proposal, REPOSITORY)
     if proposal.get('kind') == 'security-revocation':

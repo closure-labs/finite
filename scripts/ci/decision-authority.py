@@ -26,8 +26,10 @@ APPROVER_TEAM_ID = 20196962
 SUBMITTER_TEAM = 'maintainers'
 SUBMITTER_TEAM_ID = 20196828
 NATIVE_ISO_REVOCATION = 'native-iso-revocation'
+DAKOTA_ISO_REVOCATION = 'dakota-iso-revocation'
+ISO_REVOCATIONS = frozenset((NATIVE_ISO_REVOCATION, DAKOTA_ISO_REVOCATION))
 KINDS = {'security-findings': 'security', 'security-revocation': 'security', 'release-set': 'releases',
-         NATIVE_ISO_REVOCATION: 'native-iso'}
+         NATIVE_ISO_REVOCATION: 'native-iso', DAKOTA_ISO_REVOCATION: 'dakota-iso'}
 DOCUMENT_BYTES = 16 * 1024 * 1024
 DOCUMENT_ENTRIES = 64
 _documents = ContextVar('immutable_authority_documents', default=None)
@@ -307,7 +309,7 @@ def explicit_review_state(body, head, *, kind=None):
     command = body.strip()
     if command == '/decider withdraw ' + head:
         return 'DISMISSED'
-    if kind == NATIVE_ISO_REVOCATION:
+    if kind in ISO_REVOCATIONS:
         return 'APPROVED' if body == '/decider revoke-iso ' + head else None
     lines = command.splitlines()
     if lines and lines[0] == '/decider approve ' + head and (
@@ -335,9 +337,9 @@ def approval(api, repository, number, head, *, kind=None):
             state = explicit_review_state(body, head, kind=kind)
             if state is None:
                 continue
-            method = 'iso-revocation-comment-review' if kind == NATIVE_ISO_REVOCATION else 'comment-review'
+            method = 'iso-revocation-comment-review' if kind in ISO_REVOCATIONS else 'comment-review'
             review = {**review, 'state': state, 'approvalMethod': method}
-        elif kind == NATIVE_ISO_REVOCATION and review.get('state') == 'APPROVED':
+        elif kind in ISO_REVOCATIONS and review.get('state') == 'APPROVED':
             # An ordinary Approve must neither authorize this action nor clear
             # an unresolved changes-requested review for the destructive action.
             continue
@@ -362,7 +364,7 @@ def approval(api, repository, number, head, *, kind=None):
         if review['state'] == 'APPROVED' and review.get('commit_id') == head:
             accepted.append(review)
     if not accepted:
-        if kind == NATIVE_ISO_REVOCATION:
+        if kind in ISO_REVOCATIONS:
             raise HumanDecisionRequired('An active Super Admin with maintain/admin access must submit the exact Comment review '
                                         '/decider revoke-iso ' + head)
         raise HumanDecisionRequired('An active Super Admin with maintain/admin access must approve the exact current proposal PR head')
@@ -402,9 +404,10 @@ def verify_proposal(proposal, pr, repository, expected_bot, require_merged=True,
         raise AuthorityError('Proposal must be authored by the configured App, a Maintainer or a Super Admin in this repository targeting main')
     if not pull.get('merged') and (require_merged or pull.get('state') != 'open'):
         raise AuthorityError('Proposal is not in the required merged/open state')
-    if kind == NATIVE_ISO_REVOCATION and pull.get('merged') is not False and (
+    if kind in ISO_REVOCATIONS and pull.get('merged') is not False and (
             pull.get('merged') is not True or pull.get('state') != 'closed'):
-        raise AuthorityError('Native ISO revocation requires a valid open or merged proposal')
+        profile = 'Native' if kind == NATIVE_ISO_REVOCATION else 'Dakota'
+        raise AuthorityError(f'{profile} ISO revocation requires a valid open or merged proposal')
     files = collection(api, endpoint + '/files')
     permitted = set(allowed_paths) if allowed_paths is not None else {path}
     if path not in permitted or not files or len(files) != pull.get('changed_files'):
@@ -414,8 +417,10 @@ def verify_proposal(proposal, pr, repository, expected_bot, require_merged=True,
         raise AuthorityError('Proposal changes unexpected, renamed or deleted files')
     if path not in {item['filename'] for item in files}:
         raise AuthorityError('Proposal file was not changed by the approved PR')
-    if kind == NATIVE_ISO_REVOCATION and (len(files) != 1 or files[0]['status'] != 'added'):
-        raise AuthorityError('Native ISO revocation requires a single newly added canonical decision file')
+    if kind in ISO_REVOCATIONS and (len(files) != 1 or files[0]['status'] != 'added'
+                                    or files[0].get('previous_filename')):
+        profile = 'Native' if kind == NATIVE_ISO_REVOCATION else 'Dakota'
+        raise AuthorityError(f'{profile} ISO revocation requires a single newly added canonical decision file')
     if canonical_hash(document_at(api, repository, path, head)) != digest:
         raise AuthorityError('Local proposal differs from exact reviewed PR head')
     merge = pull.get('merge_commit_sha')

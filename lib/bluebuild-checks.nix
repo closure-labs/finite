@@ -121,6 +121,10 @@ in {
     python3 tests/ci/native-iso-reconciliation.py
     python3 tests/ci/native-iso-recovery.py
     python3 tests/ci/native-iso-transport.py
+    python3 tests/ci/dakota-release-candidate.py
+    python3 tests/ci/dakota-release-transport.py
+    python3 tests/ci/dakota-release-attestation.py
+    python3 tests/ci/dakota-iso-reconciliation.py
     python3 tests/ci/validation-preflight.py
     python3 tests/ci/foundation-diagnostics.py
     python3 tests/ci/workflow-costs.py

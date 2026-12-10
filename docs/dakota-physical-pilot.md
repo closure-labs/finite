@@ -1,14 +1,25 @@
 # Finite GNOME physical pilot
 
 Use a spare x86-64-v3 UEFI machine with TPM 2.0, a blank test disk, and trusted
-rescue media. Download the `finite-gnome-physical-pilot-<run>-<attempt>` artifact
-from the reviewed Finite GNOME workflow. Its ISO installs the exact signed
-Dakota image. The separate Nix kit is used only after booting the installed OS.
+rescue media. Download the ISO parts, `SHA256SUMS`, and `nix-provisioning.tar.gz`
+from the Finite GNOME prerelease linked in the hardware check PR. The ISO
+installs the exact signed Dakota image. Use the Nix kit after booting the
+installed OS.
 
-The hosted workflow stages a validation-only pilot in GitHub Actions after the
-automated checks pass. Public promotion is a separate release step. For a public
-pilot, conduct the hardware review after publication and open a follow-up
-revocation pull request if it fails.
+The qualification workflow retains a validation kit in Actions. A maintainer
+can publish an approved revision by dispatching **Publish or withdraw Finite
+GNOME ISO** on `main` with `operation=publish` and the exact qualification run,
+attempt, and merged PR number. The publisher verifies the hosted receipts,
+splits the original ISO, and attests the publication receipt before the release
+goes public. The publisher then opens the hardware check PR for that release.
+Use `operation=propose` with the exact release tag if PR creation needs a retry.
+Use **Re-run failed jobs** on the original publication run to resume its draft.
+
+For a failed hardware check, an eligible Super Admin submits the single-line
+`/decider revoke-iso <full PR head SHA>` as a **Comment** review on that PR.
+After the required checks and merge queue accept the response, the reconciler
+withdraws the exact dedicated GitHub prerelease. Record a passing result in the
+PR and close it to keep the release available. Keep recovery keys out of the PR.
 
 The workflow also retains `finite-gnome-validation-inputs-<run>-<attempt>` for
 three days after preparation. Its receipt identifies the exact ISO, update
@@ -21,11 +32,35 @@ the original preparation receipt from that workflow run. Its `inputs.json`
 preserves the preparation attempt even when the physical pilot artifact name
 contains a later qualification attempt.
 
-## Verify and install Dakota
+## Download, verify, and install Dakota
 
-Match `inputs.json` to the reviewed Finite revision, run, preparation attempt,
-and Dakota image digests. The ISO builder binds the ISO to the exact base image
-manifest and Dakota installer source.
+Reassemble the numbered assets in the same directory as `SHA256SUMS`. If you
+downloaded only the ISO and Nix files, restrict checksum verification to those
+files.
+
+```bash
+set -euo pipefail
+export LC_ALL=C
+cat finite-gnome-dakota.iso.part[0-9][0-9] > finite-gnome-dakota.iso
+awk '$2 ~ /^finite-gnome-dakota[.]iso([.]part[0-9][0-9])?$/ || $2 == "nix-provisioning.tar.gz"' SHA256SUMS |
+  sha256sum --check
+```
+
+You can also download `finite-gnome-publication.json` and authenticate the
+publication receipt using a GitHub CLI version that supports attestations.
+
+```bash
+gh attestation verify finite-gnome-publication.json --repo closure-labs/finite \
+  --signer-workflow closure-labs/finite/.github/workflows/dakota-iso-reconciliation.yml \
+  --source-ref refs/heads/main --deny-self-hosted-runners \
+  --predicate-type https://slsa.dev/provenance/v1
+jq -er '.assets[] | select(.name == "SHA256SUMS") | "\(.sha256)  \(.name)"' finite-gnome-publication.json |
+  sha256sum --check
+```
+
+For the Actions validation kit, match `inputs.json` to the reviewed revision,
+run, preparation attempt, and Dakota image digests. The ISO builder binds the
+ISO to the exact base image manifest and Dakota installer source.
 
 ```bash
 set -euo pipefail
@@ -47,10 +82,17 @@ the `dakota:stable` update origin, and its bootloader refresh service.
 ## Provision Determinate Nix after installation
 
 Boot the installed system and extract the verified kit from a user-owned
-working directory.
+working directory. Run the standalone hash check below for an Actions
+validation kit. For a release download, the public checksum manifest above
+covers the same archive.
 
 ```bash
 sha256sum --check nix-provisioning.sha256
+```
+
+Then provision Nix from the verified archive.
+
+```bash
 tar -xzf nix-provisioning.tar.gz
 sudo bash nix-provisioning/provision-nix.sh nix-provisioning
 /var/lib/finite-nix/bin/nix store ping --store daemon
