@@ -28,7 +28,9 @@ nix_args=(--no-link --print-out-paths --max-jobs 1 --cores 2)
 if [[ $1 == qualify ]]; then
 	[[ ! -e $physical && ! -L $physical ]]
 	python3 scripts/dakota/prepared-inputs.py verify "$prepared"
-	# This archive was made by the preparation step in this same run attempt.
+	mkdir -- "$evidence"
+	cp -- "$prepared/iso-update-integrity.json" "$prepared/pilot/inputs.json" "$prepared/prepared-inputs.json" "$evidence/"
+	# The verified archive was made by this workflow run's preparation job.
 	tar --extract --gzip --same-permissions --no-same-owner \
 		--file "$prepared/pilot/nix-provisioning.tar.gz" --directory "$work"
 	filesystem_tools=$(nix build "${nix_args[@]}" --file scripts/dakota/provisioning-payload.nix filesystem-tools)

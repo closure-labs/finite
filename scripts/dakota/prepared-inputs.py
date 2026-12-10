@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bind same-run Dakota validation inputs to their verified producer."""
+"""Bind Dakota validation inputs to their original producer in this run."""
 import argparse
 import hashlib
 import json
@@ -103,11 +103,18 @@ def seal(root, environment):
         destination.write(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
 
 
-def verify(root, environment):
-    receipt = describe(root, environment, verifying=True)
-    recorded = read_json(root / RECEIPT)
+def verify(root, environment, attempt, receipt_sha256):
+    current = producer(environment)
+    if (not re.fullmatch(r"[1-9][0-9]*", attempt) or int(attempt) > int(current["runAttempt"])
+            or not re.fullmatch(r"[0-9a-f]{64}", receipt_sha256)):
+        raise ValueError("Invalid Dakota prepared input producer outputs")
+    receipt = describe(root, {**environment, "GITHUB_RUN_ATTEMPT": attempt}, verifying=True)
+    path = root / RECEIPT
+    recorded = read_json(path)
+    if hashlib.sha256(path.read_bytes()).hexdigest() != receipt_sha256:
+        raise ValueError("Dakota prepared input receipt SHA-256 differs from its producer output")
     if recorded.get("validationOnly") is not True or recorded != receipt:
-        raise ValueError("The Dakota prepared input receipt differs from the current run or files")
+        raise ValueError("The Dakota prepared input receipt differs from its producer run, attempt, or files")
 
 
 def main():
@@ -116,8 +123,11 @@ def main():
     parser.add_argument("inputs", type=Path)
     args = parser.parse_args()
     try:
-        operation = seal if args.operation == "seal" else verify
-        operation(args.inputs, os.environ)
+        if args.operation == "seal":
+            seal(args.inputs, os.environ)
+        else:
+            verify(args.inputs, os.environ, os.environ.get("FINITE_DAKOTA_PREPARED_ATTEMPT", ""),
+                   os.environ.get("FINITE_DAKOTA_PREPARED_RECEIPT_SHA256", ""))
     except (OSError, ValueError) as error:
         parser.exit(1, f"Dakota prepared inputs: {error}\n")
 
