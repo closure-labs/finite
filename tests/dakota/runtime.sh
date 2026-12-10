@@ -13,6 +13,8 @@ export FINITE_DAKOTA_NIX_STATE="$FINITE_DAKOTA_NIX_ROOT"
 export FINITE_DAKOTA_NIX_PAYLOAD="$test_root/payload"
 export NIX_TEST_LOG="$test_root/nix.log"
 export TEST_INSTALL="$(command -v install)"
+export TEST_CP="$(command -v cp)"
+export TEST_CP_LOG="$test_root/cp.log"
 mkdir -p "$FINITE_DAKOTA_NIX_PAYLOAD/store" "$test_root/bin"
 cat > "$test_root/bin/mountpoint" <<'STUB'
 #!/usr/bin/env bash
@@ -26,6 +28,11 @@ while (($#)); do
 	if [[ "$1" == -g ]]; then shift 2; else args+=("$1"); shift; fi
 done
 exec "$TEST_INSTALL" "${args[@]}"
+STUB
+cat > "$test_root/bin/cp" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$TEST_CP_LOG"
+exec "$TEST_CP" "$@"
 STUB
 chmod +x "$test_root/bin/"*
 export PATH="$test_root/bin:$PATH"
@@ -112,6 +119,26 @@ expect_failure env TEST_FAIL_VERIFY=yes "$runtime_command"
 "$runtime_command"
 [[ "$(readlink "$roots/$first")" == "/nix/store/$first" ]]
 grep -Fxq "local --verify-path /nix/store/$first" "$NIX_TEST_LOG"
+grep -Fq -- "-a --no-preserve=ownership -- $payload/store/$first " "$TEST_CP_LOG"
+
+# The post-install audit must inspect precisely the roots delivered by the kit.
+source scripts/dakota/provision-nix.sh
+owner_payload="$test_root/owner-payload"
+owner_data="$test_root/owner-data"
+mkdir -p "$owner_payload/store/$first" "$owner_data/store/$first" "$owner_data/store/$second"
+find() {
+	[[ $1 == -P && $2 == "$owner_data/store/$first" && $3 == '(' ]] || return 1
+	if [[ ${TEST_FOREIGN_OWNER:-} == yes ]]; then
+		printf '%s\n' "$owner_data/store/$first/bin/nix"
+	fi
+}
+verify_seed_ownership "$owner_payload" "$owner_data"
+if (TEST_FOREIGN_OWNER=yes verify_seed_ownership "$owner_payload" "$owner_data") >"$test_root/failure" 2>&1; then
+	printf 'Accepted an installed runtime path with a foreign owner\n' >&2
+	exit 1
+fi
+grep -q 'contains non-root-owned files' "$test_root/failure"
+unset -f find
 
 # Crash leftovers are removed before systemd opens the persistent socket.
 python3 - "$socket" <<'PYTEST'

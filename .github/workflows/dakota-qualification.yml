@@ -1,7 +1,10 @@
 name: Qualify Finite GNOME
 on:
   push:
-    branches: [feat/finite-gnome-promotion, feat/finite-gnome-dakota-type1]
+    branches:
+      - feat/finite-gnome-promotion
+      - feat/finite-gnome-dakota-type1
+      - 'fix/dakota-qualification/**'
   workflow_dispatch:
 permissions:
   contents: read
@@ -16,6 +19,7 @@ jobs:
       github.repository == 'closure-labs/finite' &&
       (github.ref == 'refs/heads/feat/finite-gnome-promotion' ||
        github.ref == 'refs/heads/feat/finite-gnome-dakota-type1' ||
+       (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/fix/dakota-qualification/')) ||
        (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'))
     name: Build and boot the Determinate candidate
     runs-on: ubuntu-24.04

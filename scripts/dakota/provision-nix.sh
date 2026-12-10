@@ -1,10 +1,32 @@
 #!/usr/bin/bash
 # Install a persistent multi-user Nix service beside the unmodified Dakota OS.
-set -Eeuo pipefail
-umask 022
 
 die() { printf 'Finite Nix provisioning: %s\n' "$*" >&2; exit 1; }
-[[ $EUID == 0 && $# == 1 ]] || die 'run as root with the verified staged payload directory'
+
+verify_seed_ownership() {
+  local payload=$1 data=$2 source destination foreign
+  local -a installed=()
+  for source in "$payload/store/"*; do
+    destination="$data/store/${source##*/}"
+    if [[ -e $destination || -L $destination ]]; then
+      installed+=("$destination")
+    fi
+  done
+  if (( ${#installed[@]} == 0 )); then return; fi
+  foreign=$(find -P "${installed[@]}" \( ! -uid 0 -o ! -gid 0 \) -print -quit) ||
+    die 'could not audit the ownership of the installed Nix runtime closure'
+  [[ -z $foreign ]] ||
+    die 'the installed Nix runtime closure contains non-root-owned files; rebuild or restore the private store from a trusted source'
+}
+
+if [[ ${BASH_SOURCE[0]} != "$0" ]]; then
+  return
+fi
+
+set -Eeuo pipefail
+umask 022
+[[ $EUID == 0 && $(id -g) == 0 && $# == 1 ]] ||
+  die 'run as root:root with the verified staged payload directory'
 kit=$(realpath -e -- "$1")
 namespace=$(dirname -- "$(realpath -e -- "$0")")/provision-nix-namespace.sh
 payload=$kit/usr/lib/finite/dakota-nix/payload
@@ -58,6 +80,7 @@ if [[ -e $control/runtime.json ]]; then
   cmp -s "$receipt" "$control/runtime.json" ||
     die 'the installed Nix runtime differs; a runtime migration must be qualified separately'
 fi
+verify_seed_ownership "$payload" "$data"
 if [[ -e $control/ready ]]; then
   systemctl start finite-nix-daemon.socket finite-nix-companion.socket
   timeout 60 "$state/bin/nix" store ping --store daemon
@@ -112,6 +135,7 @@ for path in /bin /sbin /lib /lib64; do
 done
 
 "$control/provision-nix-namespace.sh" seed "$payload"
+verify_seed_ownership "$payload" "$data"
 for tool in finite-nix nix nix-store nix-build nix-env nix-shell nix-instantiate nix-collect-garbage; do
   ln -sfn -- ../control/provision-nix-namespace.sh "$state/bin/$tool"
 done

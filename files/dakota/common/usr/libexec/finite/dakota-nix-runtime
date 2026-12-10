@@ -77,7 +77,9 @@ for source in "$payload/store"/*; do
 	paths+=("/nix/store/$name")
 	# An earlier boot or a different deployment may already own this path.
 	if [[ ! -e "$destination" && ! -L "$destination" ]]; then
-		cp -a -- "$source" "$stage/$name"
+		# Media assembled by an unprivileged runner carry its numeric owner.
+		# The NAR verifies contents and executable bits, not filesystem owners.
+		cp -a --no-preserve=ownership -- "$source" "$stage/$name"
 		mv -T -- "$stage/$name" "$destination"
 	fi
 done
