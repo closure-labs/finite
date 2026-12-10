@@ -41,6 +41,7 @@ QUALIFICATION_ONLY = {
     'scripts/ci/lint-workflows.py',
     # Read-only upstream watcher for the updater workflow; never enters an image.
     'scripts/ci/native-backport-watch.py',
+    'scripts/ci/dakota-uki-watch.py', '.github/workflows/dakota-uki-watch.yml',
     '.github/actions/setup-cosign/action.yml', '.github/actions/setup-cosign/download/.curlrc',
     # Trusted metadata-only admission starts CI; it never changes OS inputs.
     '.github/workflows/ci-run-admission.yml', 'scripts/ci/ci-run-admission.py',

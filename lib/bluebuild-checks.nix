@@ -92,6 +92,7 @@ in {
     python3 experiments/native-nix/test_roundtrip.py
     python3 tests/ci/native-nix-selection.py
     python3 tests/ci/native-backport-watch.py
+    python3 tests/ci/dakota-uki-watch.py
     python3 tests/ci/foundation-update.py
     python3 tests/ci/github-api.py
     python3 tests/ci/publisher-health.py
