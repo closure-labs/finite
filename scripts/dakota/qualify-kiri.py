@@ -225,6 +225,11 @@ def probe(bin_dir, rootfs):
         data_root = Path(data)
         daemon_config = work / 'daemon.json'
         daemon_config.write_text('{}\n', encoding='utf-8')
+        # Chairlift enables forwarding before starting Docker's nftables backend.
+        forwarding = 'net.ipv4.ip_forward'
+        previous_forwarding = capture('sysctl', '-n', forwarding)
+        require(previous_forwarding in {'0', '1'}, 'Unexpected initial IPv4 forwarding state')
+        capture('sysctl', '-w', f'{forwarding}=1')
         try:
             capture('systemd-run', '--quiet', '--unit', DOCKER_UNIT, '--property=Type=exec',
                     '--property=Delegate=yes', '--property=RuntimeMaxSec=360s', '--property=TimeoutStopSec=30s', '--collect',
@@ -249,7 +254,10 @@ def probe(bin_dir, rootfs):
                     and check_docker(bin_dir, data_root) == docker_version,
                     'Stopping Kiri replaced or changed the existing Docker socket')
         finally:
-            stop(DOCKER_UNIT)
+            try:
+                stop(DOCKER_UNIT)
+            finally:
+                capture('sysctl', '-w', f'{forwarding}={previous_forwarding}')
     require(not os.path.lexists(DOCKER_SOCKET), 'Qualification Docker left the global socket behind')
     return {'schema': 1, 'disabledByDefault': True, 'kiriOnlyLeavesDockerSocketAbsent': True,
             'separateSockets': True, 'defaultBridgeNetworks': True, 'serviceStopped': True, **evidence}
