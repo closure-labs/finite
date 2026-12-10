@@ -12,130 +12,69 @@ esac
 
 umask 077
 work=$(mktemp -d "$RUNNER_TEMP/finite-dakota.XXXXXXXX")
-trap 'rm -rf --one-file-system -- "$work"' EXIT
+cleanup() {
+	# Staged Nix store directories retain their read-only modes.
+	find "$work" -type d -exec chmod u+w -- {} +
+	rm -rf --one-file-system -- "$work"
+}
+trap cleanup EXIT
 evidence="$RUNNER_TEMP/finite-dakota-evidence"
 mkdir "$evidence"
 
-# Quay retires old Fedora fixture digests when it publishes the next build.
-# Pull the official amd64 bootstrap once and retain its exact bytes locally
-# before building the payload.
-bootstrap_channel=quay.io/fedora/fedora-bootc:44-x86_64
-docker pull --platform linux/amd64 "$bootstrap_channel"
-docker image inspect "$bootstrap_channel" | jq -ce --arg channel "$bootstrap_channel" '
-  .[0]
-  | select(.Os == "linux" and .Architecture == "amd64"
-      and .Config.Labels["containers.bootc"] == "1")
-  | {channel: $channel, imageId: .Id, version: .Config.Labels["org.opencontainers.image.version"],
-     manifests: [.RepoDigests[] | select(test("^quay\\.io/fedora/fedora-bootc@sha256:[0-9a-f]{64}$"))]}
-  | select((.imageId | test("^sha256:[0-9a-f]{64}$")) and (.manifests | length == 1)
-      and (.version | test("^44\\.[0-9]{8}\\.[0-9]+$")))' >"$evidence/installer-base.json"
-bootstrap_id=$(jq -er .imageId "$evidence/installer-base.json")
-bootstrap_image=localhost/finite-dakota-bootstrap-base:${bootstrap_id#sha256:}
-docker tag "$bootstrap_id" "$bootstrap_image"
-
+# The installation and update archives are the exact vendor-published
+# images. Nix is distributed independently as a post-install provisioning kit.
 nix_args=(--no-link --print-out-paths --max-jobs 1 --cores 2)
-preview_args=(--argstr dakotaRuntime successor)
-fixture=--gnome
-scope=${FINITE_DAKOTA_SCOPE:-fresh}
-case "$scope" in
-	fresh) payload_args=("${preview_args[@]}") ;;
-	version-transition) payload_args=(); fixture=--extended ;;
-	*) printf 'Unknown Dakota qualification scope: %s\n' "$scope" >&2; exit 2 ;;
-esac
-payload=$(nix build "${nix_args[@]}" --impure --no-update-lock-file --no-write-lock-file \
-	--file lib/ci-payload.nix "${payload_args[@]}" payload)
-
-jq -e '.foundations | has("bluefin-gnomeos")' "$payload/home-profile-catalog.json" >/dev/null
-home_tools=$(nix build "${nix_args[@]}" --impure --no-update-lock-file --no-write-lock-file --file scripts/dakota/home-tools.nix)
-jq -n --arg revision "$GITHUB_SHA" --arg scope "$scope" \
-	--slurpfile foundation "$payload/foundation-source.json" \
-	'{schema: 1, scope: $scope, sourceRevision: $revision, foundation: $foundation[0]}' >"$evidence/inputs.json"
-samples=$(bash scripts/dakota/qualify-cache-samples.sh "$payload" "$home_tools")
-mapfile -t cache_paths <<<"$samples"
-[[ ${#cache_paths[@]} == 2 ]]
-printf 'Selected signed Dakota cache samples: %s\n' "${cache_paths[@]}"
-bash scripts/dakota/qualify-prepare.sh "$work/overlay" "${cache_paths[@]}" "$fixture"
-
 tools=$(nix build "${nix_args[@]}" --file lib/ci-tools.nix native-boot-tools)
 importer=$(nix build "${nix_args[@]}" --file lib/ci-tools.nix native-bootc)
 filesystem_tools=$(nix build "${nix_args[@]}" --file lib/ci-tools.nix dakota-filesystem-tools)
 export PATH="$filesystem_tools/bin:$importer/bin:$tools/bin:$PATH"
+payload=$(nix build "${nix_args[@]}" --impure --no-update-lock-file --no-write-lock-file \
+	--file lib/ci-payload.nix --argstr dakotaRuntime successor payload)
 
-bash scripts/dakota/build.sh --home-payload "$payload" --home-tools "$home_tools" \
-	--qualification-overlay "$work/overlay" --output "$work/candidate.oci.tar"
-python3 scripts/dakota/type1-evidence.py --archive "$work/candidate.oci.tar" \
-	--receipt "$evidence/integrity.json" --certificate "$work/dakota.pem" --scratch "$work"
-
-base_runtime=$(jq -er .runtime "$payload/nix-runtime/runtime.json")
-pilot_payload=$payload
-update_flags=()
-if [[ $scope == version-transition ]]; then
-	pilot_payload=$(nix build "${nix_args[@]}" --impure --no-update-lock-file --no-write-lock-file \
-		--file lib/ci-payload.nix "${preview_args[@]}" payload)
-	cmp -- "$payload/foundation-source.json" "$pilot_payload/foundation-source.json"
-	cmp -- "$payload/home-profile-catalog.json" "$pilot_payload/home-profile-catalog.json"
-	update_runtime=$(jq -er .runtime "$pilot_payload/nix-runtime/runtime.json")
-	[[ $base_runtime != "$update_runtime" ]]
-	printf 'Dakota Determinate runtime transition %s -> %s\n' "$base_runtime" "$update_runtime"
-	bash scripts/dakota/build.sh --home-payload "$pilot_payload" --home-tools "$home_tools" \
-		--qualification-overlay "$work/overlay" --output "$work/update.oci.tar"
-	python3 scripts/dakota/type1-evidence.py --archive "$work/update.oci.tar" \
-		--receipt "$evidence/update-integrity.json" --certificate "$work/update.pem" --scratch "$work"
-	cmp -- "$work/dakota.pem" "$work/update.pem"
-	update_flags=(--update-archive "$work/update.oci.tar" \
-		--update-integrity "$evidence/update-integrity.json" --update-runtime "$update_runtime")
-fi
-pilot_runtime=$(jq -er .runtime "$pilot_payload/nix-runtime/runtime.json")
-[[ $pilot_runtime =~ ^/nix/store/[0-9a-z]{32}-determinate-nix-3\.24\.5$ ]]
-python3 scripts/dakota/qualify.py --archive "$work/candidate.oci.tar" \
-	--integrity "$evidence/integrity.json" --certificate "$work/dakota.pem" \
-	--state "$work/vm" --evidence "$evidence/vm" --bootstrap-image "$bootstrap_image" \
-	--home "$payload/foundation-source.json" --live-gnome --base-runtime "$base_runtime" "${update_flags[@]}"
-
-# Assemble the fixture-free pilot only after hosted acceptance. Both images
-# retain the verified upstream boot signatures and their separate initramfs.
-rm -- "$work/candidate.oci.tar"
-if [[ $scope == version-transition ]]; then rm -- "$work/update.oci.tar"; fi
 pilot="$work/pilot"
 mkdir "$pilot"
-bash scripts/dakota/build.sh --home-payload "$pilot_payload" --home-tools "$home_tools" \
-	--output "$pilot/finite-gnome.oci.tar"
-python3 scripts/dakota/type1-evidence.py --archive "$pilot/finite-gnome.oci.tar" \
+bash scripts/dakota/upstream.sh base --archive "$work/base.oci.tar"
+bash scripts/dakota/upstream.sh update --archive "$work/update.oci.tar"
+python3 scripts/dakota/type1-evidence.py --variant base --archive "$work/base.oci.tar" \
 	--receipt "$pilot/integrity.json" --certificate "$pilot/pilot.pem" --scratch "$work"
-cmp -- "$work/dakota.pem" "$pilot/pilot.pem"
+python3 scripts/dakota/type1-evidence.py --variant update --archive "$work/update.oci.tar" \
+	--receipt "$evidence/iso-update-integrity.json" --certificate "$work/update.pem" --scratch "$work"
+cmp -- "$pilot/pilot.pem" "$work/update.pem"
 openssl x509 -in "$pilot/pilot.pem" -outform DER -out "$pilot/pilot.cer"
-cp -- "$evidence/inputs.json" "$pilot/inputs.json"
-cp -- "$evidence/vm/qualification.json" "$pilot/hosted-qualification.json"
-cp -- docs/dakota-physical-pilot.md "$pilot/README.md"
-manifest=$(jq -er '.manifestDigest | select(test("^sha256:[0-9a-f]{64}$"))' "$pilot/integrity.json")
-jq -n --arg runtime "$pilot_runtime" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
-	--arg manifest "$manifest" \
-	'{schema:1,signing:"dakota-upstream",bootType:"Bls",runtime:$runtime,runId:$run,runAttempt:$attempt,manifestDigest:$manifest}' \
-	> "$pilot/pilot.json"
-# The ISO is built from the fixture-free image. The only test update adds
-# an immutable witness file, leaving Dakota's boot artifacts unchanged.
-origin=ghcr.io/closure-labs/finite:finite-gnome-iso-qualification
-bash scripts/dakota/build-dakota-iso.sh --archive "$pilot/finite-gnome.oci.tar" \
-	--integrity "$pilot/integrity.json" --origin "$origin" --output "$pilot/iso"
-python3 - "$pilot/finite-gnome.oci.tar" "$work/iso-update.oci.tar" <<'PYTHON'
-import sys
-from pathlib import Path
+bash scripts/dakota/build-dakota-iso.sh --archive "$work/base.oci.tar" \
+	--integrity "$pilot/integrity.json" --output "$pilot/iso"
+rm -- "$work/base.oci.tar"
 
-sys.path.insert(0, "scripts/bluebuild")
-import native_oci
+kit="$pilot/nix-provisioning"
+mkdir "$kit"
+chmod 0755 "$kit"
+bash scripts/dakota/runtime-payload.sh determinate "$kit" "$payload"
+for file in scripts/dakota/provision-nix*.sh; do
+	install -m 0644 "$file" "$kit/${file##*/}"
+done
+install -m 0644 files/dakota/common/usr/lib/sysusers.d/finite-dakota-nix.conf "$kit/nix-sysusers.conf"
+install -m 0644 files/dakota/common/usr/lib/finite/dakota-nix/host.conf "$kit/host.conf"
+install -m 0644 files/dakota/common/usr/libexec/finite/dakota-nix-runtime "$kit/nix-seed.sh"
+install -m 0644 sources/dakota-determinate-successor.json "$kit/determinate-nix.json"
 
-native_oci.append(Path(sys.argv[1]), Path(sys.argv[2]), [
-    native_oci.File("usr/lib/finite/dakota-iso-update", b"Disposable Dakota update witness\n"),
-], existing_directories={"usr", "usr/lib", "usr/lib/finite"})
-PYTHON
-python3 scripts/dakota/type1-evidence.py --archive "$work/iso-update.oci.tar" \
-	--receipt "$evidence/iso-update-integrity.json" --certificate "$work/iso-update.pem" --scratch "$work"
-cmp -- "$pilot/pilot.pem" "$work/iso-update.pem"
+jq -n --arg revision "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+	--slurpfile base "$pilot/integrity.json" --slurpfile update "$evidence/iso-update-integrity.json" \
+	'{schema: 1, sourceRevision:$revision, runId:$run, runAttempt:$attempt,
+	  baseManifest:$base[0].manifestDigest, updateManifest:$update[0].manifestDigest}' >"$evidence/inputs.json"
+cp -- "$evidence/inputs.json" "$pilot/"
 python3 scripts/dakota/qualify-dakota-iso.py --iso "$pilot/iso/dakota-live.iso" \
 	--iso-integrity "$pilot/iso/iso-integrity.json" \
-	--integrity "$pilot/integrity.json" --update "$work/iso-update.oci.tar" \
-	--update-integrity "$evidence/iso-update-integrity.json" --scratch "$work" \
+	--integrity "$pilot/integrity.json" --update "$work/update.oci.tar" \
+	--update-integrity "$evidence/iso-update-integrity.json" --provisioning-kit "$kit" --scratch "$work" \
 	--output "$evidence/dakota-iso-qualification.json"
 cp -- "$evidence/dakota-iso-qualification.json" "$pilot/"
-rm -- "$pilot/finite-gnome.oci.tar"
+cp -- docs/dakota-physical-pilot.md "$pilot/README.md"
+
+# Package with original modes and symlinks. GitHub artifact transport does
+# not preserve either when uploading a directory directly.
+tar -C "$pilot" -czf "$pilot/nix-provisioning.tar.gz" nix-provisioning
+sha256sum <"$pilot/nix-provisioning.tar.gz" | awk '{print $1 "  nix-provisioning.tar.gz"}' \
+	>"$pilot/nix-provisioning.sha256"
+find "$kit" -type d -exec chmod u+w -- {} +
+rm -rf -- "$kit"
 mv -- "$pilot" "$RUNNER_TEMP/finite-dakota-pilot"

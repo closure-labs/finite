@@ -56,7 +56,8 @@ class Image:
             if len(descriptors) != 1 or descriptors[0].get('mediaType') != MANIFEST:
                 raise ValueError('Expected one concrete OCI image manifest')
             self.manifest = self.read_descriptor(descriptors[0])
-            if self.manifest.get('schemaVersion') != 2 or self.manifest.get('mediaType') != MANIFEST:
+            # OCI recommends the body media type. The descriptor requires it.
+            if self.manifest.get('schemaVersion') != 2 or self.manifest.get('mediaType', MANIFEST) != MANIFEST:
                 raise ValueError('Unsupported OCI image manifest')
             if self.manifest['config'].get('mediaType') != CONFIG:
                 raise ValueError('Unsupported image configuration media type')

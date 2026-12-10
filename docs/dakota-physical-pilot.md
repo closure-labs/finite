@@ -2,17 +2,14 @@
 
 Use a spare x86-64-v3 UEFI machine with TPM 2.0, a blank test disk, and trusted
 rescue media. Download the `finite-gnome-physical-pilot-<run>-<attempt>` artifact
-from the reviewed Finite GNOME workflow. The workflow produces it after Dakota's
-live installer, MOK enrollment, TPM unlock, recovery-key unlock, update, and
-rollback pass in a disposable VM.
+from the reviewed Finite GNOME workflow. Its ISO installs the exact signed
+Dakota image. The separate Nix kit is used only after booting the installed OS.
 
-## Verify the media
+## Verify and install Dakota
 
-The kit includes the Dakota-built ISO under `iso/`, the Type #1 integrity
-receipt, the public Dakota certificate, and the VM boot receipts. Match
-`inputs.json` and `pilot.json` to the reviewed source revision, Foundation
-revision, run, and attempt. The ISO builder binds the ISO to the exact Finite
-manifest and Dakota source revision.
+Match `inputs.json` to the reviewed Finite revision, run, attempt, and Dakota
+image digests. The ISO builder binds the ISO to the exact base image manifest
+and Dakota installer source.
 
 ```bash
 set -euo pipefail
@@ -23,30 +20,47 @@ jq -e --arg manifest "$manifest" '.manifestDigest == $manifest' iso/iso-integrit
 printf '%s  %s\n' "$iso_sha" iso/dakota-live.iso | sha256sum --check
 ```
 
-## Install and enroll
-
-Use Dakota's live installer on the blank test disk. Keep encryption and Secure
-Boot enrollment selected. Store the recovery key securely. Follow Dakota's
-instructions for confirming enrollment in MokManager and enabling Secure Boot.
-Dakota owns shim, the signing certificate, and its bootloader refresh service.
-Use Dakota's enrollment command if the installer could not queue its key.
+Install to the blank disk with encryption and Secure Boot enrollment selected.
+Save the recovery key securely. Use Dakota's instructions for the installer,
+MokManager, and enabling Secure Boot. Dakota owns shim, its signing certificate,
+the `dakota:stable` update origin, and its bootloader refresh service.
 
 - [Dakota live installer and media documentation](https://github.com/projectbluefin/dakota/blob/stable-20261208/docs/live-iso.md)
 - [Dakota Secure Boot commands](https://github.com/projectbluefin/dakota/blob/stable-20261208/README.md#secure-boot)
 
-The pilot ISO uses a qualification update origin. The hosted lifecycle test
-stages a distinct verified OCI archive locally, then boots it and rolls back to
-the prior deployment. Registry publication and production updates require their
-own evidence.
+## Provision Determinate Nix after installation
 
-## Record the hardware result
+Boot the installed system and extract the verified kit from a user-owned
+working directory.
 
-- Record the ISO checksum, OCI manifest, source revision, Dakota certificate
-  fingerprint, machine model, and firmware version.
-- Verify shim and Secure Boot, systemd-boot Type #1, kernel lockdown, and the
-  expected strict composefs digest with `bootctl status` and `bootc status --json`.
-- Verify unattended TPM unlock. Exercise the documented recovery route on
-  the authorized spare machine and verify the saved recovery key unlocks it.
-  Keep the key out of evidence.
-- Verify `/nix`, Determinate Nix, and minimal and developer first login for two
-  ordinary users. Reboot offline and check the daemon and both profiles again.
+```bash
+sha256sum --check nix-provisioning.sha256
+tar -xzf nix-provisioning.tar.gz
+sudo bash nix-provisioning/provision-nix.sh nix-provisioning
+/var/lib/finite-nix/bin/nix store ping --store daemon
+```
+
+The daemon and its client commands see a private `/nix` backed by persistent
+`/var/lib/finite-nix` data. Run store binaries inside that namespace. This
+pilot provides shared CLI access. Desktop launchers and host Home Manager
+links need their own integration to resolve private store paths.
+
+```bash
+/var/lib/finite-nix/bin/finite-nix namespace /usr/bin/findmnt --mountpoint /nix
+```
+
+## Record the result
+
+- Verify Secure Boot, systemd-boot Type #1, and the expected strict composefs
+  digest with `bootctl status` and `bootc status --json`.
+- Verify unattended TPM unlock and a recovery-key unlock using Dakota's
+  documented recovery route on the authorized spare. Keep the key out of
+  evidence.
+- As two ordinary users, ping the daemon and access the same store path before
+  updating, after updating, and after rolling back. Record the exact booted
+  digest and the surviving store path.
+
+Hosted qualification drives the same installation and unlock paths and stages
+the exact verified newer Dakota image from a local OCI archive. The Nix kit is
+detached after initial provisioning. Later boots check that the service and
+shared store survive without reinstalling the kit.

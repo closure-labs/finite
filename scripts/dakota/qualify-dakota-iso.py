@@ -115,6 +115,17 @@ def media(archive, receipt, work):
             "-device", "virtio-blk-pci,drive=update,serial=finite-dakota-update"]
 
 
+def provisioning_media(kit, work):
+    # A read-only second disk is attached only after booting the installed OS.
+    # Preserve modes and symlinks such as the Nix runtime's loader paths.
+    size = int(subprocess.check_output(["du", "-sb", "--", kit], text=True).split()[0])
+    disk = work / "provision-nix.raw"
+    ISO["prepare_readonly_inputs"](disk, kit, size)
+    run("e2label", disk, "DAKOTANIX")
+    return ["-drive", f"if=none,id=nixkit,format=raw,readonly=on,file={disk}",
+            "-device", "virtio-blk-pci,drive=nixkit,serial=finite-dakota-nix"]
+
+
 def validate(receipt, expected):
     files = expected.get("bootFiles", {})
     observed = receipt.get("bootFiles", {})
@@ -164,6 +175,7 @@ def qualify(args, work):
     state = work / "tpm"
     state.mkdir()
     update_media = media(args.update, args.update_integrity, work)
+    nix_media = provisioning_media(args.provisioning_kit, work)
     mok = runpy.run_path(str(HERE / "dakota-mok-console.py"))
     native = runpy.run_path(str(NATIVE / "qualify-production.py"))
 
@@ -206,6 +218,8 @@ def qualify(args, work):
         monitor = phase_work / "qmp.sock"
         if phase == "recovery":
             command.extend(["-qmp", f"unix:{monitor},server=on,wait=off"])
+        if phase == "begin":
+            command.extend(nix_media)
         if phase == "stage":
             command.extend(update_media)
         with tpm(state, phase != "recovery") as device, (phase_work / "serial.log").open("xb") as log:
@@ -218,6 +232,14 @@ def qualify(args, work):
                         or observed.get("tpmPresent") is not (phase != "recovery")
                         or observed.get("tpmTokenVerified") is not (phase != "recovery")):
                     raise ValueError("Unexpected installed Dakota boot phase or TPM evidence")
+                nix = observed.get("nix", {})
+                if (nix.get("daemonActive") is not True or nix.get("ordinaryUsers") != 2
+                        or any(nix.get(field) is not True for field in
+                               ("hostNixAbsent", "rootReadOnly", "privateNixMount"))
+                        or not re.fullmatch(r"/nix/store/[0-9a-z]{32}-witness", nix.get("witness", ""))):
+                    raise ValueError("Missing evidence for the post-install multi-user Determinate store")
+                if receipts and nix["witness"] != receipts["begin"]["nix"]["witness"]:
+                    raise ValueError("The Nix witness changed across an OS boot")
                 if phase == "stage" and (observed.get("stagedManifestDigest") != update["manifestDigest"]
                                          or observed.get("stagedRootVerity") != update["bootableRootDigest"]):
                     raise ValueError("The exact Dakota update was not staged")
@@ -241,10 +263,12 @@ def qualify(args, work):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for flag in ("iso", "iso-integrity", "integrity", "update", "update-integrity", "scratch", "output"):
+    for flag in ("iso", "iso-integrity", "integrity", "update", "update-integrity",
+                 "provisioning-kit", "scratch", "output"):
         parser.add_argument(f"--{flag}", required=True, type=Path)
     args = parser.parse_args()
-    for name in ("iso", "iso_integrity", "integrity", "update", "update_integrity", "scratch"):
+    for name in ("iso", "iso_integrity", "integrity", "update", "update_integrity",
+                 "provisioning_kit", "scratch"):
         setattr(args, name, getattr(args, name).resolve(strict=True))
     if not os.access("/dev/kvm", os.R_OK | os.W_OK):
         raise RuntimeError("Dakota ISO qualification requires accessible KVM")

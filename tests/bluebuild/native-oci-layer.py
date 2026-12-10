@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / 'scripts/bluebuild'))
 import native_oci as oci
 
 
-def fixture(path, corrupt=False, pax_headers=None):
+def fixture(path, corrupt=False, pax_headers=None, body_media_type=oci.MANIFEST, descriptor_type=oci.MANIFEST):
     data = io.BytesIO()
     with tarfile.open(fileobj=data, mode='w') as archive:
         member = tarfile.TarInfo('original')
@@ -29,9 +29,11 @@ def fixture(path, corrupt=False, pax_headers=None):
                           'config': {'Labels': {'io.finite.profile': 'finite', 'revision': 'exact'}},
                           'rootfs': {'type': 'layers', 'diff_ids': [layer_desc['digest']]}})
     config_desc = oci.descriptor(config, oci.CONFIG)
-    manifest = oci.encoded({'schemaVersion': 2, 'mediaType': oci.MANIFEST,
-                            'config': config_desc, 'layers': [layer_desc]})
-    manifest_desc = oci.descriptor(manifest, oci.MANIFEST)
+    body = {'schemaVersion': 2, 'config': config_desc, 'layers': [layer_desc]}
+    if body_media_type is not None:
+        body['mediaType'] = body_media_type
+    manifest = oci.encoded(body)
+    manifest_desc = oci.descriptor(manifest, descriptor_type)
     files = {'oci-layout': oci.encoded({'imageLayoutVersion': '1.0.0'}),
              'index.json': oci.encoded({'schemaVersion': 2, 'manifests': [{**manifest_desc,
                                        'annotations': {'org.opencontainers.image.ref.name': 'candidate'}}]}),
@@ -96,6 +98,21 @@ class NativeLayer(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'blob content'):
             oci.append(self.source, output, [oci.File('boot/new', b'value')])
         self.assertFalse(output.exists())
+
+    def test_optional_manifest_body_type_does_not_relax_the_descriptor_or_explicit_type(self):
+        fixture(self.source, body_media_type=None)
+        target = self.root / 'oci'
+        oci.extract_layout(self.source, target)
+        index = json.loads((target / 'index.json').read_text())
+        manifest = target / oci.blob_name(index['manifests'][0])
+        self.assertNotIn('mediaType', json.loads(manifest.read_bytes()))
+        self.assertEqual(hashlib.sha256(manifest.read_bytes()).hexdigest(), manifest.name)
+        fixture(self.source, body_media_type=oci.CONFIG)
+        with self.assertRaisesRegex(ValueError, 'Unsupported OCI image manifest'):
+            oci.Image(self.source)
+        fixture(self.source, body_media_type=None, descriptor_type=oci.CONFIG)
+        with self.assertRaisesRegex(ValueError, 'Expected one concrete OCI image manifest'):
+            oci.Image(self.source)
 
     def test_traversal_duplicate_and_conflicting_layer_paths_are_rejected(self):
         for files in [[oci.File('../outside', b'x')], [oci.File('/absolute', b'x')],

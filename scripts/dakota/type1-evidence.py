@@ -33,20 +33,28 @@ def boot_inputs(rootfs):
     return paths
 
 
-def verify(archive, receipt, certificate, scratch):
-    pin = json.loads((ROOT / "sources/dakota.json").read_text())
+def archive_manifest(archive, pin, variant):
+    selected = pin if variant == "base" else pin["update"]
     image = oci.Image(archive)
     try:
         labels = image.config.get("config", {}).get("Labels", {})
-        if (labels.get("io.finite.profile") != "finite-gnome"
-                or labels.get("org.opencontainers.image.base.digest") != pin["digest"]
-                or labels.get("io.finite.boot-architecture") != "dakota-type1"):
-            raise ValueError("OCI image does not identify the pinned Finite GNOME Type #1 build")
         manifest = image.index["manifests"][0]["digest"]
+        if (pin["schema"] != 1 or manifest != selected["digest"]
+                or image.config.get("os") != "linux" or image.config.get("architecture") != "amd64"
+                or labels.get("containers.bootc") != "1"
+                or labels.get("org.opencontainers.image.source") != pin["repository"]
+                or labels.get("org.opencontainers.image.revision") != selected["revision"]):
+            raise ValueError(f"OCI image differs from the exact reviewed Dakota {variant}")
+        return manifest
     finally:
         image.close()
 
+
+def verify(archive, receipt, certificate, scratch, variant):
+    pin = json.loads((ROOT / "sources/dakota.json").read_text())
+    selected = pin if variant == "base" else pin["update"]
     archive_hash = oci.sha256(archive)
+    manifest = archive_manifest(archive, pin, variant)
     bootc = Path(shutil.which("bootc") or "/missing-bootc").resolve(strict=True)
     importer_hash = oci.sha256(bootc)
     with tempfile.TemporaryDirectory(prefix="finite-dakota-type1-", dir=scratch) as temporary:
@@ -84,7 +92,12 @@ def verify(archive, receipt, certificate, scratch):
     with receipt.open("xb") as stream:
         stream.write(oci.encoded({
             "schema": 1,
+            "variant": variant,
             "bootType": "Bls",
+            "image": pin["image"],
+            "release": selected["release"],
+            "sourceRevision": selected["revision"],
+            "workflowRevision": selected.get("workflowRevision", selected["revision"]),
             "archiveSha256": archive_hash,
             "manifestDigest": manifest,
             "bootableRootDigest": digest,
@@ -98,7 +111,8 @@ def verify(archive, receipt, certificate, scratch):
 if __name__ == "__main__":
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--variant", choices=("base", "update"), required=True)
     for flag in ("archive", "receipt", "certificate", "scratch"):
         parser.add_argument(f"--{flag}", required=True, type=Path)
     args = parser.parse_args()
-    verify(args.archive, args.receipt, args.certificate, args.scratch)
+    verify(args.archive, args.receipt, args.certificate, args.scratch, args.variant)

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-    printf '%s\n' 'Usage: build-dakota-iso.sh --archive OCI_TAR --integrity TYPE1_JSON --origin REGISTRY/IMAGE:TAG --output NEW_DIRECTORY'
+    printf '%s\n' 'Usage: build-dakota-iso.sh --archive DAKOTA_BASE_OCI_TAR --integrity TYPE1_JSON --output NEW_DIRECTORY'
 }
 
 die() {
@@ -34,9 +34,7 @@ while (($#)); do
         *) usage >&2; exit 2 ;;
     esac
 done
-[[ -n $archive && -n $integrity && -n $origin && -n $output ]] || { usage >&2; exit 2; }
-[[ $origin =~ ^[a-z0-9.-]+(/[a-z0-9._-]+)+:[A-Za-z0-9._-]+$ ]] ||
-    die 'Origin must be an explicit registry/image:tag'
+[[ -n $archive && -n $integrity && -n $output ]] || { usage >&2; exit 2; }
 [[ -f $archive && -f $integrity ]] || die 'The OCI archive and Type #1 receipt are required'
 [[ ! -e $output && ! -L $output ]] || die 'The output directory must be new'
 archive=$(realpath -e -- "$archive")
@@ -48,15 +46,22 @@ output_parent=${output%/*}
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 pin=$root/sources/dakota.json
+image=$(jq -er 'select(.schema == 1) | .image | select(. == "ghcr.io/projectbluefin/dakota")' "$pin")
 repository=$(jq -er '.repository | select(. == "https://github.com/projectbluefin/dakota")' "$pin")
 revision=$(jq -er '.revision | select(test("^[0-9a-f]{40}$"))' "$pin")
 base_digest=$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' "$pin")
+release=$(jq -er '.release | select(test("^stable-[0-9]{8}$"))' "$pin")
+workflow_revision=$(jq -er '(.workflowRevision // .revision) | select(test("^[0-9a-f]{40}$"))' "$pin")
 certificate_sha=$(jq -er '.bootCertificateDerSha256 | select(test("^[0-9a-f]{64}$"))' "$pin")
+origin=${origin:-$image:stable}
+[[ $origin == "$image:stable" ]] || die 'The installed image must follow upstream Dakota stable'
 
-jq -e --arg certificate_sha "$certificate_sha" '
-    .schema == 1 and .bootType == "Bls"
+jq -e --arg certificate_sha "$certificate_sha" --arg image "$image" --arg digest "$base_digest" \
+    --arg release "$release" --arg revision "$revision" --arg workflow "$workflow_revision" '
+    .schema == 1 and .variant == "base" and .bootType == "Bls"
+    and .image == $image and .release == $release and .manifestDigest == $digest
+    and .sourceRevision == $revision and .workflowRevision == $workflow
     and (.archiveSha256 | test("^[0-9a-f]{64}$"))
-    and (.manifestDigest | test("^sha256:[0-9a-f]{64}$"))
     and (.bootableRootDigest | test("^[0-9a-f]{128}$"))
     and .certificateDerSha256 == $certificate_sha
     and (.bootFiles | type == "object" and length == 3
@@ -109,14 +114,12 @@ check_hash "$archive" "$archive_sha"
     die 'The OCI manifest differs from the Type #1 receipt'
 image_config=$(jq -er '.config.digest | select(test("^sha256:[0-9a-f]{64}$"))' \
     "$build/image/blobs/sha256/${manifest#sha256:}")
-candidate_revision=$(jq -er --arg base "$base_digest" '
+jq -e --arg repository "$repository" --arg revision "$revision" '
     select(.os == "linux" and .architecture == "amd64") | .config.Labels
-    | select(.["containers.bootc"] == "1"
-        and .["io.finite.profile"] == "finite-gnome"
-        and .["io.finite.boot-architecture"] == "dakota-type1"
-        and .["org.opencontainers.image.base.digest"] == $base)
-    | .["org.opencontainers.image.revision"] | select(test("^[0-9a-f]{40}$"))
-' "$build/image/blobs/sha256/${image_config#sha256:}")
+    | .["containers.bootc"] == "1"
+        and .["org.opencontainers.image.source"] == $repository
+        and .["org.opencontainers.image.revision"] == $revision
+' "$build/image/blobs/sha256/${image_config#sha256:}" >/dev/null
 
 # The vendor's ISO assembly works in plain files. Its Justfile starts the
 # BuildStream sandbox with rootless Podman, FUSE and network access for tools.
@@ -170,14 +173,15 @@ metadata_sha=$(hash_file "$media/dakota-live.json")
 repart_sha=$(hash_file "$media/dakota-live.repart.json")
 iso_size=$(stat -c %s -- "$media/dakota-live.iso")
 jq -n --arg manifest "$manifest" --arg archive_sha "$archive_sha" --arg receipt_sha "$receipt_sha" \
-    --arg candidate "$candidate_revision" --arg origin "$origin" --arg verity "$verity" \
-    --arg repo "$repository" --arg revision "$revision" --arg base "$base_digest" --arg bst "$bst_image" \
+    --arg origin "$origin" --arg verity "$verity" --arg repo "$repository" --arg revision "$revision" \
+    --arg release "$release" --arg workflow "$workflow_revision" --arg image "$image" --arg bst "$bst_image" \
     --arg certificate_sha "$certificate_sha" --arg iso_sha "$iso_sha" --argjson iso_size "$iso_size" \
     --arg metadata_sha "$metadata_sha" --arg repart_sha "$repart_sha" '
     {schema: 1, kind: "dakota-type1-live", bootType: "Bls", validationOnly: true,
-     sourceRevision: $candidate, manifestDigest: $manifest, archiveSha256: $archive_sha,
+     sourceRevision: $revision, manifestDigest: $manifest, archiveSha256: $archive_sha,
      type1IntegritySha256: $receipt_sha, bootableRootDigest: $verity, certificateDerSha256: $certificate_sha,
-     imageOrigin: $origin, upstream: {repository: $repo, revision: $revision, baseDigest: $base, buildStreamImage: $bst},
+     imageOrigin: $origin, upstream: {image: $image, release: $release, repository: $repo, revision: $revision,
+       workflowRevision: $workflow, baseDigest: $manifest, buildStreamImage: $bst},
      isoSha256: $iso_sha, isoBytes: $iso_size, metadataSha256: $metadata_sha, repartSha256: $repart_sha}
 ' >"$media/iso-integrity.json"
 mv -nT -- "$media" "$output"
