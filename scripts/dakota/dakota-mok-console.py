@@ -1,0 +1,153 @@
+"""Drive the stock Dakota MokManager screens on the qualification VM console."""
+
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import tempfile
+import time
+
+
+# Dakota stable pins Fedora shim 16.1. MokManager.c and lib/console.c at
+# https://github.com/rhboot/shim/tree/16.1 define these prompts and selection order.
+COUNTDOWN = 'press any key to perform mok management'
+MENU = 'perform mok management'
+ENROLL = 'enroll mok'
+PROBLEMS = ('failed to enroll keys', 'password doesn t match', 'invalid password length',
+            'password limit reached', 'failed to reboot')
+
+
+def words(text):
+    return ' ' + ' '.join(re.findall(r'[a-z0-9]+', text.lower().replace('m0k', 'mok'))) + ' '
+
+
+def displayed(screen, *phrases):
+    return all(f' {phrase} ' in screen for phrase in phrases)
+
+
+class Console:
+    def __init__(self, guest, channel, screenshot):
+        self.guest = guest
+        self.channel = channel
+        self.screenshot = screenshot
+        self.reboot_requested = False
+        self.rebooted = False
+
+    def message(self):
+        raw = self.channel.readline(65537)
+        if not raw or len(raw) > 65536 or not raw.endswith(b'\n'):
+            raise RuntimeError('Missing or oversized Dakota QMP message')
+        try:
+            message = json.loads(raw)
+        except ValueError as error:
+            raise RuntimeError('Invalid Dakota QMP message') from error
+        if not isinstance(message, dict):
+            raise RuntimeError('Invalid Dakota QMP message')
+        event = message.get('event')
+        details = message.get('data', {})
+        if (event in ('RESET', 'SHUTDOWN') and details.get('guest') is True
+                and details.get('reason') == 'guest-reset'):
+            # With -no-reboot QEMU emits SHUTDOWN for the firmware's reset
+            # request. Ordinary poweroff and host requests do not qualify.
+            if not self.reboot_requested:
+                raise RuntimeError('Dakota rebooted before MokManager confirmation')
+            self.rebooted = True
+        return message
+
+    def command(self, name, **args):
+        self.channel.write(json.dumps({'execute': name, 'arguments': args}).encode() + b'\n')
+        self.channel.flush()
+        while True:
+            message = self.message()
+            if 'return' in message or self.rebooted:
+                return
+            if 'error' in message:
+                raise RuntimeError(f'Dakota QMP rejected {name}')
+
+    def keys(self, *keys):
+        for key in keys:
+            self.command('send-key', **{'hold-time': 40, 'keys': [{'type': 'qcode', 'data': key}]})
+            time.sleep(0.10)
+
+    def screen(self, prompt, matches, *, timeout=30):
+        deadline = min(self.guest.deadline, time.monotonic() + timeout)
+        while time.monotonic() < deadline:
+            self.guest.check_failure()
+            self.command('screendump', filename=str(self.screenshot))
+            if not 0 < self.screenshot.stat().st_size <= 32 * 1024 * 1024:
+                raise RuntimeError('Invalid Dakota MokManager screenshot size')
+            recognized = subprocess.check_output(
+                ['tesseract', str(self.screenshot), 'stdout', '--psm', '11'],
+                stderr=subprocess.DEVNULL, timeout=10, text=True,
+                env={**os.environ, 'OMP_THREAD_LIMIT': '1'},
+            )
+            screen = words(recognized)
+            if any(displayed(screen, failure) for failure in PROBLEMS):
+                raise RuntimeError(f'Dakota MokManager rejected enrollment during {prompt}')
+            if matches(screen):
+                return screen
+            if not self.guest.read_console(0.25):
+                raise RuntimeError(f'Dakota exited while waiting for MokManager {prompt}')
+        raise RuntimeError(f'Timed out waiting for Dakota MokManager {prompt}')
+
+    def wait_for_reboot(self):
+        deadline = min(self.guest.deadline, time.monotonic() + 45)
+        try:
+            while not self.rebooted and time.monotonic() < deadline:
+                self.message()
+        except TimeoutError:
+            pass
+        if not self.rebooted:
+            raise RuntimeError('Dakota MokManager did not reboot the guest')
+
+
+def enroll(guest, monitor, scratch):
+    """Enroll through the displayed VM prompts and observe a guest-origin reset."""
+    monitor = Path(monitor)
+    deadline = min(guest.deadline, time.monotonic() + 20)
+    with tempfile.TemporaryDirectory(prefix='mok-console-', dir=scratch) as temporary, \
+            socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(10)
+        while not monitor.is_socket() and time.monotonic() < deadline:
+            if not guest.read_console(0.25):
+                raise RuntimeError('Dakota exited before opening its QEMU monitor')
+        if not monitor.is_socket():
+            raise RuntimeError('Timed out waiting for the Dakota QEMU monitor')
+        connection.connect(str(monitor))
+        with connection.makefile('rwb') as channel:
+            console = Console(guest, channel, Path(temporary).resolve() / 'screen.ppm')
+            if 'QMP' not in console.message():
+                raise RuntimeError('Invalid Dakota QMP greeting')
+            console.command('qmp_capabilities')
+
+            def enrollment_menu(screen):
+                return displayed(screen, MENU, 'continue boot', ENROLL)
+
+            screen = console.screen('entry prompt', lambda view: displayed(view, COUNTDOWN)
+                                    or enrollment_menu(view), timeout=180)
+            if displayed(screen, COUNTDOWN):
+                console.keys('spc')
+                console.screen('enrollment menu', enrollment_menu)
+            # Continue boot is selected initially. Enroll MOK is the next item.
+            console.keys('down', 'ret')
+
+            screen = console.screen('key list', lambda view: displayed(view, ENROLL, 'view key 0', 'continue'))
+            keys = [int(index) for index in re.findall(r'\bview key ([0-9]{1,2})\b', screen)]
+            if keys != [0]:
+                raise RuntimeError('Dakota MokManager did not show exactly one queued key')
+            # Continue follows Dakota's single queued certificate.
+            console.keys('down', 'ret')
+
+            console.screen('enrollment confirmation', lambda view: displayed(view, 'enroll the key', 'no', 'yes'))
+            console.keys('down', 'ret')
+            console.screen('password prompt', lambda view: displayed(view, 'password'))
+            console.keys(*'dakota', 'ret')
+
+            console.screen('reboot menu', lambda view: displayed(view, MENU, 'reboot')
+                           and not displayed(view, 'continue boot'))
+            connection.settimeout(20)
+            console.reboot_requested = True
+            console.keys('ret')
+            console.wait_for_reboot()

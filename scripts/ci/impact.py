@@ -140,6 +140,32 @@ QUALIFICATION_ONLY |= IMAGE_QUALIFICATION_ONLY
 # images. Changes exercise the native media workflow on the protected checkout.
 NATIVE_MEDIA = 'scripts/native-installer/'
 
+# These inputs stage a stock Dakota pilot and a post-install kit. None is
+# consumed by the Finite image producers. Keep their normal source checks.
+DAKOTA_PILOT_ONLY = {
+    '.github/workflows/dakota-pilot.yml',
+    'files/dakota/common/usr/lib/finite/dakota-nix/host.conf',
+    'files/dakota/common/usr/lib/sysusers.d/finite-dakota-nix.conf',
+    'files/dakota/common/usr/libexec/finite/dakota-nix-runtime',
+    'patches/nix/completed-resume-416-determinate-3.24.5.patch',
+    'scripts/dakota/build-dakota-iso.sh',
+    'scripts/dakota/dakota-mok-console.py',
+    'scripts/dakota/provision-nix-namespace.sh',
+    'scripts/dakota/provision-nix.sh',
+    'scripts/dakota/provisioning-payload.nix',
+    'scripts/dakota/qualify-dakota-iso-guest.sh',
+    'scripts/dakota/qualify-dakota-iso.py',
+    'scripts/dakota/qualify-hosted.sh',
+    'scripts/dakota/qualify-iso-install.py',
+    'scripts/dakota/qualify-iso-phase.sh',
+    'scripts/dakota/runtime-payload.sh',
+    'scripts/dakota/type1-evidence.py',
+    'scripts/dakota/upstream.sh',
+    'scripts/dakota/vendor_oci.py',
+    'sources/dakota-determinate-successor.json',
+    'sources/dakota.json',
+}
+
 # Same shapes as dependency_update.py, kept local: this stdlib selector is a
 # declared input of several narrow checks and must not import worker modules.
 WORKFLOW = re.compile(r'\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml')
@@ -179,6 +205,9 @@ def product_plan(paths, pins=frozenset(), *, native_jobs_changed=True):
         if path.startswith(NATIVE_MEDIA) or path in NATIVE_ONLY:
             if path not in pins or not actions_file(path):
                 profiles.update(NATIVE_PRODUCTS)
+            continue
+        if path in DAKOTA_PILOT_ONLY:
+            nix = True
             continue
         if path in QUALIFICATION_ONLY or path in pins and actions_file(path):
             continue

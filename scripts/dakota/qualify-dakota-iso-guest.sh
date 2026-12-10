@@ -1,0 +1,197 @@
+#!/usr/bin/bash
+# Read installed Dakota boot and encryption evidence from the disposable ISO VM.
+
+efi_string() {
+  local file="/sys/firmware/efi/efivars/$1-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"
+  dd if="$file" bs=1 skip=4 status=none | iconv -f UTF-16LE -t UTF-8 | tr -d '\000'
+}
+
+luks_slots() {
+  jq -ce '
+    . as $luks
+    | [(.tokens // {}) | to_entries[]] as $tokens
+    | select(($tokens | length) == 1 and $tokens[0].value.type == "systemd-tpm2")
+    | $tokens[0] as $token
+    | select($token.key | test("^[0-9]+$"))
+    | select($token.value["tpm2-pcrs"] == [7]
+        and ($token.value["tpm2-pin"] // false) == false
+        and ($token.value.keyslots | length) == 1)
+    | $token.value.keyslots[0] as $tpm
+    | select($tpm | strings | test("^[0-9]+$"))
+    | select($luks.keyslots | has($tpm))
+    | [$luks.keyslots | keys[] | select(. != $tpm)] as $recovery
+    | select(($recovery | length) == 1 and ($recovery[0] | test("^[0-9]+$")))
+    | {tpmToken: $token.key, tpmKeyslot: $tpm, tpmPCRs: [7], recoveryKeyslot: $recovery[0]}'
+}
+
+sha256() {
+  sha256sum -- "$1" | cut -d ' ' -f1
+}
+
+check_secure_boot() {
+  local state=$1 lockdown=$2
+  [[ ${state%%$'\n'*} == 'SecureBoot enabled' && $state != *'validation is disabled'* ]] &&
+    grep -Eq '\[(integrity|confidentiality)\]' "$lockdown"
+}
+
+type1_boot_identity() {
+  jq -ce '
+  .status.booted
+  | select(.composefs.bootloader == "systemd" and .composefs.bootType == "Bls"
+      and .composefs.missingVerityAllowed == false)
+  | select(.composefs.verity | strings | test("^[0-9a-f]{128}$"))
+  | select(.image.imageDigest | strings | test("^sha256:[0-9a-f]{64}$"))
+  | {bootType: .composefs.bootType, bootloader: .composefs.bootloader,
+     missingVerityAllowed: .composefs.missingVerityAllowed,
+     rootVerity: .composefs.verity, manifestDigest: .image.imageDigest}' <<< "$1"
+}
+
+check_root_args() {
+  local expected=$1 args=$2 arg seen=false
+  local -a words=()
+  read -r -a words <<< "$args"
+  for arg in "${words[@]}"; do
+    [[ $arg != dakota.live ]] || return 1
+    [[ $arg == composefs.digest=* ]] || continue
+    [[ $seen == false && $arg == "$expected" ]] || return 1
+    seen=true
+  done
+  [[ $seen == true ]]
+}
+
+# Local fixtures source these predicates without touching any device.
+if [[ ${BASH_SOURCE[0]} != "$0" ]]; then
+  return
+fi
+
+set -Eeuo pipefail
+export LC_ALL=C
+umask 077
+
+phase=${1:?expected begin, tpm, recovery, or a lifecycle phase}
+[[ $# == 1 ]]
+[[ $(systemd-detect-virt --vm) =~ ^(qemu|kvm)$ ]]
+[[ $(< /sys/class/dmi/id/product_name) == 'Finite Dakota Qualification' ]]
+serial=$(< /sys/class/dmi/id/product_serial)
+case "$phase" in
+  begin|tpm|recovery|stage|updated|rolled-back)
+    [[ $serial == "finite-dakota-iso-$phase" ]]
+    ;;
+  *) exit 2 ;;
+esac
+trap 'printf "Dakota ISO guest failed at line %s\n" "$LINENO" >&2' ERR
+
+# Require UEFI enforcement, shim validation, and the enrolled Dakota MOK.
+secure_boot=$(mokutil --sb-state)
+check_secure_boot "$secure_boot" /sys/kernel/security/lockdown
+cert=/usr/lib/dakota/secure-boot/dakota-secure-boot.der
+enrollment=$(mokutil --ignore-keyring --test-key "$cert" 2>&1 || true)
+[[ $enrollment == *'already enrolled'* ]]
+deadline=$((SECONDS + 90))
+while [[ -e /etc/dakota-tpm-reseal-pending || -e /etc/dakota-live-cleanup-pending ]]; do
+  if ((SECONDS >= deadline)); then
+    echo 'Dakota first-boot cleanup or TPM reseal did not complete' >&2
+    exit 1
+  fi
+  sleep 1
+done
+if [[ $phase == begin ]]; then
+  # Use the vendor's normal console flow after the MOK and PCR reseal.
+  # Only confirmation goes in. Keep the pseudoterminal transcript private.
+  printf 'y\n' | timeout 90 script --quiet --return \
+    --command '/usr/libexec/dakota-secure-boot enroll' /dev/null >/dev/null 2>&1
+fi
+
+status=$(bootc status --json)
+boot=$(type1_boot_identity "$status")
+root_arg="composefs.digest=v1-sha512-12:$(jq -er .rootVerity <<< "$boot")"
+check_root_args "$root_arg" "$(< /proc/cmdline)"
+
+# The installer makes a 2 GiB ESP and a single encrypted Btrfs root. The
+# selected systemd-boot entry and both boot files live on that same ESP.
+esp_partuuid=$(efi_string LoaderDevicePartUUID)
+[[ $esp_partuuid =~ ^[0-9a-fA-F-]{36}$ ]]
+esp_device=$(readlink -e "/dev/disk/by-partuuid/${esp_partuuid,,}")
+[[ -b $esp_device ]]
+[[ $(lsblk -dnro PARTTYPE "$esp_device") == c12a7328-f81f-11d2-ba4b-00a0c93ec93b ]]
+[[ $(blockdev --getsize64 "$esp_device") == 2147483648 ]]
+esp=$(findmnt --first-only --noheadings --raw -o TARGET --source "$esp_device" || true)
+if [[ -z $esp ]]; then
+  esp=$(mktemp -d /run/dakota-iso-esp.XXXXXXXX)
+  trap 'umount "$esp" && rmdir "$esp"' EXIT
+  mount -t vfat -o ro,nodev,nosuid,noexec "$esp_device" "$esp"
+fi
+[[ $(findmnt --noheadings -o FSTYPE --mountpoint "$esp") == vfat ]]
+cmp --silent "$esp/EFI/dakota/shimx64.efi" /usr/lib/dakota/secure-boot/shimx64.efi
+cmp --silent "$esp/EFI/dakota/grubx64.efi" /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed
+
+loader_identifier=$(efi_string LoaderImageIdentifier)
+case "${loader_identifier,,}" in
+  '\efi\dakota\grubx64.efi')
+    loader="$esp/EFI/dakota/grubx64.efi"
+    shim="$esp/EFI/dakota/shimx64.efi"
+    ;;
+  '\efi\boot\grubx64.efi')
+    loader="$esp/EFI/BOOT/grubx64.efi"
+    shim="$esp/EFI/BOOT/BOOTX64.EFI"
+    ;;
+  *)
+    echo 'The installed systemd-boot was not selected through a Dakota shim path' >&2
+    exit 1
+    ;;
+esac
+cmp --silent "$shim" /usr/lib/dakota/secure-boot/shimx64.efi
+cmp --silent "$loader" /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed
+
+entry_id=$(efi_string LoaderEntrySelected)
+[[ $entry_id =~ ^bootc_[a-z0-9._-]+\.conf$ ]]
+entry="$esp/loader/entries/$entry_id"
+[[ -f $entry && ! -L $entry ]]
+kernel=$(awk '$1 == "linux" { print $2 }' "$entry")
+initrd=$(awk '$1 == "initrd" { print $2 }' "$entry")
+options=$(sed -n 's/^options[[:blank:]]\+//p' "$entry")
+[[ $kernel =~ ^/EFI/Linux/bootc_composefs-[A-Za-z0-9._-]+/vmlinuz$ ]]
+[[ $initrd == "${kernel%/*}/initrd" && -f $esp$kernel && -f $esp$initrd ]]
+[[ $options != *$'\n'* ]]
+check_root_args "$root_arg" "$options"
+
+[[ $(findmnt --noheadings -o FSTYPE --mountpoint /sysroot) == btrfs ]]
+mapped=$(findmnt --noheadings --nofsroot -o SOURCE --mountpoint /sysroot)
+mapped=$(readlink -e "$mapped")
+[[ -b $mapped && $(lsblk -dnro TYPE "$mapped") == crypt ]]
+root="/dev/$(lsblk -dnro PKNAME "$mapped")"
+[[ -b $root && $(lsblk -dnro FSTYPE "$root") == crypto_LUKS ]]
+[[ $(lsblk -dnro PARTTYPE "$root") == 4f68bce3-e8cd-4db1-96e7-fbcaf984b709 ]]
+[[ $(lsblk -dnro PKNAME "$root") == "$(lsblk -dnro PKNAME "$esp_device")" ]]
+luks_uuid=$(cryptsetup luksUUID "$root")
+[[ $luks_uuid =~ ^[0-9a-f-]{36}$ ]]
+slots=$(cryptsetup luksDump --dump-json-metadata "$root" | luks_slots)
+tpm_token=$(jq -er .tpmToken <<< "$slots")
+tpm_present=false
+if [[ $phase != recovery ]]; then
+  [[ -c /dev/tpmrm0 || -c /dev/tpm0 ]]
+  # Test only the enrolled token without creating a mapping or asking for input.
+  timeout 60 cryptsetup open --type luks2 --test-passphrase --token-only --token-id "$tpm_token" "$root" \
+    </dev/null >/dev/null 2>&1
+  tpm_present=true
+else
+  # The host must drive the recovery boot using its privately captured key.
+  [[ ! -e /sys/class/tpm/tpm0 && ! -e /dev/tpm0 && ! -e /dev/tpmrm0 ]]
+fi
+
+shim_sha=$(sha256 "$shim")
+loader_sha=$(sha256 "$loader")
+kernel_sha=$(sha256 "$esp$kernel")
+initrd_sha=$(sha256 "$esp$initrd")
+certificate_sha=$(sha256 "$cert")
+jq -cn --arg phase "$phase" --arg bootID "$(< /proc/sys/kernel/random/boot_id)" \
+  --argjson boot "$boot" --argjson slots "$slots" --argjson tpmPresent "$tpm_present" \
+  --arg espPartUUID "${esp_partuuid,,}" --arg luksUUID "$luks_uuid" \
+  --arg shimPath "${shim#"$esp"}" --arg loaderPath "${loader#"$esp"}" --arg entry "$entry_id" \
+  --arg shim "$shim_sha" --arg loader "$loader_sha" --arg kernel "$kernel_sha" \
+  --arg initrd "$initrd_sha" --arg cert "$certificate_sha" '
+    {schema:1, phase:$phase, bootID:$bootID, secureBoot:true, shimValidated:true, mokEnrolled:true,
+     espPartUUID:$espPartUUID, luksUUID:$luksUUID, tpmPresent:$tpmPresent, tpmTokenVerified:$tpmPresent,
+     bootFiles:{shimPath:$shimPath, loaderPath:$loaderPath, entry:$entry, shimSha256:$shim,
+                loaderSha256:$loader, kernelSha256:$kernel, initrdSha256:$initrd, certificateDerSha256:$cert}}
+    + $boot + $slots'

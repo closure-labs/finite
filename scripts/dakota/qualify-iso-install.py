@@ -1,0 +1,176 @@
+#!/usr/bin/python3
+"""Drive the stock Dakota installer in the disposable ISO qualification guest."""
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import time
+
+PRODUCT = Path('/sys/class/dmi/id/product_name')
+CMDLINE = Path('/proc/cmdline')
+TARGET_SERIAL = 'finite-dakota-target'
+PORT = Path('/dev/virtio-ports/org.finite.qualification')
+CERTIFICATE = Path('/usr/lib/dakota/secure-boot/dakota-secure-boot.der')
+MOK_NEW = Path('/sys/firmware/efi/efivars/MokNew-605dab50-e046-4300-abb6-3dd810dd8b23')
+BUS = 'org.gnome.Installer1'
+OBJECT = '/org/gnome/Installer'
+RECOVERY_KEY = re.compile(r'[cbdefghijklnrtuv]{8}(?:-[cbdefghijklnrtuv]{8}){7}')
+
+INSTALL_PHASES = ('live-guest-verified', 'daemon-ready', 'install-requested')
+INSTALL_FAILURES = {
+    'guest-guard': 'not the disposable Dakota live guest',
+    'private-port': 'private qualification port unavailable',
+    'certificate': 'Dakota Secure Boot certificate unavailable',
+    'pending-mok': 'firmware already has a pending MOK enrollment',
+    'daemon-start': 'installer service did not become ready',
+    'daemon-state': 'installer was not idle',
+    'disk-count': 'installer did not advertise exactly one disk',
+    'disk-identity': 'advertised disk has an invalid identity',
+    'disk-not-blank': 'advertised disk is not blank and installable',
+    'disk-serial': 'advertised disk lacks the disposable target serial',
+    'tpm-unavailable': 'live installer reported an encryption blocker',
+    'already-enrolled': 'Dakota certificate already enrolled',
+    'mok-status': 'installer did not queue the Dakota MOK',
+    'recovery-key': 'installer did not return a valid recovery key',
+    'install-stopped': 'installer stopped before finishing',
+    'install-timeout': 'installer did not finish in 30 minutes',
+    'mok-variable': 'firmware did not queue the exact Dakota certificate',
+    'driver-error': 'failed while driving the stock installer',
+    'shutdown': 'guest poweroff failed',
+}
+SIGNAL_PREFIX = 'FINITE_DAKOTA_INSTALL'
+
+
+def signal(kind, code):
+    print(f'{SIGNAL_PREFIX}_{kind} {code}', file=sys.stderr, flush=True)
+
+
+class QualificationError(Exception):
+    """Fixed diagnostics safe for the guest console."""
+
+    def __init__(self, code):
+        self.code = code if code in INSTALL_FAILURES else 'driver-error'
+        super().__init__(self.code)
+
+
+def require(condition, code):
+    if not condition:
+        raise QualificationError(code)
+
+
+def ready_daemon(dbus):
+    bus = dbus.SystemBus()
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        try:
+            proxy = bus.get_object(BUS, OBJECT, introspect=False)
+            daemon = dbus.Interface(proxy, dbus_interface=BUS)
+            require(daemon.GetStatus(timeout=5)[0] == 'idle', 'daemon-state')
+            return daemon
+        except dbus.DBusException:
+            time.sleep(1)
+    raise QualificationError('daemon-start')
+
+
+def target_disk(daemon):
+    disks = daemon.GetDisks(timeout=15)
+    require(len(disks) == 1, 'disk-count')
+    name, identity, _, _, _, has_data, problem = disks[0]
+    require(bool(re.fullmatch(r'[a-z][a-z0-9]*', name)) and bool(identity),
+            'disk-identity')
+    require(not has_data and not problem, 'disk-not-blank')
+    disk = subprocess.run(['lsblk', '--nodeps', '--noheadings', '--output', 'SERIAL', '--', f'/dev/{name}'],
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+    require(disk.returncode == 0 and disk.stdout.strip() == TARGET_SERIAL,
+            'disk-serial')
+    return str(name), str(identity)
+
+
+def recovery_key(daemon):
+    deadline = time.monotonic() + 1800
+    while time.monotonic() < deadline:
+        state, _, _, key, queued, _ = daemon.GetStatus(timeout=10)
+        if state == 'finished':
+            require(bool(queued), 'mok-status')
+            require(bool(RECOVERY_KEY.fullmatch(key)), 'recovery-key')
+            return str(key)
+        require(state in ('preparing', 'installing'), 'install-stopped')
+        time.sleep(2)
+    raise QualificationError('install-timeout')
+
+
+def emit_receipt(key):
+    receipt = {'marker': 'FINITE_DAKOTA_ISO_INSTALLED', 'value': {'recoveryKey': key}}
+    with os.fdopen(os.open(PORT, os.O_WRONLY | os.O_NOCTTY), 'wb') as port:
+        port.write((json.dumps(receipt, separators=(',', ':')) + '\n').encode('ascii'))
+
+
+def install():
+    import dbus
+
+    try:
+        private_port = stat.S_ISCHR(PORT.stat().st_mode)
+    except OSError:
+        private_port = False
+    require(private_port, 'private-port')
+    try:
+        certificate = CERTIFICATE.read_bytes()
+    except OSError:
+        certificate = b''
+    require(bool(certificate), 'certificate')
+    require(not MOK_NEW.exists(), 'pending-mok')
+    daemon = ready_daemon(dbus)
+    signal('PHASE', 'daemon-ready')
+    require(not daemon.GetEncryptionBlocker(timeout=5), 'tpm-unavailable')
+    _, enrolled = daemon.GetSecureBootState(timeout=15)
+    require(not enrolled, 'already-enrolled')
+    name, identity = target_disk(daemon)
+    daemon.Install(name, identity, dbus.Dictionary(
+        {'encrypt': dbus.Boolean(True), 'secure-boot': dbus.Boolean(True)}, signature='sv'), timeout=15)
+    signal('PHASE', 'install-requested')
+    key = recovery_key(daemon)
+    require(MOK_NEW.is_file() and certificate in MOK_NEW.read_bytes(),
+            'mok-variable')
+    daemon.Acknowledge(timeout=10)
+    emit_receipt(key)
+
+
+def main():
+    try:
+        guest = (os.geteuid() == 0 and PRODUCT.read_text().strip() == 'Finite Dakota ISO Installer'
+                 and 'dakota.live' in CMDLINE.read_text().split())
+    except OSError:
+        guest = False
+    if not guest:
+        signal('FAILURE', 'guest-guard')
+        return 1
+
+    signal('PHASE', 'live-guest-verified')
+    result = 1
+    try:
+        install()
+        result = 0
+    except QualificationError as error:
+        signal('FAILURE', error.code)
+    except Exception:
+        # Never print a D-Bus exception, status tuple, recovery key, or traceback.
+        signal('FAILURE', 'driver-error')
+    finally:
+        os.sync()
+        try:
+            shutdown = subprocess.run(['systemctl', '--no-block', 'poweroff'], stdin=subprocess.DEVNULL,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+            if shutdown.returncode:
+                signal('FAILURE', 'shutdown')
+                result = 1
+        except (OSError, subprocess.TimeoutExpired):
+            signal('FAILURE', 'shutdown')
+            result = 1
+    return result
+
+
+if __name__ == '__main__':
+    sys.exit(main())

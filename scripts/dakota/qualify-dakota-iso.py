@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+"""Exercise the exact Dakota ISO in a disposable QEMU VM with persistent TPM."""
+import argparse
+import base64
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+NATIVE = HERE.parent / "native-installer"
+sys.path.insert(0, str(NATIVE))
+
+ISO = runpy.run_path(str(NATIVE / "qualify-iso.py"))
+TARGET = "finite-dakota-target"
+MEMORY_MIB = 6144
+PHASES = ("begin", "tpm", "recovery", "stage", "updated", "rolled-back")
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+VERITY = re.compile(r"[0-9a-f]{128}")
+
+INSTALL_GUEST = HERE / "qualify-iso-install.py"
+INSTALL_MARKER = "FINITE_DAKOTA_ISO_INSTALLED"
+INSTALL_SIGNALS = runpy.run_path(str(INSTALL_GUEST))
+INSTALL_PHASES = INSTALL_SIGNALS["INSTALL_PHASES"]
+INSTALL_FAILURES = INSTALL_SIGNALS["INSTALL_FAILURES"]
+INSTALL_SIGNAL = re.compile(
+    rb"(?m)^FINITE_DAKOTA_INSTALL_(PHASE|FAILURE) ([a-z-]{1,32})\r?$"
+)
+QEMU_LINE = re.compile(rb"(?m)^qemu-system-x86_64: ([^\r\n]{1,1024})\r?$")
+QEMU_FAILURES = (
+    ("qemu-fw-cfg", rb"fw_cfg.*(?:too long|duplicate|invalid|failed|cannot|could not)|duplicate fw_cfg"),
+    ("qemu-kvm", rb"failed to initialize kvm|could not access kvm|kvm acceleration not available"),
+    ("qemu-tpm", rb"tpm.*(?:failed|error|invalid|could not|cannot)|(?:failed|error|could not|cannot).*tpm"),
+    ("qemu-storage", rb"could not open.*|failed to get.*write.*lock|no space left on device"),
+    ("qemu-argument", rb"invalid (?:option|parameter)|unsupported option|parameter .* is unexpected"),
+)
+
+
+class InstallerFailure(RuntimeError):
+    """Contains only fixed host codes, phases and a process exit code."""
+
+
+def installer_diagnostics(console):
+    # Guest and QEMU output remain private. Only recognize complete lines
+    # matching the fixed protocol or a known QEMU startup diagnostic.
+    phase = failure = None
+    complete = console[:console.rfind(b"\n") + 1]
+    for match in INSTALL_SIGNAL.finditer(complete):
+        kind, code = match[1], match[2].decode("ascii")
+        if kind == b"PHASE" and code in INSTALL_PHASES:
+            phase = code
+        if kind == b"FAILURE" and code in INSTALL_FAILURES:
+            failure = code
+    if failure:
+        return phase, failure
+    for match in QEMU_LINE.finditer(complete):
+        diagnostic = match[1].lower()
+        if diagnostic.startswith(b"warning:"):
+            continue
+        for code, pattern in QEMU_FAILURES:
+            if re.search(pattern, diagnostic):
+                return phase, code
+    if re.search(rb"(?m)^(?:\[ *[0-9.]+\] )?Kernel panic - not syncing:", complete):
+        return phase, "kernel-panic"
+    return phase, None
+
+
+class InstallerGuest(ISO["Guest"]):
+    phase = "no-guest-signal"
+
+    def diagnostic(self, code):
+        status = self.process.poll()
+        exit_status = str(status) if status is not None else "unavailable"
+        detail = INSTALL_FAILURES.get(code, code)
+        return InstallerFailure(f"Dakota first installer VM failed ({detail}, phase {self.phase}, QEMU exit {exit_status})")
+
+    def check_failure(self):
+        phase, code = installer_diagnostics(self.output)
+        if phase and phase != self.phase:
+            self.phase = phase
+            print(f"Dakota first installer VM reached {phase}", flush=True)
+        if code:
+            raise self.diagnostic(code)
+        super().check_failure()
+
+    def installer_receipt(self):
+        try:
+            return self.record(INSTALL_MARKER)
+        except InstallerFailure:
+            raise
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError) as error:
+            if str(error) == f"Timed out waiting for VM evidence: {INSTALL_MARKER}":
+                code = "receipt-timeout"
+            elif str(error) == f"QEMU exited while waiting for VM evidence: {INSTALL_MARKER}":
+                code = "qemu-exited-before-receipt"
+            else:
+                code = "receipt-read-failed"
+            raise self.diagnostic(code) from None
+
+
+def run(*args, timeout=60):
+    subprocess.run(args, check=True, timeout=timeout)
+
+
+@contextmanager
+def tpm(state, enabled=True):
+    if not enabled:
+        yield []
+        return
+    socket = state.parent / "tpm.sock"
+    socket.unlink(missing_ok=True)
+    with subprocess.Popen([
+        "swtpm", "socket", "--tpm2", "--tpmstate", f"dir={state}",
+        "--ctrl", f"type=unixio,path={socket}", "--flags", "not-need-init",
+    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as daemon:
+        try:
+            deadline = time.monotonic() + 10
+            while not socket.is_socket():
+                if daemon.poll() is not None or time.monotonic() > deadline:
+                    raise RuntimeError("Disposable TPM did not start")
+                time.sleep(0.1)
+            yield ["-chardev", f"socket,id=chrtpm,path={socket}",
+                   "-tpmdev", "emulator,id=tpm0,chardev=chrtpm", "-device", "tpm-tis,tpmdev=tpm0"]
+        finally:
+            daemon.terminate()
+            try:
+                daemon.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                daemon.kill()
+                daemon.wait(timeout=10)
+            socket.unlink(missing_ok=True)
+
+
+def credentials(program, command, extras=None):
+    """Pass systemd credentials through SMBIOS, as Dakota's smoke test does."""
+    unit = (
+        "[Unit]\nAfter=local-fs.target dbus.service dakota-installer.service "
+        "dakota-tpm-reseal.service dakota-secure-boot-update.service\n"
+        "Wants=local-fs.target\n[Service]\nType=oneshot\nTimeoutStartSec=infinity\n"
+        "StandardOutput=file:/dev/ttyS0\nStandardError=file:/dev/ttyS0\n"
+        "LoadCredential=finite-dakota-qa\n"
+        + "".join(f"LoadCredential={name}\n" for name in (extras or {}))
+        + f"ExecStart={command}\n"
+    )
+    values = {
+        "systemd.extra-unit.finite-dakota-iso.service": unit,
+        "systemd.unit-dropin.graphical.target": "[Unit]\nWants=finite-dakota-iso.service\n",
+        "systemd.unit-dropin.multi-user.target": "[Unit]\nWants=finite-dakota-iso.service\n",
+        "finite-dakota-qa": program,
+        **(extras or {}),
+    }
+    result = []
+    for name, text in values.items():
+        encoded = base64.b64encode(text.encode("utf-8")).decode("ascii")
+        result.extend(["-smbios", f"type=11,value=io.systemd.credential.binary:{name}={encoded}"])
+    return result
+
+
+def firmware_mode(source, destination, secure):
+    replacement = destination.with_suffix(".new")
+    run("virt-fw-vars", "--input", source, "--output", replacement,
+        "--set-true" if secure else "--set-false", "SecureBootEnable")
+    replacement.replace(destination)
+
+
+def acceptance_state(path):
+    value = json.loads(path.read_text())
+    if not DIGEST.fullmatch(value.get("manifestDigest", "")) or not VERITY.fullmatch(value.get("bootableRootDigest", "")):
+        raise ValueError("Expected exact Dakota manifest and composefs identity")
+    return value
+
+
+def media(archive, receipt, work):
+    folder = work / "update-files"
+    folder.mkdir()
+    staged = folder / "update.oci.tar"
+    try:
+        os.link(archive, staged)
+    except OSError:
+        shutil.copyfile(archive, staged)
+    shutil.copyfile(receipt, folder / "update.json")
+    disk = work / "update.raw"
+    ISO["prepare_readonly_inputs"](disk, folder, staged.stat().st_size)
+    run("e2label", disk, "DAKOTAUPDATE")
+    shutil.rmtree(folder)
+    return ["-drive", f"if=none,id=update,format=raw,readonly=on,file={disk}",
+            "-device", "virtio-blk-pci,drive=update,serial=finite-dakota-update"]
+
+
+def provisioning_media(kit, work):
+    # A read-only second disk is attached only after booting the installed OS.
+    # Preserve modes and symlinks such as the Nix runtime's loader paths.
+    size = int(subprocess.check_output(["du", "-sb", "--", kit], text=True).split()[0])
+    disk = work / "provision-nix.raw"
+    ISO["prepare_readonly_inputs"](disk, kit, size)
+    run("e2label", disk, "DAKOTANIX")
+    return ["-drive", f"if=none,id=nixkit,format=raw,readonly=on,file={disk}",
+            "-device", "virtio-blk-pci,drive=nixkit,serial=finite-dakota-nix"]
+
+
+def validate(receipt, expected):
+    files = expected.get("bootFiles", {})
+    observed = receipt.get("bootFiles", {})
+    comparisons = {
+        "/vmlinuz": "kernelSha256",
+        "/initramfs.img": "initrdSha256",
+        "/systemd-bootx64.efi.signed": "loaderSha256",
+    }
+    for suffix, field in comparisons.items():
+        matches = [digest for path, digest in files.items() if path.endswith(suffix)]
+        if len(matches) != 1 or observed.get(field) != matches[0]:
+            raise ValueError("Installed Dakota boot file differs from the verified input: " + field)
+    if observed.get("certificateDerSha256") != expected["certificateDerSha256"]:
+        raise ValueError("Installed Dakota certificate differs from the verified input")
+    if (receipt.get("rootVerity") != expected["bootableRootDigest"]
+            or receipt.get("manifestDigest") != expected["manifestDigest"]
+            or any(receipt.get(field) is not True for field in ("secureBoot", "shimValidated", "mokEnrolled"))
+            or receipt.get("missingVerityAllowed") is not False or receipt.get("bootType") != "Bls"):
+        raise ValueError("Installed Dakota receipt differs from the expected Secure Boot and image identity")
+
+
+def private_recovery(install):
+    value = install.get("recoveryKey", "")
+    if not re.fullmatch(r"(?:[cbdefghijklnrtuv]{8}-){7}[cbdefghijklnrtuv]{8}", value):
+        raise ValueError("Installer returned no valid Dakota recovery key")
+    return value
+
+
+def qualify(args, work):
+    if ISO["available_mib"]() < MEMORY_MIB + ISO["RESERVE_MIB"]:
+        raise RuntimeError("Host lacks memory for the Dakota ISO plus its reserves")
+    base = acceptance_state(args.integrity)
+    update = acceptance_state(args.update_integrity)
+    image = json.loads(args.iso_integrity.read_text())
+    iso_sha256 = ISO["file_sha256"](args.iso)
+    if (image.get("schema") != 1 or image.get("isoSha256") != iso_sha256
+            or image.get("manifestDigest") != base["manifestDigest"]
+            or image.get("type1IntegritySha256") != ISO["file_sha256"](args.integrity)):
+        raise ValueError("The Dakota ISO differs from the verified builder receipt")
+    if base["manifestDigest"] == update["manifestDigest"] or base["bootableRootDigest"] == update["bootableRootDigest"]:
+        raise ValueError("The update must be a distinct bootc deployment")
+    firmware = Path(os.environ["FINITE_VM_FIRMWARE_DIR"])
+    variables = work / "OVMF_VARS.fd"
+    firmware_mode(firmware / "OVMF_VARS_4M.ms.fd", variables, False)
+    disk = work / "installed.qcow2"
+    run("qemu-img", "create", "-f", "qcow2", disk, "64G")
+    state = work / "tpm"
+    state.mkdir()
+    print("Preparing the Dakota qualification media", flush=True)
+    update_media = media(args.update, args.update_integrity, work)
+    nix_media = provisioning_media(args.provisioning_kit, work)
+    mok = runpy.run_path(str(HERE / "dakota-mok-console.py"))
+    native = runpy.run_path(str(NATIVE / "qualify-production.py"))
+
+    def qemu(product, serial):
+        command = ISO["qemu_arguments"](firmware, variables, disk, TARGET)
+        command[command.index("-m") + 1] = str(MEMORY_MIB)
+        command[-1] += ",bootindex=2"
+        return [*command, "-smbios", f"type=1,product={product},serial={serial}"]
+
+    with tpm(state) as device, (work / "install.log").open("xb") as log:
+        command = qemu("Finite Dakota ISO Installer", "finite-dakota-iso-install")
+        command.extend(ISO["install_media"](args.iso))
+        command.extend(credentials(INSTALL_GUEST.read_text(), "/usr/bin/python3 %d/finite-dakota-qa"))
+        print("Starting the first Dakota installer VM", flush=True)
+        with InstallerGuest([*command, *device], log, 3000) as guest:
+            recovery = private_recovery(guest.installer_receipt())
+            guest.shutdown()
+
+    print("Starting Dakota MokManager enrollment", flush=True)
+    monitor = work / "mok.sock"
+    with tpm(state) as device, (work / "mok.log").open("xb") as log:
+        command = qemu("Finite Dakota Qualification", "finite-dakota-iso-enroll")
+        command.extend(["-qmp", f"unix:{monitor},server=on,wait=off"])
+        with ISO["Guest"]([*command, *device], log, 300) as guest:
+            # MokManager persists the enrollment and requests a reset.
+            # -no-reboot stops the VM so enforcement can be enabled first.
+            mok["enroll"](guest, monitor, work)
+            guest.shutdown()
+    firmware_mode(variables, variables, True)
+
+    receipts = {}
+    for phase in PHASES:
+        print(f"Starting Dakota installed boot phase {phase}", flush=True)
+        phase_work = work / phase
+        phase_work.mkdir()
+        command = qemu("Finite Dakota Qualification", f"finite-dakota-iso-{phase}")
+        command.extend(credentials(
+            (HERE / "qualify-iso-phase.sh").read_text(),
+            f"/usr/bin/bash %d/finite-dakota-qa {phase}",
+            {"finite-dakota-observer": (HERE / "qualify-dakota-iso-guest.sh").read_text()},
+        ))
+        monitor = phase_work / "qmp.sock"
+        if phase == "recovery":
+            command.extend(["-qmp", f"unix:{monitor},server=on,wait=off"])
+        if phase == "begin":
+            command.extend(nix_media)
+        if phase == "stage":
+            command.extend(update_media)
+        with tpm(state, phase != "recovery") as device, (phase_work / "serial.log").open("xb") as log:
+            with ISO["Guest"]([*command, *device], log, 2200 if phase == "stage" else 600) as guest:
+                if phase == "recovery":
+                    native["unlock"](guest, monitor, phase_work / "unlock.ppm", recovery)
+                observed = guest.record("FINITE_DAKOTA_ISO_BOOT")
+                validate(observed, update if phase == "updated" else base)
+                if (observed.get("phase") != phase
+                        or observed.get("tpmPresent") is not (phase != "recovery")
+                        or observed.get("tpmTokenVerified") is not (phase != "recovery")):
+                    raise ValueError("Unexpected installed Dakota boot phase or TPM evidence")
+                nix = observed.get("nix", {})
+                if (nix.get("daemonActive") is not True or nix.get("ordinaryUsers") != 2
+                        or any(nix.get(field) is not True for field in
+                               ("hostNixAbsent", "rootReadOnly", "privateNixMount"))
+                        or not re.fullmatch(r"/nix/store/[0-9a-z]{32}-witness", nix.get("witness", ""))):
+                    raise ValueError("Missing evidence for the post-install multi-user Determinate store")
+                if receipts and nix["witness"] != receipts["begin"]["nix"]["witness"]:
+                    raise ValueError("The Nix witness changed across an OS boot")
+                if phase == "stage" and (observed.get("stagedManifestDigest") != update["manifestDigest"]
+                                         or observed.get("stagedRootVerity") != update["bootableRootDigest"]):
+                    raise ValueError("The exact Dakota update was not staged")
+                if phase in ("updated", "rolled-back"):
+                    prior = base if phase == "updated" else update
+                    if (observed.get("rollbackRootVerity") != prior["bootableRootDigest"]
+                            or observed.get("rollbackQueued") is not (phase == "updated")):
+                        raise ValueError("Dakota rollback does not identify the expected predecessor")
+                if receipts and (observed.get("luksUUID") != receipts["begin"]["luksUUID"]
+                                 or observed.get("espPartUUID") != receipts["begin"]["espPartUUID"]):
+                    raise ValueError("Dakota boot or update changed the installed disk identity")
+                receipts[phase] = observed
+                guest.shutdown()
+    if len({receipt["bootID"] for receipt in receipts.values()}) != len(PHASES):
+        raise ValueError("Dakota ISO qualification requires a fresh boot for every phase")
+    if ISO["file_sha256"](args.iso) != iso_sha256:
+        raise ValueError("Dakota ISO changed during qualification")
+    return {"schema": 1, "isoSha256": iso_sha256,
+            "bootTests": receipts, "updateTransport": "verified-local-oci-archive"}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for flag in ("iso", "iso-integrity", "integrity", "update", "update-integrity",
+                 "provisioning-kit", "scratch", "output"):
+        parser.add_argument(f"--{flag}", required=True, type=Path)
+    args = parser.parse_args()
+    for name in ("iso", "iso_integrity", "integrity", "update", "update_integrity",
+                 "provisioning_kit", "scratch"):
+        setattr(args, name, getattr(args, name).resolve(strict=True))
+    if not os.access("/dev/kvm", os.R_OK | os.W_OK):
+        raise RuntimeError("Dakota ISO qualification requires accessible KVM")
+    os.umask(0o077)
+    with tempfile.TemporaryDirectory(prefix="dakota-iso-test-", dir=args.scratch) as directory:
+        result = qualify(args, Path(directory))
+    with args.output.open("x") as stream:
+        json.dump(result, stream, indent=2)
+        stream.write("\n")
+
+
+if __name__ == "__main__":
+    main()

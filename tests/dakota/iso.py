@@ -1,0 +1,134 @@
+"""Validate receipts and guest delivery for Dakota ISO qualification."""
+import base64
+import contextlib
+import io
+from pathlib import Path
+import runpy
+import unittest
+from unittest.mock import Mock
+
+ROOT = Path(__file__).resolve().parents[2]
+HARNESS = runpy.run_path(str(ROOT / "scripts/dakota/qualify-dakota-iso.py"))
+INSTALL = runpy.run_path(str(ROOT / "scripts/dakota/qualify-iso-install.py"))
+
+
+class DakotaIsoTests(unittest.TestCase):
+    def test_requires_the_exact_kernel_and_active_shim(self):
+        expected = {
+            "manifestDigest": "sha256:" + "a" * 64,
+            "bootableRootDigest": "b" * 128,
+            "certificateDerSha256": "c" * 64,
+            "bootFiles": {
+                "usr/lib/modules/7.3.6/vmlinuz": "d" * 64,
+                "usr/lib/modules/7.3.6/initramfs.img": "e" * 64,
+                "usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed": "f" * 64,
+            },
+        }
+        boot = {
+            "manifestDigest": expected["manifestDigest"], "rootVerity": expected["bootableRootDigest"],
+            "secureBoot": True, "shimValidated": True, "mokEnrolled": True,
+            "missingVerityAllowed": False, "bootType": "Bls",
+            "bootFiles": {
+                "kernelSha256": "d" * 64, "initrdSha256": "e" * 64,
+                "loaderSha256": "f" * 64, "certificateDerSha256": "c" * 64,
+            },
+        }
+        HARNESS["validate"](boot, expected)
+        with self.assertRaisesRegex(ValueError, "boot file"):
+            HARNESS["validate"]({**boot, "bootFiles": {**boot["bootFiles"], "initrdSha256": "0" * 64}}, expected)
+        with self.assertRaisesRegex(ValueError, "Secure Boot"):
+            HARNESS["validate"]({**boot, "shimValidated": False}, expected)
+
+    def test_guest_programs_and_long_systemd_ids_round_trip_through_smbios(self):
+        scripts = ROOT / "scripts/dakota"
+        program = (scripts / "qualify-iso-phase.sh").read_bytes()
+        observer = (scripts / "qualify-dakota-iso-guest.sh").read_bytes()
+        args = HARNESS["credentials"](program.decode(), "/usr/bin/bash %d/finite-dakota-qa tpm",
+                                      {"finite-dakota-observer": observer.decode()})
+        self.assertEqual(args[::2], ["-smbios"] * 5)
+        prefix = "type=11,value=io.systemd.credential.binary:"
+        credentials = {}
+        for value in args[1::2]:
+            self.assertTrue(value.startswith(prefix))
+            name, encoded = value.removeprefix(prefix).split("=", 1)
+            credentials[name] = base64.b64decode(encoded, validate=True)
+        unit_id = "systemd.extra-unit.finite-dakota-iso.service"
+        self.assertGreater(len(f"opt/io.systemd.credentials/{unit_id}"), 55)
+        self.assertIn(b"LoadCredential=finite-dakota-observer\n", credentials[unit_id])
+        self.assertIn(b"ExecStart=/usr/bin/bash %d/finite-dakota-qa tpm\n", credentials[unit_id])
+        for target in ("graphical", "multi-user"):
+            self.assertEqual(credentials[f"systemd.unit-dropin.{target}.target"],
+                             b"[Unit]\nWants=finite-dakota-iso.service\n")
+        self.assertEqual(credentials["finite-dakota-qa"], program)
+        self.assertEqual(credentials["finite-dakota-observer"], observer)
+
+    def test_requires_the_stock_recovery_key_format(self):
+        key = "-".join(["cbdefghi"] * 8)
+        self.assertEqual(HARNESS["private_recovery"]({"recoveryKey": key}), key)
+        with self.assertRaisesRegex(ValueError, "valid Dakota recovery"):
+            HARNESS["private_recovery"]({"recoveryKey": "placeholder"})
+
+    def test_installer_diagnostics_require_complete_allowlisted_signals(self):
+        inspect = HARNESS["installer_diagnostics"]
+        prefix = b"FINITE_DAKOTA_INSTALL"
+        for code in INSTALL["INSTALL_FAILURES"]:
+            with self.subTest(code=code):
+                self.assertEqual(inspect(prefix + b"_FAILURE " + code.encode() + b"\r\n"), (None, code))
+        self.assertEqual(
+            inspect(prefix + b"_PHASE daemon-ready\r\n"
+                    + prefix + b"_FAILURE unknown\n"
+                    + prefix + b"_FAILURE disk-count with raw data\n"
+                    + prefix + b"_FAILURE disk-serial"),
+            ("daemon-ready", None),
+        )
+        self.assertEqual(INSTALL["QualificationError"]("untrusted").code, "driver-error")
+
+    def test_qemu_failure_reports_fixed_category_and_never_console_text(self):
+        inspect = HARNESS["installer_diagnostics"]
+        startup = {
+            "qemu-fw-cfg": b"-fw_cfg name=private: fw_cfg item name too long (max 55 bytes)",
+            "qemu-kvm": b"failed to initialize kvm: Permission denied",
+            "qemu-tpm": b"-tpmdev emulator: error communicating with TPM",
+            "qemu-storage": b"Could not open private-file: Permission denied",
+            "qemu-argument": b"-bad-option: invalid option",
+        }
+        for code, message in startup.items():
+            with self.subTest(code=code):
+                self.assertEqual(inspect(b"qemu-system-x86_64: " + message + b"\n"), (None, code))
+        self.assertEqual(inspect(b"qemu-system-x86_64: warning: invalid option ignored\n"), (None, None))
+
+        guest_type = HARNESS["InstallerGuest"]
+        guest = guest_type.__new__(guest_type)
+        guest.process = Mock()
+        guest.process.poll.return_value = 1
+        guest.output = b"qemu-system-x86_64: " + startup["qemu-fw-cfg"] + b"\n"
+        with self.assertRaisesRegex(HARNESS["InstallerFailure"], r"qemu-fw-cfg, phase no-guest-signal, QEMU exit 1") as failure:
+            guest.check_failure()
+        self.assertNotIn("private", str(failure.exception))
+
+    def test_installer_receipt_retains_private_data_and_sanitizes_unknown_failure(self):
+        guest_type = HARNESS["InstallerGuest"]
+        guest = guest_type.__new__(guest_type)
+        guest.process = Mock()
+        guest.process.poll.return_value = 0
+        guest.output = b"FINITE_DAKOTA_INSTALL_PHASE live-guest-verified\n"
+        log = io.StringIO()
+        with contextlib.redirect_stdout(log):
+            guest.check_failure()
+            guest.check_failure()
+        self.assertEqual(log.getvalue().count("live-guest-verified"), 1)
+
+        secret = "-".join(["cbdefghi"] * 8)
+        guest.record = Mock(return_value={"recoveryKey": secret})
+        with contextlib.redirect_stdout(log):
+            self.assertEqual(guest.installer_receipt(), {"recoveryKey": secret})
+        guest.record.side_effect = ValueError(secret)
+        with self.assertRaisesRegex(HARNESS["InstallerFailure"], "receipt-read-failed") as failure:
+            guest.installer_receipt()
+        self.assertNotIn(secret, str(failure.exception))
+        self.assertNotIn(secret, log.getvalue())
+        self.assertTrue(failure.exception.__suppress_context__)
+
+
+if __name__ == "__main__":
+    unittest.main()

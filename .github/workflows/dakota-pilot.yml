@@ -1,0 +1,74 @@
+name: Qualify Finite GNOME
+on:
+  push:
+    branches:
+      - 'fix/dakota-qualification/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: finite-dakota-qualification-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  FINITE_CI_VARS: ${{ toJSON(vars) }}
+jobs:
+  determinate:
+    if: >-
+      github.repository == 'closure-labs/finite' &&
+      ((github.event_name == 'push' && startsWith(github.ref, 'refs/heads/fix/dakota-qualification/')) ||
+       (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'))
+    name: Build and boot the Determinate candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
+        with:
+          skip-if-available: "110G"
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: image
+          resource-mode: native-qualification
+          installer-tag: v3.24.5
+      - uses: $/.github/actions/setup-cosign
+      - uses: $/.github/actions/setup-vm-tools
+      - name: Prepare the disposable VM host
+        run: |
+          nix --version | grep -Eq 'Determinate Nix 3\.24\.5([ )]|$)'
+          sudo apt-get update
+          sudo apt-get install -y podman fuse-overlayfs uidmap swtpm tesseract-ocr tesseract-ocr-eng
+          sudo modprobe fuse
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm /dev/fuse
+          test -r /dev/kvm && test -w /dev/kvm
+          sudo -n losetup --find >/dev/null
+      - name: Resolve the Dakota ISO host tools
+        run: |
+          iso_tools=$(nix build --file scripts/dakota/provisioning-payload.nix 'iso-host-tools^out' --no-link --print-out-paths)
+          test -x "$iso_tools/bin/just"
+          printf '%s\n' "$iso_tools/bin" >>"$GITHUB_PATH"
+      - name: Check stock ISO and Nix provisioning contracts
+        run: |
+          bash tests/dakota/runtime.sh --noexec-payload
+          python3 tests/dakota/type1.py
+          python3 tests/dakota/iso.py
+          bash tests/dakota/iso-guest.sh
+      - name: Qualify stock Dakota and post-install Nix
+        run: python3 scripts/native-installer/watch-memory.py bash scripts/dakota/qualify-hosted.sh
+      - name: Retain qualification evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: finite-gnome-qualification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/finite-dakota-evidence/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Retain the Dakota-signed Type #1 physical pilot kit
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: finite-gnome-physical-pilot-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/finite-dakota-pilot/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
