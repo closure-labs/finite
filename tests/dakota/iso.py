@@ -2,14 +2,77 @@
 import base64
 import contextlib
 import io
+import json
+import os
 from pathlib import Path
+import re
 import runpy
+import stat
+import subprocess
+import tempfile
+import time
+from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock, call, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 HARNESS = runpy.run_path(str(ROOT / "scripts/dakota/qualify-dakota-iso.py"))
 INSTALL = runpy.run_path(str(ROOT / "scripts/dakota/qualify-iso-install.py"))
+MOK = runpy.run_path(str(ROOT / "scripts/dakota/dakota-mok-console.py"))
+SHIM_GUID = HARNESS["ISO"]["MOK_GUID"]
+
+
+class DakotaMokConsoleTests(unittest.TestCase):
+    PPM = b"P6\n3 1\n255\n\x00\x00\x98\x00\x00\x00\x98\x98\x98"
+    PGM = b"P5\n3 1\n255\n\xff\xff\x00"
+
+    def test_efi_palette_maps_both_backgrounds_to_white(self):
+        convert = MOK["contrast_view"]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "qemu.ppm"
+            path.write_bytes(self.PPM)
+            self.assertEqual(convert(path, len(self.PPM)), self.PGM)
+            for image in (self.PPM[:-1], self.PPM + b"\x00", b"P6\n99999 99999\n255\n", self.PGM):
+                with self.subTest(image=image):
+                    path.write_bytes(image)
+                    self.assertIsNone(convert(path, len(image)))
+
+    def test_exact_menu_anchors_survive_a_missing_highlighted_selection(self):
+        entry = MOK["enrollment_menu"]
+        words = MOK["words"]
+        self.assertTrue(entry(words("Perform MOK management\nEnroll MOK\nEnroll key from disk")))
+        self.assertFalse(entry(words("Perform MOK management\nEnroll key from disk")))
+        self.assertFalse(entry(words("Perform MOK management\nEnroll MOKX\nEnroll key from disk")))
+        self.assertFalse(entry(words("Perform MOK management\nEnroll MOK")))
+
+    def test_incomplete_raw_ocr_uses_a_private_contrast_view_of_the_same_frame(self):
+        guest = SimpleNamespace(deadline=time.monotonic() + 30, check_failure=Mock(), read_console=Mock())
+        with tempfile.TemporaryDirectory() as directory, patch("subprocess.check_output") as ocr:
+            path = Path(directory) / "qemu.ppm"
+            path.write_bytes(self.PPM)
+            console = MOK["Console"](guest, Mock(), path)
+            console.command = Mock()
+            ocr.side_effect = [b"[Enroll MOKI\nprivate text", b"View key 0\nContinue"]
+            with contextlib.redirect_stdout(io.StringIO()) as output, contextlib.redirect_stderr(io.StringIO()) as errors:
+                screen = console.screen("key list", MOK["key_list"])
+            self.assertTrue(MOK["key_list"](screen))
+            console.command.assert_called_once_with("screendump", filename=str(path))
+            raw, fallback = ocr.call_args_list
+            self.assertEqual(raw.args[0][1], str(path))
+            self.assertIsNone(raw.kwargs["input"])
+            self.assertEqual(fallback.args[0][1], "stdin")
+            self.assertEqual(fallback.kwargs["input"], self.PGM)
+            self.assertEqual(list(path.parent.iterdir()), [path])
+            self.assertEqual(output.getvalue() + errors.getvalue(), "")
+
+            ocr.reset_mock(side_effect=True)
+            ocr.return_value = b"Perform MOK management\nEnroll MOK\nEnroll key from disk"
+            console.screen("entry prompt", MOK["enrollment_menu"])
+            ocr.assert_called_once()
+
+            ocr.side_effect = [b"Perform MOK management\nprivate text", b"Password doesn't match"]
+            with self.assertRaisesRegex(RuntimeError, "^Dakota MokManager rejected enrollment during reboot menu$"):
+                console.screen("reboot menu", lambda screen: MOK["displayed"](screen, MOK["MENU"], "reboot"))
 
 
 class DakotaIsoTests(unittest.TestCase):
@@ -67,6 +130,40 @@ class DakotaIsoTests(unittest.TestCase):
         self.assertEqual(HARNESS["private_recovery"]({"recoveryKey": key}), key)
         with self.assertRaisesRegex(ValueError, "valid Dakota recovery"):
             HARNESS["private_recovery"]({"recoveryKey": "placeholder"})
+
+    def test_selects_blank_disk_by_exact_virtual_serial_and_matching_devno(self):
+        row = ("vda", "17|preserve-this-identity|disk|68719476736", "disk", "", 68719476736, False, "")
+        daemon = Mock()
+        daemon.GetDisks.return_value = [row]
+        select = INSTALL["target_disk"]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            entry = path / "sysfs" / "vda"
+            entry.mkdir(parents=True)
+            kernel_devno = entry / "dev"
+            kernel_serial = entry / "serial"
+            kernel_devno.write_text("253:0\n")
+            kernel_serial.write_text("finite-dakota-target\n")
+            with patch.object(Path, "stat", autospec=True) as read_node:
+                read_node.return_value = SimpleNamespace(st_mode=stat.S_IFBLK, st_rdev=os.makedev(253, 0))
+                self.assertEqual(select(daemon, devices=path / "dev", sysfs=entry.parent), row[:2])
+                daemon.GetDisks.assert_called_once_with(timeout=15)
+                read_node.assert_called_once_with(path / "dev" / "vda", follow_symlinks=False)
+                for serial in ("another-disk\n", "finite-dakota-target \n", None):
+                    with self.subTest(serial=serial):
+                        if serial is None:
+                            kernel_serial.unlink()
+                        else:
+                            kernel_serial.write_text(serial)
+                        with self.assertRaisesRegex(INSTALL["QualificationError"], "^disk-serial$"):
+                            select(daemon, devices=path / "dev", sysfs=entry.parent)
+                kernel_serial.write_text("finite-dakota-target\n")
+                kernel_devno.write_text("253:1\n")
+                with self.assertRaisesRegex(INSTALL["QualificationError"], "^disk-devno$"):
+                    select(daemon, devices=path / "dev", sysfs=entry.parent)
+                daemon.GetDisks.return_value = [(*row[:5], True, "")]
+                with self.assertRaisesRegex(INSTALL["QualificationError"], "^disk-not-blank$"):
+                    select(daemon, devices=path / "dev", sysfs=entry.parent)
 
     def test_installer_diagnostics_require_complete_allowlisted_signals(self):
         inspect = HARNESS["installer_diagnostics"]
@@ -128,6 +225,135 @@ class DakotaIsoTests(unittest.TestCase):
         self.assertNotIn(secret, str(failure.exception))
         self.assertNotIn(secret, log.getvalue())
         self.assertTrue(failure.exception.__suppress_context__)
+
+    def test_installed_diagnostics_parse_only_complete_known_stages_and_matching_failure(self):
+        inspect = HARNESS["installed_diagnostics"]
+        output = (b"private host and disk details\nFINITE_DAKOTA_BOOT_STAGE service-started\r\n"
+                  b"FINITE_DAKOTA_BOOT_STAGE private-content\nFINITE_DAKOTA_BOOT_STAGE observer-started\n"
+                  b"FINITE_DAKOTA_BOOT_STAGE service-started\nDakota ISO boot phase recovery failed at line 12\n"
+                  b"Dakota ISO guest failed at line 132 appended text\nFINITE_DAKOTA_BOOT_STAGE receipt-ready")
+        stages = ("service-started", "observer-started")
+        self.assertEqual(inspect(output, "begin"), (stages, None))
+        self.assertEqual(inspect(output, "recovery"), (stages, "phase-script-failed at line 12"))
+        self.assertEqual(inspect(output + b"\x00\nDakota ISO guest failed at line 132\r\n", "begin"),
+                         (stages, "observer-failed at line 132"))
+        observer_failure = output + b"\x00\nDakota ISO guest failed at line 7\r\n"
+        for fault in ("unavailable", "malformed"):
+            self.assertEqual(inspect(observer_failure + f"FINITE_DAKOTA_BOOT_EFI {fault}\r\n".encode(), "begin"),
+                             (stages, f"efi-variable-{fault}"))
+        self.assertEqual(inspect(observer_failure + b"FINITE_DAKOTA_BOOT_EFI private information\n", "begin"),
+                         (stages, "observer-failed at line 7"))
+        self.assertEqual(inspect(b"qemu-system-x86_64: Could not open private-file\n", "begin"),
+                         ((), "qemu-storage"))
+
+    def test_installed_guest_emits_new_stages_and_sanitizes_timeout_and_receipt_failures(self):
+        guest_type = HARNESS["InstalledGuest"]
+        guest = guest_type.__new__(guest_type)
+        guest.phase, guest.stages = "begin", []
+        guest.output = b"FINITE_DAKOTA_BOOT_STAGE service-started\nprivate guest data\n"
+        log = io.StringIO()
+        monitor = Path("mok.sock")
+        native = {}
+        guest.record = Mock(side_effect=RuntimeError("Timed out waiting for VM evidence: FINITE_DAKOTA_ISO_BOOT"))
+        globals_ = guest_type.installed_receipt.__globals__
+        screen = Mock(return_value="disk-unlock-text")
+        with contextlib.redirect_stdout(log), patch.dict(globals_, {"installed_screen": screen}):
+            guest.check_failure()
+            guest.check_failure()
+            reason = r"begin failed \(receipt-timeout, display disk-unlock-text, last stage service-started\)"
+            with self.assertRaisesRegex(HARNESS["InstalledFailure"], reason):
+                guest.installed_receipt(monitor, MOK, native)
+        screen.assert_called_once_with(guest, monitor, MOK, native)
+        self.assertEqual(log.getvalue(), "Dakota installed boot begin reached service-started\n")
+
+        guest.record.side_effect = ValueError("private malformed receipt")
+        with self.assertRaisesRegex(HARNESS["InstalledFailure"], "receipt-read-failed") as failure:
+            guest.installed_receipt(monitor, MOK, native)
+        self.assertNotIn("private", str(failure.exception))
+        self.assertTrue(failure.exception.__suppress_context__)
+
+    def test_installed_screen_uses_only_read_only_qmp_and_discards_the_private_frame(self):
+        guest = Mock()
+        guest.process.poll.return_value = None
+        connection = MagicMock()
+        connection.__enter__.return_value = connection
+        console = Mock()
+        console.message.return_value = {"QMP": {}}
+        native = {"UNLOCK_SCREEN": re.compile(r"enter the passphrase")}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            monitor = root / "qmp.sock"
+
+            def observe(command, **arguments):
+                if command == "screendump":
+                    Path(arguments["filename"]).write_bytes(b"private frame fixture")
+
+            console.command.side_effect = observe
+            mok = {**MOK, "Console": Mock(return_value=console),
+                   "recognize": Mock(return_value=" enter the passphrase private words ")}
+            with patch.object(Path, "is_socket", return_value=True), patch("socket.socket", return_value=connection):
+                self.assertEqual(HARNESS["installed_screen"](guest, monitor, mok, native), "disk-unlock-text")
+            screenshot = mok["recognize"].call_args.args[0]
+            self.assertEqual(console.command.call_args_list,
+                             [call("qmp_capabilities"), call("screendump", filename=str(screenshot))])
+            self.assertEqual(list(root.iterdir()), [])
+
+        classify = HARNESS["classify_boot_screen"]
+        for raw, expected in (("Security Violation: private text", "security-violation-text"),
+                              ("No bootable device private ID", "no-bootable-device-text"),
+                              ("private unrelated details", "unrecognized")):
+            with self.subTest(expected=expected):
+                self.assertEqual(classify(MOK["words"](raw), MOK, native), expected)
+
+    def test_mok_variable_summary_restricts_guid_and_decodes_signed_timeout(self):
+        summarize = MOK["summarize_variables"]
+        new = {"name": "MokNew", "guid": SHIM_GUID, "attr": 7, "data": "deadbeef"}
+        auth = {"name": "MokAuth", "guid": SHIM_GUID, "attr": 7, "data": "feedface"}
+        timeout = {"name": "MokTimeout", "guid": SHIM_GUID, "attr": 7}
+        for data, state in (("ffffffff", "indefinite"), ("00000000", "zero"),
+                            ("3c000000", "countdown"), ("ffff", "invalid"), (None, "invalid")):
+            with self.subTest(state=state, data=data):
+                snapshot = {"version": 2, "variables": [new, auth, {**timeout, "data": data}]}
+                actual = summarize(snapshot, SHIM_GUID)
+                self.assertEqual(actual, f"MokNew=present, MokAuth=present, MokTimeout={state}")
+                self.assertNotIn("feedface", actual)
+                self.assertNotIn("deadbeef", actual)
+        snapshot = {"version": 2, "variables": [{**new, "guid": "foreign"}]}
+        self.assertEqual(summarize(snapshot, SHIM_GUID), "MokNew=absent, MokAuth=absent, MokTimeout=absent")
+        for snapshot in (None, {"version": 1, "variables": []}, {"version": 2, "variables": [new, new]}):
+            with self.subTest(snapshot=snapshot):
+                self.assertEqual(summarize(snapshot, SHIM_GUID), "unavailable")
+
+    def test_mok_firmware_subprocess_suppresses_private_output_and_uses_read_only_json(self):
+        inspect = MOK["firmware_state"]
+        with tempfile.TemporaryDirectory() as directory:
+            variables = Path(directory) / "OVMF_VARS.fd"
+            variables.write_bytes(b"firmware fixture")
+            with patch("subprocess.run") as run:
+                run.return_value = SimpleNamespace(stdout=json.dumps({"version": 2, "variables": []}).encode())
+                self.assertEqual(inspect(variables, SHIM_GUID), "MokNew=absent, MokAuth=absent, MokTimeout=absent")
+                run.assert_called_once_with(
+                    ["virt-fw-vars", "--input", str(variables), "--output-json", "-"],
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15, check=True,
+                )
+                run.return_value.stdout = b"private malformed variable dump"
+                self.assertEqual(inspect(variables, SHIM_GUID), "unavailable")
+                run.side_effect = subprocess.CalledProcessError(1, "virt-fw-vars", output=b"private error")
+                self.assertEqual(inspect(variables, SHIM_GUID), "unavailable")
+
+    def test_mok_entry_ocr_records_only_known_text_without_changing_match(self):
+        guest = Mock(deadline=float("inf"))
+        guest.read_console.return_value = False
+        with tempfile.TemporaryDirectory() as directory:
+            screenshot = Path(directory) / "screen.ppm"
+            screenshot.write_bytes(b"synthetic frame")
+            console = MOK["Console"](guest, Mock(), screenshot)
+            console.command = Mock()
+            with patch("subprocess.check_output", return_value=b"Perform MOK management\nprivate screen data"):
+                with self.assertRaisesRegex(RuntimeError, "exited while waiting for MokManager entry prompt"):
+                    console.screen("entry prompt", lambda screen: "continue boot" in screen)
+            self.assertEqual(console.entry_text, {"management-text"})
+            self.assertNotIn("private", str(console.entry_text))
 
 
 if __name__ == "__main__":

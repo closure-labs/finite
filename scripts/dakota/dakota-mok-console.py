@@ -17,6 +17,57 @@ MENU = 'perform mok management'
 ENROLL = 'enroll mok'
 PROBLEMS = ('failed to enroll keys', 'password doesn t match', 'invalid password length',
             'password limit reached', 'failed to reboot')
+MAX_SCREEN_BYTES = 32 * 1024 * 1024
+PPM_HEADER = re.compile(rb'P6\n([1-9][0-9]{0,4}) ([1-9][0-9]{0,4})\n255\n')
+MONOCHROME = bytes(255 if value < 128 else 0 for value in range(256))
+ENTRY_TEXT = (('countdown-text', COUNTDOWN), ('management-text', MENU),
+              ('continue-boot-text', 'continue boot'), ('enroll-mok-text', ENROLL))
+MOK_VARIABLES = ('MokNew', 'MokAuth', 'MokTimeout')
+
+
+def summarize_variables(snapshot, shim_guid):
+    if (not isinstance(snapshot, dict) or snapshot.get('version') != 2
+            or not isinstance(snapshot.get('variables'), list)):
+        return 'unavailable'
+    mok = {}
+    for variable in snapshot['variables']:
+        if not isinstance(variable, dict):
+            return 'unavailable'
+        name = variable.get('name')
+        if variable.get('guid') != shim_guid or name not in MOK_VARIABLES:
+            continue
+        if name in mok:
+            return 'unavailable'
+        mok[name] = variable.get('data')
+
+    timeout = 'absent'
+    if 'MokTimeout' in mok:
+        raw = mok['MokTimeout']
+        timeout = 'invalid'
+        if isinstance(raw, str) and re.fullmatch(r'[0-9a-fA-F]{8}', raw):
+            seconds = int.from_bytes(bytes.fromhex(raw), 'little', signed=True)
+            if seconds < 0:
+                timeout = 'indefinite'
+            elif seconds == 0:
+                timeout = 'zero'
+            else:
+                timeout = 'countdown'
+    new = 'present' if 'MokNew' in mok else 'absent'
+    auth = 'present' if 'MokAuth' in mok else 'absent'
+    return f'MokNew={new}, MokAuth={auth}, MokTimeout={timeout}'
+
+
+def firmware_state(path, shim_guid):
+    """Read v25.12's JSON privately and return only fixed diagnostic labels."""
+    try:
+        if not 0 < path.stat().st_size <= 4 * 1024 * 1024:
+            return 'unavailable'
+        snapshot = subprocess.run(['virt-fw-vars', '--input', str(path), '--output-json', '-'],
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  timeout=15, check=True)
+        return summarize_variables(json.loads(snapshot.stdout), shim_guid)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return 'unavailable'
 
 
 def words(text):
@@ -27,11 +78,49 @@ def displayed(screen, *phrases):
     return all(f' {phrase} ' in screen for phrase in phrases)
 
 
+def enrollment_menu(screen):
+    return displayed(screen, MENU, ENROLL, 'enroll key from disk')
+
+
+def key_list(screen):
+    # The right bracket in [Enroll MOK] can be read as an I on the EFI font.
+    title = displayed(screen, ENROLL) or displayed(screen, 'enroll moki')
+    return title and displayed(screen, 'view key 0', 'continue')
+
+
+def contrast_view(screenshot, size):
+    with screenshot.open('rb') as ppm:
+        header = PPM_HEADER.match(ppm.read(64))
+        if not header:
+            return None
+        width, height = map(int, header.groups())
+        raster_bytes = width * height * 3
+        if size != header.end() + raster_bytes or size > MAX_SCREEN_BYTES:
+            return None
+        ppm.seek(header.end())
+        rgb = ppm.read(raster_bytes + 1)
+        if len(rgb) != raster_bytes:
+            return None
+    # The red channel separates OVMF's light gray text from both regular
+    # blue and highlighted black backgrounds. Feed the PGM through stdin.
+    return f'P5\n{width} {height}\n255\n'.encode('ascii') + rgb[::3].translate(MONOCHROME)
+
+
+def recognize(source, image=None):
+    recognized = subprocess.check_output(
+        ['tesseract', str(source), 'stdout', '--psm', '11'], input=image,
+        stderr=subprocess.DEVNULL, timeout=10,
+        env={**os.environ, 'OMP_THREAD_LIMIT': '1'},
+    )
+    return words(recognized.decode('utf-8', errors='replace'))
+
+
 class Console:
     def __init__(self, guest, channel, screenshot):
         self.guest = guest
         self.channel = channel
         self.screenshot = screenshot
+        self.entry_text = set()
         self.reboot_requested = False
         self.rebooted = False
 
@@ -76,14 +165,18 @@ class Console:
         while time.monotonic() < deadline:
             self.guest.check_failure()
             self.command('screendump', filename=str(self.screenshot))
-            if not 0 < self.screenshot.stat().st_size <= 32 * 1024 * 1024:
+            size = self.screenshot.stat().st_size
+            if not 0 < size <= MAX_SCREEN_BYTES:
                 raise RuntimeError('Invalid Dakota MokManager screenshot size')
-            recognized = subprocess.check_output(
-                ['tesseract', str(self.screenshot), 'stdout', '--psm', '11'],
-                stderr=subprocess.DEVNULL, timeout=10, text=True,
-                env={**os.environ, 'OMP_THREAD_LIMIT': '1'},
-            )
-            screen = words(recognized)
+            screen = recognize(self.screenshot)
+            if not matches(screen):
+                contrast = contrast_view(self.screenshot, size)
+                if contrast is not None:
+                    # Share observed phrases without joining partial phrases
+                    # from two readings of the same frame.
+                    screen += '\n' + recognize('stdin', contrast)
+            if prompt == 'entry prompt':
+                self.entry_text.update(label for label, phrase in ENTRY_TEXT if displayed(screen, phrase))
             if any(displayed(screen, failure) for failure in PROBLEMS):
                 raise RuntimeError(f'Dakota MokManager rejected enrollment during {prompt}')
             if matches(screen):
@@ -122,20 +215,21 @@ def enroll(guest, monitor, scratch):
                 raise RuntimeError('Invalid Dakota QMP greeting')
             console.command('qmp_capabilities')
 
-            def enrollment_menu(screen):
-                return displayed(screen, MENU, 'continue boot', ENROLL)
-
-            screen = console.screen('entry prompt', lambda view: displayed(view, COUNTDOWN)
-                                    or enrollment_menu(view), timeout=180)
+            try:
+                screen = console.screen('entry prompt', lambda view: displayed(view, COUNTDOWN)
+                                        or enrollment_menu(view), timeout=180)
+            finally:
+                print('Dakota MokManager entry OCR: ' + (', '.join(sorted(console.entry_text)) or 'none'),
+                      flush=True)
             if displayed(screen, COUNTDOWN):
                 console.keys('spc')
                 console.screen('enrollment menu', enrollment_menu)
             # Continue boot is selected initially. Enroll MOK is the next item.
             console.keys('down', 'ret')
 
-            screen = console.screen('key list', lambda view: displayed(view, ENROLL, 'view key 0', 'continue'))
-            keys = [int(index) for index in re.findall(r'\bview key ([0-9]{1,2})\b', screen)]
-            if keys != [0]:
+            screen = console.screen('key list', key_list)
+            keys = set(re.findall(r'\bview key ([0-9]+)\b', screen))
+            if keys != {'0'}:
                 raise RuntimeError('Dakota MokManager did not show exactly one queued key')
             # Continue follows Dakota's single queued certificate.
             console.keys('down', 'ret')

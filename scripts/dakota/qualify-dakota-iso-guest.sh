@@ -2,8 +2,76 @@
 # Read installed Dakota boot and encryption evidence from the disposable ISO VM.
 
 efi_string() {
-  local file="/sys/firmware/efi/efivars/$1-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"
-  dd if="$file" bs=1 skip=4 status=none | iconv -f UTF-16LE -t UTF-8 | tr -d '\000'
+  local directory=${2:-/sys/firmware/efi/efivars}
+  /usr/bin/python3 - "$directory/$1-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f" <<'PY'
+import sys
+
+limit = 4096
+try:
+    with open(sys.argv[1], 'rb') as variable:
+        data = variable.read(limit + 1)
+except OSError:
+    sys.exit('FINITE_DAKOTA_BOOT_EFI unavailable')
+
+# efivarfs prepends four attribute bytes. systemd-boot writes exactly one
+# UTF-16 NUL after the string. Reject control bytes before Bash captures it.
+try:
+    if not 8 <= len(data) <= limit:
+        raise ValueError
+    text = data[4:].decode('utf-16-le')
+    value = text.removesuffix('\0')
+    if value == text or any(not ' ' <= char <= '~' for char in value):
+        raise ValueError
+except ValueError:
+    sys.exit('FINITE_DAKOTA_BOOT_EFI malformed')
+print(value)
+PY
+}
+
+check_esp_mount() {
+  local expected=$1 target=$2 source
+  source=$(findmnt --noheadings --raw --types vfat -o SOURCE --mountpoint "$target") || return
+  [[ $source -ef $expected ]]
+}
+
+block_device_number() {
+  /usr/bin/python3 - "$1" <<'PY'
+import os
+import stat
+import sys
+
+try:
+    device = os.stat(sys.argv[1])
+except OSError:
+    sys.exit(1)
+if not stat.S_ISBLK(device.st_mode):
+    sys.exit(1)
+print(f'{os.major(device.st_rdev)}:{os.minor(device.st_rdev)}')
+PY
+}
+
+crypt_root_partition() {
+  local mapper=$1 esp=$2 sysfs=${3:-/sys/dev/block} devices=${4:-/dev}
+  local mapper_id esp_id mapper_entry esp_entry root_entry root_id root_device
+  local -a slaves
+  mapper_id=$(block_device_number "$mapper") || return
+  esp_id=$(block_device_number "$esp") || return
+  mapper_entry=$(readlink -e "$sysfs/$mapper_id") || return
+  esp_entry=$(readlink -e "$sysfs/$esp_id") || return
+  [[ -f $mapper_entry/dm/uuid && $(<"$mapper_entry/dm/uuid") == CRYPT-LUKS2-* ]] || return 1
+
+  # lsblk --nodeps never traverses dm-crypt's backing device. Linux exposes
+  # that edge through the mapper's slaves, independently of udev's database.
+  slaves=("$mapper_entry"/slaves/*)
+  [[ ${#slaves[@]} == 1 && -L ${slaves[0]} ]] || return 1
+  root_entry=$(readlink -e "${slaves[0]}") || return
+  [[ -f $root_entry/partition && -f $esp_entry/partition && $root_entry != "$esp_entry" &&
+     ${root_entry%/*} == "${esp_entry%/*}" ]] || return 1
+
+  root_device="$devices/${root_entry##*/}"
+  read -r root_id < "$root_entry/dev" || return
+  [[ $(block_device_number "$root_device") == "$root_id" && $root_id =~ ^[0-9]+:[0-9]+$ ]] || return 1
+  printf '%s\n' "$root_device"
 }
 
 luks_slots() {
@@ -81,12 +149,18 @@ case "$phase" in
 esac
 trap 'printf "Dakota ISO guest failed at line %s\n" "$LINENO" >&2' ERR
 
+boot_stage() {
+  printf 'FINITE_DAKOTA_BOOT_STAGE %s\n' "$1" >&2
+}
+
+boot_stage observer-started
 # Require UEFI enforcement, shim validation, and the enrolled Dakota MOK.
 secure_boot=$(mokutil --sb-state)
 check_secure_boot "$secure_boot" /sys/kernel/security/lockdown
 cert=/usr/lib/dakota/secure-boot/dakota-secure-boot.der
 enrollment=$(mokutil --ignore-keyring --test-key "$cert" 2>&1 || true)
 [[ $enrollment == *'already enrolled'* ]]
+boot_stage secure-boot-verified
 deadline=$((SECONDS + 90))
 while [[ -e /etc/dakota-tpm-reseal-pending || -e /etc/dakota-live-cleanup-pending ]]; do
   if ((SECONDS >= deadline)); then
@@ -95,6 +169,7 @@ while [[ -e /etc/dakota-tpm-reseal-pending || -e /etc/dakota-live-cleanup-pendin
   fi
   sleep 1
 done
+boot_stage first-boot-services-verified
 if [[ $phase == begin ]]; then
   # Use the vendor's normal console flow after the MOK and PCR reseal.
   # Only confirmation goes in. Keep the pseudoterminal transcript private.
@@ -115,13 +190,14 @@ esp_device=$(readlink -e "/dev/disk/by-partuuid/${esp_partuuid,,}")
 [[ -b $esp_device ]]
 [[ $(lsblk -dnro PARTTYPE "$esp_device") == c12a7328-f81f-11d2-ba4b-00a0c93ec93b ]]
 [[ $(blockdev --getsize64 "$esp_device") == 2147483648 ]]
-esp=$(findmnt --first-only --noheadings --raw -o TARGET --source "$esp_device" || true)
+esp=$(findmnt --first-only --noheadings --raw --types vfat -o TARGET --source "$esp_device" || true)
 if [[ -z $esp ]]; then
   esp=$(mktemp -d /run/dakota-iso-esp.XXXXXXXX)
   trap 'umount "$esp" && rmdir "$esp"' EXIT
   mount -t vfat -o ro,nodev,nosuid,noexec "$esp_device" "$esp"
 fi
-[[ $(findmnt --noheadings -o FSTYPE --mountpoint "$esp") == vfat ]]
+# An active systemd automount reports both autofs and the actual ESP.
+check_esp_mount "$esp_device" "$esp"
 cmp --silent "$esp/EFI/dakota/shimx64.efi" /usr/lib/dakota/secure-boot/shimx64.efi
 cmp --silent "$esp/EFI/dakota/grubx64.efi" /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed
 
@@ -154,15 +230,13 @@ options=$(sed -n 's/^options[[:blank:]]\+//p' "$entry")
 [[ $initrd == "${kernel%/*}/initrd" && -f $esp$kernel && -f $esp$initrd ]]
 [[ $options != *$'\n'* ]]
 check_root_args "$root_arg" "$options"
+boot_stage installed-entry-verified
 
 [[ $(findmnt --noheadings -o FSTYPE --mountpoint /sysroot) == btrfs ]]
 mapped=$(findmnt --noheadings --nofsroot -o SOURCE --mountpoint /sysroot)
-mapped=$(readlink -e "$mapped")
-[[ -b $mapped && $(lsblk -dnro TYPE "$mapped") == crypt ]]
-root="/dev/$(lsblk -dnro PKNAME "$mapped")"
-[[ -b $root && $(lsblk -dnro FSTYPE "$root") == crypto_LUKS ]]
+root=$(crypt_root_partition "$mapped" "$esp_device")
 [[ $(lsblk -dnro PARTTYPE "$root") == 4f68bce3-e8cd-4db1-96e7-fbcaf984b709 ]]
-[[ $(lsblk -dnro PKNAME "$root") == "$(lsblk -dnro PKNAME "$esp_device")" ]]
+cryptsetup isLuks --type luks2 "$root"
 luks_uuid=$(cryptsetup luksUUID "$root")
 [[ $luks_uuid =~ ^[0-9a-f-]{36}$ ]]
 slots=$(cryptsetup luksDump --dump-json-metadata "$root" | luks_slots)
@@ -178,6 +252,7 @@ else
   # The host must drive the recovery boot using its privately captured key.
   [[ ! -e /sys/class/tpm/tpm0 && ! -e /dev/tpm0 && ! -e /dev/tpmrm0 ]]
 fi
+boot_stage encrypted-root-verified
 
 shim_sha=$(sha256 "$shim")
 loader_sha=$(sha256 "$loader")

@@ -30,6 +30,7 @@ INSTALL_FAILURES = {
     'disk-count': 'installer did not advertise exactly one disk',
     'disk-identity': 'advertised disk has an invalid identity',
     'disk-not-blank': 'advertised disk is not blank and installable',
+    'disk-devno': 'advertised block device does not match the kernel device number',
     'disk-serial': 'advertised disk lacks the disposable target serial',
     'tpm-unavailable': 'live installer reported an encryption blocker',
     'already-enrolled': 'Dakota certificate already enrolled',
@@ -75,17 +76,28 @@ def ready_daemon(dbus):
     raise QualificationError('daemon-start')
 
 
-def target_disk(daemon):
+def target_disk(daemon, *, devices=Path('/dev'), sysfs=Path('/sys/class/block')):
     disks = daemon.GetDisks(timeout=15)
     require(len(disks) == 1, 'disk-count')
     name, identity, _, _, _, has_data, problem = disks[0]
     require(bool(re.fullmatch(r'[a-z][a-z0-9]*', name)) and bool(identity),
             'disk-identity')
     require(not has_data and not problem, 'disk-not-blank')
-    disk = subprocess.run(['lsblk', '--nodeps', '--noheadings', '--output', 'SERIAL', '--', f'/dev/{name}'],
-                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
-    require(disk.returncode == 0 and disk.stdout.strip() == TARGET_SERIAL,
-            'disk-serial')
+    entry = sysfs / name
+    try:
+        node = (devices / name).stat(follow_symlinks=False)
+        devno = (entry / 'dev').read_text(encoding='ascii').removesuffix('\n')
+    except (OSError, UnicodeError):
+        raise QualificationError('disk-devno') from None
+    require(stat.S_ISBLK(node.st_mode)
+            and devno == f'{os.major(node.st_rdev)}:{os.minor(node.st_rdev)}', 'disk-devno')
+    # The virtio block driver exposes its serial directly. The lsblk SERIAL
+    # column can depend on how userspace populated its device database.
+    try:
+        serial = (entry / 'serial').read_text(encoding='ascii').removesuffix('\n')
+    except (OSError, UnicodeError):
+        raise QualificationError('disk-serial') from None
+    require(serial == TARGET_SERIAL, 'disk-serial')
     return str(name), str(identity)
 
 

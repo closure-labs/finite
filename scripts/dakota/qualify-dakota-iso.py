@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import runpy
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -27,6 +28,7 @@ VERITY = re.compile(r"[0-9a-f]{128}")
 
 INSTALL_GUEST = HERE / "qualify-iso-install.py"
 INSTALL_MARKER = "FINITE_DAKOTA_ISO_INSTALLED"
+BOOT_MARKER = "FINITE_DAKOTA_ISO_BOOT"
 INSTALL_SIGNALS = runpy.run_path(str(INSTALL_GUEST))
 INSTALL_PHASES = INSTALL_SIGNALS["INSTALL_PHASES"]
 INSTALL_FAILURES = INSTALL_SIGNALS["INSTALL_FAILURES"]
@@ -41,10 +43,44 @@ QEMU_FAILURES = (
     ("qemu-storage", rb"could not open.*|failed to get.*write.*lock|no space left on device"),
     ("qemu-argument", rb"invalid (?:option|parameter)|unsupported option|parameter .* is unexpected"),
 )
+BOOT_STAGES = frozenset((
+    "service-started", "observer-started", "secure-boot-verified", "first-boot-services-verified",
+    "installed-entry-verified", "encrypted-root-verified", "observer-passed", "nix-kit-mounted",
+    "nix-kit-provisioned", "nix-daemon-verified", "receipt-ready",
+))
+BOOT_STAGE = re.compile(rb"(?m)^FINITE_DAKOTA_BOOT_STAGE ([a-z-]{1,40})\r?$")
+EFI_READER_FAILURE = re.compile(rb"(?m)^FINITE_DAKOTA_BOOT_EFI (unavailable|malformed)\r?$")
+OBSERVER_FAILURE = re.compile(rb"(?m)^Dakota ISO guest failed at line ([1-9][0-9]{0,3})\r?$")
+BOOT_SCRIPT_FAILURE = re.compile(
+    rb"(?m)^Dakota ISO boot phase ([a-z-]{1,20}) failed at line ([1-9][0-9]{0,3})\r?$"
+)
+BOOT_SCREEN_TEXT = (
+    ("security violation", "security-violation-text"),
+    ("access denied", "access-denied-text"),
+    ("no bootable device", "no-bootable-device-text"),
+    ("no bootable option", "no-bootable-device-text"),
+    ("welcome to emergency mode", "emergency-mode-text"),
+    ("entering emergency mode", "emergency-mode-text"),
+    ("welcome to gnome", "login-text"),
+    ("login", "login-text"),
+)
 
 
 class InstallerFailure(RuntimeError):
     """Contains only fixed host codes, phases and a process exit code."""
+
+
+def qemu_diagnostic(complete):
+    for match in QEMU_LINE.finditer(complete):
+        diagnostic = match[1].lower()
+        if diagnostic.startswith(b"warning:"):
+            continue
+        for code, pattern in QEMU_FAILURES:
+            if re.search(pattern, diagnostic):
+                return code
+    if re.search(rb"(?m)^(?:\[ *[0-9.]+\] )?Kernel panic - not syncing:", complete):
+        return "kernel-panic"
+    return None
 
 
 def installer_diagnostics(console):
@@ -58,18 +94,7 @@ def installer_diagnostics(console):
             phase = code
         if kind == b"FAILURE" and code in INSTALL_FAILURES:
             failure = code
-    if failure:
-        return phase, failure
-    for match in QEMU_LINE.finditer(complete):
-        diagnostic = match[1].lower()
-        if diagnostic.startswith(b"warning:"):
-            continue
-        for code, pattern in QEMU_FAILURES:
-            if re.search(pattern, diagnostic):
-                return phase, code
-    if re.search(rb"(?m)^(?:\[ *[0-9.]+\] )?Kernel panic - not syncing:", complete):
-        return phase, "kernel-panic"
-    return phase, None
+    return phase, failure or qemu_diagnostic(complete)
 
 
 class InstallerGuest(ISO["Guest"]):
@@ -103,6 +128,98 @@ class InstallerGuest(ISO["Guest"]):
             else:
                 code = "receipt-read-failed"
             raise self.diagnostic(code) from None
+
+
+def installed_diagnostics(console, phase):
+    complete = console[:console.rfind(b"\n") + 1]
+    signals = (match[1].decode("ascii") for match in BOOT_STAGE.finditer(complete))
+    stages = tuple(dict.fromkeys(code for code in signals if code in BOOT_STAGES))
+    reader = EFI_READER_FAILURE.search(complete)
+    if reader:
+        return stages, "efi-variable-" + reader[1].decode("ascii")
+    observer = OBSERVER_FAILURE.search(complete)
+    if observer:
+        return stages, f"observer-failed at line {int(observer[1])}"
+    for marker in BOOT_SCRIPT_FAILURE.finditer(complete):
+        if marker[1].decode("ascii") == phase:
+            return stages, f"phase-script-failed at line {int(marker[2])}"
+    return stages, qemu_diagnostic(complete)
+
+
+def classify_boot_screen(screen, mok, native):
+    if native["UNLOCK_SCREEN"].search(screen):
+        return "disk-unlock-text"
+    for phrase, code in BOOT_SCREEN_TEXT:
+        if mok["displayed"](screen, phrase):
+            return code
+    return "unrecognized"
+
+
+def installed_screen(guest, monitor, mok, native):
+    """Read one local QMP frame for diagnosis, with no changes to the console."""
+    try:
+        if not monitor.is_socket() or guest.process.poll() is not None:
+            return "unavailable"
+        with tempfile.TemporaryDirectory(prefix="boot-diagnostic-", dir=monitor.parent) as temporary, \
+                socket.socket(socket.AF_UNIX) as connection:
+            connection.settimeout(3)
+            connection.connect(str(monitor))
+            with connection.makefile("rwb") as channel:
+                screenshot = Path(temporary) / "screen.ppm"
+                console = mok["Console"](guest, channel, screenshot)
+                if "QMP" not in console.message():
+                    return "unavailable"
+                console.command("qmp_capabilities")
+                console.command("screendump", filename=str(screenshot))
+                if not 0 < screenshot.stat().st_size <= mok["MAX_SCREEN_BYTES"]:
+                    return "unavailable"
+                return classify_boot_screen(mok["recognize"](screenshot), mok, native)
+    except (AttributeError, OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        return "unavailable"
+
+
+class InstalledFailure(RuntimeError):
+    """Host-rendered diagnostics from allowlisted installed boot signals."""
+
+
+class InstalledGuest(ISO["Guest"]):
+    def __init__(self, arguments, log, timeout, phase):
+        super().__init__(arguments, log, timeout)
+        self.phase = phase
+        self.stages = []
+
+    def diagnostic(self, outcome):
+        stage = self.stages[-1] if self.stages else "no-guest-signal"
+        return InstalledFailure(f"Dakota installed boot {self.phase} failed ({outcome}, last stage {stage})")
+
+    def check_failure(self):
+        stages, failure = installed_diagnostics(self.output, self.phase)
+        for stage in stages:
+            if stage not in self.stages:
+                self.stages.append(stage)
+                print(f"Dakota installed boot {self.phase} reached {stage}", flush=True)
+        if failure:
+            raise self.diagnostic(failure)
+        try:
+            super().check_failure()
+        except RuntimeError:
+            raise self.diagnostic("guest-failure") from None
+
+    def installed_receipt(self, monitor, mok, native):
+        try:
+            return self.record(BOOT_MARKER)
+        except InstalledFailure:
+            raise
+        except RuntimeError as error:
+            if str(error) == f"Timed out waiting for VM evidence: {BOOT_MARKER}":
+                self.check_failure()
+                screen = installed_screen(self, monitor, mok, native)
+                raise self.diagnostic(f"receipt-timeout, display {screen}") from None
+            if str(error) == f"QEMU exited while waiting for VM evidence: {BOOT_MARKER}":
+                raise self.diagnostic("qemu-exited-before-receipt") from None
+            raise self.diagnostic("receipt-read-failed") from None
+        except (KeyError, OSError, TypeError, ValueError):
+            raise self.diagnostic("receipt-read-failed") from None
 
 
 def run(*args, timeout=60):
@@ -276,20 +393,32 @@ def qualify(args, work):
 
     print("Starting Dakota MokManager enrollment", flush=True)
     monitor = work / "mok.sock"
-    with tpm(state) as device, (work / "mok.log").open("xb") as log:
-        command = qemu("Finite Dakota Qualification", "finite-dakota-iso-enroll")
-        command.extend(["-qmp", f"unix:{monitor},server=on,wait=off"])
-        with ISO["Guest"]([*command, *device], log, 300) as guest:
-            # MokManager persists the enrollment and requests a reset.
-            # -no-reboot stops the VM so enforcement can be enabled first.
-            mok["enroll"](guest, monitor, work)
-            guest.shutdown()
+    print("Dakota MokManager firmware before VM: " + mok["firmware_state"](variables, ISO["MOK_GUID"]),
+          flush=True)
+    enrollment_completed = False
+    try:
+        with tpm(state) as device, (work / "mok.log").open("xb") as log:
+            command = qemu("Finite Dakota Qualification", "finite-dakota-iso-enroll")
+            command.extend(["-qmp", f"unix:{monitor},server=on,wait=off"])
+            with ISO["Guest"]([*command, *device], log, 300) as guest:
+                # MokManager persists the enrollment and requests a reset.
+                # -no-reboot stops the VM so enforcement can be enabled first.
+                mok["enroll"](guest, monitor, work)
+                guest.shutdown()
+        enrollment_completed = True
+    finally:
+        if not enrollment_completed:
+            print("Dakota MokManager firmware after failed VM: "
+                  + mok["firmware_state"](variables, ISO["MOK_GUID"]), flush=True)
     firmware_mode(variables, variables, True)
 
+    # Keep per-boot logs and sockets separate from the shared TPM state.
+    boots = work / "boots"
+    boots.mkdir()
     receipts = {}
     for phase in PHASES:
         print(f"Starting Dakota installed boot phase {phase}", flush=True)
-        phase_work = work / phase
+        phase_work = boots / phase
         phase_work.mkdir()
         command = qemu("Finite Dakota Qualification", f"finite-dakota-iso-{phase}")
         command.extend(credentials(
@@ -298,17 +427,17 @@ def qualify(args, work):
             {"finite-dakota-observer": (HERE / "qualify-dakota-iso-guest.sh").read_text()},
         ))
         monitor = phase_work / "qmp.sock"
-        if phase == "recovery":
+        if phase in ("begin", "recovery"):
             command.extend(["-qmp", f"unix:{monitor},server=on,wait=off"])
         if phase == "begin":
             command.extend(nix_media)
         if phase == "stage":
             command.extend(update_media)
         with tpm(state, phase != "recovery") as device, (phase_work / "serial.log").open("xb") as log:
-            with ISO["Guest"]([*command, *device], log, 2200 if phase == "stage" else 600) as guest:
+            with InstalledGuest([*command, *device], log, 2200 if phase == "stage" else 600, phase) as guest:
                 if phase == "recovery":
                     native["unlock"](guest, monitor, phase_work / "unlock.ppm", recovery)
-                observed = guest.record("FINITE_DAKOTA_ISO_BOOT")
+                observed = guest.installed_receipt(monitor, mok, native)
                 validate(observed, update if phase == "updated" else base)
                 if (observed.get("phase") != phase
                         or observed.get("tpmPresent") is not (phase != "recovery")
