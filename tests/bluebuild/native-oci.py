@@ -283,6 +283,26 @@ class CompletedArchive(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'reviewed version'):
             self.verify(bad_importer=True)
 
+    def test_kiri_validation_importer_requires_the_exact_disposable_push(self):
+        actual = 'a' * 64
+        bootc = Path('/nix/store/fixture-importer/bin/bootc')
+        pin = {'bootcVersion': 'bootc 1.17.1', 'architecture': native.platform.machine(),
+               'bootcSha256': 'b' * 64}
+        ref = 'refs/heads/feat/finite-gnome-kiri-lite'
+        env = {'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': 'closure-labs/finite',
+               'GITHUB_REF': ref, 'GITHUB_EVENT_NAME': 'push', 'FINITE_DAKOTA_SCOPE': 'kiri',
+               'GITHUB_WORKFLOW_REF': f'closure-labs/finite/.github/workflows/dakota-qualification.yml@{ref}'}
+        with patch.object(native, 'capture', return_value=pin['bootcVersion']), \
+                patch.object(native, 'sha256', return_value=actual), patch.dict(native.os.environ, env):
+            self.assertEqual(native.check_importer(bootc, pin, actual), actual)
+            for key, value in (('GITHUB_EVENT_NAME', 'workflow_dispatch'), ('FINITE_DAKOTA_SCOPE', 'fresh'),
+                               ('GITHUB_WORKFLOW_REF', f'closure-labs/finite/.github/workflows/build.yml@{ref}'),
+                               ('GITHUB_REF', f'{ref}-other'), ('GITHUB_REPOSITORY', 'example/finite'),
+                               ('GITHUB_ACTIONS', 'false')):
+                with self.subTest(key=key), patch.dict(native.os.environ, {key: value}), \
+                        self.assertRaisesRegex(ValueError, 'disposable'):
+                    native.check_importer(bootc, pin, actual)
+
 
 if __name__ == '__main__':
     unittest.main()

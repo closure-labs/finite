@@ -47,13 +47,20 @@ def check_importer(bootc, lock, validation_sha=None):
     actual = sha256(bootc)
     accepted = {lock['bootcSha256'], *lock.get('additionalBootcSha256', [])}
     if validation_sha is not None:
+        ref = os.environ.get('GITHUB_REF')
+        event = os.environ.get('GITHUB_EVENT_NAME')
+        kiri_ref = 'refs/heads/feat/finite-gnome-kiri-lite'
+        kiri_workflow = f'closure-labs/finite/.github/workflows/dakota-qualification.yml@{kiri_ref}'
+        kiri_validation = (ref == kiri_ref and event == 'push'
+                           and os.environ.get('GITHUB_WORKFLOW_REF') == kiri_workflow
+                           and os.environ.get('FINITE_DAKOTA_SCOPE') == 'kiri')
         if not (os.environ.get('GITHUB_ACTIONS') == 'true'
                 and os.environ.get('GITHUB_REPOSITORY') == 'closure-labs/finite'
-                and os.environ.get('GITHUB_REF') in {
+                and (ref in {
                     'refs/heads/qualification/native-iso', 'refs/heads/qualification/native-lifecycle',
                     'refs/heads/qualification/native-migration', 'refs/heads/qualification/native-graphical-unlock',
                     'refs/heads/qualification/dakota', 'refs/heads/feat/finite-gnome-promotion',
-                } | ({'refs/heads/main'} if os.environ.get('GITHUB_EVENT_NAME') == 'workflow_dispatch' else set())
+                } or (ref == 'refs/heads/main' and event == 'workflow_dispatch') or kiri_validation)
                 and bootc.is_relative_to('/nix/store')
                 and re.fullmatch('[0-9a-f]{64}', validation_sha)):
             raise ValueError('Runner-built importer requires the dedicated disposable qualification workflow')

@@ -230,6 +230,24 @@ def image_manifest(archive):
     return digest
 
 
+def valid_kiri_receipt(value, verity, runtime):
+    if (value.get("schema") != 1 or value.get("rootVerity") != verity or value.get("runtime") != runtime
+            or value.get("secureBoot") is not True
+            or not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", value.get("bootID", ""))):
+        return False
+    engines = value.get("engines")
+    if not isinstance(engines, dict) or engines.get("schema") != 1 or any(engines.get(key) is not True for key in (
+            "disabledByDefault", "kiriOnlyLeavesDockerSocketAbsent", "separateSockets",
+            "defaultBridgeNetworks", "serviceStopped")):
+        return False
+    for name, socket in (("kiri", "/run/kiri/docker.sock"), ("docker", "/run/docker.sock")):
+        engine = engines.get(name)
+        if (not isinstance(engine, dict) or engine.get("socket") != socket
+                or not re.fullmatch(r"[0-9a-f]{64}", engine.get("containerId", ""))):
+            return False
+    return engines["kiri"]["containerId"] != engines["docker"]["containerId"]
+
+
 def qualify(args):
     if not os.access("/dev/kvm", os.R_OK | os.W_OK):
         raise RuntimeError("Hosted Dakota qualification requires accessible KVM")
@@ -286,23 +304,36 @@ def qualify(args):
             "-drive", f"if=pflash,format=raw,file={variables}",
             *drive(target)]
     receipts = []
-    phases = ("baseline", "stage", "updated", "rolled-back") if extended else (
-        "baseline" if graphical else "first", "reboot")
+    if args.kiri:
+        phases = ("baseline",)
+    elif extended:
+        phases = ("baseline", "stage", "updated", "rolled-back")
+    else:
+        phases = ("baseline" if graphical else "first", "reboot")
     for index, name in enumerate(phases):
         first = index == 0
         graphics = ["-vga", "none", "-device", "virtio-vga"] if graphical and first else []
         smbios = ["-smbios", "type=1,product=Finite Dakota Qualification"
-                  + (f",serial=finite-dakota-{name}" if graphical else "")]
+                  + (f",serial=finite-dakota-{name}" if graphical or args.kiri else "")]
         media = []
         if name == "stage":
             disk = readonly_media(iso, state, update_archive, name="update", label="FINITEUPDATE",
                                   metadata=update_identity)
             media = drive(disk, readonly=True, serial="FINITEUPDATE")
-        network = ["-nic", "user,model=virtio-net-pci" if first else "none"]
+        network = ["-nic", "user,model=virtio-net-pci" if first and not args.kiri else "none"]
         timeout = 9300 if first and home else 2400
         print(f"Dakota VM boot {name}", flush=True)
         with (evidence / f"{name}-serial.log").open("xb") as log, \
                 iso["Guest"](boot + smbios + graphics + media + network, log, timeout) as guest:
+            if args.kiri:
+                facts = guest.record("FINITE_DAKOTA_KIRI")
+                if not valid_kiri_receipt(facts, verity, args.base_runtime):
+                    raise RuntimeError("Malformed or incomplete Dakota Kiri coexistence evidence")
+                (evidence / "kiri.json").write_text(json.dumps(facts, indent=2) + "\n")
+                guest.expect(rb"FINITE_DAKOTA_QUALIFICATION_COMPLETE")
+                guest.shutdown()
+                print("Qualified Kiri and Docker coexistence on the signed Dakota desktop image")
+                return
             facts = guest.record("FINITE_DAKOTA_QUALIFICATION")
             expected_verity = update_verity if name == "updated" else verity
             if not valid_receipt(facts, expected_verity, first, home):
@@ -346,6 +377,7 @@ if __name__ == "__main__":
     parser.add_argument("--home", type=Path, metavar="FOUNDATION_SOURCE_JSON",
                         help="require real minimal and developer initialization and offline persistence")
     parser.add_argument("--live-gnome", action="store_true", help="require a live GNOME session on first boot")
+    parser.add_argument("--kiri", action="store_true", help="qualify Kiri and Docker on the first signed boot only")
     parser.add_argument("--update-archive", type=Path, help="exercise live GNOME and the sealed upgrade and rollback")
     parser.add_argument("--update-integrity", type=Path)
     parser.add_argument("--base-runtime")
@@ -355,4 +387,6 @@ if __name__ == "__main__":
         parser.error("An extended preview requires both runtime paths, the update integrity receipt, and Foundation")
     if args.live_gnome and not all((args.base_runtime, args.home)):
         parser.error("Live GNOME qualification requires an expected runtime and Foundation pin")
+    if args.kiri and (args.live_gnome or args.home or args.update_archive or not args.base_runtime):
+        parser.error("Kiri qualification needs the exact runtime and runs independently of home and upgrades")
     qualify(args)

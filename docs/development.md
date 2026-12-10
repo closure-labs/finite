@@ -68,16 +68,16 @@ Before an image build, run `bash scripts/bluebuild/stage.sh PROFILE`. This stage
 approved upstream kernel and modules. The hosted build workflow performs staging
 automatically.
 
-## Run Kiri on the developer images
+## Run Kiri alongside Docker
 
-Finite Dev and Finite Native Dev ship Kiri Lite as an optional container
-engine. Rootless Podman is the default development choice across Finite.
-Kiri's system service is disabled by default. It uses its own socket under
-`/run/kiri` and stores state under `/var/lib/kiri*`. NetworkManager leaves the
-Kiri bridge and virtual Ethernet interface patterns unmanaged so Kiri can
-configure them.
+Finite GNOME, Finite Vintage Dev and Finite Native Dev ship Kiri Lite as an
+optional container engine. Rootless Podman is the default development choice
+across Finite. The Kiri service is disabled by default. It listens on
+`/run/kiri/docker.sock` and stores state under `/var/lib/kiri*`. Docker can run
+at the same time on `/run/docker.sock`. On Finite GNOME, use **Enable Docker**
+in Bluefin Control Center if you need the Docker daemon. [Control Center guide](https://docs.projectbluefin.io/control-center/#features)
 
-On a developer image, an administrator can start the engine and grant a trusted
+An administrator can start Kiri for the current boot and grant a trusted
 developer access. Membership in the `kiri` group is equivalent to root access.
 Replace `developer` with the intended account, then sign out and back in.
 
@@ -86,23 +86,28 @@ sudo usermod -aG kiri developer
 sudo systemctl start kiri.service
 ```
 
-From the developer account, inspect the current Docker context and use the
-`kiri` context explicitly for commands that should go to the Kiri engine.
+From the developer account, create the `kiri` context once. Use it explicitly
+to run commands through Kiri while keeping your usual Docker context.
 
 ```bash
-docker context show
 docker context create kiri --docker host=unix:///run/kiri/docker.sock
 docker --context kiri info
 ```
 
-Stop the optional engine with `sudo systemctl stop kiri.service`. The signed
-RPM is updated through the Finite image. [Kiri on Linux](https://docs.runkiri.com/linux/)
+Stop the optional engine with `sudo systemctl stop kiri.service`. Kiri updates
+through the Finite image. [Kiri on Linux](https://docs.runkiri.com/linux/)
 
 The disposable `qualification/native-iso` workflow checks Kiri on the first
 encrypted Finite Native Dev boot with SELinux enforcing. Its `fresh-acceptance.json`
 includes `kiriSmoke` with the package, Podman version, socket access results,
 and the local smoke image ID. The guest starts and stops Kiri without enabling
 it and runs a container from its sealed Kiri CLI with networking disabled.
+
+The `kiri` scope of **Qualify Finite GNOME** boots the signed GNOME candidate
+on a GitHub runner. It checks the disabled service on first boot, starts Kiri
+and Docker on separate sockets, and runs a local fixture container on each
+engine's default bridge. It records the checks and service cleanup in
+`vm/kiri.json` in the qualification artifact.
 
 ## Work on Home Manager
 

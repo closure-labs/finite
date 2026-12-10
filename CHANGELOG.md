@@ -8,6 +8,11 @@ All notable changes to Finite are documented here. The format follows
 
 Development version: `0.8.6-dev`. The next stable release is 0.8.6.
 
+### Added
+
+- Ship Kiri Lite on Finite GNOME as an optional container engine. It is disabled
+  by default and uses `/run/kiri/docker.sock` so it can run alongside Docker.
+
 ## [0.8.6-dev]
 
 ### Changed
