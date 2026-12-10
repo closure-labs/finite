@@ -354,6 +354,14 @@ To run the same per-profile recovery pass on GitHub:
 gh workflow run update-bluefin.yml --ref main
 ```
 
+[Dakota stable installer UKI tracker](https://github.com/closure-labs/finite/actions/workflows/dakota-uki-watch.yml)
+reports the state of [Dakota #2017](https://github.com/projectbluefin/dakota/issues/2017),
+the latest stable release, and boot-entry evidence from the installer’s source.
+The report distinguishes the release tag from the source revision and image
+digest used by a recent upstream stable ISO build when that receipt is available.
+Confirm the installed ESP, Secure Boot, PCR 11 measurement, and disk unlock
+on the exact candidate in qualification.
+
 ## Image signing
 
 `cosign.pub` is the public trust key. The matching private key belongs in the
