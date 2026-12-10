@@ -36,31 +36,30 @@ in {
   filesystem-tools = pkgs.e2fsprogs.bin;
   iso-host-tools = pkgs.just;
 
-  payload =
-    assert backport != null;
-    assert pin.version == "3.24.5";
-    assert upstream.rev == backport.revision;
-    assert builtins.hashFile "sha256" patchFile == backport.patchSha256;
-      pkgs.runCommand "finite-dakota-nix-payload" {} ''
-        mkdir -p "$out/nix-runtime/store"
-        cp ${pinFile} "$out/determinate-nix.json"
-        cp ${closure}/registration "$out/nix-runtime/registration"
-        cp ${closure}/store-paths "$out/nix-runtime/store-paths"
-        while IFS= read -r path; do
-          cp -a "$path" "$out/nix-runtime/store/"
-        done < ${closure}/store-paths
-        ${pkgs.python3}/bin/python3 - "$out/nix-runtime/runtime.json" <<'PY'
-        import hashlib, json, pathlib, sys
-        digest = lambda p: hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
-        pathlib.Path(sys.argv[1]).write_text(json.dumps({
-          "schema": 1, "runtime": "${runtime}",
-          "binarySha256": digest("${runtime}/bin/nix"),
-          "library": "${library}",
-          "librarySha256": digest("${library}"),
-          "sourceRevision": "${backport.revision}",
-          "patchedSourceSha256": "${backport.patchedSourceSha256}",
-          "patchSha256": digest("${patch}")
-        }, indent=2) + "\n")
-        PY
-      '';
+  payload = assert backport != null;
+  assert pin.version == "3.24.5";
+  assert upstream.rev == backport.revision;
+  assert builtins.hashFile "sha256" patchFile == backport.patchSha256;
+    pkgs.runCommand "finite-dakota-nix-payload" {} ''
+      mkdir -p "$out/nix-runtime/store"
+      cp ${pinFile} "$out/determinate-nix.json"
+      cp ${closure}/registration "$out/nix-runtime/registration"
+      cp ${closure}/store-paths "$out/nix-runtime/store-paths"
+      while IFS= read -r path; do
+        cp -a "$path" "$out/nix-runtime/store/"
+      done < ${closure}/store-paths
+      ${pkgs.python3}/bin/python3 - "$out/nix-runtime/runtime.json" <<'PY'
+      import hashlib, json, pathlib, sys
+      digest = lambda p: hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
+      pathlib.Path(sys.argv[1]).write_text(json.dumps({
+        "schema": 1, "runtime": "${runtime}",
+        "binarySha256": digest("${runtime}/bin/nix"),
+        "library": "${library}",
+        "librarySha256": digest("${library}"),
+        "sourceRevision": "${backport.revision}",
+        "patchedSourceSha256": "${backport.patchedSourceSha256}",
+        "patchSha256": digest("${patch}")
+      }, indent=2) + "\n")
+      PY
+    '';
 }
