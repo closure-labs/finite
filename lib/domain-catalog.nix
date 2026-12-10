@@ -2,15 +2,15 @@
 {homeCatalog}: let
   imageProfiles = {
     bluefin = {
-      name = "finite";
+      name = "finite-vintage";
       order = 40;
     };
     bluefin-dx = {
-      name = "finite-dev";
+      name = "finite-vintage-dev";
       order = 30;
     };
     bluefin-gnomeos = {
-      name = "finite-gnomeos";
+      name = "finite-gnome";
       order = 20;
     };
   };

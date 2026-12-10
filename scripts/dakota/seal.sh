@@ -23,7 +23,7 @@ done
 	exit 1
 }
 arguments=(--source "$source" --output "$output" --work "$work" --tools "$tools"
-	--profile finite-gnomeos --revision "$(git -C "$root" rev-parse HEAD)" --epoch "$(date +%s)"
+	--profile finite-gnome --revision "$(git -C "$root" rev-parse HEAD)" --epoch "$(date +%s)"
 	--validation-only --validation-certificate "$certificate" --validation-key "$key")
 if [[ -n $importer_sha ]]; then arguments+=(--validation-importer-sha256 "$importer_sha"); fi
 exec python3 "$root/scripts/bluebuild/seal-native.py" "${arguments[@]}"

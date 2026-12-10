@@ -40,7 +40,8 @@ systemctl --global -f enable "${units[@]}"
 if [[ $profile == finite-dev ]]; then
   bash "$CONFIG_DIRECTORY/scripts/install-kiri-lite.sh"
 fi
-bash "$CONFIG_DIRECTORY/scripts/profile.sh" "$profile" "$foundation" generic-x86_64 "$profile"
+channel=$(jq -er .updateChannel /ctx/plan.json)
+bash "$CONFIG_DIRECTORY/scripts/profile.sh" "$profile" "$foundation" generic-x86_64 "$channel"
 
 # Same dracut semantics as BlueBuild initramfs@v1; no host-derived archive.
 dracut=/usr/bin/dracut

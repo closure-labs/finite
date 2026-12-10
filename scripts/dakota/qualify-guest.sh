@@ -78,7 +78,8 @@ qualify_home_user() {
   [[ $home == "/var/home/$user" ]]
   local profile=$work/$user.profile.json
   local config=$home/.config/home-manager session=/run/user/$expected_uid
-  local generation zsh
+  local generation zsh tool
+  local developer_tools='[]'
   local -a roles=()
   local -a user_session=("${user_service[@]}" --uid="$user" --gid="$user" env -i
     "HOME=$home" "USER=$user" PATH=/usr/bin:/bin
@@ -130,18 +131,32 @@ qualify_home_user() {
       "$home/.config/ghostty/config.ghostty")
     [[ -n $zsh && -x $zsh ]]
   fi
+  if jq -e '.packages | has("devcontainer")' /usr/share/finite/home-profile-catalog.json >/dev/null; then
+    for tool in devcontainer podman-compose just uv; do
+      if [[ $selection == developer ]]; then
+        [[ -x $generation/home-path/bin/$tool ]]
+      else
+        [[ ! -e $generation/home-path/bin/$tool ]]
+      fi
+    done
+    if [[ $selection == developer ]]; then
+      developer_tools='["devcontainer","podman-compose","just","uv"]'
+    fi
+  fi
 
   jq -cn --arg selection "$selection" --arg account "$user" --arg generation "$generation" \
+    --argjson developerTools "$developer_tools" \
     --arg profile "$(sha256sum "$config/profile.json" | cut -d' ' -f1)" \
     --arg lock "$(sha256sum "$config/flake.lock" | cut -d' ' -f1)" \
     --arg customization "$(sha256sum "$config/customize.nix" | cut -d' ' -f1)" \
     '{selection:$selection,account:$account,generation:$generation,profileSha256:$profile,
-      lockSha256:$lock,customizationSha256:$customization,portalConfiguration:true}'
+      lockSha256:$lock,customizationSha256:$customization,portalConfiguration:true,
+      developerTools:$developerTools}'
 }
 
 home_evidence=null
 if [[ -e /usr/share/finite/profile.json ]]; then
-  jq -e '.schema == 1 and .profile == "finite-gnomeos" and .foundation == "bluefin-gnomeos"' \
+  jq -e '.schema == 1 and .profile == "finite-gnome" and .foundation == "bluefin-gnomeos"' \
     /usr/share/finite/profile.json > /dev/null
   metadata=/usr/share/finite/foundation-source.json
   foundation_rev=$(jq -er '.rev | select(test("^[0-9a-f]{40}$"))' "$metadata")

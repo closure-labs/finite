@@ -1,7 +1,7 @@
-name: Qualify Dakota Determinate preview
+name: Qualify Finite GNOME
 on:
   push:
-    branches: [qualification/dakota]
+    branches: [feat/finite-gnome-promotion]
   workflow_dispatch:
     inputs:
       scope:
@@ -18,7 +18,10 @@ env:
   FINITE_CI_VARS: ${{ toJSON(vars) }}
 jobs:
   determinate:
-    if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/qualification/dakota'
+    if: >-
+      github.repository == 'closure-labs/finite' &&
+      (github.ref == 'refs/heads/feat/finite-gnome-promotion' ||
+       (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'))
     name: Build and boot the Determinate candidate
     runs-on: ubuntu-24.04
     timeout-minutes: 330
@@ -49,7 +52,7 @@ jobs:
         run: |
           bash tests/dakota/runtime.sh
           python3 tests/home/first-login.py
-      - name: Qualify the Dakota preview
+      - name: Qualify Finite GNOME
         env:
           FINITE_DAKOTA_SCOPE: ${{ inputs.scope || 'fresh' }}
         run: python3 scripts/native-installer/watch-memory.py bash scripts/dakota/qualify-hosted.sh
@@ -57,14 +60,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dakota-determinate-${{ github.run_id }}-${{ github.run_attempt }}
+          name: finite-gnome-qualification-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/finite-dakota-evidence/
           if-no-files-found: warn
           retention-days: 7
       - name: Retain the separately signed physical pilot kit
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dakota-physical-pilot-${{ github.run_id }}-${{ github.run_attempt }}
+          name: finite-gnome-physical-pilot-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/finite-dakota-pilot/
           if-no-files-found: error
           retention-days: 7

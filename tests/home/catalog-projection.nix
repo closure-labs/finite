@@ -43,9 +43,10 @@
   }) (catalog.classificationsByName or {});
 in
   assert builtins.attrNames expanded.foundationsByName == ["bluefin" "bluefin-dx" "bluefin-gnomeos" "finite"];
-  assert builtins.attrNames expanded.profilesByName == ["finite" "finite-dev" "finite-gnomeos"];
-  assert expanded.profilesByName.finite-dev.foundation == "bluefin-dx";
-  assert expanded.profilesByName.finite-gnomeos.foundation == "bluefin-gnomeos";
+  assert builtins.attrNames expanded.profilesByName == ["finite-gnome" "finite-vintage" "finite-vintage-dev"];
+  assert expanded.profilesByName.finite-vintage.foundation == "bluefin";
+  assert expanded.profilesByName.finite-vintage-dev.foundation == "bluefin-dx";
+  assert expanded.profilesByName.finite-gnome.foundation == "bluefin-gnomeos";
   assert expanded.foundationsByName.finite.profiles == {};
   assert current.classifications == expectedGroups;
   assert builtins.all (name: current.roles.${name}.classification == (catalog.rolesByName.${name}.classification or null)) catalog.roleNames;

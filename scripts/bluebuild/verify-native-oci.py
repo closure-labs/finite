@@ -52,8 +52,8 @@ def check_importer(bootc, lock, validation_sha=None):
                 and os.environ.get('GITHUB_REF') in {
                     'refs/heads/qualification/native-iso', 'refs/heads/qualification/native-lifecycle',
                     'refs/heads/qualification/native-migration', 'refs/heads/qualification/native-graphical-unlock',
-                    'refs/heads/qualification/dakota',
-                }
+                    'refs/heads/qualification/dakota', 'refs/heads/feat/finite-gnome-promotion',
+                } | ({'refs/heads/main'} if os.environ.get('GITHUB_EVENT_NAME') == 'workflow_dispatch' else set())
                 and bootc.is_relative_to('/nix/store')
                 and re.fullmatch('[0-9a-f]{64}', validation_sha)):
             raise ValueError('Runner-built importer requires the dedicated disposable qualification workflow')

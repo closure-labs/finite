@@ -2,7 +2,12 @@
 set -euo pipefail
 trap 'printf "Dakota qualification stopped at line %s (%s)\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
 [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REPOSITORY:-} == closure-labs/finite ]]
-[[ ${GITHUB_REF:-} == refs/heads/qualification/dakota && $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+[[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+case "${GITHUB_REF:-}:${GITHUB_EVENT_NAME:-}" in
+refs/heads/feat/finite-gnome-promotion:push | refs/heads/feat/finite-gnome-promotion:workflow_dispatch | \
+refs/heads/main:workflow_dispatch) ;;
+*) printf 'Finite GNOME qualification requires its same-repository hosted workflow.\n' >&2; exit 2 ;;
+esac
 
 umask 077
 work=$(mktemp -d "$RUNNER_TEMP/finite-dakota.XXXXXXXX")
@@ -105,7 +110,7 @@ openssl req -new -newkey rsa:3072 -nodes -x509 -sha256 -days 30 \
 	2>"$work/pilot-keygen.log"
 bash scripts/dakota/build.sh --home-payload "$pilot_payload" --home-tools "$home_tools" \
 	--output "$work/pilot.raw.oci.tar"
-bash scripts/dakota/seal.sh --source "$work/pilot.raw.oci.tar" --output "$pilot/finite-gnomeos.oci.tar" \
+bash scripts/dakota/seal.sh --source "$work/pilot.raw.oci.tar" --output "$pilot/finite-gnome.oci.tar" \
 	--work "$work/pilot-seal" --tools "$tools" --certificate "$pilot/pilot.pem" --key "$work/pilot.key" \
 	--validation-importer-sha256 "$importer_sha"
 rm -- "$work/pilot.key"
@@ -115,7 +120,7 @@ cp -- "$evidence/inputs.json" "$pilot/inputs.json"
 cp -- "$evidence/vm/qualification.json" "$pilot/hosted-qualification.json"
 cp -- docs/dakota-physical-pilot.md "$pilot/README.md"
 jq -n --arg runtime "$pilot_runtime" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
-	--arg manifest "$(skopeo inspect --format '{{.Digest}}' "oci-archive:$pilot/finite-gnomeos.oci.tar")" \
+	--arg manifest "$(skopeo inspect --format '{{.Digest}}' "oci-archive:$pilot/finite-gnome.oci.tar")" \
 	'{schema:1,signing:"physical-pilot",runtime:$runtime,runId:$run,runAttempt:$attempt,manifestDigest:$manifest}' \
 	> "$pilot/pilot.json"
 mv -- "$pilot" "$RUNNER_TEMP/finite-dakota-pilot"

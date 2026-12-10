@@ -3,11 +3,11 @@ set -euo pipefail
 
 payload=$(realpath "${1:?image payload directory required}")
 target=$(realpath "${2:?staging root required}")
-profile=${FINITE_DAKOTA_IMAGE_TARGET:-finite-gnomeos}
+profile=${FINITE_DAKOTA_IMAGE_TARGET:-finite-gnome}
 source_root=$(cd "$(dirname "$0")/../.." && pwd)
 system_files="$source_root/files/system"
 case "$profile" in
-finite-gnomeos | finite-gnomeos-community) ;;
+finite-gnome | finite-gnomeos-community) ;;
 *) echo "Unsupported Dakota image target: $profile" >&2; exit 2 ;;
 esac
 

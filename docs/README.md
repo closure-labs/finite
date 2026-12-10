@@ -16,6 +16,7 @@
 - [Review security findings](security-review.md)
 - [Configure CL Decider and reviewer access](maintainer-decision-app.md)
 - [Qualify an image on a workstation](workstation-qualification.md)
+- [Install and qualify the Finite GNOME physical pilot](dakota-physical-pilot.md)
 - [See the project roadmap](roadmap.md)
 
 ## Technical references and reports

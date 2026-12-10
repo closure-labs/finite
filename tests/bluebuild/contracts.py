@@ -8,8 +8,8 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 EXPECTED = {
-    'finite': ('bluefin', 'generic-x86_64', ['finite', 'latest']),
-    'finite-dev': ('bluefin-dx', 'generic-x86_64', ['finite-dev']),
+    'finite': ('bluefin', 'generic-x86_64', ['finite-vintage', 'finite', 'latest']),
+    'finite-dev': ('bluefin-dx', 'generic-x86_64', ['finite-vintage-dev', 'finite-dev']),
     'finite-native': ('bluefin', 'generic-x86_64', ['finite-native']),
     'finite-native-dev': ('bluefin-dx', 'generic-x86_64', ['finite-native-dev']),
 }

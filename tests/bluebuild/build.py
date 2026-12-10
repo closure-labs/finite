@@ -45,7 +45,7 @@ class BuildInputs(unittest.TestCase):
             shutil.copytree(ROOT / 'sources', root / 'sources')
             path = root / 'recipes/finite.yml'
             publication_recipe = path.read_text().replace('labels:\n', 'labels:\n  io.finite.build-inputs: "v1:fixture"\n')
-            publication_recipe = publication_recipe.replace('alt-tags: [finite, latest]', 'alt-tags: [candidate-finite]')
+            publication_recipe = publication_recipe.replace('alt-tags: [finite-vintage, finite, latest]', 'alt-tags: [candidate-finite]')
             path.write_text(publication_recipe)
             locked, _ = build_inputs.prepare('finite', root)
             loaded = yaml.safe_load(yaml.safe_dump(locked, sort_keys=False))
