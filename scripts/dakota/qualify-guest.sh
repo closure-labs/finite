@@ -1,5 +1,45 @@
 #!/usr/bin/bash
 # Runs only in the dedicated VM, never in a release image or on the runner.
+check_secure_boot() {
+  local secure_boot=$1 lockdown=$2 efi_bytes flag kernel_log
+  # The EFI attributes precede the one-byte Secure Boot value.
+  if [[ -r $secure_boot ]] && efi_bytes=$(od -An -tu1 -N5 < "$secure_boot") &&
+      read -r _ _ _ _ flag <<< "$efi_bytes" && [[ -n $flag ]]; then
+    [[ $flag == 1 ]] || return 1
+  else
+    # x86 records the EFI Secure Boot state even if runtime reads fail.
+    kernel_log=$(journalctl -k -b --no-pager -o cat) || return 1
+    grep -Fxq 'Secure boot enabled' <<< "$kernel_log" || return 1
+  fi
+  grep -Eq '\[(integrity|confidentiality)\]' "$lockdown"
+}
+
+type1_boot_evidence() {
+  local status=$1 cmdline=$2 evidence digest argument composefs_argument=
+  local -a arguments=()
+  # bootc serializes the BootType enum as Bls, independently of its CLI spelling.
+  evidence=$(jq -ce '
+    .status.booted.composefs
+    | select(.bootloader == "systemd" and .bootType == "Bls" and .missingVerityAllowed == false)
+    | select(.verity | strings | test("^[0-9a-f]{128}$"))
+    | {bootType, bootloader, missingVerityAllowed, rootVerity: .verity}
+  ' <<< "$status") || return 1
+  digest=$(jq -er .rootVerity <<< "$evidence") || return 1
+  read -r -a arguments <<< "$cmdline"
+  for argument in "${arguments[@]}"; do
+    [[ $argument == composefs.digest=* ]] || continue
+    [[ -z $composefs_argument ]] || return 1
+    composefs_argument=$argument
+  done
+  [[ $composefs_argument == "composefs.digest=v1-sha512-12:$digest" ]] || return 1
+  printf '%s\n' "$evidence"
+}
+
+# Local fixtures source the checks without entering the VM service.
+if [[ ${BASH_SOURCE[0]} != "$0" ]]; then
+  return
+fi
+
 set -Eeuo pipefail
 [[ $(systemd-detect-virt --vm) =~ ^(qemu|kvm)$ ]]
 [[ $(cat /sys/class/dmi/id/product_name) == 'Finite Dakota Qualification' ]]
@@ -30,24 +70,11 @@ if [[ -x /usr/libexec/finite/dakota-qualify-gnome ]]; then
 fi
 [[ $provider == determinate ]]
 [[ $runtime =~ ^/nix/store/[0-9a-z]{32}-determinate-nix-[[:alnum:].+-]+$ ]]
-secure_boot=/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c
-# Read from the start of the efivarfs pseudo-file. Its first four bytes
-# describe the EFI attributes and the fifth is the Secure Boot flag.
-if efi_bytes=$(od -An -tu1 -N5 < "$secure_boot") &&
-    read -r _ _ _ _ secure_boot_flag <<< "$efi_bytes" && [[ -n $secure_boot_flag ]]; then
-  [[ $secure_boot_flag == 1 ]]
-else
-  # The x86 kernel records the EFI Secure Boot state passed at boot, even
-  # when runtime firmware variable reads are unavailable.
-  kernel_log=$(journalctl -k -b --no-pager -o cat)
-  grep -Fxq 'Secure boot enabled' <<< "$kernel_log"
-fi
-grep -Eq '\[(integrity|confidentiality)\]' /sys/kernel/security/lockdown
+check_secure_boot /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c \
+  /sys/kernel/security/lockdown
 
 status=$(bootc status --json)
-booted=$(jq -er '.status.booted.composefs | select(.bootloader == "systemd" and .bootType == "Uki" and .missingVerityAllowed == false).verity' <<< "$status")
-[[ $booted =~ ^[0-9a-f]{128}$ ]]
-grep -Fqw "composefs.digest=v1-sha512-12:$booted" /proc/cmdline
+boot_evidence=$(type1_boot_evidence "$status" "$(< /proc/cmdline)")
 mountpoint -q /nix
 [[ $(stat -c '%d:%i' /nix) == "$(stat -c '%d:%i' "$persistent")" ]]
 [[ $(stat -c '%u:%g' "$persistent") == 0:0 && $(cat /nix/.finite-provider) == "$provider" ]]
@@ -250,12 +277,13 @@ esac
 if [[ $initial == true ]]; then
   cat /proc/sys/kernel/random/boot_id > "$marker"
 fi
-receipt=$(jq -cn --arg provider "$provider" --arg runtime "$runtime" --arg verity "$booted" \
+receipt=$(jq -cn --arg provider "$provider" --arg runtime "$runtime" --argjson boot "$boot_evidence" \
   --arg bootID "$(cat /proc/sys/kernel/random/boot_id)" --argjson initial "$initial" \
   --arg phase "$phase" --argjson home "$home_evidence" --argjson gnome "$gnome_evidence" \
   --argjson lifecycle "$lifecycle_evidence" \
-  '{marker:"FINITE_DAKOTA_QUALIFICATION",value:{schema:1,provider:$provider,runtime:$runtime,rootVerity:$verity,
+  '{marker:"FINITE_DAKOTA_QUALIFICATION",value:{schema:1,provider:$provider,runtime:$runtime,
     bootID:$bootID,firstBoot:$initial,secureBoot:true,persistentStore:true,ordinaryUsers:2,coldSubstitutions:$initial,sandboxBuilds:$initial}}
+    | .value += $boot
     | if $home == null then . else .value.home = $home end
     | if $phase == "standard" then . else .value.phase = $phase end
     | if $gnome == null then . else .value.gnome = $gnome end

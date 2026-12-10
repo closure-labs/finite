@@ -4,11 +4,14 @@ ARG BASE_DIGEST
 ARG FINITE_REVISION
 USER 0
 
-# Dakota's own loader is signed by a different certificate. The preview
-# installs the separately signed Finite loader and UKI after assembly.
+# Keep Dakota's signed loader and kernel with the separate upstream initramfs.
+# The installer owns the ESP and the Type #1 boot entries.
 RUN test ! -e /nix && test ! -L /nix \
-    && test -z "$(find /boot/EFI/Linux -name '*.efi' -print -quit 2>/dev/null)" \
-    && test -f /usr/lib/systemd/boot/efi/linuxx64.efi.stub \
+    && test -s /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed \
+    && test -s /usr/lib/dakota/secure-boot/dakota-secure-boot.der \
+    && set -- /usr/lib/modules/*/vmlinuz \
+    && test "$#" -eq 1 \
+    && test -s "$1" && test -s "${1%/vmlinuz}/initramfs.img" \
     && install -d /usr/lib/composefs \
     && { test -f /usr/lib/composefs/setup-root-conf.toml \
          || install -m 0644 /dev/null /usr/lib/composefs/setup-root-conf.toml; } \
@@ -27,4 +30,4 @@ LABEL org.opencontainers.image.source="https://github.com/closure-labs/finite" \
       org.opencontainers.image.base.digest="${BASE_DIGEST}" \
       org.opencontainers.image.ref.name="ghcr.io/closure-labs/finite:finite-gnome" \
       io.finite.profile="finite-gnome" \
-      io.finite.boot-architecture="native-composefs"
+      io.finite.boot-architecture="dakota-type1"

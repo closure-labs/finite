@@ -5,6 +5,7 @@
   "release": "stable-20261208",
   "repository": "https://github.com/projectbluefin/dakota",
   "revision": "4e72c01c2fa12198221a2f5e501c7e6545efec84",
+  "bootCertificateDerSha256": "b261aa6adf2702563105b6db8234729e4f7ad384a7b5e7f5e32c46c8153b0d7c",
   "certificateIdentity": "https://github.com/projectbluefin/dakota/.github/workflows/publish.yml@refs/heads/testing",
   "issuer": "https://token.actions.githubusercontent.com"
 }

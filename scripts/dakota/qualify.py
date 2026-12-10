@@ -15,6 +15,9 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 INSTALLER = ROOT / "scripts/vm-composefs"
 NATIVE_INSTALLER = ROOT / "scripts/native-installer"
+sys.path.insert(0, str(ROOT / "scripts/bluebuild"))
+
+import native_oci
 
 
 def sha256(path):
@@ -35,10 +38,12 @@ def boot_inputs(archive, integrity, certificate):
     verity = receipt.get("bootableRootDigest", "")
     certificate_der = run("openssl", "x509", "-in", certificate, "-outform", "DER",
                           stdout=subprocess.PIPE, timeout=30).stdout
-    if (receipt.get("strictVerity") is not True or not re.fullmatch(r"[0-9a-f]{128}", verity)
+    if (receipt.get("schema") != 1 or receipt.get("bootType") != "Bls"
+            or not re.fullmatch(r"[0-9a-f]{128}", verity)
+            or image_manifest(archive) != receipt.get("manifestDigest")
             or sha256(archive) != receipt.get("archiveSha256")
             or hashlib.sha256(certificate_der).hexdigest() != receipt.get("certificateDerSha256")):
-        raise ValueError("Sealed archive or disposable certificate differs from its integrity receipt")
+        raise ValueError("Type #1 archive or Dakota certificate differs from its integrity receipt")
     return verity
 
 
@@ -64,7 +69,7 @@ def make_installer_disk(archive, installer_disk):
         mountpoint.rmdir()
 
 
-def build_installer(state, key, certificate, bootstrap_image):
+def build_installer(state, bootstrap_image):
     context = state / "installer-context"
     context.mkdir()
     for name in ("Containerfile", "install.sh", "provision.sh", "finite-vm-install.service", "finite-vm-provision.service"):
@@ -76,12 +81,12 @@ def build_installer(state, key, certificate, bootstrap_image):
         ssh_key = Path(key_dir) / "throwaway"
         run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", ssh_key, timeout=30)
         shutil.copyfile(ssh_key.with_suffix(".pub"), context / "ssh-key.pub")
-    # The bootstrap boots directly, bypassing its Secure Boot loader. The
-    # same isolated build interface still validates both signing inputs.
+    # QEMU boots the installer kernel directly. Only the installed Dakota
+    # boot artifacts are verified using the upstream certificate.
     image_tag = f"finite-dakota-bootstrap:{os.getpid()}"
     run(docker, "build", "--pull=false", "--target", "rootfs", "-t", image_tag,
         "--build-arg", f"BASE_IMAGE={bootstrap_image}",
-        "--secret", f"id=secureboot_key,src={key}", "--secret", f"id=secureboot_cert,src={certificate}",
+        "--build-arg", "SIGN_BOOTSTRAP_LOADER=false",
         "-f", context / "Containerfile", context)
     container = output(docker, "create", image_tag, "/bin/true")
     archive = state / "installer.tar"
@@ -162,6 +167,8 @@ def valid_home_receipt(value, expected):
 def valid_receipt(value, verity, first, home=None):
     return (value.get("schema") == 1 and value.get("provider") == "determinate"
             and value.get("rootVerity") == verity and value.get("firstBoot") is first
+            and value.get("bootloader") == "systemd" and value.get("bootType") == "Bls"
+            and value.get("missingVerityAllowed") is False
             and value.get("secureBoot") is True and value.get("persistentStore") is True
             and value.get("ordinaryUsers") == 2 and value.get("coldSubstitutions") is first
             and value.get("sandboxBuilds") is first
@@ -224,10 +231,11 @@ def validate_transitions(receipts, update_identity):
 
 
 def image_manifest(archive):
-    digest = output("skopeo", "inspect", "--format", "{{.Digest}}", f"oci-archive:{archive}")
-    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
-        raise ValueError("Invalid manifest digest for sealed Dakota archive")
-    return digest
+    image = native_oci.Image(archive)
+    try:
+        return image.index["manifests"][0]["digest"]
+    finally:
+        image.close()
 
 
 def qualify(args):
@@ -236,7 +244,7 @@ def qualify(args):
     state, evidence = args.state.resolve(), args.evidence.resolve()
     if state == evidence or evidence.is_relative_to(state) or state.is_relative_to(evidence):
         raise ValueError("VM scratch and uploaded evidence directories must be independent")
-    archive, key, certificate = (path.resolve(strict=True) for path in (args.archive, args.key, args.certificate))
+    archive, certificate = (path.resolve(strict=True) for path in (args.archive, args.certificate))
     verity = boot_inputs(archive, args.integrity, certificate)
     home = expected_home_metadata(args.home)
     extended = args.update_archive is not None
@@ -248,7 +256,7 @@ def qualify(args):
         versions = [runtime_pattern.fullmatch(path) for path in (args.base_runtime, args.update_runtime)]
         if (not all(versions) or tuple(map(int, versions[0][1].split('.'))) >= tuple(map(int, versions[1][1].split('.')))
                 or update_verity == verity):
-            raise ValueError("Lifecycle qualification requires a newer Determinate version and a distinct sealed root")
+            raise ValueError("Lifecycle qualification requires a newer Determinate version and a distinct composefs root")
         update_identity = {"archiveSha256": sha256(update_archive), "bootableRootDigest": update_verity,
                            "manifestDigest": image_manifest(update_archive), "runtimePath": args.update_runtime}
     state.mkdir(mode=0o700, parents=True)
@@ -260,7 +268,7 @@ def qualify(args):
     run("virt-fw-vars", "--input", firmware / "OVMF_VARS_4M.ms.fd", "--output", variables,
         "--add-db", "49bc8d48-6a60-4e4d-83e7-2b3b25f6e96a", certificate, "--sb", timeout=30)
 
-    installer, kernel = build_installer(state, key, certificate, args.bootstrap_image)
+    installer, kernel = build_installer(state, args.bootstrap_image)
     source = readonly_media(iso, state, archive, name="source", label="FINITEINPUTS")
     target = state / "target.raw"
     run("qemu-img", "create", "-f", "raw", target, "64G", timeout=30)
@@ -340,13 +348,13 @@ def qualify(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    for arg in ("archive", "integrity", "certificate", "key", "state", "evidence"):
+    for arg in ("archive", "integrity", "certificate", "state", "evidence"):
         parser.add_argument("--" + arg, type=Path, required=True)
     parser.add_argument("--bootstrap-image", required=True, metavar="LOCAL_IMAGE")
     parser.add_argument("--home", type=Path, metavar="FOUNDATION_SOURCE_JSON",
                         help="require real minimal and developer initialization and offline persistence")
     parser.add_argument("--live-gnome", action="store_true", help="require a live GNOME session on first boot")
-    parser.add_argument("--update-archive", type=Path, help="exercise live GNOME and the sealed upgrade and rollback")
+    parser.add_argument("--update-archive", type=Path, help="exercise live GNOME and Type #1 upgrade and rollback")
     parser.add_argument("--update-integrity", type=Path)
     parser.add_argument("--base-runtime")
     parser.add_argument("--update-runtime")

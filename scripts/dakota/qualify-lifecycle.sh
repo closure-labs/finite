@@ -35,7 +35,9 @@ jq -e --arg runtime "$runtime" --arg version "$version" --arg binary "$runtime_s
 boot_status() { bootc status --json; }
 deployment_verity() {
   jq -er --arg slot "$1" --arg pattern "$root_digest" '
-    .status[$slot].composefs | select(.missingVerityAllowed == false) | .verity | select(test($pattern))' <<< "$2"
+    .status[$slot].composefs
+    | select(.bootloader == "systemd" and .bootType == "Bls" and .missingVerityAllowed == false)
+    | .verity | strings | select(test($pattern))' <<< "$2"
 }
 status=$(boot_status)
 booted=$(deployment_verity booted "$status")

@@ -19,10 +19,13 @@ RUN chmod 755 /usr/libexec/finite-vm/*.sh && \
     systemctl set-default multi-user.target && \
     kver=$(ls /usr/lib/modules) && \
     dracut --force --no-hostonly --omit ostree --add bootc /usr/lib/modules/$kver/initramfs.img "$kver"
+ARG SIGN_BOOTSTRAP_LOADER=true
 RUN --mount=type=secret,id=secureboot_key --mount=type=secret,id=secureboot_cert \
-    sbsign --key /run/secrets/secureboot_key --cert /run/secrets/secureboot_cert \
-      --output /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed \
-      /usr/lib/systemd/boot/efi/systemd-bootx64.efi
+    if [ "$SIGN_BOOTSTRAP_LOADER" = true ]; then \
+      sbsign --key /run/secrets/secureboot_key --cert /run/secrets/secureboot_cert \
+        --output /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed \
+        /usr/lib/systemd/boot/efi/systemd-bootx64.efi; \
+    fi
 
 FROM ${ROOTFS_IMAGE} AS split
 RUN mkdir /kernel && bootc container split-kernel-and-rootfs --rootfs / --output /kernel

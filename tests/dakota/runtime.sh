@@ -68,6 +68,40 @@ expect_failure() {
 	fi
 }
 
+# Exercise the actual guest predicates without EFI, bootc, or a VM.
+source scripts/dakota/qualify-guest.sh
+digest=$(printf 'a%.0s' {1..128})
+boot_arg="composefs.digest=v1-sha512-12:$digest"
+composefs=$(jq -cn --arg digest "$digest" '
+	{bootloader:"systemd",bootType:"Bls",missingVerityAllowed:false,verity:$digest}')
+boot_status() {
+	jq -cn --argjson composefs "$1" '{status:{booted:{composefs:$composefs}}}'
+}
+status=$(boot_status "$composefs")
+type1_boot_evidence "$status" "rw quiet $boot_arg" | jq -e --arg digest "$digest" '
+	. == {bootloader:"systemd",bootType:"Bls",missingVerityAllowed:false,rootVerity:$digest}' >/dev/null
+for invalid in '.bootType = "Uki"' '.bootType = "bls"' '.bootloader = "grub"' \
+	'.missingVerityAllowed = true' 'del(.missingVerityAllowed)' '.verity = "unverified"'; do
+	expect_failure type1_boot_evidence "$(boot_status "$(jq -c "$invalid" <<< "$composefs")")" "$boot_arg"
+done
+expect_failure type1_boot_evidence "$status" rw
+expect_failure type1_boot_evidence "$status" "rw $boot_arg $boot_arg"
+expect_failure type1_boot_evidence "$status" "rw ${boot_arg/:/:?}"
+
+secure_boot="$test_root/SecureBoot"
+lockdown="$test_root/lockdown"
+printf '\007\000\000\000\001' > "$secure_boot"
+printf 'none [integrity] confidentiality\n' > "$lockdown"
+check_secure_boot "$secure_boot" "$lockdown"
+printf '[none] integrity confidentiality\n' > "$lockdown"
+expect_failure check_secure_boot "$secure_boot" "$lockdown"
+printf 'none [integrity] confidentiality\n' > "$lockdown"
+printf '\007\000\000\000\000' > "$secure_boot"
+journalctl() { printf '%s\n' 'Secure boot enabled'; }
+expect_failure check_secure_boot "$secure_boot" "$lockdown"
+check_secure_boot "$test_root/unavailable" "$lockdown"
+unset -f journalctl
+
 printf 'community\n' >"$payload/provider"
 make_payload "$first"
 "$state_command"
