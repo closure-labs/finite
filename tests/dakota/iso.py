@@ -2,10 +2,14 @@
 import base64
 import contextlib
 import io
+import os
 from pathlib import Path
 import runpy
+import stat
+import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 HARNESS = runpy.run_path(str(ROOT / "scripts/dakota/qualify-dakota-iso.py"))
@@ -67,6 +71,40 @@ class DakotaIsoTests(unittest.TestCase):
         self.assertEqual(HARNESS["private_recovery"]({"recoveryKey": key}), key)
         with self.assertRaisesRegex(ValueError, "valid Dakota recovery"):
             HARNESS["private_recovery"]({"recoveryKey": "placeholder"})
+
+    def test_selects_blank_disk_by_exact_virtual_serial_and_matching_devno(self):
+        row = ("vda", "17|preserve-this-identity|disk|68719476736", "disk", "", 68719476736, False, "")
+        daemon = Mock()
+        daemon.GetDisks.return_value = [row]
+        select = INSTALL["target_disk"]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            entry = path / "sysfs" / "vda"
+            entry.mkdir(parents=True)
+            kernel_devno = entry / "dev"
+            kernel_serial = entry / "serial"
+            kernel_devno.write_text("253:0\n")
+            kernel_serial.write_text("finite-dakota-target\n")
+            with patch.object(Path, "stat", autospec=True) as read_node:
+                read_node.return_value = SimpleNamespace(st_mode=stat.S_IFBLK, st_rdev=os.makedev(253, 0))
+                self.assertEqual(select(daemon, devices=path / "dev", sysfs=entry.parent), row[:2])
+                daemon.GetDisks.assert_called_once_with(timeout=15)
+                read_node.assert_called_once_with(path / "dev" / "vda", follow_symlinks=False)
+                for serial in ("another-disk\n", "finite-dakota-target \n", None):
+                    with self.subTest(serial=serial):
+                        if serial is None:
+                            kernel_serial.unlink()
+                        else:
+                            kernel_serial.write_text(serial)
+                        with self.assertRaisesRegex(INSTALL["QualificationError"], "^disk-serial$"):
+                            select(daemon, devices=path / "dev", sysfs=entry.parent)
+                kernel_serial.write_text("finite-dakota-target\n")
+                kernel_devno.write_text("253:1\n")
+                with self.assertRaisesRegex(INSTALL["QualificationError"], "^disk-devno$"):
+                    select(daemon, devices=path / "dev", sysfs=entry.parent)
+                daemon.GetDisks.return_value = [(*row[:5], True, "")]
+                with self.assertRaisesRegex(INSTALL["QualificationError"], "^disk-not-blank$"):
+                    select(daemon, devices=path / "dev", sysfs=entry.parent)
 
     def test_installer_diagnostics_require_complete_allowlisted_signals(self):
         inspect = HARNESS["installer_diagnostics"]
