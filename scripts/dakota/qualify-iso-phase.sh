@@ -108,9 +108,13 @@ elif [[ $phase == updated || $phase == rolled-back ]]; then
   rollback_verity=$(jq -er '.status.rollback.composefs |
     select(.bootType == "Bls" and .missingVerityAllowed == false) | .verity' <<< "$status")
   if [[ $phase == updated ]]; then
-    systemctl is-enabled --quiet dakota-secure-boot-update.service
-    [[ $(systemctl show -P Result dakota-secure-boot-update.service) == success ]]
-    [[ $(systemctl show -P ExecMainStartTimestampMonotonic dakota-secure-boot-update.service) -gt 0 ]]
+    # Dakota adds a vendor Wants link under /usr/lib. Check the loaded
+    # target dependency and successful execution during this boot.
+    refresh=dakota-secure-boot-update.service
+    wants=$(systemctl show -P Wants multi-user.target)
+    [[ " $wants " == *" $refresh "* ]]
+    [[ $(systemctl show -P Result "$refresh") == success ]]
+    [[ $(systemctl show -P ExecMainStartTimestampMonotonic "$refresh") -gt 0 ]]
     timeout 180 bootc rollback >&2
     bootc status --json | jq -e '.status.rollbackQueued == true' >&2
     rollback_queued=true
