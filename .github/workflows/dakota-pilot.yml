@@ -12,14 +12,18 @@ concurrency:
 env:
   FINITE_CI_VARS: ${{ toJSON(vars) }}
 jobs:
-  determinate:
+  prepare:
     if: >-
       github.repository == 'closure-labs/finite' &&
       ((github.event_name == 'push' && startsWith(github.ref, 'refs/heads/fix/dakota-qualification/')) ||
        (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'))
-    name: Build and boot the Determinate candidate
+    name: Prepare the Determinate validation inputs
     runs-on: ubuntu-24.04
-    timeout-minutes: 330
+    timeout-minutes: 180
+    outputs:
+      artifact-id: ${{ steps.retain.outputs.artifact-id }}
+      attempt: ${{ steps.checkpoint.outputs.attempt }}
+      receipt-sha256: ${{ steps.checkpoint.outputs.receipt-sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -33,15 +37,14 @@ jobs:
           resource-mode: native-qualification
           installer-tag: v3.24.5
       - uses: $/.github/actions/setup-cosign
-      - uses: $/.github/actions/setup-vm-tools
-      - name: Prepare the disposable VM host
+      - name: Prepare the disposable Dakota ISO builder
         run: |
           nix --version | grep -Eq 'Determinate Nix 3\.24\.5([ )]|$)'
           sudo apt-get update
-          sudo apt-get install -y podman fuse-overlayfs uidmap swtpm tesseract-ocr tesseract-ocr-eng
+          sudo apt-get install -y podman fuse-overlayfs uidmap
           sudo modprobe fuse
-          sudo setfacl -m "u:$(id -un):rw" /dev/kvm /dev/fuse
-          test -r /dev/kvm && test -w /dev/kvm
+          sudo setfacl -m "u:$(id -un):rw" /dev/fuse
+          test -r /dev/fuse && test -w /dev/fuse
           sudo -n losetup --find >/dev/null
       - name: Resolve the Dakota ISO host tools
         run: |
@@ -56,8 +59,13 @@ jobs:
           python3 tests/dakota/prepared-inputs.py
           bash tests/dakota/iso-guest.sh
       - name: Prepare verified Dakota validation inputs
-        run: python3 scripts/native-installer/watch-memory.py bash scripts/dakota/qualify-hosted.sh prepare
+        id: checkpoint
+        run: |
+          python3 scripts/native-installer/watch-memory.py bash scripts/dakota/qualify-hosted.sh prepare
+          receipt=$(sha256sum <"$RUNNER_TEMP/finite-dakota-prepared/prepared-inputs.json")
+          printf 'attempt=%s\nreceipt-sha256=%s\n' "$GITHUB_RUN_ATTEMPT" "${receipt%% *}" >>"$GITHUB_OUTPUT"
       - name: Retain prepared Dakota validation inputs
+        id: retain
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: finite-gnome-validation-inputs-${{ github.run_id }}-${{ github.run_attempt }}
@@ -65,7 +73,55 @@ jobs:
           if-no-files-found: error
           retention-days: 3
           compression-level: 0
+      - name: Retain Dakota preparation evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: finite-gnome-preparation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/finite-dakota-evidence/
+          if-no-files-found: warn
+          retention-days: 7
+
+  determinate:
+    needs: prepare
+    name: Boot and qualify the Determinate candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
+        with:
+          skip-if-available: "110G"
+      - name: Check the prepared artifact reference
+        env:
+          PREPARED_ARTIFACT_ID: ${{ needs.prepare.outputs.artifact-id }}
+        run: '[[ $PREPARED_ARTIFACT_ID =~ ^[1-9][0-9]*$ ]]'
+      - name: Download the current workflow run's prepared inputs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact-id }}
+          digest-mismatch: error
+          merge-multiple: true
+          path: ${{ runner.temp }}/finite-dakota-prepared/
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: image
+          resource-mode: native-qualification
+          installer-tag: v3.24.5
+      - uses: $/.github/actions/setup-vm-tools
+      - name: Prepare the disposable VM host
+        run: |
+          nix --version | grep -Eq 'Determinate Nix 3\.24\.5([ )]|$)'
+          sudo apt-get update
+          sudo apt-get install -y swtpm tesseract-ocr tesseract-ocr-eng
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
       - name: Qualify stock Dakota and post-install Nix
+        env:
+          FINITE_DAKOTA_PREPARED_ATTEMPT: ${{ needs.prepare.outputs.attempt }}
+          FINITE_DAKOTA_PREPARED_RECEIPT_SHA256: ${{ needs.prepare.outputs.receipt-sha256 }}
         run: python3 scripts/native-installer/watch-memory.py bash scripts/dakota/qualify-hosted.sh qualify
       - name: Retain qualification evidence
         if: always()
@@ -75,7 +131,7 @@ jobs:
           path: ${{ runner.temp }}/finite-dakota-evidence/
           if-no-files-found: warn
           retention-days: 7
-      - name: Retain the Dakota-signed Type #1 physical pilot kit
+      - name: 'Retain the Dakota-signed Type #1 physical pilot kit'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: finite-gnome-physical-pilot-${{ github.run_id }}-${{ github.run_attempt }}

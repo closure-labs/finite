@@ -45,9 +45,16 @@ class PreparedInputs(unittest.TestCase):
     def write_json(self, name, value):
         (self.root / name).write_text(json.dumps(value))
 
-    def test_records_exact_validation_inputs(self):
+    def seal(self):
         CHECKPOINT["seal"](self.root, CONTEXT)
-        CHECKPOINT["verify"](self.root, CONTEXT)
+        self.receipt_sha256 = sha256(self.root / CHECKPOINT["RECEIPT"])
+
+    def verify(self, context=CONTEXT, attempt="2"):
+        CHECKPOINT["verify"](self.root, context, attempt, self.receipt_sha256)
+
+    def test_records_exact_validation_inputs(self):
+        self.seal()
+        self.verify()
         receipt = json.loads((self.root / CHECKPOINT["RECEIPT"]).read_text())
         self.assertIs(receipt["validationOnly"], True)
         self.assertEqual(set(receipt["files"]), CHECKPOINT["FILES"])
@@ -57,14 +64,31 @@ class PreparedInputs(unittest.TestCase):
             CHECKPOINT["seal"](self.root, CONTEXT)
 
     def test_rejects_a_different_repository_revision_run_or_attempt(self):
-        CHECKPOINT["seal"](self.root, CONTEXT)
+        self.seal()
         for key, value in [("GITHUB_REPOSITORY", "other/finite"), ("GITHUB_SHA", "2" * 40),
-                           ("GITHUB_RUN_ID", "43"), ("GITHUB_RUN_ATTEMPT", "3")]:
+                           ("GITHUB_RUN_ID", "43"), ("GITHUB_RUN_ATTEMPT", "1")]:
             with self.subTest(key=key), self.assertRaises(ValueError):
-                CHECKPOINT["verify"](self.root, {**CONTEXT, key: value})
+                self.verify({**CONTEXT, key: value})
+
+    def test_same_run_retry_keeps_the_producing_attempt(self):
+        self.seal()
+        retry = {**CONTEXT, "GITHUB_RUN_ATTEMPT": "3"}
+        self.verify(retry)
+        with self.assertRaisesRegex(ValueError, "receipt"):
+            self.verify(retry, attempt="3")
+        with self.assertRaisesRegex(ValueError, "producer outputs"):
+            self.verify(retry, attempt="4")
+        self.assertEqual(sha256(self.root / CHECKPOINT["RECEIPT"]), self.receipt_sha256)
+
+    def test_rejects_receipt_bytes_different_from_the_job_output(self):
+        self.seal()
+        receipt = self.root / CHECKPOINT["RECEIPT"]
+        receipt.write_bytes(receipt.read_bytes() + b"\n")
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            self.verify()
 
     def test_rejects_inputs_changed_after_preparation(self):
-        CHECKPOINT["seal"](self.root, CONTEXT)
+        self.seal()
         for name in ["update.oci.tar", "pilot/nix-provisioning.tar.gz", "pilot/iso/dakota-live.iso",
                      "pilot/pilot.pem"]:
             with self.subTest(name=name):
@@ -72,23 +96,23 @@ class PreparedInputs(unittest.TestCase):
                 earlier = path.read_bytes()
                 path.write_bytes(earlier[::-1])
                 with self.assertRaisesRegex(ValueError, "differ"):
-                    CHECKPOINT["verify"](self.root, CONTEXT)
+                    self.verify()
                 path.write_bytes(earlier)
 
     def test_rejects_extra_missing_or_linked_members(self):
-        CHECKPOINT["seal"](self.root, CONTEXT)
+        self.seal()
         extra = self.root / "guest-recovery.txt"
         extra.write_text("unexpected")
         with self.assertRaisesRegex(ValueError, "Unexpected member"):
-            CHECKPOINT["verify"](self.root, CONTEXT)
+            self.verify()
         extra.unlink()
         certificate = self.root / "pilot/pilot.pem"
         certificate.unlink()
         with self.assertRaisesRegex(ValueError, "Missing member"):
-            CHECKPOINT["verify"](self.root, CONTEXT)
+            self.verify()
         certificate.symlink_to("pilot.cer")
         with self.assertRaisesRegex(ValueError, "Unexpected member"):
-            CHECKPOINT["verify"](self.root, CONTEXT)
+            self.verify()
 
 
 if __name__ == "__main__":

@@ -15,11 +15,17 @@ three days after preparation. Its receipt identifies the exact ISO, update
 archive, and Nix kit handed to the VM. Use the separate physical pilot artifact
 for installation after hosted qualification passes.
 
+To retry the VM on the same revision while the prepared artifact is still
+retained, use GitHub Actions **Re-run failed jobs**. The qualification job reads
+the original preparation receipt from that workflow run. Its `inputs.json`
+preserves the preparation attempt even when the physical pilot artifact name
+contains a later qualification attempt.
+
 ## Verify and install Dakota
 
-Match `inputs.json` to the reviewed Finite revision, run, attempt, and Dakota
-image digests. The ISO builder binds the ISO to the exact base image manifest
-and Dakota installer source.
+Match `inputs.json` to the reviewed Finite revision, run, preparation attempt,
+and Dakota image digests. The ISO builder binds the ISO to the exact base image
+manifest and Dakota installer source.
 
 ```bash
 set -euo pipefail
