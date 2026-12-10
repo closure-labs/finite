@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the exact Dakota ISO in a disposable QEMU VM with persistent TPM."""
 import argparse
+import base64
 from contextlib import contextmanager
 import json
 import os
@@ -58,8 +59,8 @@ def tpm(state, enabled=True):
             socket.unlink(missing_ok=True)
 
 
-def credentials(directory, program, command, extras=None):
-    """Use Dakota's QEMU fw_cfg unit pattern. Keep the ISO itself unchanged."""
+def credentials(program, command, extras=None):
+    """Pass systemd credentials through SMBIOS, as Dakota's smoke test does."""
     unit = (
         "[Unit]\nAfter=local-fs.target dbus.service dakota-installer.service "
         "dakota-tpm-reseal.service dakota-secure-boot-update.service\n"
@@ -78,9 +79,8 @@ def credentials(directory, program, command, extras=None):
     }
     result = []
     for name, text in values.items():
-        path = directory / name
-        path.write_text(text)
-        result.extend(["-fw_cfg", f"name=opt/io.systemd.credentials/{name},file={path}"])
+        encoded = base64.b64encode(text.encode("utf-8")).decode("ascii")
+        result.extend(["-smbios", f"type=11,value=io.systemd.credential.binary:{name}={encoded}"])
     return result
 
 
@@ -188,7 +188,7 @@ def qualify(args, work):
     with tpm(state) as device, (work / "install.log").open("xb") as log:
         command = qemu("Finite Dakota ISO Installer", "finite-dakota-iso-install")
         command.extend(ISO["install_media"](args.iso))
-        command.extend(credentials(work, (HERE / "qualify-iso-install.py").read_text(),
+        command.extend(credentials((HERE / "qualify-iso-install.py").read_text(),
                                    "/usr/bin/python3 %d/finite-dakota-qa"))
         with ISO["Guest"]([*command, *device], log, 3000) as guest:
             recovery = private_recovery(guest.record("FINITE_DAKOTA_ISO_INSTALLED"))
@@ -211,7 +211,7 @@ def qualify(args, work):
         phase_work.mkdir()
         command = qemu("Finite Dakota Qualification", f"finite-dakota-iso-{phase}")
         command.extend(credentials(
-            phase_work, (HERE / "qualify-iso-phase.sh").read_text(),
+            (HERE / "qualify-iso-phase.sh").read_text(),
             f"/usr/bin/bash %d/finite-dakota-qa {phase}",
             {"finite-dakota-observer": (HERE / "qualify-dakota-iso-guest.sh").read_text()},
         ))
