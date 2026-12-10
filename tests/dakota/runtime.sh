@@ -1,12 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if (( $# > 1 )) || [[ ${1:-} != '' && ${1:-} != --noexec-payload ]]; then
+	printf 'usage: %s [--noexec-payload]\n' "$0" >&2
+	exit 2
+fi
+
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 overlay="$PWD/files/dakota/common"
 state_command="$overlay/usr/libexec/finite/dakota-nix-state"
 runtime_command="$overlay/usr/libexec/finite/dakota-nix-runtime"
 test_root=$(mktemp -d)
-trap 'rm -rf -- "$test_root"' EXIT
+payload_mounted=false
+cleanup() {
+	if [[ $payload_mounted == true ]]; then
+		sudo -n umount -- "$test_root/payload" || return 1
+	fi
+	rm -rf -- "$test_root"
+}
+trap cleanup EXIT
 
 export FINITE_DAKOTA_NIX_ROOT="$test_root/nix"
 export FINITE_DAKOTA_NIX_STATE="$FINITE_DAKOTA_NIX_ROOT"
@@ -15,6 +27,13 @@ export NIX_TEST_LOG="$test_root/nix.log"
 export TEST_INSTALL="$(command -v install)"
 export TEST_CP="$(command -v cp)"
 export TEST_CP_LOG="$test_root/cp.log"
+if [[ ${1:-} == --noexec-payload ]]; then
+	mkdir "$FINITE_DAKOTA_NIX_PAYLOAD"
+	sudo -n mount -t tmpfs -o "noexec,nodev,nosuid,size=8m,uid=$EUID,gid=$(id -g),mode=0755" \
+		tmpfs "$FINITE_DAKOTA_NIX_PAYLOAD"
+	payload_mounted=true
+	[[ ,$(findmnt -nro OPTIONS --mountpoint "$FINITE_DAKOTA_NIX_PAYLOAD"), == *,noexec,* ]]
+fi
 mkdir -p "$FINITE_DAKOTA_NIX_PAYLOAD/store" "$test_root/bin"
 cat > "$test_root/bin/mountpoint" <<'STUB'
 #!/usr/bin/env bash
@@ -49,7 +68,7 @@ make_payload() {
 	printf '/nix/store/%s\n' "$name" >"$payload/runtime"
 	printf 'registration\n' >"$payload/registration"
 	mkdir -p "$payload/store/$name/bin"
-	cat >"$payload/store/$name/bin/nix-store" <<'STUB'
+	cat >"$payload/store/$name/bin/nix" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s %s\n' "${NIX_REMOTE:-}" "$*" >> "$NIX_TEST_LOG"
@@ -62,9 +81,10 @@ if [[ "$1" == --verify-path && "${TEST_FAIL_VERIFY:-}" == yes ]]; then
 	exit 1
 fi
 STUB
-	chmod +x "$payload/store/$name/bin/nix-store"
-	for tool in nix nix-env nix-build; do
-		ln -s nix-store "$payload/store/$name/bin/$tool"
+	chmod +x "$payload/store/$name/bin/nix"
+	ln -s "$state/store/$name/bin/nix" "$payload/store/$name/bin/nix-store"
+	for tool in nix-env nix-build; do
+		ln -s nix "$payload/store/$name/bin/$tool"
 	done
 }
 
@@ -111,13 +131,23 @@ unset -f journalctl
 
 printf 'community\n' >"$payload/provider"
 make_payload "$first"
+if [[ $payload_mounted == true ]]; then
+	[[ -r "$payload/store/$first/bin/nix" && ! -x "$payload/store/$first/bin/nix" ]]
+fi
 "$state_command"
 cmp "$payload/provider" "$state/.finite-provider"
 expect_failure env TEST_MOUNTED=false "$runtime_command"
+chmod a-x "$payload/store/$first/bin/nix"
+expect_failure "$runtime_command"
+grep -Fq 'Installed Nix store executable is missing, unreadable, or not executable' "$test_root/failure"
+[[ ! -e $NIX_TEST_LOG ]]
+rm -rf -- "$state/store/$first"
+chmod +x "$payload/store/$first/bin/nix"
 expect_failure env TEST_FAIL_VERIFY=yes "$runtime_command"
 [[ ! -e "$roots/$first" && ! -L "$roots/$first" ]]
 "$runtime_command"
 [[ "$(readlink "$roots/$first")" == "/nix/store/$first" ]]
+[[ -x "$state/store/$first/bin/nix-store" ]]
 grep -Fxq "local --verify-path /nix/store/$first" "$NIX_TEST_LOG"
 grep -Fq -- "-a --no-preserve=ownership -- $payload/store/$first " "$TEST_CP_LOG"
 

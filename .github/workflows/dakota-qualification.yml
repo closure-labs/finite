@@ -49,7 +49,7 @@ jobs:
           sudo -n losetup --find >/dev/null
       - name: Check daemon state and first-login contracts
         run: |
-          bash tests/dakota/runtime.sh
+          bash tests/dakota/runtime.sh --noexec-payload
           python3 tests/dakota/type1.py
           python3 tests/dakota/iso.py
           bash tests/dakota/iso-guest.sh

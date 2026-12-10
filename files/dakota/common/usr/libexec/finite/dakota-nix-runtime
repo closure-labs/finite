@@ -64,7 +64,7 @@ if [[ $already_seeded == true && -x "$runtime_binary" ]]; then
 	exit 0
 fi
 
-[[ -s "$payload/registration" && -x "$payload/store/$runtime_name/bin/nix-store" ]]
+[[ -s "$payload/registration" && -r "$payload/registration" ]]
 stage=$(mktemp -d "$root/.finite-seed.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 
@@ -83,6 +83,15 @@ for source in "$payload/store"/*; do
 		mv -T -- "$stage/$name" "$destination"
 	fi
 done
+
+# Installation media may be mounted noexec. Validate the executable after
+# copying the closure so that symlinks can resolve within the installed store.
+installed_store=$(realpath -e -- "$root/store")
+executable=$(realpath -e -- "$runtime_binary") || executable=
+if [[ $executable != "$installed_store/"* || ! -f $executable || ! -r $executable || ! -x $executable ]]; then
+	printf 'Installed Nix store executable is missing, unreadable, or not executable within the store: %s\n' "$runtime_binary" >&2
+	exit 1
+fi
 
 # Only the signed image provides closure contents and registration. Keep
 # network signature checks in force and verify payload paths before activation.
