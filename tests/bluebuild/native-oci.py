@@ -243,7 +243,7 @@ class CompletedArchive(unittest.TestCase):
         pin = {'bootcVersion': 'bootc 1.17.1', 'architecture': native.platform.machine(),
                'bootcSha256': 'b' * 64}
         env = {'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': 'closure-labs/finite',
-               'GITHUB_REF': 'refs/heads/qualification/native-iso'}
+               'GITHUB_REF': 'refs/heads/qualification/native-iso', 'GITHUB_EVENT_NAME': 'push'}
         with patch.object(native, 'capture', return_value=pin['bootcVersion']) as invoke, \
                 patch.object(native, 'sha256', return_value=actual), patch.dict(native.os.environ, env):
             self.assertEqual(native.check_importer(bootc, pin, actual), actual)
