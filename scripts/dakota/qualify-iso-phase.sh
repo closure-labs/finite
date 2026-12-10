@@ -9,7 +9,13 @@ phase=${1:?expected installed Dakota qualification phase}
 [[ $(< /sys/class/dmi/id/product_serial) == "finite-dakota-iso-$phase" ]]
 trap 'printf "Dakota ISO boot phase %s failed at line %s\n" "$phase" "$LINENO" >&2' ERR
 
+boot_stage() {
+  printf 'FINITE_DAKOTA_BOOT_STAGE %s\n' "$1" >&2
+}
+
+boot_stage service-started
 observed=$(bash "${CREDENTIALS_DIRECTORY:?}/finite-dakota-observer" "$phase")
+boot_stage observer-passed
 # The booted Dakota filesystem is still the original read-only image.
 # Only the first installed boot receives the separate Nix provisioning kit.
 [[ ! -e /nix && ! -L /nix ]]
@@ -22,7 +28,9 @@ if [[ $phase == begin ]]; then
   kit=$(mktemp -d /run/dakota-nix.XXXXXXXX)
   mount -t ext4 -o ro,noload,nodev,nosuid,noexec "$media" "$kit"
   trap 'umount "$kit"; rmdir "$kit"' EXIT
+  boot_stage nix-kit-mounted
   bash "$kit/provision-nix.sh" "$kit" >&2
+  boot_stage nix-kit-provisioned
   umount "$kit"
   rmdir "$kit"
   trap - EXIT
@@ -67,6 +75,7 @@ for account in "${accounts[@]}"; do
 done
 systemctl is-active --quiet finite-nix-daemon.service
 [[ ! -e /nix && ! -L /nix ]]
+boot_stage nix-daemon-verified
 boot_manifest=$(bootc status --json | jq -er .status.booted.image.imageDigest)
 [[ $boot_manifest == "$(jq -er .manifestDigest <<< "$observed")" ]]
 
@@ -108,6 +117,7 @@ elif [[ $phase == updated || $phase == rolled-back ]]; then
   fi
 fi
 
+boot_stage receipt-ready
 jq -cn --arg phase "$phase" --arg staged "$staged_manifest" --arg verity "$staged_verity" \
   --arg rollback "$rollback_verity" --argjson queued "$rollback_queued" --argjson boot "$observed" \
   --arg witness "$witness" '

@@ -81,12 +81,18 @@ case "$phase" in
 esac
 trap 'printf "Dakota ISO guest failed at line %s\n" "$LINENO" >&2' ERR
 
+boot_stage() {
+  printf 'FINITE_DAKOTA_BOOT_STAGE %s\n' "$1" >&2
+}
+
+boot_stage observer-started
 # Require UEFI enforcement, shim validation, and the enrolled Dakota MOK.
 secure_boot=$(mokutil --sb-state)
 check_secure_boot "$secure_boot" /sys/kernel/security/lockdown
 cert=/usr/lib/dakota/secure-boot/dakota-secure-boot.der
 enrollment=$(mokutil --ignore-keyring --test-key "$cert" 2>&1 || true)
 [[ $enrollment == *'already enrolled'* ]]
+boot_stage secure-boot-verified
 deadline=$((SECONDS + 90))
 while [[ -e /etc/dakota-tpm-reseal-pending || -e /etc/dakota-live-cleanup-pending ]]; do
   if ((SECONDS >= deadline)); then
@@ -95,6 +101,7 @@ while [[ -e /etc/dakota-tpm-reseal-pending || -e /etc/dakota-live-cleanup-pendin
   fi
   sleep 1
 done
+boot_stage first-boot-services-verified
 if [[ $phase == begin ]]; then
   # Use the vendor's normal console flow after the MOK and PCR reseal.
   # Only confirmation goes in. Keep the pseudoterminal transcript private.
@@ -154,6 +161,7 @@ options=$(sed -n 's/^options[[:blank:]]\+//p' "$entry")
 [[ $initrd == "${kernel%/*}/initrd" && -f $esp$kernel && -f $esp$initrd ]]
 [[ $options != *$'\n'* ]]
 check_root_args "$root_arg" "$options"
+boot_stage installed-entry-verified
 
 [[ $(findmnt --noheadings -o FSTYPE --mountpoint /sysroot) == btrfs ]]
 mapped=$(findmnt --noheadings --nofsroot -o SOURCE --mountpoint /sysroot)
@@ -178,6 +186,7 @@ else
   # The host must drive the recovery boot using its privately captured key.
   [[ ! -e /sys/class/tpm/tpm0 && ! -e /dev/tpm0 && ! -e /dev/tpmrm0 ]]
 fi
+boot_stage encrypted-root-verified
 
 shim_sha=$(sha256 "$shim")
 loader_sha=$(sha256 "$loader")

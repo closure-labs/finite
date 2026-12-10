@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import stat
 import subprocess
@@ -12,7 +13,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 HARNESS = runpy.run_path(str(ROOT / "scripts/dakota/qualify-dakota-iso.py"))
@@ -224,6 +225,79 @@ class DakotaIsoTests(unittest.TestCase):
         self.assertNotIn(secret, str(failure.exception))
         self.assertNotIn(secret, log.getvalue())
         self.assertTrue(failure.exception.__suppress_context__)
+
+    def test_installed_diagnostics_parse_only_complete_known_stages_and_matching_failure(self):
+        inspect = HARNESS["installed_diagnostics"]
+        output = (b"private host and disk details\nFINITE_DAKOTA_BOOT_STAGE service-started\r\n"
+                  b"FINITE_DAKOTA_BOOT_STAGE private-content\nFINITE_DAKOTA_BOOT_STAGE observer-started\n"
+                  b"FINITE_DAKOTA_BOOT_STAGE service-started\nDakota ISO boot phase recovery failed at line 12\n"
+                  b"Dakota ISO guest failed at line 132 appended text\nFINITE_DAKOTA_BOOT_STAGE receipt-ready")
+        stages = ("service-started", "observer-started")
+        self.assertEqual(inspect(output, "begin"), (stages, None))
+        self.assertEqual(inspect(output, "recovery"), (stages, "phase-script-failed at line 12"))
+        self.assertEqual(inspect(output + b"\x00\nDakota ISO guest failed at line 132\r\n", "begin"),
+                         (stages, "observer-failed at line 132"))
+        self.assertEqual(inspect(b"qemu-system-x86_64: Could not open private-file\n", "begin"),
+                         ((), "qemu-storage"))
+
+    def test_installed_guest_emits_new_stages_and_sanitizes_timeout_and_receipt_failures(self):
+        guest_type = HARNESS["InstalledGuest"]
+        guest = guest_type.__new__(guest_type)
+        guest.phase, guest.stages = "begin", []
+        guest.output = b"FINITE_DAKOTA_BOOT_STAGE service-started\nprivate guest data\n"
+        log = io.StringIO()
+        monitor = Path("mok.sock")
+        native = {}
+        guest.record = Mock(side_effect=RuntimeError("Timed out waiting for VM evidence: FINITE_DAKOTA_ISO_BOOT"))
+        globals_ = guest_type.installed_receipt.__globals__
+        screen = Mock(return_value="disk-unlock-text")
+        with contextlib.redirect_stdout(log), patch.dict(globals_, {"installed_screen": screen}):
+            guest.check_failure()
+            guest.check_failure()
+            reason = r"begin failed \(receipt-timeout, display disk-unlock-text, last stage service-started\)"
+            with self.assertRaisesRegex(HARNESS["InstalledFailure"], reason):
+                guest.installed_receipt(monitor, MOK, native)
+        screen.assert_called_once_with(guest, monitor, MOK, native)
+        self.assertEqual(log.getvalue(), "Dakota installed boot begin reached service-started\n")
+
+        guest.record.side_effect = ValueError("private malformed receipt")
+        with self.assertRaisesRegex(HARNESS["InstalledFailure"], "receipt-read-failed") as failure:
+            guest.installed_receipt(monitor, MOK, native)
+        self.assertNotIn("private", str(failure.exception))
+        self.assertTrue(failure.exception.__suppress_context__)
+
+    def test_installed_screen_uses_only_read_only_qmp_and_discards_the_private_frame(self):
+        guest = Mock()
+        guest.process.poll.return_value = None
+        connection = MagicMock()
+        connection.__enter__.return_value = connection
+        console = Mock()
+        console.message.return_value = {"QMP": {}}
+        native = {"UNLOCK_SCREEN": re.compile(r"enter the passphrase")}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            monitor = root / "qmp.sock"
+
+            def observe(command, **arguments):
+                if command == "screendump":
+                    Path(arguments["filename"]).write_bytes(b"private frame fixture")
+
+            console.command.side_effect = observe
+            mok = {**MOK, "Console": Mock(return_value=console),
+                   "recognize": Mock(return_value=" enter the passphrase private words ")}
+            with patch.object(Path, "is_socket", return_value=True), patch("socket.socket", return_value=connection):
+                self.assertEqual(HARNESS["installed_screen"](guest, monitor, mok, native), "disk-unlock-text")
+            screenshot = mok["recognize"].call_args.args[0]
+            self.assertEqual(console.command.call_args_list,
+                             [call("qmp_capabilities"), call("screendump", filename=str(screenshot))])
+            self.assertEqual(list(root.iterdir()), [])
+
+        classify = HARNESS["classify_boot_screen"]
+        for raw, expected in (("Security Violation: private text", "security-violation-text"),
+                              ("No bootable device private ID", "no-bootable-device-text"),
+                              ("private unrelated details", "unrecognized")):
+            with self.subTest(expected=expected):
+                self.assertEqual(classify(MOK["words"](raw), MOK, native), expected)
 
     def test_mok_variable_summary_restricts_guid_and_decodes_signed_timeout(self):
         summarize = MOK["summarize_variables"]
