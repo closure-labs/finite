@@ -87,6 +87,14 @@ RUN --mount=type=bind,from=stage-files,src=/files,dst=/tmp/files \\
                 self.assertTrue(key.endswith('/bluebuild-modules.pub'))
             self.assertRegex(subject.split('@')[1], '^sha256:[a-f0-9]{64}$')
 
+    def test_module_verification_stops_on_first_failure(self):
+        _, expected = build_inputs.prepare('finite')
+        failure = subprocess.CalledProcessError(1, 'cosign')
+        with patch.object(build_inputs.subprocess, 'run', side_effect=failure) as cosign:
+            with self.assertRaises(subprocess.CalledProcessError):
+                build_inputs.authenticate_modules(expected)
+        cosign.assert_called_once()
+
 
 class BuildInvocation(unittest.TestCase):
     def invoke(self, publish='false', profile='finite', **extra):

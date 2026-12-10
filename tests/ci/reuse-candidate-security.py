@@ -579,6 +579,84 @@ class Inventory(unittest.TestCase):
                 self.assertFalse((ready / 'vulnerabilities.json').exists())
                 self.assertFalse((ready / 'database-coverage.json').exists())
 
+    def test_optional_archive_retries_partial_transfer_then_authenticates_complete_zip(self):
+        raw = io.BytesIO()
+        files = {f'{PROFILE}-{name}': content for name, content in (
+            ('publication.json', b'{}'), ('image-ref.txt', IMAGE.encode()))}
+        files[f'{PROFILE}.Containerfile'] = b'FROM scratch\n'
+        with zipfile.ZipFile(raw, 'w') as zipped:
+            for name, content in files.items():
+                zipped.writestr(name, content)
+        payload = raw.getvalue()
+        artifact = {'id': 10, 'size_in_bytes': len(payload), 'digest': 'sha256:' + hashlib.sha256(payload).hexdigest()}
+        timeouts = []
+
+        def transfer(command, stdout, **options):
+            self.assertEqual(stdout.seek(0, 2), 0)
+            timeouts.append(options['timeout'])
+            if len(timeouts) == 1:
+                stdout.write(b'partial content' * len(payload))
+                raise subprocess.CalledProcessError(1, command, stderr=b'gh: HTTP 503\n')
+            stdout.write(payload)
+
+        with patch.object(fetch.subprocess, 'run', side_effect=transfer), patch('github_retry.time.sleep') as sleep:
+            self.assertEqual(fetch.publication.origin_files(artifact, PROFILE, optional=True), files)
+            sleep.assert_called_once()
+        self.assertEqual(len(timeouts), 2)
+        self.assertTrue(0 < timeouts[1] <= timeouts[0] <= 180)
+
+    def test_optional_archive_cli_falls_back_only_for_typed_transport_failures(self):
+        record = {'profile': PROFILE, 'revision': SHA, 'buildIdentity': IDENTITY,
+                  'qualificationMode': 'enforce', 'publish': True}
+        raw = io.BytesIO()
+        with zipfile.ZipFile(raw, 'w') as zipped:
+            zipped.writestr(f'{PROFILE}-publication.json', json.dumps(record))
+            zipped.writestr(f'{PROFILE}-image-ref.txt', IMAGE)
+            zipped.writestr(f'{PROFILE}.Containerfile', 'FROM scratch\n')
+        image_zip = raw.getvalue()
+        cases = ((503, 3, 2), (410, 3, 1), (429, 3, 1), (403, 2, 1), (404, 2, 1),
+                 ('timeout', 3, 1), ('signal', 2, 1), ('ambiguous', 2, 1), ('hash', 2, 1), ('zip', 2, 1))
+        for target in (10, 11):
+            for failure, expected, attempts in cases:
+                fixture = Reuse()
+                fixture.setUp()
+                broken = b'not a zip'
+                payloads = {10: image_zip, 11: broken}
+                if failure in ('hash', 'zip'):
+                    payloads[target] = broken
+                for artifact in fixture.artifacts:
+                    payload = payloads[artifact['id']]
+                    artifact.update(size_in_bytes=len(payload), digest='sha256:' + hashlib.sha256(payload).hexdigest())
+
+                def transfer(command, stdout, **options):
+                    artifact_id = int(command[-1].split('/')[-2])
+                    if artifact_id != target or failure in ('hash', 'zip'):
+                        payload = payloads[artifact_id]
+                        stdout.write(b'x' * len(payload) if artifact_id == target and failure == 'hash' else payload)
+                        return
+                    if failure == 'timeout':
+                        raise subprocess.TimeoutExpired(command, options['timeout'])
+                    status = failure if isinstance(failure, int) else 503
+                    stderr = f'gh: HTTP {status}\n'.encode()
+                    if failure == 'ambiguous':
+                        stderr += b'gh: HTTP 403\n'
+                    raise subprocess.CalledProcessError(-25 if failure == 'signal' else 1, command, stderr=stderr)
+
+                with self.subTest(target=target, error=failure), tempfile.TemporaryDirectory() as temporary:
+                    output = Path(temporary) / 'ready'
+                    metadata = [fixture.run, [{'artifacts': fixture.artifacts}], [{'jobs': fixture.jobs}]]
+                    with patch.dict(os.environ, environment(), clear=True), \
+                         patch.object(fetch, 'github', side_effect=metadata), \
+                         patch.object(fetch.subprocess, 'run', side_effect=transfer) as download, \
+                         patch.object(fetch.resource, 'setrlimit'), patch('github_retry.time.sleep'), \
+                         patch.object(sys, 'stderr', new_callable=io.StringIO):
+                        status = fetch.main(['--image', IMAGE, '--profile', PROFILE, '--origin-run', '123',
+                                             '--output', str(output)])
+                    self.assertEqual(status, expected)
+                    self.assertFalse(output.exists())
+                    transfers = [int(call.args[0][-1].split('/')[-2]) for call in download.call_args_list]
+                    self.assertEqual(transfers, ([10] if target == 11 else []) + [target] * attempts)
+
     def test_complete_inventory_health_requires_current_mode_and_healthy_completion(self):
         healthy = {'status': 'complete', 'mode': 'maintainer-decision', 'scannerHealth': 'healthy',
                    'admission': {'status': 'review-required'}}

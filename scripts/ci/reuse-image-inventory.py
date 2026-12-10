@@ -19,6 +19,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/ci"))
+from archive_read import ArchiveUnavailable, download_optional_archive
 from github_api import GitHubReadError, bounded_metadata, get_metadata
 
 
@@ -132,7 +133,7 @@ def retrieve(image, profile, output, origin_run=None):
                 or not publication.DIGEST.fullmatch(image_artifact['digest'])
                 or binding.get('id') != run['id'] or binding.get('head_sha') != run.get('head_sha')):
             raise ValueError('Inventory image archive lacks immutable run binding')
-        files = publication.origin_files(image_artifact, profile)
+        files = publication.origin_files(image_artifact, profile, optional=True)
         if files[f'{profile}-image-ref.txt'].decode().strip() != image:
             if origin_run:
                 raise inventory.Unavailable('Origin contains a different immutable image')
@@ -153,10 +154,8 @@ def retrieve(image, profile, output, origin_run=None):
                 staging = Path(temporary) / 'evidence'
                 staging.mkdir()
                 with tempfile.TemporaryFile() as archive:
-                    subprocess.run(['gh', 'api', f'repos/{publication.REPOSITORY}/actions/artifacts/{artifact["id"]}/zip'],
-                                   stdout=archive, check=True, timeout=180,
-                                   preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE,
-                                       (reuse.ARCHIVE_LIMIT, reuse.ARCHIVE_LIMIT)))
+                    download_optional_archive(archive, artifact, publication.REPOSITORY,
+                                              max_bytes=reuse.ARCHIVE_LIMIT, timeout=180)
                     reuse.extract(archive, artifact, staging)
                 baseline = reuse.read_json(staging / 'approved-baseline.json')
                 result = reuse.read_json(staging / 'security-result.json')
@@ -200,7 +199,7 @@ def main(argv=None):
     try:
         print(json.dumps(retrieve(args.image, args.profile, args.output, args.origin_run)))
         return 0
-    except (inventory.Unavailable, reuse.Unavailable) as error:
+    except (inventory.Unavailable, reuse.Unavailable, ArchiveUnavailable) as error:
         print(str(error), file=sys.stderr)
         return 3
     except (GitHubReadError, ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.SubprocessError, zipfile.BadZipFile) as error:

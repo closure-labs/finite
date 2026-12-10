@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Lock the generated BlueBuild recipe and retain its external OCI input list."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -115,14 +114,13 @@ def authenticate_modules(inputs, root=ROOT):
                 tagged_name, digest = image.split('@')
                 approved[tagged_name.rsplit(':', 1)[0] + '@' + digest] = (key, fingerprint)
 
-    def verify(reference):
-        key, fingerprint = approved[reference]
+    # Cosign processes share Sigstore's on-disk TUF cache.
+    verified = []
+    for reference, (key, fingerprint) in sorted(approved.items()):
         subprocess.run(['cosign', 'verify', '--new-bundle-format=false', '--key', str(key), reference],
                        check=True, stdout=subprocess.DEVNULL, timeout=150)
-        return {'image': reference, 'keySha256': fingerprint}
-
-    with ThreadPoolExecutor(max_workers=4) as executor:
-        return list(executor.map(verify, sorted(approved)))
+        verified.append({'image': reference, 'keySha256': fingerprint})
+    return verified
 
 
 def main():

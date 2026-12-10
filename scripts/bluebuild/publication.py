@@ -101,12 +101,12 @@ def origin_metadata(run, jobs, artifacts, profile, run_id, native=None):
     return artifact, selected[seal_job if native else image_job]['id']
 
 
-def origin_files(artifact, profile, native=False):
+def origin_files(artifact, profile, native=False, *, optional=False):
     """Read only bounded named evidence files; never extract artifact paths."""
     names = (f'{profile}-publication.json', f'{profile}-image-ref.txt', f'{profile}.Containerfile')
     if native:
         names += (f'{profile}-native-seal.json',)
-    with single_archive_reader(artifact, REPOSITORY, max_bytes=64 * 1024**2, timeout=180) as archive:
+    with single_archive_reader(artifact, REPOSITORY, max_bytes=64 * 1024**2, timeout=180, optional=optional) as archive:
         with zipfile.ZipFile(archive) as zipped:
             entries = zipped.infolist()
             result = {}
@@ -335,8 +335,8 @@ def prepare(profile, publish, root=upstream.ROOT, source_revision=None, resume_o
                 print(f'{name}={value}', file=stream)
 
 
-def documentation_only_advance(revision, current):
-    """Allow only a proven descendant whose complete diff is non-runtime docs."""
+def release_inputs_unchanged(revision, current):
+    """Allow a proven descendant with only documentation or Bluefin proposal helper edits."""
     comparison = github(f'compare/{revision}...{current}')
     if not isinstance(comparison, dict):
         return False
@@ -350,10 +350,15 @@ def documentation_only_advance(revision, current):
             or not isinstance(merge_base, dict) or merge_base.get('sha') != revision
             or not isinstance(files, list) or len(files) >= 300):
         return False
+    # The helper authenticates PR authorship in the dedicated updater job.
+    # Keep workflow, resolver, recovery and trust-policy edits outside this exception.
+    non_release_paths = {'README.md', 'CHANGELOG.md', '.great_cto/tasks.md',
+                         'scripts/ci/bluefin-pr-identity.py', 'tests/automation/bluefin-upstream.py'}
+
     def allowed(path):
         if not isinstance(path, str) or any(part in ('', '.', '..') for part in path.split('/')):
             return False
-        return path in {'README.md', 'CHANGELOG.md', '.great_cto/tasks.md'} or path.startswith('docs/')
+        return path in non_release_paths or path.startswith('docs/')
     for entry in files:
         if not isinstance(entry, dict) or not allowed(entry.get('filename')):
             return False
@@ -384,12 +389,12 @@ def promotion_state(record, *, expected_main=None, candidate_digest=None, rechec
     if expected_main is not None and reference['sha'] != expected_main:
         raise ValueError('Main changed after hardware acceptance was authenticated')
     if reference['sha'] != revision:
-        if not documentation_only_advance(revision, reference['sha']):
+        if not release_inputs_unchanged(revision, reference['sha']):
             raise ValueError('Main changed release inputs after qualification was prepared; requalify at the current revision')
         # Do not approve a comparison against a ref that moved during the API call.
         if github('git/ref/heads/main') != current:
             raise ValueError('Main changed while promotion was being checked; retry promotion')
-        print(f'Preserving qualification at {revision}: main {reference["sha"]} changed documentation only')
+        print(f'Preserving qualification at {revision}: main {reference["sha"]} retains the qualified release inputs')
     published = record['publishedDigest']
     if published != '':
         upstream.digest(published)
