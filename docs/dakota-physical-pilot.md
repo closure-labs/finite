@@ -10,6 +10,11 @@ automated checks pass. Public promotion is a separate release step. For a public
 pilot, conduct the hardware review after publication and open a follow-up
 revocation pull request if it fails.
 
+The workflow also retains `finite-gnome-validation-inputs-<run>-<attempt>` for
+three days after preparation. Its receipt identifies the exact ISO, update
+archive, and Nix kit handed to the VM. Use the separate physical pilot artifact
+for installation after hosted qualification passes.
+
 ## Verify and install Dakota
 
 Match `inputs.json` to the reviewed Finite revision, run, attempt, and Dakota
