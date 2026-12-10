@@ -1,0 +1,13 @@
+[Unit]
+Description=Mount persistent Finite Nix state
+Requires=finite-dakota-nix-state.service
+After=finite-dakota-nix-state.service
+DefaultDependencies=no
+Before=umount.target
+Conflicts=umount.target
+
+[Mount]
+What=/var/lib/finite/nix
+Where=/nix
+Type=none
+Options=bind

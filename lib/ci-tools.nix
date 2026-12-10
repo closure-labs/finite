@@ -22,6 +22,7 @@ in {
     pathsToLink = ["/bin"];
   };
   native-bootc = import ./native-bootc.nix {inherit system;};
+  dakota-filesystem-tools = pkgs.e2fsprogs.bin;
   native-console-ocr = pkgs.tesseract;
   vm-tools = import ./vm-tools.nix {inherit pkgs;};
   oras = pkgs.oras;

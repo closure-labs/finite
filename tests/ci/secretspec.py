@@ -36,11 +36,13 @@ class Manifest(unittest.TestCase):
             inputs = (workflow.get(True, {}).get('workflow_dispatch') or {}).get('inputs', {})
             for name, value in inputs.items():
                 choices = value.get('options', [])
-                if set(choices) & channels:
-                    with self.subTest(workflow=path.name, input=name):
-                        expected = (channels | {'finite-native', 'finite-native-dev'}
-                                    if path.name == 'build.yml' and name == 'target' else channels)
-                        self.assertEqual(set(choices) - {'automatic'}, expected)
+                with self.subTest(workflow=path.name, input=name):
+                    if (path.name, name) == ('build.yml', 'target'):
+                        self.assertEqual(set(choices), channels | {
+                            'automatic', 'finite-vintage', 'finite-vintage-dev', 'finite-native', 'finite-native-dev',
+                        })
+                    elif set(choices) & channels:
+                        self.assertEqual(set(choices) - {'automatic'}, channels)
                 if set(choices) & profiles and name != 'target':
                     with self.subTest(workflow=path.name, input=name):
                         self.assertEqual(set(choices), profiles)

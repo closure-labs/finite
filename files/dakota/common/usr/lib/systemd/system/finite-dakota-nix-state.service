@@ -1,0 +1,11 @@
+[Unit]
+Description=Prepare persistent Finite Nix state
+Requires=systemd-sysusers.service
+After=systemd-sysusers.service
+RequiresMountsFor=/var/lib
+Before=nix.mount
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/finite/dakota-nix-state
+RemainAfterExit=yes

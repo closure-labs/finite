@@ -96,7 +96,10 @@ def remove_unpacked_tree(path):
 
 
 def seal(args, secret):
-    if args.profile not in ('finite-native', 'finite-native-dev') or not re.fullmatch('[0-9a-f]{40}', args.revision):
+    profiles = {'finite-native', 'finite-native-dev'}
+    if args.validation_only:
+        profiles.add('finite-gnome')
+    if args.profile not in profiles or not re.fullmatch('[0-9a-f]{40}', args.revision):
         raise ValueError('An exact profile and source revision are required')
     if not 0 <= args.epoch <= 4102444799:
         raise ValueError('Unsupported reproducible signing epoch')
@@ -149,6 +152,13 @@ def seal(args, secret):
                 or labels.get('org.opencontainers.image.revision') != args.revision
                 or labels.get('io.finite.boot-architecture') != 'native-composefs'):
             raise ValueError('Unsigned native root does not match the approved source/profile')
+        if args.profile == 'finite-gnome':
+            dakota = json.loads((ROOT / 'sources/dakota.json').read_text())
+            if (labels.get('io.finite.profile') != args.profile
+                    or labels.get('org.opencontainers.image.revision') != args.revision
+                    or labels.get('org.opencontainers.image.base.name') != dakota['image']
+                    or labels.get('org.opencontainers.image.base.digest') != dakota['digest']):
+                raise ValueError('Dakota preview archive does not match the reviewed base and build revision')
     finally:
         image.close()
     oci.extract_layout(source, work / 'oci')

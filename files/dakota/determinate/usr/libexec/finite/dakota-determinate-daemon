@@ -1,0 +1,6 @@
+#!/usr/bin/bash
+set -euo pipefail
+
+read -r runtime </usr/lib/finite/dakota-nix/payload/runtime
+[[ "$runtime" =~ ^/nix/store/[0-9a-z]{32}-[0-9A-Za-z+._?=-]+$ ]]
+exec /usr/bin/determinate-nixd --nix-bin "$runtime/bin" daemon

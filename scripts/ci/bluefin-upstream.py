@@ -31,7 +31,9 @@ NATIVE_DEV = 'finite-native-dev'
 ACTIVE_STATUSES = ('in_progress', 'queued', 'requested', 'waiting', 'pending')
 BUILD_EVENTS = ('push', 'schedule', 'workflow_dispatch')
 REVISION = re.compile(r'[0-9a-f]{40}')
-TARGET_TITLE = re.compile(r'Build Finite \[target:(finite|finite-dev|finite-native|finite-native-dev)\]')
+TARGETS = {name: name for name in identity_module.PRODUCTS}
+TARGETS.update({tag: profile for profile, tag in identity_module.VINTAGE_TAGS.items()})
+TARGET_TITLE = re.compile(r'Build Finite \[target:(' + '|'.join(TARGETS) + r')\]')
 UNRESOLVED_TITLE = re.compile(r'Build Finite(?: \[decision:[0-9a-f]{64}\])?')
 LEGACY_JOB = re.compile(r'Publish \((finite|finite-dev)\) / ')
 LEGACY_SKIPPED = 'Publish (${{ matrix.profile }})'
@@ -339,7 +341,7 @@ def active_publication_profiles(revision, pending):
             seen.add((run_id, attempt))
             target = TARGET_TITLE.fullmatch(run.get('display_title', ''))
             if run['event'] == 'workflow_dispatch' and target:
-                active.add(target[1])
+                active.add(TARGETS[target[1]])
                 continue
             endpoint = f'actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100'
             jobs = complete_inventory(endpoint, 'jobs')

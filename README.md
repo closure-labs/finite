@@ -5,11 +5,16 @@ use Nix and Home Manager to keep your settings across system updates.
 
 ## Get started
 
-Choose `finite` for everyday use or `finite-dev` for the Bluefin DX developer
-desktop. Both images are published at `ghcr.io/closure-labs/finite`.
+**Finite Vintage** and **Finite Vintage Dev** are the Fedora Bluefin images
+with the OSTree backend. Their registry tags are `finite-vintage` and
+`finite-vintage-dev` at `ghcr.io/closure-labs/finite`.
 
-- [Download, verify, and install an ISO](docs/installation.md)
-- [Switch an existing native installation to Finite Dev](docs/installation.md#switch-an-existing-native-installation-to-finite-dev)
+**Finite GNOME** is the GNOME OS-based Bluefin preview using composefs, a
+signed UKI, and Determinate Nix 3.24.5 from first boot. Choose the Foundation
+developer role at first login to add development tools to the same image.
+
+- [Download, verify, and install a Vintage ISO](docs/installation.md)
+- [Install and test the Finite GNOME pilot on spare hardware](docs/dakota-physical-pilot.md)
 - [Set up a Dell XPS 13 9350](docs/dell-xps-9350.md)
 
 ## Set up your desktop

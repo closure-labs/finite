@@ -10,11 +10,15 @@ import subprocess
 # A contract change requires new image bytes/evidence; never relabel old images.
 IMAGE_INPUT_SCHEMA = 5
 
+# The published OSTree tags have new names. Keep the build profile identifiers
+# stable so old signed images and qualification receipts retain their meaning.
+VINTAGE_TAGS = {'finite': 'finite-vintage', 'finite-dev': 'finite-vintage-dev'}
+
 # A profile identifies a distinct published filesystem and its upstream parent.
 # Stable native is selectable for qualification; its release policy is separate.
 PRODUCTS = {
-    'finite': ('bluefin', ['finite', 'latest']),
-    'finite-dev': ('bluefin-dx', ['finite-dev']),
+    'finite': ('bluefin', [VINTAGE_TAGS['finite'], 'finite', 'latest']),
+    'finite-dev': ('bluefin-dx', [VINTAGE_TAGS['finite-dev'], 'finite-dev']),
     'finite-native': ('bluefin', ['finite-native']),
     'finite-native-dev': ('bluefin-dx', ['finite-native-dev']),
 }

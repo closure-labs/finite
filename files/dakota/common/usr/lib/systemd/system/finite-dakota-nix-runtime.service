@@ -1,0 +1,10 @@
+[Unit]
+Description=Register and verify the Finite Nix runtime
+Requires=nix.mount
+After=nix.mount
+Before=nix-daemon.socket
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/finite/dakota-nix-runtime
+RemainAfterExit=yes
