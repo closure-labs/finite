@@ -11,6 +11,7 @@ desktop. Both images are published at `ghcr.io/closure-labs/finite`.
 - [Download, verify, and install an ISO](docs/installation.md)
 - [Switch an existing native installation to Finite Dev](docs/installation.md#switch-an-existing-native-installation-to-finite-dev)
 - [Set up a Dell XPS 13 9350](docs/dell-xps-9350.md)
+- [Try the stock Dakota and Determinate Nix pilot on spare hardware](docs/dakota-physical-pilot.md)
 
 ## Set up your desktop
 

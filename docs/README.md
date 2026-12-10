@@ -7,6 +7,7 @@
 - [Find packages in Nix, Flatpak, and Homebrew](application-sources.md)
 - [Troubleshoot a problem](troubleshooting.md)
 - [Set up a Dell XPS 13 9350](dell-xps-9350.md)
+- [Qualify the stock Dakota and Determinate Nix pilot](dakota-physical-pilot.md)
 - [Read the changelog](../CHANGELOG.md)
 
 ## Develop and maintain

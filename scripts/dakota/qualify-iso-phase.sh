@@ -1,0 +1,121 @@
+#!/usr/bin/bash
+# Run only in the disposable ISO qualification VM, from a QEMU credential.
+set -Eeuo pipefail
+umask 077
+phase=${1:?expected installed Dakota qualification phase}
+[[ $# == 1 && $phase =~ ^(begin|tpm|recovery|stage|updated|rolled-back)$ ]]
+[[ $(systemd-detect-virt --vm) =~ ^(qemu|kvm)$ ]]
+[[ $(< /sys/class/dmi/id/product_name) == 'Finite Dakota Qualification' ]]
+[[ $(< /sys/class/dmi/id/product_serial) == "finite-dakota-iso-$phase" ]]
+trap 'printf "Dakota ISO boot phase %s failed at line %s\n" "$phase" "$LINENO" >&2' ERR
+
+observed=$(bash "${CREDENTIALS_DIRECTORY:?}/finite-dakota-observer" "$phase")
+# The booted Dakota filesystem is still the original read-only image.
+# Only the first installed boot receives the separate Nix provisioning kit.
+[[ ! -e /nix && ! -L /nix ]]
+[[ ,$(findmnt -n -o OPTIONS --mountpoint /), == *,ro,* ]]
+state=/var/lib/finite-dakota-qa
+accounts=(finite-nix-a finite-nix-b)
+if [[ $phase == begin ]]; then
+  media=/dev/disk/by-id/virtio-finite-dakota-nix
+  [[ -b $media && $media -ef /dev/disk/by-label/DAKOTANIX && $(blockdev --getro "$media") == 1 ]]
+  kit=$(mktemp -d /run/dakota-nix.XXXXXXXX)
+  mount -t ext4 -o ro,noload,nodev,nosuid,noexec "$media" "$kit"
+  trap 'umount "$kit"; rmdir "$kit"' EXIT
+  bash "$kit/provision-nix.sh" "$kit" >&2
+  umount "$kit"
+  rmdir "$kit"
+  trap - EXIT
+  install -d -m 0755 "$state"
+  printf '%s
+' 'Finite Dakota provisioning and rollback witness' > "$state/witness"
+  chmod 0644 "$state/witness"
+  for account in "${accounts[@]}"; do
+    useradd --create-home --home-dir "$state/$account" --user-group --shell /usr/bin/bash "$account"
+  done
+else
+  [[ ! -e /dev/disk/by-id/virtio-finite-dakota-nix ]]
+fi
+
+nix_as() {
+  local account=$1 tool=$2
+  shift 2
+  systemd-run --quiet --wait --pipe --collect --expand-environment=no --uid="$account" \
+    --setenv="HOME=$state/$account" "/var/lib/finite-nix/bin/$tool" "$@"
+}
+
+for account in "${accounts[@]}"; do
+  uid=$(id -u "$account")
+  [[ $uid -ne 0 && $(nix_as "$account" finite-nix namespace /usr/bin/id -u) == "$uid" ]]
+  [[ $(nix_as "$account" finite-nix namespace /usr/bin/findmnt -n -o TARGET --mountpoint /nix) == /nix ]]
+  nix_as "$account" nix store ping --store daemon >&2
+done
+if [[ $phase == begin ]]; then
+  witness=$(nix_as "${accounts[0]}" nix-store --add "$state/witness")
+  [[ $witness =~ ^/nix/store/[0-9a-z]{32}-witness$ ]]
+  mkdir -p "$state/${accounts[0]}"
+  root_link="$state/${accounts[0]}/store-witness"
+  nix_as "${accounts[0]}" nix-store --add-root "$root_link" --indirect --realise "$witness" >&2
+  printf '%s
+' "$witness" > "$state/witness-path"
+fi
+read -r witness < "$state/witness-path"
+[[ $witness =~ ^/nix/store/[0-9a-z]{32}-witness$ ]]
+for account in "${accounts[@]}"; do
+  nix_as "$account" nix-store --check-validity "$witness" >&2
+  [[ $(nix_as "$account" finite-nix namespace /usr/bin/cat "$witness") == "$(< "$state/witness")" ]]
+done
+systemctl is-active --quiet finite-nix-daemon.service
+[[ ! -e /nix && ! -L /nix ]]
+boot_manifest=$(bootc status --json | jq -er .status.booted.image.imageDigest)
+[[ $boot_manifest == "$(jq -er .manifestDigest <<< "$observed")" ]]
+
+staged_manifest=''
+staged_verity=''
+rollback_verity=''
+rollback_queued=false
+if [[ $phase == stage ]]; then
+  media=/dev/disk/by-id/virtio-finite-dakota-update
+  [[ -b $media && $media -ef /dev/disk/by-label/DAKOTAUPDATE && $(blockdev --getro "$media") == 1 ]]
+  mountpoint=$(mktemp -d /run/dakota-update.XXXXXXXX)
+  mount -t ext4 -o ro,noload,nodev,nosuid,noexec "$media" "$mountpoint"
+  trap 'umount "$mountpoint"; rmdir "$mountpoint"' EXIT
+  archive="$mountpoint/update.oci.tar"
+  metadata="$mountpoint/update.json"
+  checksum=$(jq -er '.archiveSha256 | select(test("^[0-9a-f]{64}$"))' "$metadata")
+  printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check >&2
+  timeout 1800 bootc switch --transport oci-archive "$archive" >&2
+  status=$(bootc status --json)
+  staged_manifest=$(jq -er '.status.staged.image.imageDigest' <<< "$status")
+  staged_verity=$(jq -er '.status.staged.composefs |
+    select(.bootType == "Bls" and .missingVerityAllowed == false) | .verity' <<< "$status")
+  [[ $staged_manifest == "$(jq -er .manifestDigest "$metadata")" ]]
+  [[ $staged_verity == "$(jq -er .bootableRootDigest "$metadata")" ]]
+  umount "$mountpoint"
+  rmdir "$mountpoint"
+  trap - EXIT
+elif [[ $phase == updated || $phase == rolled-back ]]; then
+  status=$(bootc status --json)
+  rollback_verity=$(jq -er '.status.rollback.composefs |
+    select(.bootType == "Bls" and .missingVerityAllowed == false) | .verity' <<< "$status")
+  if [[ $phase == updated ]]; then
+    systemctl is-enabled --quiet dakota-secure-boot-update.service
+    [[ $(systemctl show -P Result dakota-secure-boot-update.service) == success ]]
+    [[ $(systemctl show -P ExecMainStartTimestampMonotonic dakota-secure-boot-update.service) -gt 0 ]]
+    timeout 180 bootc rollback >&2
+    bootc status --json | jq -e '.status.rollbackQueued == true' >&2
+    rollback_queued=true
+  fi
+fi
+
+jq -cn --arg phase "$phase" --arg staged "$staged_manifest" --arg verity "$staged_verity" \
+  --arg rollback "$rollback_verity" --argjson queued "$rollback_queued" --argjson boot "$observed" \
+  --arg witness "$witness" '
+  {marker:"FINITE_DAKOTA_ISO_BOOT",value:($boot + {
+    phase:$phase, stagedManifestDigest:$staged,stagedRootVerity:$verity,
+    rollbackRootVerity:$rollback,rollbackQueued:$queued,
+    nix:{daemonActive:true,ordinaryUsers:2,hostNixAbsent:true,rootReadOnly:true,
+         privateNixMount:true,witness:$witness}
+  })}' > /dev/virtio-ports/org.finite.qualification
+sync
+systemctl poweroff

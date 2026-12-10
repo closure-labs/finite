@@ -64,6 +64,19 @@ class Selection(unittest.TestCase):
         self.assertEqual(impact.classify(harness), {'checks': True, 'nix': False, 'profiles': []})
         self.assertEqual(impact.classify([*harness, 'recipes/finite-dev.yml'])['profiles'], ['finite-dev'])
 
+    def test_dakota_pilot_keeps_source_checks_and_shared_image_selection(self):
+        pilot = 'scripts/dakota/provisioning-payload.nix'
+        for path in impact.DAKOTA_PILOT_ONLY:
+            with self.subTest(path=path):
+                self.assertTrue((ROOT / path).is_file())
+                self.assertEqual(impact.product_plan([path]), {'checks': True, 'nix': True, 'profiles': []})
+        for path in ('scripts/dakota/unknown-helper.sh', 'files/system/usr/lib/finite/nix',
+                     'scripts/bluebuild/seal-native.py', 'lib/image-payload.nix',
+                     'sources/determinate-nix.json', 'recipes/finite-dev.yml'):
+            with self.subTest(path=path):
+                ordinary = impact.product_plan([path])
+                self.assertEqual(impact.product_plan([path, pilot]), {**ordinary, 'nix': True})
+
     def test_scanner_dependencies_remain_host_only(self):
         allowed = {('incoming-secret-scan.yml', 'scan'),
                    ('finding-id-fixtures.yml', 'fixtures'),

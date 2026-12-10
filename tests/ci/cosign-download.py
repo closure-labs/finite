@@ -126,6 +126,7 @@ class DownloadTests(unittest.TestCase):
         # Enumerate call sites so a duplicate cannot hide a missing caller.
         self.assertCountEqual([(path, job) for path, job, _step in calls], [
             ('bootability-pilot.yml', 'pilot'),
+            ('dakota-pilot.yml', 'determinate'),
             ('desktop-security-evidence.yml', 'evidence'),
             ('build.yml', 'native-exact-media'),
             ('build.yml', 'native-registry-sign'),

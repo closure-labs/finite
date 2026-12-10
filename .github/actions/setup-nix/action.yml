@@ -17,6 +17,10 @@ inputs:
     description: Use runner sizing by default or the native qualification cap
     required: false
     default: runner
+  installer-tag:
+    description: Determinate installer release tag
+    required: false
+    default: v3.24.3
   merge-queue-token:
     description: Optional GitHub Actions secret used for trusted update pull requests
     required: false
@@ -57,6 +61,7 @@ runs:
         ACTIONS_ID_TOKEN_REQUEST_URL: ""
         ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
       with:
+        source-tag: ${{ inputs.installer-tag }}
         extra-conf: |
           max-jobs = ${{ steps.resources.outputs.max-jobs }}
           cores = ${{ steps.resources.outputs.cores }}

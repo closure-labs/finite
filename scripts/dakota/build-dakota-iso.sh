@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    printf '%s\n' 'Usage: build-dakota-iso.sh --archive DAKOTA_BASE_OCI_TAR --integrity TYPE1_JSON --output NEW_DIRECTORY'
+}
+
+die() {
+    printf 'Dakota live ISO: %s\n' "$*" >&2
+    exit 1
+}
+
+hash_file() {
+    local digest
+    digest=$(sha256sum <"$1") || return
+    printf '%s\n' "${digest%% *}"
+}
+
+check_hash() {
+    local actual
+    [[ -f $1 && ! -L $1 ]] || die "Expected regular file: $1"
+    actual=$(hash_file "$1")
+    [[ $actual == "$2" ]] || die "SHA-256 differs for $1"
+}
+
+archive= integrity= origin= output=
+while (($#)); do
+    case "$1" in
+        --archive) archive=${2:?}; shift 2 ;;
+        --integrity) integrity=${2:?}; shift 2 ;;
+        --origin) origin=${2:?}; shift 2 ;;
+        --output) output=${2:?}; shift 2 ;;
+        --help) usage; exit 0 ;;
+        *) usage >&2; exit 2 ;;
+    esac
+done
+[[ -n $archive && -n $integrity && -n $output ]] || { usage >&2; exit 2; }
+[[ -f $archive && -f $integrity ]] || die 'The OCI archive and Type #1 receipt are required'
+[[ ! -e $output && ! -L $output ]] || die 'The output directory must be new'
+archive=$(realpath -e -- "$archive")
+integrity=$(realpath -e -- "$integrity")
+output=$(realpath -m -- "$output")
+output_parent=${output%/*}
+[[ -d $output_parent && ! -e $output && ! -L $output ]] ||
+    die 'The output parent must exist and the output directory must be new'
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+pin=$root/sources/dakota.json
+image=$(jq -er 'select(.schema == 1) | .image | select(. == "ghcr.io/projectbluefin/dakota")' "$pin")
+repository=$(jq -er '.repository | select(. == "https://github.com/projectbluefin/dakota")' "$pin")
+revision=$(jq -er '.revision | select(test("^[0-9a-f]{40}$"))' "$pin")
+base_digest=$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' "$pin")
+release=$(jq -er '.release | select(test("^stable-[0-9]{8}$"))' "$pin")
+workflow_revision=$(jq -er '(.workflowRevision // .revision) | select(test("^[0-9a-f]{40}$"))' "$pin")
+certificate_sha=$(jq -er '.bootCertificateDerSha256 | select(test("^[0-9a-f]{64}$"))' "$pin")
+origin=${origin:-$image:stable}
+[[ $origin == "$image:stable" ]] || die 'The installed image must follow upstream Dakota stable'
+
+jq -e --arg certificate_sha "$certificate_sha" --arg image "$image" --arg digest "$base_digest" \
+    --arg release "$release" --arg revision "$revision" --arg workflow "$workflow_revision" '
+    .schema == 1 and .variant == "base" and .bootType == "Bls"
+    and .image == $image and .release == $release and .manifestDigest == $digest
+    and .sourceRevision == $revision and .workflowRevision == $workflow
+    and (.archiveSha256 | test("^[0-9a-f]{64}$"))
+    and (.bootableRootDigest | test("^[0-9a-f]{128}$"))
+    and .certificateDerSha256 == $certificate_sha
+    and (.bootFiles | type == "object" and length == 3
+        and all(.[]; test("^[0-9a-f]{64}$")))
+' "$integrity" >/dev/null
+archive_sha=$(jq -er .archiveSha256 "$integrity")
+manifest=$(jq -er .manifestDigest "$integrity")
+verity=$(jq -er .bootableRootDigest "$integrity")
+receipt_sha=$(hash_file "$integrity")
+loader=usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed
+kernel=$(jq -er '.bootFiles | keys
+    | map(select(test("^usr/lib/modules/[a-zA-Z0-9_.+-]+/vmlinuz$")))
+    | select(length == 1) | .[0]' "$integrity")
+initrd=${kernel%/vmlinuz}/initramfs.img
+boot_file_sha() {
+    jq -er --arg file "$1" '.bootFiles[$file] | select(test("^[0-9a-f]{64}$"))' "$integrity"
+}
+loader_sha=$(boot_file_sha "$loader")
+kernel_sha=$(boot_file_sha "$kernel")
+initrd_sha=$(boot_file_sha "$initrd")
+check_hash "$archive" "$archive_sha"
+
+# The upstream Justfile defaults to a mutable bst2 tag. Use its official
+# Freedesktop SDK image at a reviewed amd64 platform manifest instead.
+bst_image=registry.gitlab.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2@sha256:f41a62e2698e50a6fae082882a58d48c86e297fea6328fb54ae83c2c2b91725d
+[[ $(uname -m) == x86_64 ]] || die 'Dakota live ISO assembly requires an amd64 runner'
+for tool in git just podman python3; do
+    command -v "$tool" >/dev/null || die "$tool is required on the ISO runner"
+done
+[[ -c /dev/fuse && -r /dev/fuse && -w /dev/fuse ]] ||
+    die 'Dakota BuildStream requires a disposable runner with working /dev/fuse'
+
+umask 077
+work=$(mktemp -d -- "$output_parent/.finite-dakota-iso.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+source=$work/upstream
+git init --quiet --template= "$source"
+git -C "$source" fetch --quiet --depth=1 --no-tags "$repository.git" "$revision"
+git -C "$source" -c advice.detachedHead=false checkout --quiet --detach FETCH_HEAD
+[[ $(git -C "$source" rev-parse HEAD) == "$revision" ]] ||
+    die 'Dakota source differs from the pinned commit'
+
+build=$source/.build-iso
+mkdir -p -- "$build/work" "$build/out"
+# This extracts each verified blob once and suppresses outer tar ownership.
+# It only changes the OCI index annotation, which does not rebind the manifest.
+python3 "$root/scripts/dakota/vendor_oci.py" "$archive" "$build/image" >/dev/null
+check_hash "$archive" "$archive_sha"
+[[ $(jq -er '.manifests[0].digest' "$build/image/index.json") == "$manifest" ]] ||
+    die 'The OCI manifest differs from the Type #1 receipt'
+image_config=$(jq -er '.config.digest | select(test("^sha256:[0-9a-f]{64}$"))' \
+    "$build/image/blobs/sha256/${manifest#sha256:}")
+jq -e --arg repository "$repository" --arg revision "$revision" '
+    select(.os == "linux" and .architecture == "amd64") | .config.Labels
+    | .["containers.bootc"] == "1"
+        and .["org.opencontainers.image.source"] == $repository
+        and .["org.opencontainers.image.revision"] == $revision
+' "$build/image/blobs/sha256/${image_config#sha256:}" >/dev/null
+
+# The vendor's ISO assembly works in plain files. Its Justfile starts the
+# BuildStream sandbox with rootless Podman, FUSE and network access for tools.
+# Keep this job separate from signing and release credentials.
+(
+    cd -- "$source"
+    unset BST_RUNNER BST_FLAGS BST_FLAGS_OVERRIDE BST_PODMAN_EXTRA_ARGS
+    export BST2_IMAGE="$bst_image" BUILD_GAMING=false BUILD_SECURE_BOOT_SIGNING=false
+    python3 - "$origin" <<'PYTHON'
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path.cwd() / "scripts"))
+import live_iso
+
+live_iso.run(["just", "bst", "build", "iso/tools.bst"])
+live_iso.run(live_iso.sandbox_command(sys.argv[1]))
+PYTHON
+)
+
+media=$build/out
+for name in dakota-live.iso dakota-live.json dakota-live.repart.json; do
+    [[ -f $media/$name && ! -L $media/$name && -s $media/$name ]] ||
+        die "The upstream builder did not produce $name"
+done
+jq -e --arg manifest "$manifest" --arg origin "$origin" --arg verity "$verity" '
+    .manifest_digest == $manifest and .image_reference == $origin and .image_id == $verity
+    and (.esp_mb | type == "number" and . > 0 and . <= 256)
+' "$media/dakota-live.json" >/dev/null ||
+    die 'The upstream media does not incorporate the exact qualified OCI manifest and composefs root'
+jq -e 'type == "array" and length > 0' "$media/dakota-live.repart.json" >/dev/null
+
+# Dakota's upstream signed-loader branch is shim -> grubx64.efi (systemd-boot).
+# An upstream fallback to an unsigned loader must not yield deliverable media.
+esp=$build/work/esp
+boot_dir=$esp/EFI/Linux/bootc_composefs-$verity
+check_hash "$esp/EFI/BOOT/grubx64.efi" "$loader_sha"
+check_hash "$esp/Enroll Dakota Secure Boot key.cer" "$certificate_sha"
+check_hash "$boot_dir/vmlinuz" "$kernel_sha"
+check_hash "$boot_dir/initrd" "$initrd_sha"
+for file in "$esp/EFI/BOOT/BOOTX64.EFI" "$esp/EFI/BOOT/mmx64.efi" "$boot_dir/live.cpio"; do
+    [[ -f $file && ! -L $file && -s $file ]] || die "Missing live boot component: $file"
+done
+grep -Fqx -- "linux /EFI/Linux/bootc_composefs-$verity/vmlinuz" "$esp/loader/entries/dakota-live.conf"
+grep -Fqx -- "initrd /EFI/Linux/bootc_composefs-$verity/initrd" "$esp/loader/entries/dakota-live.conf"
+grep -Fqx -- "initrd /EFI/Linux/bootc_composefs-$verity/live.cpio" "$esp/loader/entries/dakota-live.conf"
+check_hash "$integrity" "$receipt_sha"
+
+iso_sha=$(hash_file "$media/dakota-live.iso")
+metadata_sha=$(hash_file "$media/dakota-live.json")
+repart_sha=$(hash_file "$media/dakota-live.repart.json")
+iso_size=$(stat -c %s -- "$media/dakota-live.iso")
+jq -n --arg manifest "$manifest" --arg archive_sha "$archive_sha" --arg receipt_sha "$receipt_sha" \
+    --arg origin "$origin" --arg verity "$verity" --arg repo "$repository" --arg revision "$revision" \
+    --arg release "$release" --arg workflow "$workflow_revision" --arg image "$image" --arg bst "$bst_image" \
+    --arg certificate_sha "$certificate_sha" --arg iso_sha "$iso_sha" --argjson iso_size "$iso_size" \
+    --arg metadata_sha "$metadata_sha" --arg repart_sha "$repart_sha" '
+    {schema: 1, kind: "dakota-type1-live", bootType: "Bls", validationOnly: true,
+     sourceRevision: $revision, manifestDigest: $manifest, archiveSha256: $archive_sha,
+     type1IntegritySha256: $receipt_sha, bootableRootDigest: $verity, certificateDerSha256: $certificate_sha,
+     imageOrigin: $origin, upstream: {image: $image, release: $release, repository: $repo, revision: $revision,
+       workflowRevision: $workflow, baseDigest: $manifest, buildStreamImage: $bst},
+     isoSha256: $iso_sha, isoBytes: $iso_size, metadataSha256: $metadata_sha, repartSha256: $repart_sha}
+' >"$media/iso-integrity.json"
+mv -nT -- "$media" "$output"
+[[ ! -e $media ]] || die 'The output destination was created during the build'
+printf 'Verified Dakota live ISO: %s/dakota-live.iso (%s)\n' "$output" "$iso_sha"

@@ -1,0 +1,77 @@
+--- a/src/libstore/filetransfer.cc
++++ b/src/libstore/filetransfer.cc
+@@ -7,6 +7,7 @@
+ #include "nix/util/processes.hh"
+ #include "nix/util/signals.hh"
+ #include "nix/util/util.hh"
++#include "nix/util/split.hh"
+
+ #include "nix/store/s3-url.hh"
+ #include <optional>
+@@ -49,6 +50,7 @@
+     ProxyAuthRequired = 407,
+     RequestTimeout = 408,
+     Gone = 410,
++    RangeNotSatisfiable = 416,
+     TooManyRequests = 429,
+     NotImplemented = 501,
+     ServiceUnavailable = 503,
+@@ -282,6 +284,9 @@
+          * (cleared) by maybeRetry() so it applies to at most one retry attempt.
+          */
+         std::optional<uint32_t> retryAfterMs;
++
++        /** Complete resource length from a 416 Content-Range, reset per response. */
++        std::optional<curl_off_t> unsatisfiedRangeLength;
+
+         curl_off_t bytesReceived = 0;
+
+@@ -514,6 +519,7 @@
+                 acceptRanges = false;
+                 hasContentEncoding = false;
+                 retryAfterMs = std::nullopt;
++                unsatisfiedRangeLength = std::nullopt;
+                 bytesReceived = 0;
+                 appendCurrentUrl();
+             } else {
+@@ -553,6 +559,13 @@
+                             result.immutableUrl = match.str(1);
+                         else
+                             debug("got invalid link header '%s'", value);
++                    }
++
++                    else if (name == "content-range") {
++                        auto value = toLower(trim(line.substr(i + 1)));
++                        std::string_view rest = value;
++                        if (splitPrefix(rest, "bytes */") && rest.find_first_not_of("0123456789") == rest.npos)
++                            unsatisfiedRangeLength = string2Int<curl_off_t>(rest);
+                     }
+
+                     else if (name == "retry-after") {
+@@ -920,7 +933,13 @@
+                 httpStatus = std::to_underlying(HttpStatus::NotModified);
+             }
+
+-            bool succeeded = !callbackException && code == CURLE_OK && successfulStatuses.count(httpStatus);
++            // For HTTP 416 the Content-Range total describes the resource,
++            // while Content-Length describes the error response body.
++            bool resumedAtEnd = request.method == HttpMethod::Get && writtenToSink > 0
++                                && httpStatus == HttpStatus::RangeNotSatisfiable
++                                && unsatisfiedRangeLength == writtenToSink;
++            bool succeeded = !callbackException && code == CURLE_OK
++                             && (resumedAtEnd || successfulStatuses.count(httpStatus));
+
+             /* If this attempt failed, classify the failure following
+                the OpenTelemetry HTTP conventions for `error.type`: the
+@@ -973,8 +992,9 @@
+                 if (httpStatus == HttpStatus::NotModified && result.etag == "")
+                     result.etag = request.expectedETag;
+
+-                curl_off_t dlSize = 0;
+-                curl_easy_getinfo(req, CURLINFO_SIZE_DOWNLOAD_T, &dlSize);
++                curl_off_t dlSize = writtenToSink;
++                if (!resumedAtEnd)
++                    curl_easy_getinfo(req, CURLINFO_SIZE_DOWNLOAD_T, &dlSize);
+                 act().progress(dlSize, dlSize);
+                 done = true;
+                 callback(std::move(result));

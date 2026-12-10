@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "image": "ghcr.io/projectbluefin/dakota",
+  "digest": "sha256:5ff420cfd97c398f03665087e90dd6b66d9e6d271a31c1668c8dac1a7699456c",
+  "release": "stable-20261208",
+  "repository": "https://github.com/projectbluefin/dakota",
+  "revision": "4e72c01c2fa12198221a2f5e501c7e6545efec84",
+  "bootCertificateDerSha256": "b261aa6adf2702563105b6db8234729e4f7ad384a7b5e7f5e32c46c8153b0d7c",
+  "certificateIdentity": "https://github.com/projectbluefin/dakota/.github/workflows/publish.yml@refs/heads/testing",
+  "issuer": "https://token.actions.githubusercontent.com",
+  "update": {
+    "digest": "sha256:9092cb12ef8e134bb29b7a185dd4eb4f61299f5568d75d9c26457a9860a7d8d4",
+    "release": "stable-20261210",
+    "revision": "a1d710dc4462bb57483be21404d64c51c9961b43",
+    "workflowRevision": "96f2055dbfc6a1081aa35789291348755b2b84ce"
+  }
+}
