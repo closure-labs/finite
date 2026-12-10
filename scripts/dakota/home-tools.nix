@@ -1,6 +1,4 @@
-{
-  inputs ? (builtins.getFlake (toString ../..)).inputs,
-}: let
+{inputs ? (builtins.getFlake (toString ../..)).inputs}: let
   system = "x86_64-linux";
   pkgs = import ../../lib/mk-pkgs.nix {inherit (inputs) nixpkgs;} system;
   tools = pkgs.symlinkJoin {
