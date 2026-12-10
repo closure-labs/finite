@@ -53,9 +53,20 @@ jobs:
           bash tests/dakota/runtime.sh --noexec-payload
           python3 tests/dakota/type1.py
           python3 tests/dakota/iso.py
+          python3 tests/dakota/prepared-inputs.py
           bash tests/dakota/iso-guest.sh
+      - name: Prepare verified Dakota validation inputs
+        run: python3 scripts/native-installer/watch-memory.py bash scripts/dakota/qualify-hosted.sh prepare
+      - name: Retain prepared Dakota validation inputs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: finite-gnome-validation-inputs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/finite-dakota-prepared/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
       - name: Qualify stock Dakota and post-install Nix
-        run: python3 scripts/native-installer/watch-memory.py bash scripts/dakota/qualify-hosted.sh
+        run: python3 scripts/native-installer/watch-memory.py bash scripts/dakota/qualify-hosted.sh qualify
       - name: Retain qualification evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
