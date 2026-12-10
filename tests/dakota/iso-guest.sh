@@ -61,6 +61,60 @@ if check_esp_mount "$scratch/other" /efi || check_esp_mount "$scratch/other" /ot
 fi
 unset -f findmnt
 
+# Model the kernel's /sys/dev/block links, partition parents and dm slaves.
+sysfs="$scratch/sys/dev/block"
+nodes="$scratch/dev"
+mapper="$scratch/sys/devices/virtual/block/dm-0"
+disk="$scratch/sys/devices/pci/virtio0/block/vda"
+other="$scratch/sys/devices/pci/virtio1/block/vdb"
+mkdir -p "$sysfs" "$nodes" "$mapper/dm" "$mapper/slaves" "$disk/vda1" "$disk/vda2" "$other/vdb2"
+ln -s "$mapper" "$sysfs/253:0"
+ln -s "$disk/vda1" "$sysfs/254:1"
+printf '%s\n' CRYPT-LUKS2-301bcc10cc0b48e8a454db5bcc593020-root >"$mapper/dm/uuid"
+printf '1\n' >"$disk/vda1/partition"
+printf '2\n' >"$disk/vda2/partition"
+printf '2\n' >"$other/vdb2/partition"
+printf '254:2\n' >"$disk/vda2/dev"
+printf '254:18\n' >"$other/vdb2/dev"
+if block_device_number /dev/null || block_device_number "$scratch/missing"; then
+  printf 'Accepted a non-block device\n' >&2
+  exit 1
+fi
+block_device_number() {
+  case "$1" in
+    "$nodes/mapper/root") printf '253:0\n' ;;
+    "$nodes/vda1") printf '254:1\n' ;;
+    "$nodes/vda2") printf '%s\n' "${root_node_devno:-254:2}" ;;
+    "$nodes/vdb2") printf '254:18\n' ;;
+    *) return 1 ;;
+  esac
+}
+check_crypt_root() {
+  crypt_root_partition "$nodes/mapper/root" "$nodes/vda1" "$sysfs" "$nodes"
+}
+expect_bad_crypt_root() {
+  if check_crypt_root; then
+    printf 'Accepted a malformed or mismatched encrypted root topology\n' >&2
+    exit 1
+  fi
+}
+expect_bad_crypt_root
+ln -s "$disk/vda2" "$mapper/slaves/vda2"
+[[ $(check_crypt_root) == "$nodes/vda2" ]]
+ln -s "$other/vdb2" "$mapper/slaves/vdb2"
+expect_bad_crypt_root
+rm "$mapper/slaves/vda2"
+expect_bad_crypt_root
+rm "$mapper/slaves/vdb2"
+ln -s "$disk/vda1" "$mapper/slaves/vda1"
+expect_bad_crypt_root
+rm "$mapper/slaves/vda1"
+ln -s "$disk/vda2" "$mapper/slaves/vda2"
+root_node_devno=254:3 expect_bad_crypt_root
+printf '%s\n' LVM-301bcc10cc0b48e8a454db5bcc593020 >"$mapper/dm/uuid"
+expect_bad_crypt_root
+unset -f block_device_number
+
 # Dakota uses a plain key-file slot for recovery and a distinct PCR 7 token.
 header='{"keyslots":{"0":{"type":"luks2"},"1":{"type":"luks2"}},
          "tokens":{"0":{"type":"systemd-tpm2","tpm2-pcrs":[7],"keyslots":["1"]}}}'

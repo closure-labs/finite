@@ -34,6 +34,46 @@ check_esp_mount() {
   [[ $source -ef $expected ]]
 }
 
+block_device_number() {
+  /usr/bin/python3 - "$1" <<'PY'
+import os
+import stat
+import sys
+
+try:
+    device = os.stat(sys.argv[1])
+except OSError:
+    sys.exit(1)
+if not stat.S_ISBLK(device.st_mode):
+    sys.exit(1)
+print(f'{os.major(device.st_rdev)}:{os.minor(device.st_rdev)}')
+PY
+}
+
+crypt_root_partition() {
+  local mapper=$1 esp=$2 sysfs=${3:-/sys/dev/block} devices=${4:-/dev}
+  local mapper_id esp_id mapper_entry esp_entry root_entry root_id root_device
+  local -a slaves
+  mapper_id=$(block_device_number "$mapper") || return
+  esp_id=$(block_device_number "$esp") || return
+  mapper_entry=$(readlink -e "$sysfs/$mapper_id") || return
+  esp_entry=$(readlink -e "$sysfs/$esp_id") || return
+  [[ -f $mapper_entry/dm/uuid && $(<"$mapper_entry/dm/uuid") == CRYPT-LUKS2-* ]] || return 1
+
+  # lsblk --nodeps never traverses dm-crypt's backing device. Linux exposes
+  # that edge through the mapper's slaves, independently of udev's database.
+  slaves=("$mapper_entry"/slaves/*)
+  [[ ${#slaves[@]} == 1 && -L ${slaves[0]} ]] || return 1
+  root_entry=$(readlink -e "${slaves[0]}") || return
+  [[ -f $root_entry/partition && -f $esp_entry/partition && $root_entry != "$esp_entry" &&
+     ${root_entry%/*} == "${esp_entry%/*}" ]] || return 1
+
+  root_device="$devices/${root_entry##*/}"
+  read -r root_id < "$root_entry/dev" || return
+  [[ $(block_device_number "$root_device") == "$root_id" && $root_id =~ ^[0-9]+:[0-9]+$ ]] || return 1
+  printf '%s\n' "$root_device"
+}
+
 luks_slots() {
   jq -ce '
     . as $luks
@@ -194,12 +234,9 @@ boot_stage installed-entry-verified
 
 [[ $(findmnt --noheadings -o FSTYPE --mountpoint /sysroot) == btrfs ]]
 mapped=$(findmnt --noheadings --nofsroot -o SOURCE --mountpoint /sysroot)
-mapped=$(readlink -e "$mapped")
-[[ -b $mapped && $(lsblk -dnro TYPE "$mapped") == crypt ]]
-root="/dev/$(lsblk -dnro PKNAME "$mapped")"
-[[ -b $root && $(lsblk -dnro FSTYPE "$root") == crypto_LUKS ]]
+root=$(crypt_root_partition "$mapped" "$esp_device")
 [[ $(lsblk -dnro PARTTYPE "$root") == 4f68bce3-e8cd-4db1-96e7-fbcaf984b709 ]]
-[[ $(lsblk -dnro PKNAME "$root") == "$(lsblk -dnro PKNAME "$esp_device")" ]]
+cryptsetup isLuks --type luks2 "$root"
 luks_uuid=$(cryptsetup luksUUID "$root")
 [[ $luks_uuid =~ ^[0-9a-f-]{36}$ ]]
 slots=$(cryptsetup luksDump --dump-json-metadata "$root" | luks_slots)
