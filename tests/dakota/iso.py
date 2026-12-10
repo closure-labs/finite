@@ -2,10 +2,12 @@
 import base64
 import contextlib
 import io
+import json
 import os
 from pathlib import Path
 import runpy
 import stat
+import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -14,6 +16,8 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[2]
 HARNESS = runpy.run_path(str(ROOT / "scripts/dakota/qualify-dakota-iso.py"))
 INSTALL = runpy.run_path(str(ROOT / "scripts/dakota/qualify-iso-install.py"))
+MOK = runpy.run_path(str(ROOT / "scripts/dakota/dakota-mok-console.py"))
+SHIM_GUID = HARNESS["ISO"]["MOK_GUID"]
 
 
 class DakotaIsoTests(unittest.TestCase):
@@ -166,6 +170,56 @@ class DakotaIsoTests(unittest.TestCase):
         self.assertNotIn(secret, str(failure.exception))
         self.assertNotIn(secret, log.getvalue())
         self.assertTrue(failure.exception.__suppress_context__)
+
+    def test_mok_variable_summary_restricts_guid_and_decodes_signed_timeout(self):
+        summarize = MOK["summarize_variables"]
+        new = {"name": "MokNew", "guid": SHIM_GUID, "attr": 7, "data": "deadbeef"}
+        auth = {"name": "MokAuth", "guid": SHIM_GUID, "attr": 7, "data": "feedface"}
+        timeout = {"name": "MokTimeout", "guid": SHIM_GUID, "attr": 7}
+        for data, state in (("ffffffff", "indefinite"), ("00000000", "zero"),
+                            ("3c000000", "countdown"), ("ffff", "invalid"), (None, "invalid")):
+            with self.subTest(state=state, data=data):
+                snapshot = {"version": 2, "variables": [new, auth, {**timeout, "data": data}]}
+                actual = summarize(snapshot, SHIM_GUID)
+                self.assertEqual(actual, f"MokNew=present, MokAuth=present, MokTimeout={state}")
+                self.assertNotIn("feedface", actual)
+                self.assertNotIn("deadbeef", actual)
+        snapshot = {"version": 2, "variables": [{**new, "guid": "foreign"}]}
+        self.assertEqual(summarize(snapshot, SHIM_GUID), "MokNew=absent, MokAuth=absent, MokTimeout=absent")
+        for snapshot in (None, {"version": 1, "variables": []}, {"version": 2, "variables": [new, new]}):
+            with self.subTest(snapshot=snapshot):
+                self.assertEqual(summarize(snapshot, SHIM_GUID), "unavailable")
+
+    def test_mok_firmware_subprocess_suppresses_private_output_and_uses_read_only_json(self):
+        inspect = MOK["firmware_state"]
+        with tempfile.TemporaryDirectory() as directory:
+            variables = Path(directory) / "OVMF_VARS.fd"
+            variables.write_bytes(b"firmware fixture")
+            with patch("subprocess.run") as run:
+                run.return_value = SimpleNamespace(stdout=json.dumps({"version": 2, "variables": []}).encode())
+                self.assertEqual(inspect(variables, SHIM_GUID), "MokNew=absent, MokAuth=absent, MokTimeout=absent")
+                run.assert_called_once_with(
+                    ["virt-fw-vars", "--input", str(variables), "--output-json", "-"],
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15, check=True,
+                )
+                run.return_value.stdout = b"private malformed variable dump"
+                self.assertEqual(inspect(variables, SHIM_GUID), "unavailable")
+                run.side_effect = subprocess.CalledProcessError(1, "virt-fw-vars", output=b"private error")
+                self.assertEqual(inspect(variables, SHIM_GUID), "unavailable")
+
+    def test_mok_entry_ocr_records_only_known_text_without_changing_match(self):
+        guest = Mock(deadline=float("inf"))
+        guest.read_console.return_value = False
+        with tempfile.TemporaryDirectory() as directory:
+            screenshot = Path(directory) / "screen.ppm"
+            screenshot.write_bytes(b"synthetic frame")
+            console = MOK["Console"](guest, Mock(), screenshot)
+            console.command = Mock()
+            with patch("subprocess.check_output", return_value="Perform MOK management\nprivate screen data"):
+                with self.assertRaisesRegex(RuntimeError, "exited while waiting for MokManager entry prompt"):
+                    console.screen("entry prompt", lambda screen: "continue boot" in screen)
+            self.assertEqual(console.entry_text, {"management-text"})
+            self.assertNotIn("private", str(console.entry_text))
 
 
 if __name__ == "__main__":

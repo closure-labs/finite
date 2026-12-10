@@ -276,14 +276,23 @@ def qualify(args, work):
 
     print("Starting Dakota MokManager enrollment", flush=True)
     monitor = work / "mok.sock"
-    with tpm(state) as device, (work / "mok.log").open("xb") as log:
-        command = qemu("Finite Dakota Qualification", "finite-dakota-iso-enroll")
-        command.extend(["-qmp", f"unix:{monitor},server=on,wait=off"])
-        with ISO["Guest"]([*command, *device], log, 300) as guest:
-            # MokManager persists the enrollment and requests a reset.
-            # -no-reboot stops the VM so enforcement can be enabled first.
-            mok["enroll"](guest, monitor, work)
-            guest.shutdown()
+    print("Dakota MokManager firmware before VM: " + mok["firmware_state"](variables, ISO["MOK_GUID"]),
+          flush=True)
+    enrollment_completed = False
+    try:
+        with tpm(state) as device, (work / "mok.log").open("xb") as log:
+            command = qemu("Finite Dakota Qualification", "finite-dakota-iso-enroll")
+            command.extend(["-qmp", f"unix:{monitor},server=on,wait=off"])
+            with ISO["Guest"]([*command, *device], log, 300) as guest:
+                # MokManager persists the enrollment and requests a reset.
+                # -no-reboot stops the VM so enforcement can be enabled first.
+                mok["enroll"](guest, monitor, work)
+                guest.shutdown()
+        enrollment_completed = True
+    finally:
+        if not enrollment_completed:
+            print("Dakota MokManager firmware after failed VM: "
+                  + mok["firmware_state"](variables, ISO["MOK_GUID"]), flush=True)
     firmware_mode(variables, variables, True)
 
     receipts = {}

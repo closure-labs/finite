@@ -17,6 +17,54 @@ MENU = 'perform mok management'
 ENROLL = 'enroll mok'
 PROBLEMS = ('failed to enroll keys', 'password doesn t match', 'invalid password length',
             'password limit reached', 'failed to reboot')
+ENTRY_TEXT = (('countdown-text', COUNTDOWN), ('management-text', MENU),
+              ('continue-boot-text', 'continue boot'), ('enroll-mok-text', ENROLL))
+MOK_VARIABLES = ('MokNew', 'MokAuth', 'MokTimeout')
+
+
+def summarize_variables(snapshot, shim_guid):
+    if (not isinstance(snapshot, dict) or snapshot.get('version') != 2
+            or not isinstance(snapshot.get('variables'), list)):
+        return 'unavailable'
+    mok = {}
+    for variable in snapshot['variables']:
+        if not isinstance(variable, dict):
+            return 'unavailable'
+        name = variable.get('name')
+        if variable.get('guid') != shim_guid or name not in MOK_VARIABLES:
+            continue
+        if name in mok:
+            return 'unavailable'
+        mok[name] = variable.get('data')
+
+    timeout = 'absent'
+    if 'MokTimeout' in mok:
+        raw = mok['MokTimeout']
+        timeout = 'invalid'
+        if isinstance(raw, str) and re.fullmatch(r'[0-9a-fA-F]{8}', raw):
+            seconds = int.from_bytes(bytes.fromhex(raw), 'little', signed=True)
+            if seconds < 0:
+                timeout = 'indefinite'
+            elif seconds == 0:
+                timeout = 'zero'
+            else:
+                timeout = 'countdown'
+    new = 'present' if 'MokNew' in mok else 'absent'
+    auth = 'present' if 'MokAuth' in mok else 'absent'
+    return f'MokNew={new}, MokAuth={auth}, MokTimeout={timeout}'
+
+
+def firmware_state(path, shim_guid):
+    """Read v25.12's JSON privately and return only fixed diagnostic labels."""
+    try:
+        if not 0 < path.stat().st_size <= 4 * 1024 * 1024:
+            return 'unavailable'
+        snapshot = subprocess.run(['virt-fw-vars', '--input', str(path), '--output-json', '-'],
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  timeout=15, check=True)
+        return summarize_variables(json.loads(snapshot.stdout), shim_guid)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return 'unavailable'
 
 
 def words(text):
@@ -32,6 +80,7 @@ class Console:
         self.guest = guest
         self.channel = channel
         self.screenshot = screenshot
+        self.entry_text = set()
         self.reboot_requested = False
         self.rebooted = False
 
@@ -84,6 +133,8 @@ class Console:
                 env={**os.environ, 'OMP_THREAD_LIMIT': '1'},
             )
             screen = words(recognized)
+            if prompt == 'entry prompt':
+                self.entry_text.update(label for label, phrase in ENTRY_TEXT if displayed(screen, phrase))
             if any(displayed(screen, failure) for failure in PROBLEMS):
                 raise RuntimeError(f'Dakota MokManager rejected enrollment during {prompt}')
             if matches(screen):
@@ -125,8 +176,12 @@ def enroll(guest, monitor, scratch):
             def enrollment_menu(screen):
                 return displayed(screen, MENU, 'continue boot', ENROLL)
 
-            screen = console.screen('entry prompt', lambda view: displayed(view, COUNTDOWN)
-                                    or enrollment_menu(view), timeout=180)
+            try:
+                screen = console.screen('entry prompt', lambda view: displayed(view, COUNTDOWN)
+                                        or enrollment_menu(view), timeout=180)
+            finally:
+                print('Dakota MokManager entry OCR: ' + (', '.join(sorted(console.entry_text)) or 'none'),
+                      flush=True)
             if displayed(screen, COUNTDOWN):
                 console.keys('spc')
                 console.screen('enrollment menu', enrollment_menu)
