@@ -48,6 +48,23 @@ status=$(bootc status --json)
 booted=$(jq -er '.status.booted.composefs | select(.bootloader == "systemd" and .bootType == "Uki" and .missingVerityAllowed == false).verity' <<< "$status")
 [[ $booted =~ ^[0-9a-f]{128}$ ]]
 grep -Fqw "composefs.digest=v1-sha512-12:$booted" /proc/cmdline
+
+# The focused lane uses the full desktop image and reports its engine proof
+# independently of any mutable home or cold cache workload.
+if [[ -x /usr/libexec/finite/dakota-qualify-kiri ]]; then
+  fixture=/usr/lib/finite/dakota-qualification/kiri
+  engines=$(timeout --kill-after=15 600 /usr/libexec/finite/dakota-qualify-kiri \
+    "$fixture/bin" "$fixture/rootfs.tar")
+  receipt=$(jq -cn --arg verity "$booted" --arg runtime "$runtime" --argjson engines "$engines" \
+    --arg bootID "$(cat /proc/sys/kernel/random/boot_id)" \
+    '{marker:"FINITE_DAKOTA_KIRI",value:{schema:1,rootVerity:$verity,runtime:$runtime,
+      bootID:$bootID,secureBoot:true,engines:$engines}}')
+  printf '%s\n' "$receipt" > /dev/virtio-ports/org.finite.qualification
+  echo FINITE_DAKOTA_QUALIFICATION_COMPLETE
+  systemctl --no-block poweroff
+  exit 0
+fi
+
 mountpoint -q /nix
 [[ $(stat -c '%d:%i' /nix) == "$(stat -c '%d:%i' "$persistent")" ]]
 [[ $(stat -c '%u:%g' "$persistent") == 0:0 && $(cat /nix/.finite-provider) == "$provider" ]]

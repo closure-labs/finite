@@ -48,6 +48,7 @@ bash "$root/scripts/dakota/runtime-payload.sh" determinate "$stage" "$payload"
 
 if [[ $storage_only == false ]]; then
 	bash "$root/scripts/bluebuild/dakota-home-overlay.sh" "$payload" "$stage"
+	bash "$root/scripts/dakota/kiri-overlay.sh" "$stage"
 	tools=$(realpath -e -- "$tools")
 	[[ $tools =~ ^/nix/store/[0-9a-z]{32}-finite-dakota-home-tools-payload$ ]]
 	data="$stage/usr/lib/finite/dakota-nix/payload"
@@ -98,6 +99,19 @@ CONFIG
 	fi
 	if [[ -e $qualification/usr/libexec/finite/dakota-qualify-lifecycle ]]; then
 		fixture+=(usr/libexec/finite/dakota-qualify-lifecycle)
+	fi
+	if [[ -e $qualification/usr/libexec/finite/dakota-qualify-kiri ]]; then
+		fixture+=(
+			usr/libexec/finite/dakota-qualify-kiri
+			usr/lib/finite/dakota-qualification/kiri/rootfs.tar
+			usr/lib/finite/dakota-qualification/kiri/bin/docker
+			usr/lib/finite/dakota-qualification/kiri/bin/dockerd
+			usr/lib/finite/dakota-qualification/kiri/bin/containerd
+			usr/lib/finite/dakota-qualification/kiri/bin/containerd-shim-runc-v2
+			usr/lib/finite/dakota-qualification/kiri/bin/runc
+			usr/lib/finite/dakota-qualification/kiri/bin/docker-proxy
+			usr/lib/finite/dakota-qualification/kiri/bin/docker-init
+		)
 	fi
 	for path in "${fixture[@]}"; do
 		[[ -f $qualification/$path && $(realpath -- "$qualification/$path") == "$qualification/$path" ]]

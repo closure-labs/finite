@@ -1,26 +1,28 @@
 name: Qualify Finite GNOME
 on:
   push:
-    branches: [feat/finite-gnome-promotion]
+    branches: [feat/finite-gnome-promotion, feat/finite-gnome-kiri-lite]
   workflow_dispatch:
     inputs:
       scope:
         description: Dakota qualification scope
         type: choice
-        options: [fresh, version-transition]
+        options: [fresh, version-transition, kiri]
         default: fresh
 permissions:
   contents: read
 concurrency:
-  group: finite-dakota-qualification
+  group: finite-dakota-qualification-${{ github.ref }}
   cancel-in-progress: false
 env:
   FINITE_CI_VARS: ${{ toJSON(vars) }}
+  FINITE_DAKOTA_SCOPE: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/feat/finite-gnome-kiri-lite') && 'kiri' || inputs.scope || 'fresh' }}
 jobs:
   determinate:
     if: >-
       github.repository == 'closure-labs/finite' &&
       (github.ref == 'refs/heads/feat/finite-gnome-promotion' ||
+       github.ref == 'refs/heads/feat/finite-gnome-kiri-lite' ||
        (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'))
     name: Build and boot the Determinate candidate
     runs-on: ubuntu-24.04
@@ -52,9 +54,10 @@ jobs:
         run: |
           bash tests/dakota/runtime.sh
           python3 tests/home/first-login.py
+      - name: Check Kiri coexistence probe contracts
+        if: env.FINITE_DAKOTA_SCOPE == 'kiri'
+        run: python3 tests/dakota/kiri-qualification.py
       - name: Qualify Finite GNOME
-        env:
-          FINITE_DAKOTA_SCOPE: ${{ inputs.scope || 'fresh' }}
         run: python3 scripts/native-installer/watch-memory.py bash scripts/dakota/qualify-hosted.sh
       - name: Retain qualification evidence
         if: always()
@@ -65,6 +68,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
       - name: Retain the separately signed physical pilot kit
+        if: env.FINITE_DAKOTA_SCOPE != 'kiri'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: finite-gnome-physical-pilot-${{ github.run_id }}-${{ github.run_attempt }}
