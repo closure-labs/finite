@@ -22,7 +22,7 @@ jobs:
     if: >-
       github.repository == 'closure-labs/finite' &&
       (github.ref == 'refs/heads/feat/finite-gnome-promotion' ||
-       github.ref == 'refs/heads/feat/finite-gnome-kiri-lite' ||
+       (github.ref == 'refs/heads/feat/finite-gnome-kiri-lite' && github.event_name == 'push') ||
        (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'))
     name: Build and boot the Determinate candidate
     runs-on: ubuntu-24.04

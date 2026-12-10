@@ -5,7 +5,7 @@ trap 'printf "Dakota qualification stopped at line %s (%s)\n" "$LINENO" "$BASH_C
 [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
 case "${GITHUB_REF:-}:${GITHUB_EVENT_NAME:-}" in
 refs/heads/feat/finite-gnome-promotion:push | refs/heads/feat/finite-gnome-promotion:workflow_dispatch | \
-refs/heads/feat/finite-gnome-kiri-lite:push | refs/heads/feat/finite-gnome-kiri-lite:workflow_dispatch | \
+refs/heads/feat/finite-gnome-kiri-lite:push | \
 refs/heads/main:workflow_dispatch) ;;
 *) printf 'Finite GNOME qualification requires its same-repository hosted workflow.\n' >&2; exit 2 ;;
 esac
