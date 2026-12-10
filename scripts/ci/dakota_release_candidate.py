@@ -148,6 +148,12 @@ class Origin:
     merge: str
 
 
+def require_ancestor(client, ancestor, descendant, message):
+    comparison = client.api(f'compare/{ancestor}...{descendant}')
+    require(comparison.get('merge_base_commit', {}).get('sha') == ancestor
+            and comparison.get('status') == 'ahead', message)
+
+
 def verify_merge(client, origin, pull, main_sha):
     merged = stamp(pull.get('merged_at'))
     reviews = client.api(f'pulls/{origin.pull_request}/reviews?per_page=100')
@@ -187,19 +193,27 @@ def verify_merge(client, origin, pull, main_sha):
         require(stamp(job['completed_at']) <= merged, 'Dakota merge-group gate completed after the merge')
 
     protected = client.api('branches/main')
+    current_sha = protected.get('commit', {}).get('sha')
     require(protected.get('name') == 'main' and protected.get('protected') is True
-            and protected.get('commit', {}).get('sha') == main_sha,
-            'Dakota publication must inspect the current protected main revision')
+            and matches(COMMIT, current_sha), 'Dakota publication requires a protected main revision')
+    if main_sha != current_sha:
+        # A failed job can resume on its original workflow SHA even after an
+        # unrelated merge. Require that SHA and the same inputs on live main.
+        require_ancestor(client, main_sha, current_sha,
+                         'Dakota publisher checkout is not an ancestor of protected main')
     main = landing
     if main_sha != origin.merge:
-        lineage = client.api(f'compare/{origin.merge}...{main_sha}')
-        require(lineage.get('merge_base_commit', {}).get('sha') == origin.merge and lineage.get('status') == 'ahead',
-                'The qualified Dakota merge is not an ancestor of protected main')
+        require_ancestor(client, origin.merge, main_sha,
+                         'The qualified Dakota merge is not an ancestor of the publisher checkout')
         main = client.api('git/commits/' + main_sha)
     reviewed = client.api('git/commits/' + origin.revision)
     current = checkout_tree(client, main)
     require(main.get('sha') == main_sha and reviewed.get('sha') == origin.revision and current
             and current == checkout_tree(client, reviewed), 'Dakota qualification inputs changed on protected main')
+    if main_sha != current_sha:
+        live = client.api('git/commits/' + current_sha)
+        require(live.get('sha') == current_sha and current == checkout_tree(client, live),
+                'Dakota qualification inputs changed since the original publisher checkout')
     pins = {}
     for name in ('dakota.json', 'native-composefs-verifier.json'):
         path = 'sources/' + name

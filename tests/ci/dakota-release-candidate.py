@@ -223,6 +223,15 @@ class DakotaCandidate(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Incomplete Git tree'):
             candidate.checkout_tree(self.client, {'tree': {'sha': sha}})
 
+    def test_a_resumed_publisher_requires_exact_forward_ancestry(self):
+        original, current = 'a' * 40, 'b' * 40
+        self.client.api.return_value = {'status': 'ahead', 'merge_base_commit': {'sha': original}}
+        candidate.require_ancestor(self.client, original, current, 'different source')
+        self.client.api.assert_called_once_with(f'compare/{original}...{current}')
+        self.client.api.return_value = {'status': 'diverged', 'merge_base_commit': {'sha': original}}
+        with self.assertRaisesRegex(ValueError, 'different source'):
+            candidate.require_ancestor(self.client, original, current, 'different source')
+
 
 if __name__ == '__main__':
     unittest.main()
