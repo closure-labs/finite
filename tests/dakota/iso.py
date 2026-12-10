@@ -1,11 +1,15 @@
 """Validate receipts and guest delivery for Dakota ISO qualification."""
 import base64
+import contextlib
+import io
 from pathlib import Path
 import runpy
 import unittest
+from unittest.mock import Mock
 
 ROOT = Path(__file__).resolve().parents[2]
 HARNESS = runpy.run_path(str(ROOT / "scripts/dakota/qualify-dakota-iso.py"))
+INSTALL = runpy.run_path(str(ROOT / "scripts/dakota/qualify-iso-install.py"))
 
 
 class DakotaIsoTests(unittest.TestCase):
@@ -63,6 +67,67 @@ class DakotaIsoTests(unittest.TestCase):
         self.assertEqual(HARNESS["private_recovery"]({"recoveryKey": key}), key)
         with self.assertRaisesRegex(ValueError, "valid Dakota recovery"):
             HARNESS["private_recovery"]({"recoveryKey": "placeholder"})
+
+    def test_installer_diagnostics_require_complete_allowlisted_signals(self):
+        inspect = HARNESS["installer_diagnostics"]
+        prefix = b"FINITE_DAKOTA_INSTALL"
+        for code in INSTALL["INSTALL_FAILURES"]:
+            with self.subTest(code=code):
+                self.assertEqual(inspect(prefix + b"_FAILURE " + code.encode() + b"\r\n"), (None, code))
+        self.assertEqual(
+            inspect(prefix + b"_PHASE daemon-ready\r\n"
+                    + prefix + b"_FAILURE unknown\n"
+                    + prefix + b"_FAILURE disk-count with raw data\n"
+                    + prefix + b"_FAILURE disk-serial"),
+            ("daemon-ready", None),
+        )
+        self.assertEqual(INSTALL["QualificationError"]("untrusted").code, "driver-error")
+
+    def test_qemu_failure_reports_fixed_category_and_never_console_text(self):
+        inspect = HARNESS["installer_diagnostics"]
+        startup = {
+            "qemu-fw-cfg": b"-fw_cfg name=private: fw_cfg item name too long (max 55 bytes)",
+            "qemu-kvm": b"failed to initialize kvm: Permission denied",
+            "qemu-tpm": b"-tpmdev emulator: error communicating with TPM",
+            "qemu-storage": b"Could not open private-file: Permission denied",
+            "qemu-argument": b"-bad-option: invalid option",
+        }
+        for code, message in startup.items():
+            with self.subTest(code=code):
+                self.assertEqual(inspect(b"qemu-system-x86_64: " + message + b"\n"), (None, code))
+        self.assertEqual(inspect(b"qemu-system-x86_64: warning: invalid option ignored\n"), (None, None))
+
+        guest_type = HARNESS["InstallerGuest"]
+        guest = guest_type.__new__(guest_type)
+        guest.process = Mock()
+        guest.process.poll.return_value = 1
+        guest.output = b"qemu-system-x86_64: " + startup["qemu-fw-cfg"] + b"\n"
+        with self.assertRaisesRegex(HARNESS["InstallerFailure"], r"qemu-fw-cfg, phase no-guest-signal, QEMU exit 1") as failure:
+            guest.check_failure()
+        self.assertNotIn("private", str(failure.exception))
+
+    def test_installer_receipt_retains_private_data_and_sanitizes_unknown_failure(self):
+        guest_type = HARNESS["InstallerGuest"]
+        guest = guest_type.__new__(guest_type)
+        guest.process = Mock()
+        guest.process.poll.return_value = 0
+        guest.output = b"FINITE_DAKOTA_INSTALL_PHASE live-guest-verified\n"
+        log = io.StringIO()
+        with contextlib.redirect_stdout(log):
+            guest.check_failure()
+            guest.check_failure()
+        self.assertEqual(log.getvalue().count("live-guest-verified"), 1)
+
+        secret = "-".join(["cbdefghi"] * 8)
+        guest.record = Mock(return_value={"recoveryKey": secret})
+        with contextlib.redirect_stdout(log):
+            self.assertEqual(guest.installer_receipt(), {"recoveryKey": secret})
+        guest.record.side_effect = ValueError(secret)
+        with self.assertRaisesRegex(HARNESS["InstallerFailure"], "receipt-read-failed") as failure:
+            guest.installer_receipt()
+        self.assertNotIn(secret, str(failure.exception))
+        self.assertNotIn(secret, log.getvalue())
+        self.assertTrue(failure.exception.__suppress_context__)
 
 
 if __name__ == "__main__":

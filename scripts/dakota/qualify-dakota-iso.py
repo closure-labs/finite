@@ -25,6 +25,85 @@ PHASES = ("begin", "tpm", "recovery", "stage", "updated", "rolled-back")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 VERITY = re.compile(r"[0-9a-f]{128}")
 
+INSTALL_GUEST = HERE / "qualify-iso-install.py"
+INSTALL_MARKER = "FINITE_DAKOTA_ISO_INSTALLED"
+INSTALL_SIGNALS = runpy.run_path(str(INSTALL_GUEST))
+INSTALL_PHASES = INSTALL_SIGNALS["INSTALL_PHASES"]
+INSTALL_FAILURES = INSTALL_SIGNALS["INSTALL_FAILURES"]
+INSTALL_SIGNAL = re.compile(
+    rb"(?m)^FINITE_DAKOTA_INSTALL_(PHASE|FAILURE) ([a-z-]{1,32})\r?$"
+)
+QEMU_LINE = re.compile(rb"(?m)^qemu-system-x86_64: ([^\r\n]{1,1024})\r?$")
+QEMU_FAILURES = (
+    ("qemu-fw-cfg", rb"fw_cfg.*(?:too long|duplicate|invalid|failed|cannot|could not)|duplicate fw_cfg"),
+    ("qemu-kvm", rb"failed to initialize kvm|could not access kvm|kvm acceleration not available"),
+    ("qemu-tpm", rb"tpm.*(?:failed|error|invalid|could not|cannot)|(?:failed|error|could not|cannot).*tpm"),
+    ("qemu-storage", rb"could not open.*|failed to get.*write.*lock|no space left on device"),
+    ("qemu-argument", rb"invalid (?:option|parameter)|unsupported option|parameter .* is unexpected"),
+)
+
+
+class InstallerFailure(RuntimeError):
+    """Contains only fixed host codes, phases and a process exit code."""
+
+
+def installer_diagnostics(console):
+    # Guest and QEMU output remain private. Only recognize complete lines
+    # matching the fixed protocol or a known QEMU startup diagnostic.
+    phase = failure = None
+    complete = console[:console.rfind(b"\n") + 1]
+    for match in INSTALL_SIGNAL.finditer(complete):
+        kind, code = match[1], match[2].decode("ascii")
+        if kind == b"PHASE" and code in INSTALL_PHASES:
+            phase = code
+        if kind == b"FAILURE" and code in INSTALL_FAILURES:
+            failure = code
+    if failure:
+        return phase, failure
+    for match in QEMU_LINE.finditer(complete):
+        diagnostic = match[1].lower()
+        if diagnostic.startswith(b"warning:"):
+            continue
+        for code, pattern in QEMU_FAILURES:
+            if re.search(pattern, diagnostic):
+                return phase, code
+    if re.search(rb"(?m)^(?:\[ *[0-9.]+\] )?Kernel panic - not syncing:", complete):
+        return phase, "kernel-panic"
+    return phase, None
+
+
+class InstallerGuest(ISO["Guest"]):
+    phase = "no-guest-signal"
+
+    def diagnostic(self, code):
+        status = self.process.poll()
+        exit_status = str(status) if status is not None else "unavailable"
+        detail = INSTALL_FAILURES.get(code, code)
+        return InstallerFailure(f"Dakota first installer VM failed ({detail}, phase {self.phase}, QEMU exit {exit_status})")
+
+    def check_failure(self):
+        phase, code = installer_diagnostics(self.output)
+        if phase and phase != self.phase:
+            self.phase = phase
+            print(f"Dakota first installer VM reached {phase}", flush=True)
+        if code:
+            raise self.diagnostic(code)
+        super().check_failure()
+
+    def installer_receipt(self):
+        try:
+            return self.record(INSTALL_MARKER)
+        except InstallerFailure:
+            raise
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError) as error:
+            if str(error) == f"Timed out waiting for VM evidence: {INSTALL_MARKER}":
+                code = "receipt-timeout"
+            elif str(error) == f"QEMU exited while waiting for VM evidence: {INSTALL_MARKER}":
+                code = "qemu-exited-before-receipt"
+            else:
+                code = "receipt-read-failed"
+            raise self.diagnostic(code) from None
+
 
 def run(*args, timeout=60):
     subprocess.run(args, check=True, timeout=timeout)
@@ -174,6 +253,7 @@ def qualify(args, work):
     run("qemu-img", "create", "-f", "qcow2", disk, "64G")
     state = work / "tpm"
     state.mkdir()
+    print("Preparing the Dakota qualification media", flush=True)
     update_media = media(args.update, args.update_integrity, work)
     nix_media = provisioning_media(args.provisioning_kit, work)
     mok = runpy.run_path(str(HERE / "dakota-mok-console.py"))
@@ -188,12 +268,13 @@ def qualify(args, work):
     with tpm(state) as device, (work / "install.log").open("xb") as log:
         command = qemu("Finite Dakota ISO Installer", "finite-dakota-iso-install")
         command.extend(ISO["install_media"](args.iso))
-        command.extend(credentials((HERE / "qualify-iso-install.py").read_text(),
-                                   "/usr/bin/python3 %d/finite-dakota-qa"))
-        with ISO["Guest"]([*command, *device], log, 3000) as guest:
-            recovery = private_recovery(guest.record("FINITE_DAKOTA_ISO_INSTALLED"))
+        command.extend(credentials(INSTALL_GUEST.read_text(), "/usr/bin/python3 %d/finite-dakota-qa"))
+        print("Starting the first Dakota installer VM", flush=True)
+        with InstallerGuest([*command, *device], log, 3000) as guest:
+            recovery = private_recovery(guest.installer_receipt())
             guest.shutdown()
 
+    print("Starting Dakota MokManager enrollment", flush=True)
     monitor = work / "mok.sock"
     with tpm(state) as device, (work / "mok.log").open("xb") as log:
         command = qemu("Finite Dakota Qualification", "finite-dakota-iso-enroll")
@@ -207,6 +288,7 @@ def qualify(args, work):
 
     receipts = {}
     for phase in PHASES:
+        print(f"Starting Dakota installed boot phase {phase}", flush=True)
         phase_work = work / phase
         phase_work.mkdir()
         command = qemu("Finite Dakota Qualification", f"finite-dakota-iso-{phase}")
