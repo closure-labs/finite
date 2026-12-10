@@ -1,0 +1,526 @@
+"""Verify and stage the reviewed Dakota pilot without granting publication authority."""
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import hashlib
+from pathlib import Path
+import re
+import shutil
+import ssl
+import subprocess
+import zipfile
+
+import archive_read
+from decision_packets import decode_json
+
+REPOSITORY = 'closure-labs/finite'
+REPOSITORY_ID = 1293375784
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW = '.github/workflows/dakota-pilot.yml'
+BRANCH = r'fix/dakota-qualification/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*'
+ISO = 'finite-gnome-dakota.iso'
+PART_SIZE = 1900 * 1024**2
+MAX_PILOT = 8 * 1024**3
+MAX_KIT = 1024**3
+MAX_EVIDENCE = 1024**2
+SHA = r'[0-9a-f]{64}'
+COMMIT = r'[0-9a-f]{40}'
+DIGEST = 'sha256:' + SHA
+VERITY = r'[0-9a-f]{128}'
+UUID = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+PHASES = ('begin', 'tpm', 'recovery', 'stage', 'updated', 'rolled-back')
+INPUT_ROOTS = ('.github/actions/', '.tack/', 'files/dakota/', 'lib/', 'patches/nix/',
+               'scripts/dakota/', 'scripts/native-installer/', 'sources/', 'tests/dakota/')
+INPUTS = {WORKFLOW, 'flake.lock', 'devenv.lock', 'secretspec.toml',
+          *('scripts/ci/' + name for name in ('cache-sqlite.py', 'ci-options.py', 'github_retry.py',
+                                              'nix-cache.py', 'nix-resources.py', 'nix_observation.py', 'vm_tools.py'))}
+NON_PRODUCER_LIB = {'lib/bluebuild-checks.nix', 'lib/check-sources.nix'}
+PILOT_METADATA = {'inputs.json', 'integrity.json', 'iso/dakota-live.json', 'iso/dakota-live.repart.json',
+                  'iso/iso-integrity.json', 'nix-provisioning.sha256', 'pilot.cer', 'pilot.pem'}
+PILOT_FILES = PILOT_METADATA | {'README.md', 'dakota-iso-qualification.json', 'iso/dakota-live.iso',
+                                'nix-provisioning.tar.gz'}
+EVIDENCE_FILES = {'dakota-iso-qualification.json', 'inputs.json', 'iso-update-integrity.json', 'prepared-inputs.json'}
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def matches(pattern, value):
+    return isinstance(value, str) and re.fullmatch(pattern, value) is not None
+
+
+def stamp(value):
+    require(matches(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ', value), 'Invalid GitHub evidence timestamp')
+    return datetime.fromisoformat(value)
+
+
+def repository(value):
+    return isinstance(value, dict) and value.get('id') == REPOSITORY_ID and value.get('full_name') == REPOSITORY
+
+
+def inventory(client, path, field):
+    response = client.api(path + ('&' if '?' in path else '?') + 'per_page=100')
+    items = response.get(field)
+    require(isinstance(items, list) and len(items) == response.get('total_count') and len(items) <= 100
+            and all(isinstance(item, dict) for item in items), 'Incomplete Dakota GitHub ' + field + ' inventory')
+    return items
+
+
+def selected(items, predicate, label):
+    matches_ = [item for item in items if predicate(item)]
+    require(len(matches_) == 1, 'Missing or ambiguous Dakota ' + label)
+    return matches_[0]
+
+
+def verify_native_run(run, run_id, attempt, workflow, event, revision, branch):
+    require(run.get('id') == run_id and run.get('run_attempt') == attempt
+            and run.get('path') == workflow and run.get('event') == event
+            and run.get('head_sha') == revision and run.get('head_branch') == branch
+            and repository(run.get('repository')) and repository(run.get('head_repository'))
+            and run.get('status') == 'completed' and run.get('conclusion') == 'success',
+            'Dakota evidence did not come from the exact successful same-repository workflow attempt')
+
+
+def native_job(jobs, name, run, attempt, revision):
+    job = selected(jobs, lambda item: item.get('name') == name, 'job ' + name)
+    require(type(job.get('id')) is int and job['id'] > 0 and job.get('head_sha') == revision and job.get('run_id') == run
+            and job.get('run_attempt') == attempt and job.get('status') == 'completed'
+            and job.get('conclusion') == 'success' and any(label in job.get('labels', []) for label in
+                                                          ('ubuntu-24.04', 'ubuntu-latest')),
+            'Dakota job did not succeed in the required native attempt: ' + name)
+    require(stamp(job.get('started_at')) <= stamp(job.get('completed_at')), 'Dakota job time order differs')
+    return job
+
+
+def step_window(job, name):
+    step = selected(job.get('steps', []), lambda item: item.get('name') == name, 'step ' + name)
+    start, finish = stamp(step.get('started_at')), stamp(step.get('completed_at'))
+    require(step.get('conclusion') == 'success' and step.get('status') == 'completed'
+            and stamp(job.get('started_at')) <= start <= finish <= stamp(job.get('completed_at')),
+            'Dakota native step did not complete successfully: ' + name)
+    return start, finish
+
+
+def native_artifact(artifacts, origin, name, window, limit):
+    artifact = selected(artifacts, lambda item: item.get('name') == name, 'artifact ' + name)
+    native = artifact.get('workflow_run') or {}
+    created = stamp(artifact.get('created_at'))
+    require(type(artifact.get('id')) is int and artifact['id'] > 0 and artifact.get('expired') is False
+            and type(artifact.get('size_in_bytes')) is int and 0 < artifact['size_in_bytes'] <= limit
+            and matches(DIGEST, artifact.get('digest')) and window[0] <= created <= window[1]
+            and stamp(artifact.get('expires_at')) > datetime.now(timezone.utc)
+            and native.get('id') == origin.run and native.get('head_sha') == origin.revision
+            and native.get('head_branch') == origin.branch and native.get('repository_id') == REPOSITORY_ID
+            and native.get('head_repository_id') == REPOSITORY_ID,
+            'Dakota artifact differs from the exact successful native upload: ' + name)
+    return artifact
+
+
+def checkout_tree(client, commit):
+    tree = commit.get('tree', {}).get('sha')
+    require(matches(COMMIT, tree), 'Dakota commit lacks an exact Git tree')
+    response = client.api('git/trees/' + tree + '?recursive=1')
+    entries = response.get('tree')
+    require(response.get('sha') == tree and response.get('truncated') is False and isinstance(entries, list)
+            and len(entries) <= 10000, 'Incomplete Git tree prevents checking Dakota input equality')
+    paths = {}
+    for entry in entries:
+        name = entry.get('path')
+        require(isinstance(name, str), 'Invalid path in Dakota Git tree')
+        if name in INPUTS or (name.startswith(INPUT_ROOTS) and name not in NON_PRODUCER_LIB):
+            if entry.get('type') == 'tree':
+                continue
+            require(name not in paths and entry.get('type') == 'blob' and matches(COMMIT, entry.get('sha')),
+                    'Invalid or duplicate Dakota input Git entry')
+            paths[name] = entry['mode'], entry['sha']
+    return paths
+
+
+@dataclass(frozen=True)
+class Origin:
+    run: int
+    attempt: int
+    pull_request: int
+    revision: str
+    branch: str
+    merge: str
+
+
+def require_ancestor(client, ancestor, descendant, message):
+    comparison = client.api(f'compare/{ancestor}...{descendant}')
+    require(comparison.get('merge_base_commit', {}).get('sha') == ancestor
+            and comparison.get('status') == 'ahead', message)
+
+
+def verify_merge(client, origin, pull, main_sha):
+    merged = stamp(pull.get('merged_at'))
+    reviews = client.api(f'pulls/{origin.pull_request}/reviews?per_page=100')
+    require(isinstance(reviews, list) and len(reviews) < 100 and any(
+        review.get('state') in ('COMMENTED', 'APPROVED') and review.get('commit_id') == origin.revision
+        and review.get('body', '').strip() == '/decider approve ' + origin.revision
+        and stamp(review.get('submitted_at')) <= merged for review in reviews),
+        'Exact Dakota qualification review is missing')
+    checks = inventory(client, f'commits/{origin.merge}/check-runs', 'check_runs')
+    selected(checks, lambda check: check.get('name') == 'Maintainer decision authority'
+             and check.get('head_sha') == origin.merge and check.get('conclusion') == 'success'
+             and check.get('status') == 'completed' and check.get('app', {}).get('slug') == 'cl-decider'
+             and check.get('app', {}).get('id') == 5384448
+             and check.get('output', {}).get('summary') == 'Eligible human approval verified for governed changes.'
+             and stamp(check.get('completed_at')) <= merged,
+             'successful maintainer authority check for the exact merged commit')
+    landing = client.api('git/commits/' + origin.merge)
+    parents = [item.get('sha') for item in landing.get('parents', [])]
+    require(landing.get('sha') == origin.merge and len(parents) == 2 and matches(COMMIT, parents[0])
+            and parents[1] == origin.revision,
+            'Dakota landed commit does not contain the exact reviewed branch as a merge parent')
+    queue_branch = f'gh-readonly-queue/main/pr-{origin.pull_request}-{parents[0]}'
+    runs = inventory(client, f'actions/workflows/build.yml/runs?event=merge_group&head_sha={origin.merge}', 'workflow_runs')
+    row = selected(runs, lambda item: item.get('head_branch') == queue_branch and item.get('conclusion') == 'success',
+                   'successful native merge queue run')
+    merge_run, merge_attempt = row.get('id'), row.get('run_attempt')
+    require(type(merge_run) is int and merge_run > 0 and type(merge_attempt) is int and merge_attempt > 0,
+            'Dakota merge queue run identity is invalid')
+    path = f'actions/runs/{merge_run}/attempts/{merge_attempt}'
+    run = client.api(path)
+    verify_native_run(run, merge_run, merge_attempt, '.github/workflows/build.yml', 'merge_group', origin.merge, queue_branch)
+    require(run.get('workflow_id') == 309269603 and stamp(run.get('updated_at')) <= merged,
+            'Dakota merge-group workflow identity or completion time differs')
+    jobs = inventory(client, path + '/jobs', 'jobs')
+    for name in ('CI gate', 'Nix and runtime contracts'):
+        job = native_job(jobs, name, merge_run, merge_attempt, origin.merge)
+        require(stamp(job['completed_at']) <= merged, 'Dakota merge-group gate completed after the merge')
+
+    protected = client.api('branches/main')
+    current_sha = protected.get('commit', {}).get('sha')
+    require(protected.get('name') == 'main' and protected.get('protected') is True
+            and matches(COMMIT, current_sha), 'Dakota publication requires a protected main revision')
+    if main_sha != current_sha:
+        # A failed job can resume on its original workflow SHA even after an
+        # unrelated merge. Require that SHA and the same inputs on live main.
+        require_ancestor(client, main_sha, current_sha,
+                         'Dakota publisher checkout is not an ancestor of protected main')
+    main = landing
+    if main_sha != origin.merge:
+        require_ancestor(client, origin.merge, main_sha,
+                         'The qualified Dakota merge is not an ancestor of the publisher checkout')
+        main = client.api('git/commits/' + main_sha)
+    reviewed = client.api('git/commits/' + origin.revision)
+    current = checkout_tree(client, main)
+    require(main.get('sha') == main_sha and reviewed.get('sha') == origin.revision and current
+            and current == checkout_tree(client, reviewed), 'Dakota qualification inputs changed on protected main')
+    if main_sha != current_sha:
+        live = client.api('git/commits/' + current_sha)
+        require(live.get('sha') == current_sha and current == checkout_tree(client, live),
+                'Dakota qualification inputs changed since the original publisher checkout')
+    pins = {}
+    for name in ('dakota.json', 'native-composefs-verifier.json'):
+        path = 'sources/' + name
+        raw = (ROOT / path).read_bytes()
+        blob = hashlib.sha1(f'blob {len(raw)}\0'.encode() + raw, usedforsecurity=False).hexdigest()
+        require(current.get(path) == ('100644', blob), 'Checked-in Dakota pin differs from protected main: ' + name)
+        pins[name] = object_json(raw)
+    return pins, merged
+
+
+def verify_producer(client, run_id, attempt, pull_request, main_sha):
+    path = f'actions/runs/{run_id}/attempts/{attempt}'
+    run = client.api(path)
+    revision, branch = run.get('head_sha'), run.get('head_branch')
+    require(matches(COMMIT, revision) and matches(BRANCH, branch), 'Dakota qualification must come from a reviewed fix branch')
+    verify_native_run(run, run_id, attempt, WORKFLOW, 'push', revision, branch)
+    pull = client.api(f'pulls/{pull_request}')
+    head, base = pull.get('head', {}), pull.get('base', {})
+    merge = pull.get('merge_commit_sha')
+    require(run.get('workflow_id') == 447967996 and pull.get('number') == pull_request
+            and pull.get('state') == 'closed' and pull.get('merged') is True and matches(COMMIT, merge)
+            and head.get('ref') == branch and head.get('sha') == revision and repository(head.get('repo'))
+            and base.get('ref') == 'main' and repository(base.get('repo')),
+            'Dakota qualification is not the exact merged same-repository PR head')
+    origin = Origin(run_id, attempt, pull_request, revision, branch, merge)
+    pins, merged = verify_merge(client, origin, pull, main_sha)
+    require(stamp(run.get('updated_at')) <= merged, 'Dakota qualification completed after the reviewed merge')
+    jobs = inventory(client, path + '/jobs', 'jobs')
+    prep = native_job(jobs, 'Prepare the Determinate validation inputs', run_id, attempt, revision)
+    vm = native_job(jobs, 'Boot and qualify the Determinate candidate', run_id, attempt, revision)
+    prepared = step_window(prep, 'Retain prepared Dakota validation inputs')
+    restored = step_window(vm, "Download the current workflow run's prepared inputs")
+    qualified = step_window(vm, 'Qualify stock Dakota and post-install Nix')
+    evidence = step_window(vm, 'Retain qualification evidence')
+    pilot = step_window(vm, 'Retain the Dakota-signed Type #1 physical pilot kit')
+    require(stamp(run.get('created_at')) <= stamp(prep['started_at']) <= prepared[1]
+            <= stamp(vm['started_at']) <= restored[0] <= restored[1] <= qualified[0] <= qualified[1]
+            <= evidence[0] <= evidence[1] <= pilot[0] <= pilot[1] <= stamp(run.get('updated_at')),
+            'Dakota upload and successful qualification order differs')
+    artifacts = inventory(client, f'actions/runs/{run_id}/artifacts', 'artifacts')
+    return (origin, pins, prepared,
+            native_artifact(artifacts, origin, f'finite-gnome-physical-pilot-{run_id}-{attempt}', pilot, MAX_PILOT),
+            native_artifact(artifacts, origin, f'finite-gnome-qualification-{run_id}-{attempt}', evidence, MAX_EVIDENCE))
+
+
+def object_json(raw):
+    value = decode_json(raw)
+    require(isinstance(value, dict), 'Dakota receipt must be a JSON object')
+    return value
+
+
+@contextmanager
+def archive(artifact, limit, seconds, expected):
+    try:
+        with archive_read.single_archive_reader(artifact, REPOSITORY, max_bytes=limit, timeout=seconds,
+                                                optional=True) as raw, zipfile.ZipFile(raw) as zipped:
+            files = dict(archive_read.members(zipped, max_files=len(expected), max_bytes=limit))
+            require(files.keys() == expected and all(entry.file_size for entry in files.values()),
+                    'Dakota Actions archive member list differs from its native contract')
+            yield zipped, files
+    except (archive_read.ArchiveUnavailable, OSError, subprocess.SubprocessError, zipfile.BadZipFile):
+        raise ValueError(f'Could not authenticate or stage Dakota Actions artifact {artifact["id"]}') from None
+
+
+def small(archive_, name):
+    zipped, files = archive_
+    entry = files[name]
+    require(entry.file_size <= MAX_EVIDENCE, 'Dakota metadata is too large: ' + name)
+    return b''.join(archive_read.chunks(zipped, entry))
+
+
+def descriptor(raw):
+    return {'bytes': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()}
+
+
+def exact_checkpoint(evidence, pin, origin):
+    inputs = object_json(evidence['inputs.json'])
+    checkpoint = object_json(evidence['prepared-inputs.json'])
+    preparation = inputs.get('runAttempt')
+    require(matches(r'[1-9][0-9]{0,2}', preparation) and int(preparation) <= origin.attempt,
+            'Dakota evidence identifies an invalid preparation attempt')
+    want = {'schema': 1, 'sourceRevision': origin.revision, 'runId': str(origin.run), 'runAttempt': preparation,
+            'baseManifest': pin['digest'], 'updateManifest': pin['update']['digest']}
+    facts = {'kind': 'finite-dakota-prepared-inputs', 'repository': REPOSITORY, 'validationOnly': True, **want}
+    files = checkpoint.pop('files', None)
+    expected = {'pilot/' + name for name in PILOT_FILES - {'README.md', 'dakota-iso-qualification.json'}}
+    expected |= {'update.oci.tar', 'iso-update-integrity.json'}
+    require(inputs == want and checkpoint == facts and checkpoint['validationOnly'] is True
+            and isinstance(files, dict) and files.keys() == expected
+            and all(isinstance(item, dict) and item.keys() == {'bytes', 'sha256'}
+                    and type(item['bytes']) is int and 0 < item['bytes'] <= MAX_PILOT
+                    and matches(SHA, item['sha256']) for item in files.values())
+            and files['iso-update-integrity.json'] == descriptor(evidence['iso-update-integrity.json']),
+            'Dakota preparation evidence does not bind the exact verified inputs')
+    return files, int(preparation)
+
+
+def exact_type1(receipt, pin, importer, variant):
+    source = pin if variant == 'base' else pin['update']
+    hashes = receipt.get('bootFiles')
+    require(isinstance(hashes, dict) and len(hashes) == 3 and all(matches(SHA, v) for v in hashes.values()),
+            'Dakota Type #1 boot file inventory differs')
+    kernel = selected(hashes, lambda path: matches(r'usr/lib/modules/[A-Za-z0-9_.+-]+/vmlinuz', path),
+                      variant + ' boot kernel')
+    require(set(hashes) == {kernel, kernel.removesuffix('vmlinuz') + 'initramfs.img',
+                            'usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed'}
+            and receipt.get('schema') == 1 and receipt.get('variant') == variant
+            and receipt.get('bootType') == 'Bls' and receipt.get('image') == pin['image']
+            and receipt.get('manifestDigest') == source['digest'] and receipt.get('release') == source['release']
+            and receipt.get('sourceRevision') == source['revision']
+            and receipt.get('workflowRevision') == source.get('workflowRevision', source['revision'])
+            and receipt.get('certificateDerSha256') == pin['bootCertificateDerSha256']
+            and matches(VERITY, receipt.get('bootableRootDigest')) and matches(SHA, receipt.get('archiveSha256'))
+            and receipt.get('importerBinarySha256') == importer['bootcSha256']
+            and receipt.get('importerVersion') == importer['bootcVersion'],
+            'Dakota Type #1 integrity receipt differs from the checked-in source or boot importer')
+    return {'kernelSha256': hashes[kernel], 'initrdSha256': hashes[kernel.removesuffix('vmlinuz') + 'initramfs.img'],
+            'loaderSha256': hashes['usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed'],
+            'certificateDerSha256': pin['bootCertificateDerSha256']}
+
+
+def exact_boots(qualification, iso_sha, base, update, expected_file_hashes):
+    tests = qualification.get('bootTests')
+    require(set(qualification) == {'schema', 'isoSha256', 'bootTests', 'updateTransport'}
+            and qualification.get('schema') == 1 and qualification.get('isoSha256') == iso_sha
+            and qualification.get('updateTransport') == 'verified-local-oci-archive'
+            and isinstance(tests, dict) and tests.keys() == set(PHASES)
+            and all(isinstance(receipt, dict) for receipt in tests.values()),
+            'Dakota qualification lacks the exact ISO and six required boot receipts')
+    ids = set()
+    disk = None
+    witness = None
+    for phase in PHASES:
+        boot = tests[phase]
+        source = update if phase == 'updated' else base
+        boot_id = boot.get('bootID')
+        identity = boot.get('espPartUUID'), boot.get('luksUUID')
+        tpm = phase != 'recovery'
+        nix = boot.get('nix')
+        files = boot.get('bootFiles')
+        require(set(boot) == {'schema', 'phase', 'bootID', 'secureBoot', 'shimValidated', 'mokEnrolled',
+                              'espPartUUID', 'luksUUID', 'tpmPresent', 'tpmTokenVerified', 'bootFiles', 'bootType',
+                              'bootloader', 'missingVerityAllowed', 'rootVerity', 'manifestDigest', 'tpmToken',
+                              'tpmKeyslot', 'tpmPCRs', 'recoveryKeyslot', 'stagedManifestDigest',
+                              'stagedRootVerity', 'rollbackRootVerity', 'rollbackQueued', 'nix'}
+                and boot['schema'] == 1 and boot['phase'] == phase and matches(UUID, boot_id) and boot_id not in ids
+                and all(matches(UUID, value) for value in identity) and (disk is None or identity == disk)
+                and boot['bootType'] == 'Bls' and boot['bootloader'] == 'systemd'
+                and boot['missingVerityAllowed'] is False and all(boot[field] is True for field in
+                                                                 ('secureBoot', 'shimValidated', 'mokEnrolled'))
+                and boot['manifestDigest'] == source['manifestDigest'] and boot['rootVerity'] == source['bootableRootDigest']
+                and boot['tpmPresent'] is tpm and boot['tpmTokenVerified'] is tpm and boot['tpmPCRs'] == [7]
+                and all(matches(r'[0-9]+', boot[field]) for field in ('tpmToken', 'tpmKeyslot', 'recoveryKeyslot'))
+                and boot['tpmKeyslot'] != boot['recoveryKeyslot'], 'Dakota boot integrity or disk identity differs: ' + phase)
+        want = expected_file_hashes[phase == 'updated']
+        require(isinstance(files, dict) and files.keys() == want.keys() | {'shimPath', 'loaderPath', 'shimSha256', 'entry'}
+                and all(files[key] == value for key, value in want.items()) and matches(SHA, files['shimSha256'])
+                and (files['shimPath'], files['loaderPath']) in
+                    {('/EFI/BOOT/BOOTX64.EFI', '/EFI/BOOT/grubx64.efi'),
+                     ('/EFI/dakota/shimx64.efi', '/EFI/dakota/grubx64.efi')}
+                and matches(r'bootc_[A-Za-z0-9_.+-]+\.conf', files['entry']), 'Dakota boot file identity differs: ' + phase)
+        require(isinstance(nix, dict) and nix.keys() == {'ordinaryUsers', 'witness', 'daemonActive', 'hostNixAbsent',
+                                                        'rootReadOnly', 'privateNixMount'}
+                and type(nix['ordinaryUsers']) is int and nix['ordinaryUsers'] == 2
+                and all(nix[key] is True for key in ('daemonActive', 'hostNixAbsent', 'rootReadOnly', 'privateNixMount'))
+                and matches(r'/nix/store/[0-9a-z]{32}-witness', nix['witness'])
+                and (witness is None or nix['witness'] == witness), 'Dakota private Nix witness differs: ' + phase)
+        rollback = {'updated': base['bootableRootDigest'], 'rolled-back': update['bootableRootDigest']}.get(phase, '')
+        require(boot['stagedManifestDigest'] == (update['manifestDigest'] if phase == 'stage' else '')
+                and boot['stagedRootVerity'] == (update['bootableRootDigest'] if phase == 'stage' else '')
+                and boot['rollbackRootVerity'] == rollback and boot['rollbackQueued'] is (phase == 'updated'),
+                'Dakota staged update or rollback proof differs: ' + phase)
+        ids.add(boot_id)
+        disk, witness = identity, nix['witness']
+
+
+def exact_media(metadata, evidence, checkpoint, pins):
+    require(all(checkpoint['pilot/' + name] == descriptor(raw) for name, raw in metadata.items())
+            and metadata['inputs.json'] == evidence['inputs.json'],
+            'Dakota physical pilot metadata changed after qualification')
+    pin, importer = pins['dakota.json'], pins['native-composefs-verifier.json']
+    base = object_json(metadata['integrity.json'])
+    update = object_json(evidence['iso-update-integrity.json'])
+    want = [exact_type1(receipt, pin, importer, variant) for receipt, variant in ((base, 'base'), (update, 'update'))]
+    iso = object_json(metadata['iso/iso-integrity.json'])
+    data = object_json(metadata['iso/dakota-live.json'])
+    iso_file = checkpoint['pilot/iso/dakota-live.iso']
+    require(base['manifestDigest'] != update['manifestDigest'] and base['bootableRootDigest'] != update['bootableRootDigest']
+            and checkpoint['update.oci.tar']['sha256'] == update['archiveSha256']
+            and descriptor(metadata['pilot.cer'])['sha256'] == pin['bootCertificateDerSha256']
+            and ssl.PEM_cert_to_DER_cert(metadata['pilot.pem'].decode('ascii')) == metadata['pilot.cer'],
+            'Dakota verified update or boot certificate differs')
+    upstream = iso.get('upstream', {})
+    require(iso.get('schema') == 1 and iso.get('kind') == 'dakota-type1-live' and iso.get('bootType') == 'Bls'
+            and iso.get('validationOnly') is True and iso.get('imageOrigin') == pin['image'] + ':stable'
+            and iso.get('manifestDigest') == pin['digest'] and iso.get('sourceRevision') == pin['revision']
+            and iso.get('bootableRootDigest') == base['bootableRootDigest'] and iso.get('archiveSha256') == base['archiveSha256']
+            and iso.get('certificateDerSha256') == pin['bootCertificateDerSha256']
+            and iso.get('type1IntegritySha256') == descriptor(metadata['integrity.json'])['sha256']
+            and iso.get('metadataSha256') == descriptor(metadata['iso/dakota-live.json'])['sha256']
+            and iso.get('repartSha256') == descriptor(metadata['iso/dakota-live.repart.json'])['sha256']
+            and iso.get('isoSha256') == iso_file['sha256'] and iso.get('isoBytes') == iso_file['bytes']
+            and all(upstream.get(field) == value for field, value in
+                    {'image': pin['image'], 'repository': pin['repository'], 'release': pin['release'],
+                     'revision': pin['revision'], 'workflowRevision': base['workflowRevision'], 'baseDigest': pin['digest']}.items())
+            and matches(r'registry\.gitlab\.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2@' + DIGEST,
+                        upstream.get('buildStreamImage'))
+            and data.get('manifest_digest') == pin['digest'] and data.get('image_reference') == iso['imageOrigin']
+            and data.get('image_id') == base['bootableRootDigest'], 'Stock Dakota ISO differs from the prepared byte and pin receipts')
+    exact_boots(object_json(evidence['dakota-iso-qualification.json']), iso_file['sha256'], base, update, want)
+    return iso_file
+
+
+def store_kit(bundle, output, checkpoint, checksum):
+    zipped, files = bundle
+    name = 'nix-provisioning.tar.gz'
+    expected = checkpoint['pilot/' + name]
+    entry = files[name]
+    require(entry.file_size == expected['bytes'] and entry.file_size <= MAX_KIT
+            and checksum == f'{expected["sha256"]}  {name}\n'.encode(), 'Dakota Nix kit receipt differs')
+    digest = hashlib.sha256()
+    with (output / name).open('xb') as stream:
+        for chunk in archive_read.chunks(zipped, entry):
+            stream.write(chunk)
+            digest.update(chunk)
+    require(digest.hexdigest() == expected['sha256'], 'Dakota Nix kit bytes differ from qualification')
+    return digest.hexdigest()
+
+
+def store_iso(bundle, output, expected):
+    zipped, files = bundle
+    entry = files['iso/dakota-live.iso']
+    require(entry.file_size == expected['bytes'] and 0 < entry.file_size <= MAX_PILOT,
+            'Dakota ISO size differs from qualification')
+    digests = {}
+    iso = hashlib.sha256()
+    part = None
+    remaining = 0
+    try:
+        for chunk in archive_read.chunks(zipped, entry):
+            iso.update(chunk)
+            offset = 0
+            while offset < len(chunk):
+                if remaining == 0:
+                    if part is not None:
+                        part.close()
+                        digests[name] = part_digest.hexdigest()
+                    name = f'{ISO}.part{len(digests):02d}'
+                    part = (output / name).open('xb')
+                    part_digest = hashlib.sha256()
+                    remaining = PART_SIZE
+                length = min(remaining, len(chunk) - offset)
+                data = memoryview(chunk)[offset:offset + length]
+                part.write(data)
+                part_digest.update(data)
+                remaining -= length
+                offset += length
+        digests[name] = part_digest.hexdigest()
+    finally:
+        if part is not None:
+            part.close()
+    require(iso.hexdigest() == expected['sha256'], 'Dakota ISO bytes differ from qualification')
+    return digests
+
+
+def stage(client, run_id, attempt, pull_request, main_sha, output: Path) -> dict:
+    """Verify the reviewed Dakota producer and stage only exact local public assets."""
+    require(all(type(item) is int and item > 0 for item in (run_id, attempt, pull_request))
+            and attempt <= 999 and matches(COMMIT, main_sha), 'Dakota staging requires exact numeric and Git producer inputs')
+    output = output.absolute()
+    require(not output.exists() and not any(path.is_symlink() for path in (output, *output.parents))
+            and output.parent.is_dir(), 'Dakota staging requires a new directory below an existing regular parent')
+    origin, pins, prepared, pilot, qualification = verify_producer(client, run_id, attempt, pull_request, main_sha)
+    pin = pins['dakota.json']
+    with archive(qualification, MAX_EVIDENCE, 120, EVIDENCE_FILES) as bundle:
+        evidence = {name: small(bundle, name) for name in EVIDENCE_FILES}
+    checkpoint, prep_attempt = exact_checkpoint(evidence, pin, origin)
+    if prep_attempt != attempt:
+        path = f'actions/runs/{run_id}/attempts/{prep_attempt}/jobs'
+        original = native_job(inventory(client, path, 'jobs'), 'Prepare the Determinate validation inputs',
+                              run_id, prep_attempt, origin.revision)
+        require(step_window(original, 'Retain prepared Dakota validation inputs') == prepared,
+                'Dakota retry lacks the exact original preparation step')
+    output.mkdir(mode=0o700)
+    try:
+        with archive(pilot, MAX_PILOT, 1800, PILOT_FILES) as bundle:
+            metadata = {name: small(bundle, name) for name in PILOT_METADATA}
+            qualified = small(bundle, 'dakota-iso-qualification.json')
+            require(qualified == evidence['dakota-iso-qualification.json'],
+                    'Dakota qualification receipts from both native uploads must be byte-identical')
+            iso_file = exact_media(metadata, evidence, checkpoint, pins)
+            digests = store_iso(bundle, output, iso_file)
+            digests['nix-provisioning.tar.gz'] = store_kit(bundle, output, checkpoint, metadata['nix-provisioning.sha256'])
+        for name, public in (('dakota-iso-qualification.json', qualified), ('iso-integrity.json', metadata['iso/iso-integrity.json'])):
+            with (output / name).open('xb') as stream:
+                stream.write(public)
+            digests[name] = descriptor(public)['sha256']
+        with (output / 'SHA256SUMS').open('x', encoding='ascii', newline='\n') as stream:
+            stream.write(f'{iso_file["sha256"]}  {ISO}\n')
+            for name, sha in sorted(digests.items()):
+                stream.write(f'{sha}  {name}\n')
+    except BaseException:
+        shutil.rmtree(output)
+        raise
+    return {'producerRun': run_id, 'producerAttempt': attempt, 'qualificationPr': pull_request,
+            'sourceRevision': origin.revision, 'qualificationMerge': origin.merge, 'isoSha256': iso_file['sha256'], 'isoSize': iso_file['bytes'],
+            'baseManifest': pin['digest'], 'updateManifest': pin['update']['digest'], 'baseRelease': pin['release'],
+            'pilotArtifactId': pilot['id'], 'pilotArtifactDigest': pilot['digest'],
+            'evidenceArtifactId': qualification['id'], 'evidenceArtifactDigest': qualification['digest'],
+            'qualificationSha256': digests['dakota-iso-qualification.json']}
