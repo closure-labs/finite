@@ -412,10 +412,13 @@ def qualify(args, work):
                   + mok["firmware_state"](variables, ISO["MOK_GUID"]), flush=True)
     firmware_mode(variables, variables, True)
 
+    # Keep per-boot logs and sockets separate from the shared TPM state.
+    boots = work / "boots"
+    boots.mkdir()
     receipts = {}
     for phase in PHASES:
         print(f"Starting Dakota installed boot phase {phase}", flush=True)
-        phase_work = work / phase
+        phase_work = boots / phase
         phase_work.mkdir()
         command = qemu("Finite Dakota Qualification", f"finite-dakota-iso-{phase}")
         command.extend(credentials(
