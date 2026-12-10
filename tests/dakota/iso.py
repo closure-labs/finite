@@ -9,6 +9,7 @@ import runpy
 import stat
 import subprocess
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -18,6 +19,59 @@ HARNESS = runpy.run_path(str(ROOT / "scripts/dakota/qualify-dakota-iso.py"))
 INSTALL = runpy.run_path(str(ROOT / "scripts/dakota/qualify-iso-install.py"))
 MOK = runpy.run_path(str(ROOT / "scripts/dakota/dakota-mok-console.py"))
 SHIM_GUID = HARNESS["ISO"]["MOK_GUID"]
+
+
+class DakotaMokConsoleTests(unittest.TestCase):
+    PPM = b"P6\n3 1\n255\n\x00\x00\x98\x00\x00\x00\x98\x98\x98"
+    PGM = b"P5\n3 1\n255\n\xff\xff\x00"
+
+    def test_efi_palette_maps_both_backgrounds_to_white(self):
+        convert = MOK["contrast_view"]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "qemu.ppm"
+            path.write_bytes(self.PPM)
+            self.assertEqual(convert(path, len(self.PPM)), self.PGM)
+            for image in (self.PPM[:-1], self.PPM + b"\x00", b"P6\n99999 99999\n255\n", self.PGM):
+                with self.subTest(image=image):
+                    path.write_bytes(image)
+                    self.assertIsNone(convert(path, len(image)))
+
+    def test_exact_menu_anchors_survive_a_missing_highlighted_selection(self):
+        entry = MOK["enrollment_menu"]
+        words = MOK["words"]
+        self.assertTrue(entry(words("Perform MOK management\nEnroll MOK\nEnroll key from disk")))
+        self.assertFalse(entry(words("Perform MOK management\nEnroll key from disk")))
+        self.assertFalse(entry(words("Perform MOK management\nEnroll MOKX\nEnroll key from disk")))
+        self.assertFalse(entry(words("Perform MOK management\nEnroll MOK")))
+
+    def test_incomplete_raw_ocr_uses_a_private_contrast_view_of_the_same_frame(self):
+        guest = SimpleNamespace(deadline=time.monotonic() + 30, check_failure=Mock(), read_console=Mock())
+        with tempfile.TemporaryDirectory() as directory, patch("subprocess.check_output") as ocr:
+            path = Path(directory) / "qemu.ppm"
+            path.write_bytes(self.PPM)
+            console = MOK["Console"](guest, Mock(), path)
+            console.command = Mock()
+            ocr.side_effect = [b"[Enroll MOKI\nprivate text", b"View key 0\nContinue"]
+            with contextlib.redirect_stdout(io.StringIO()) as output, contextlib.redirect_stderr(io.StringIO()) as errors:
+                screen = console.screen("key list", MOK["key_list"])
+            self.assertTrue(MOK["key_list"](screen))
+            console.command.assert_called_once_with("screendump", filename=str(path))
+            raw, fallback = ocr.call_args_list
+            self.assertEqual(raw.args[0][1], str(path))
+            self.assertIsNone(raw.kwargs["input"])
+            self.assertEqual(fallback.args[0][1], "stdin")
+            self.assertEqual(fallback.kwargs["input"], self.PGM)
+            self.assertEqual(list(path.parent.iterdir()), [path])
+            self.assertEqual(output.getvalue() + errors.getvalue(), "")
+
+            ocr.reset_mock(side_effect=True)
+            ocr.return_value = b"Perform MOK management\nEnroll MOK\nEnroll key from disk"
+            console.screen("entry prompt", MOK["enrollment_menu"])
+            ocr.assert_called_once()
+
+            ocr.side_effect = [b"Perform MOK management\nprivate text", b"Password doesn't match"]
+            with self.assertRaisesRegex(RuntimeError, "^Dakota MokManager rejected enrollment during reboot menu$"):
+                console.screen("reboot menu", lambda screen: MOK["displayed"](screen, MOK["MENU"], "reboot"))
 
 
 class DakotaIsoTests(unittest.TestCase):
@@ -215,7 +269,7 @@ class DakotaIsoTests(unittest.TestCase):
             screenshot.write_bytes(b"synthetic frame")
             console = MOK["Console"](guest, Mock(), screenshot)
             console.command = Mock()
-            with patch("subprocess.check_output", return_value="Perform MOK management\nprivate screen data"):
+            with patch("subprocess.check_output", return_value=b"Perform MOK management\nprivate screen data"):
                 with self.assertRaisesRegex(RuntimeError, "exited while waiting for MokManager entry prompt"):
                     console.screen("entry prompt", lambda screen: "continue boot" in screen)
             self.assertEqual(console.entry_text, {"management-text"})
