@@ -1,0 +1,15 @@
+ARG POLICY_IMAGE=quay.io/fedora/fedora-bootc@sha256:aa29282a563691ecaf86aaf540cc23bafcdd08fd9baab70606a3abe81e6e35cd
+ARG DAKOTA_IMAGE=localhost/finite-dakota-foundation:20261210
+FROM ${POLICY_IMAGE} AS policy
+COPY selinux-payload /tmp/selinux-payload
+COPY determinate-nix.pp /tmp/determinate-nix.pp
+COPY nix.fc /tmp/nix.fc
+RUN bash /tmp/selinux-payload
+
+FROM ${DAKOTA_IMAGE}
+COPY --from=policy /out/ /
+COPY finite-selinux-policy.service /usr/lib/systemd/system/
+COPY finite-selinux-policy /usr/libexec/
+COPY 90-finite-selinux-permissive.toml /usr/lib/bootc/kargs.d/
+RUN mkdir -p /usr/lib/systemd/system/sysinit.target.wants \
+    && ln -s ../finite-selinux-policy.service /usr/lib/systemd/system/sysinit.target.wants/

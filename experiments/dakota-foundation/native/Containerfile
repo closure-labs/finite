@@ -1,0 +1,13 @@
+FROM ghcr.io/projectbluefin/dakota@sha256:9092cb12ef8e134bb29b7a185dd4eb4f61299f5568d75d9c26457a9860a7d8d4
+
+COPY nix.mount /usr/lib/systemd/system/nix.mount
+COPY nix-client /usr/libexec/finite-native-nix-client
+RUN install -d -m 0755 /nix /etc/nix \
+    && test ! -e /etc/nix/nix.conf \
+    && printf "include /var/lib/finite-nix/control/config/nix.conf\n" > /etc/nix/nix.conf \
+    && chmod 0755 /usr/libexec/finite-native-nix-client \
+    && mkdir -p /usr/lib/systemd/system/local-fs.target.wants \
+    && ln -s ../nix.mount /usr/lib/systemd/system/local-fs.target.wants/nix.mount \
+    && for tool in nix nix-store nix-build nix-env nix-shell nix-instantiate nix-collect-garbage; do \
+         ln -s ../libexec/finite-native-nix-client "/usr/bin/$tool" || exit 1; \
+       done

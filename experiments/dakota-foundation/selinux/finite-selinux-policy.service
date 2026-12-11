@@ -1,0 +1,11 @@
+[Unit]
+Description=Load the experimental Dakota SELinux policy in permissive mode
+DefaultDependencies=no
+After=systemd-remount-fs.service
+Before=sysinit.target finite-nix-daemon.socket finite-nix-companion.socket
+ConditionKernelCommandLine=enforcing=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/finite-selinux-policy
+RemainAfterExit=yes

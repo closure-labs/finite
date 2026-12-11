@@ -1,0 +1,47 @@
+#!/usr/bin/bash
+set -euo pipefail
+
+rpm -q selinux-policy-targeted policycoreutils
+semodule -n -i /tmp/determinate-nix.pp
+printf "%s\n" "/var/lib/finite-nix/data /nix" >> /etc/selinux/targeted/contexts/files/file_contexts.subs
+contexts=/etc/selinux/targeted/contexts/files
+cat >> "$contexts/file_contexts" <<'CONTEXTS'
+/nix(/.*)? system_u:object_r:usr_t:s0
+/nix/var(/.*)? system_u:object_r:var_t:s0
+/nix/var/determinate(/.*)? system_u:object_r:var_lib_t:s0
+CONTEXTS
+cat /tmp/nix.fc >> "$contexts/file_contexts"
+awk '/systemd_unit_file_t/ { print }' /tmp/nix.fc >> "$contexts/file_contexts.local"
+if [[ -f "$contexts/file_contexts.bin" ]]; then
+    unlink "$contexts/file_contexts.bin"
+fi
+for name in /nix /var/lib/finite-nix/data; do
+    matchpathcon "$name/store" "$name/store/test/bin/nix" "$name/store/test/lib/systemd/system/nix.service" "$name/var/nix/daemon-socket/socket"
+    [[ $(matchpathcon -n "$name/store") == system_u:object_r:usr_t:s0 ]]
+    [[ $(matchpathcon -n "$name/store/test/bin/nix") == system_u:object_r:bin_t:s0 ]]
+    [[ $(matchpathcon -n "$name/store/test/lib/systemd/system/nix.service") == system_u:object_r:systemd_unit_file_t:s0 ]]
+    [[ $(matchpathcon -n "$name/var/nix/daemon-socket/socket") == system_u:object_r:var_run_t:s0 ]]
+done
+test -s /etc/selinux/targeted/contexts/files/file_contexts
+policy=(/etc/selinux/targeted/policy/policy.*)
+[[ ${#policy[@]} == 1 && -f ${policy[0]} ]]
+
+mkdir -p /out/etc/selinux /out/usr/libexec/finite-selinux/{bin,lib}
+cp -a /etc/selinux/targeted /out/etc/selinux/
+printf '%s\n' 'SELINUX=permissive' 'SELINUXTYPE=targeted' > /out/etc/selinux/config
+
+# Keep Fedora binaries and their ELF dependencies separate from Dakota's userspace.
+bundle=/out/usr/libexec/finite-selinux
+cp -L /lib64/ld-linux-x86-64.so.2 "$bundle/lib/"
+for name in load_policy setfiles restorecon; do
+    tool=$(command -v "$name")
+    cp -L "$tool" "$bundle/bin/$name"
+    dependencies=$(ldd "$tool")
+    if [[ "$dependencies" == *'not found'* ]]; then
+        printf '%s\n' "$dependencies" >&2
+        exit 1
+    fi
+    while IFS= read -r library; do
+        cp -L "$library" "$bundle/lib/"
+    done < <(awk '$2 == "=>" && $3 ~ /^\// { print $3 }' <<< "$dependencies")
+done

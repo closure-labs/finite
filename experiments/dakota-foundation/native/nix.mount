@@ -1,0 +1,11 @@
+[Unit]
+Description=Native mount for the Finite Determinate Nix store
+ConditionPathExists=/var/lib/finite-nix/control/ready
+RequiresMountsFor=/var/lib/finite-nix/data
+Before=finite-nix-daemon.socket finite-nix-companion.socket
+
+[Mount]
+What=/var/lib/finite-nix/data
+Where=/nix
+Type=none
+Options=bind,nosuid,nodev
