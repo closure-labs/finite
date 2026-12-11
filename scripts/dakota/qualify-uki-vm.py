@@ -1,0 +1,262 @@
+#!/usr/bin/env python3
+"""Install and boot the independently verified Dakota UKI in disposable QEMU guests."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import time
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+ISO = runpy.run_path(str(HERE / 'qualify-dakota-iso.py'))
+GUEST = (HERE / 'qualify-uki-vm-guest.sh').read_text()
+BOOTSTRAP = """
+set -euo pipefail
+container=$(podman create --pull=never "$1" /bin/true)
+trap 'podman rm "$container" >/dev/null' EXIT
+tree=$(podman mount "$container")
+cp "$tree/usr/lib/modules/$2/vmlinuz" kernel
+cp "$tree/usr/lib/dakota/secure-boot/dakota-secure-boot.der" dakota.der
+mkfs.ext4 -q -F -d "$tree" installer.raw
+"""
+INSTALL_UNIT = """[Unit]
+Description=Install the Dakota UKI candidate on the disposable target
+DefaultDependencies=no
+After=local-fs.target systemd-udevd.service systemd-udev-trigger.service
+Wants=local-fs.target systemd-udevd.service systemd-udev-trigger.service
+[Service]
+Type=oneshot
+TimeoutStartSec=20min
+ExecStart=/usr/bin/bash /usr/libexec/finite-uki-vm.sh install
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/ttyS0
+"""
+
+
+def run(*args, **kwargs):
+    return subprocess.run(args, check=True, **kwargs)
+
+
+def sha256(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def sparse(path, gib):
+    with path.open('xb') as stream:
+        stream.truncate(gib * 1024**3)
+
+
+def guest(work, name, arguments, seconds, *, negative=False):
+    log = work / f'{name}.log'
+    with log.open('xb') as stream, subprocess.Popen(
+        ['qemu-system-x86_64', '-machine', 'q35,accel=kvm,smm=on', '-cpu', 'host', '-smp', '3',
+         '-m', '4096', '-nic', 'none', '-nographic', '-monitor', 'none', '-no-reboot',
+         '-qmp', f'unix:{name}.sock,server=on,wait=off',
+         '-smbios', 'type=1,product=Finite Dakota UKI Test', *arguments],
+        cwd=work, stdout=stream, stderr=subprocess.STDOUT,
+    ) as process:
+        try:
+            if negative:
+                deadline = time.monotonic() + seconds
+                while process.poll() is None and time.monotonic() < deadline:
+                    # OVMF has returned from the rejected disk's boot option.
+                    if re.search(rb'BdsDxe: failed to start Boot[^\n]*Security Violation', log.read_bytes(), re.I):
+                        break
+                    time.sleep(1)
+                if process.poll() is None:
+                    process.terminate()
+                process.wait(timeout=10)
+                code = 0
+            else:
+                code = process.wait(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+            raise
+    text = log.read_bytes().decode(errors='replace')
+    records = work / f'{name}.records'
+    if records.exists():
+        text += '\n' + records.read_bytes().decode(errors='replace')
+    if code or (not negative and not re.search(r'(?m)^FINITE_UKI_VM_EXIT 0\r?$', text)):
+        raise ValueError(f'{name} failed, see {log}')
+    return text
+
+
+def prepare(work, pin):
+    sparse(work / 'installer.raw', 28)
+    sparse(work / 'target.raw', 40)
+    image = pin['sourceImage'] + '@' + pin['sourceDigest']
+    run('podman', 'pull', '--policy=missing', image)
+    run('podman', 'unshare', 'bash', '-c', BOOTSTRAP, 'bootstrap', image, pin['kernelRelease'], cwd=work)
+    if sha256(work / 'dakota.der') != pin['bootFiles']['usr/lib/dakota/secure-boot/dakota-secure-boot.der']:
+        raise ValueError('Bootstrap MOK differs from its Dakota pin')
+    (work / 'verify.sh').write_text(GUEST)
+    (work / 'install.service').write_text(INSTALL_UNIT)
+    run('debugfs', '-w', '-f', '/dev/stdin', 'installer.raw', cwd=work, input=(
+        'write verify.sh /usr/libexec/finite-uki-vm.sh\n'
+        'write install.service /usr/lib/systemd/system/finite-uki-install.service\n').encode())
+
+
+def verified(archive, receipt, cert):
+    archive = archive.resolve(strict=True)
+    report = json.loads(receipt.read_text())['integrity']
+    if (not archive.is_file() or report['strictVerity'] is not True
+            or sha256(archive) != report['archiveSha256']):
+        raise ValueError('Expected the exact archive from an independent sealing receipt')
+    der = subprocess.check_output(['openssl', 'x509', '-in', cert, '-outform', 'DER'])
+    if hashlib.sha256(der).hexdigest() != report['certificateDerSha256']:
+        raise ValueError('Signer fingerprint differs from the verified archive')
+    uki, = report['ukis']
+    index = json.loads(subprocess.check_output(['tar', '-xOf', archive, 'index.json']))
+    return {'manifest': index['manifests'][0]['digest'], 'root': report['bootableRootDigest'],
+            'ukiSha256': uki['sha256'], 'signerDerSha256': report['certificateDerSha256']}
+
+
+def run_install(work):
+    return guest(work, 'install', [
+        '-kernel', 'kernel', '-append',
+        'root=/dev/vda rw console=ttyS0 systemd.unit=finite-uki-install.service finite.vm.install=1 enforcing=0',
+        '-drive', 'if=none,id=bootstrap,format=raw,file=installer.raw',
+        '-device', 'virtio-blk-pci,drive=bootstrap,serial=finite-uki-bootstrap',
+        '-drive', 'if=none,id=target,format=raw,file=target.raw',
+        '-device', 'virtio-blk-pci,drive=target,serial=finite-uki-target',
+        '-drive', 'if=none,id=candidate,format=raw,readonly=on,file=candidate.oci.tar',
+        '-device', 'virtio-blk-pci,drive=candidate,serial=finite-uki-archive',
+    ], 1200)
+
+
+def make_firmware(work, vmtools, cert):
+    firmware = vmtools / 'share/finite-vm/firmware'
+    (work / 'firmware.fd').symlink_to(firmware / 'OVMF_CODE_4M.secboot.fd')
+    run('openssl', 'x509', '-inform', 'DER', '-in', work / 'dakota.der', '-out', work / 'dakota.pem')
+    add = ['--add-mok', '605dab50-e046-4300-abb6-3dd810dd8b23']
+    for variables, extra in [('trusted', [*add, cert]), ('missing-mok', [])]:
+        run(vmtools / 'bin/virt-fw-vars', '--input', firmware / 'OVMF_VARS_4M.ms.fd',
+            '--output', work / (variables + '.fd'), *add, work / 'dakota.pem', *extra, '--sb')
+        (work / variables / 'tpm').mkdir(mode=0o700, parents=True)
+
+
+def installed(work, phase, action, *, negative=False, media=()):
+    variables = 'missing-mok' if negative else 'trusted'
+    with ISO['tpm'](work / variables / 'tpm') as tpm:
+        # Let the desktop boot transaction complete while the observer runs.
+        # bootc starts a separate systemd service when staging an update.
+        extras = {'systemd.unit-dropin.finite-dakota-iso.service': '[Service]\nType=exec\n'}
+        return guest(work, phase, [
+            '-global', 'driver=cfi.pflash01,property=secure,value=on',
+            '-drive', 'if=pflash,unit=0,format=raw,readonly=on,file=firmware.fd',
+            '-drive', f'if=pflash,unit=1,format=raw,file={variables}.fd',
+            '-drive', 'if=none,id=target,format=raw,file=target.raw' + (',snapshot=on' if negative else ''),
+            '-device', 'virtio-blk-pci,drive=target,serial=finite-uki-target',
+            '-device', 'virtio-rng-pci', *tpm, *media,
+            '-chardev', f'file,id=evidence,path={phase}.records',
+            '-device', 'virtio-serial-pci,id=evidencebus',
+            '-device', 'virtserialport,bus=evidencebus.0,chardev=evidence,name=org.finite.qualification',
+            *ISO['credentials'](GUEST, f'/usr/bin/bash %d/finite-dakota-qa {action}', extras),
+        ], 1200 if action == 'stage' else 240, negative=negative)
+
+
+def field(console, name):
+    match = re.search(r'(?m)^FINITE_UKI_VM_' + name + r' (.+?)\r?$', console)
+    if not match:
+        raise ValueError('Missing guest evidence field: ' + name)
+    return match.group(1)
+
+
+def compare(console, expected):
+    facts = json.loads(field(console, 'EVIDENCE'))
+    digest = field(console, 'BOOTED_SHA')
+    if (facts['manifest'] != expected['manifest'] or digest != expected['ukiSha256']
+            or facts['composefs']['verity'] != expected['root']):
+        raise ValueError('Booted manifest, root or UKI differs from the verified archive')
+    result = dict(facts, ukiSha256=digest, signerDerSha256=expected['signerDerSha256'])
+    if 'FINITE_UKI_VM_NIX_UNPRIVILEGED' in console:
+        result['nixDaemonTrusted'] = False
+    if 'FINITE_UKI_VM_NIX_PROVISIONED' in console:
+        result['firstProvisioning'] = True
+    return result
+
+
+def reject(work, root_digest):
+    console = installed(work, 'missing-mok', 'verify', negative=True)
+    image = rf'\EFI\Linux\bootc\bootc_composefs-{root_digest}.efi'
+    clean = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', console)
+    rejection = re.search(re.escape(image) + r': (?:security (?:policy )?violation|access denied)', clean, re.I)
+    if 'FINITE_UKI_VM_CHECK_START' in console or not rejection:
+        raise ValueError(f'Missing explicit rejection without the signer MOK, see {work}/missing-mok.log')
+    return rejection.group(0)
+
+
+def lifecycle(work, base, successor, nix_media=(), *, preprovisioned=False):
+    media = ['-drive', 'if=none,id=update,format=raw,readonly=on,file=update.oci.tar',
+             '-device', 'virtio-blk-pci,drive=update,serial=finite-uki-update']
+    console = installed(work, 'stage', 'stage', media=media)
+    original = compare(console, base)
+    staged = json.loads(field(console, 'STAGED'))
+    if staged != {'manifest': successor['manifest'], 'root': successor['root']}:
+        raise ValueError('Unexpected staged deployment')
+    updated_console = installed(work, 'updated', 'rollback', media=nix_media)
+    updated = compare(updated_console, successor)
+    if nix_media and 'FINITE_UKI_VM_NIX_PROVISIONED' not in updated_console:
+        raise ValueError('Updated guest did not attest first provisioning')
+    restored = compare(installed(work, 'rolled-back', 'verify'), base)
+    if preprovisioned and any(boot.get('nixDaemonTrusted') is not False for boot in (original, updated, restored)):
+        raise ValueError('The unprivileged Nix daemon must work before the switch, after the switch, and after rollback')
+    return {'original': original, 'staged': staged, 'updated': updated, 'rolledBack': restored}
+
+
+def qualify(args):
+    if os.geteuid() == 0:
+        raise ValueError('Run as an unprivileged KVM user with rootless Podman.')
+    if bool(args.update_archive) != bool(args.update_receipt):
+        raise ValueError('Supply both the update archive and its sealing receipt')
+    if args.provision_at == 'updated' and not (args.update_archive and args.provisioning_kit):
+        raise ValueError('--provision-at updated requires both a successor and a provisioning kit')
+    cert = args.certificate.resolve(strict=True)
+    base = verified(args.archive, args.receipt, cert)
+    update = verified(args.update_archive, args.update_receipt, cert) if args.update_archive else None
+    if update and (base['manifest'] == update['manifest'] or base['root'] == update['root']):
+        raise ValueError('The lifecycle test requires two distinct image roots')
+    work = args.work_dir.resolve()
+    work.mkdir(mode=0o700, exist_ok=False)
+    print(f'VM evidence and temporary disks: {work}', flush=True)
+    (work / 'candidate.oci.tar').symlink_to(args.archive.resolve(strict=True))
+    pin = json.loads((REPO / 'sources/dakota-uki-verifier.json').read_text())
+    prepare(work, pin)
+    run_install(work)
+    make_firmware(work, args.vm_tools.resolve(strict=True), cert)
+    kit = ISO['provisioning_media'](args.provisioning_kit.resolve(strict=True), work) if args.provisioning_kit else []
+    fresh_kit = kit if args.provision_at == 'fresh' else []
+    console = installed(work, 'fresh', 'verify', media=fresh_kit)
+    result = {'freshBoot': compare(console, base), 'missingSigner': reject(work, base['root'])}
+    if fresh_kit and not result['freshBoot'].get('firstProvisioning'):
+        raise ValueError('Fresh guest did not attest first provisioning')
+    if update:
+        (work / 'update.oci.tar').symlink_to(args.update_archive.resolve(strict=True))
+        result['lifecycle'] = lifecycle(work, base, update, kit if args.provision_at == 'updated' else [],
+                                        preprovisioned=bool(fresh_kit))
+    (work / 'qualification.json').write_text(json.dumps(result, indent=2) + '\n')
+    for ephemeral in ('installer.raw', 'target.raw', 'kernel'):
+        (work / ephemeral).unlink()
+    print(f"Passed. Evidence in {work / 'qualification.json'}", flush=True)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ('archive', 'receipt', 'certificate', 'vm-tools', 'work-dir'):
+        parser.add_argument('--' + name, required=True, type=Path)
+    parser.add_argument('--provisioning-kit', type=Path, help='verified, extracted Dakota Nix kit directory')
+    parser.add_argument('--provision-at', choices=('fresh', 'updated'), default='fresh',
+                        help='first provision before the switch (default) or only on the updated deployment')
+    parser.add_argument('--update-archive', type=Path)
+    parser.add_argument('--update-receipt', type=Path)
+    try:
+        qualify(parser.parse_args())
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        parser.exit(1, str(error) + '\n')
