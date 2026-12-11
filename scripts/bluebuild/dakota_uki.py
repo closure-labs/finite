@@ -62,7 +62,8 @@ def check_boot_files(root, lock, work, sealed=False):
             raise ValueError('Boot input differs from the pinned Dakota image: ' + relative)
     path = root / CERT
     production = ROOT / json.loads((ROOT / 'sources/boot-signing.json').read_text())['certificate']
-    if path.resolve() != path or path.read_bytes() != production.read_bytes():
+    if (path.resolve() != path or not path.is_file() or path.stat().st_size != production.stat().st_size
+            or path.read_bytes() != production.read_bytes()):
         raise ValueError('Dakota root must ship the reviewed Finite enrollment certificate')
     pem = work / 'dakota.pem'
     subprocess.run(['openssl', 'x509', '-inform', 'DER', '-in', root / 'usr/lib/dakota/secure-boot/dakota-secure-boot.der',
