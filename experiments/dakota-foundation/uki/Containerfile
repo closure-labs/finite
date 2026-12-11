@@ -1,0 +1,11 @@
+FROM localhost/finite-dakota-foundation-selinux:permissive
+ARG REVISION
+ARG DAKOTA_DIGEST
+LABEL org.opencontainers.image.source="https://github.com/closure-labs/finite" \
+      org.opencontainers.image.title="Finite Dakota Foundation UKI candidate" \
+      org.opencontainers.image.revision="$REVISION" \
+      io.finite.profile="finite-dakota-foundation" \
+      io.finite.boot-architecture="native-composefs" \
+      io.finite.dakota.base-digest="$DAKOTA_DIGEST"
+COPY finite-boot.pem /usr/share/finite/secure-boot/finite-boot.pem
+COPY 10-dakota-uki.toml /usr/lib/bootc/kargs.d/10-dakota-uki.toml
