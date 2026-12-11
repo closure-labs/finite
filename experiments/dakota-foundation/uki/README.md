@@ -33,6 +33,54 @@ published in this repository. A disposable build requires its own certificate
 in the test VM. Production credentials belong exclusively to the protected
 signing job. [Finite boot signing identity](../../../sources/boot-signing.json)
 
+On an existing workstation with Secure Boot enabled and both certificates
+enrolled, skip Chairlift's **Enable Secure Boot** action. The following Bash
+commands inspect firmware state and MOK enrollment using the checked-out
+Finite public certificate. The temporary file holds a public certificate.
+
+```bash
+(
+    set -e
+    mokutil --sb-state
+    finite_der=$(mktemp)
+    trap 'rm -f -- "$finite_der"' EXIT
+    openssl x509 -in files/system/usr/share/finite/secure-boot/finite-boot.pem \
+        -outform DER -out "$finite_der"
+    for cert in /usr/lib/dakota/secure-boot/dakota-secure-boot.der "$finite_der"; do
+        mokutil --ignore-keyring --test-key "$cert" || true
+    done
+)
+```
+
+Look for `SecureBoot enabled` and `already enrolled` for each certificate.
+Dakota's enrollment helper can also refresh the ESP and create a firmware
+entry. [Dakota Secure Boot helper](https://github.com/projectbluefin/dakota/blob/a1d710dc4462bb57483be21404d64c51c9961b43/files/secure-boot/dakota-secure-boot#L615-L630)
+
+## Testing an archive
+
+On a Linux x86-64 KVM host with rootless Podman, `swtpm` and `e2fsprogs`,
+run the VM test as a normal user. For a downloaded production candidate, put `dakota-uki.oci.tar` and
+`sealed.json` in the working directory. For a disposable candidate, supply
+its archive, receipt and public certificate. Choose a fresh work directory
+on a filesystem with space for the extracted OS and guest disks.
+
+```sh
+vm_tools=$(nix build --no-link --print-out-paths --file lib/ci-tools.nix vm-tools)
+export PATH="$vm_tools/bin:$PATH"
+python3 scripts/dakota/qualify-uki-vm.py \
+    --archive dakota-uki.oci.tar --receipt sealed.json \
+    --certificate files/system/usr/share/finite/secure-boot/finite-boot.pem \
+    --vm-tools "$vm_tools" --work-dir "$PWD/dakota-uki-vm"
+```
+
+The guest installs onto a new virtual disk. The test boots with both signer
+certificates, checks the running UKI and root against the receipt, and tries
+the same disk with the UKI signer omitted from guest firmware. Pass
+`--update-archive` and `--update-receipt` for a second image signed by the
+same key to exercise an upgrade and rollback. Pass `--provisioning-kit` with
+the verified, extracted pilot kit to exercise first Nix provisioning.
+[VM qualification harness](../../../scripts/dakota/qualify-uki-vm.py)
+
 ## Moving from the split-kernel deployment
 
 Keep the existing disk bootable and qualify a fresh install on a spare disk.
