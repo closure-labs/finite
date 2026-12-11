@@ -142,12 +142,14 @@ def make_firmware(work, vmtools, cert):
         (work / variables / 'tpm').mkdir(mode=0o700, parents=True)
 
 
-def installed(work, phase, action, *, negative=False, media=()):
+def installed(work, phase, action, *, negative=False, media=(), update_manifest=None):
     variables = 'missing-mok' if negative else 'trusted'
     with ISO['tpm'](work / variables / 'tpm') as tpm:
         # Let the desktop boot transaction complete while the observer runs.
         # bootc starts a separate systemd service when staging an update.
         extras = {'systemd.unit-dropin.finite-dakota-iso.service': '[Service]\nType=exec\n'}
+        if update_manifest:
+            extras['finite-uki-update-manifest'] = update_manifest
         return guest(work, phase, [
             '-global', 'driver=cfi.pflash01,property=secure,value=on',
             '-drive', 'if=pflash,unit=0,format=raw,readonly=on,file=firmware.fd',
@@ -196,7 +198,7 @@ def reject(work, root_digest):
 def lifecycle(work, base, successor, nix_media=(), *, preprovisioned=False):
     media = ['-drive', 'if=none,id=update,format=raw,readonly=on,file=update.oci.tar',
              '-device', 'virtio-blk-pci,drive=update,serial=finite-uki-update']
-    console = installed(work, 'stage', 'stage', media=media)
+    console = installed(work, 'stage', 'stage', media=media, update_manifest=successor['manifest'])
     original = compare(console, base)
     staged = json.loads(field(console, 'STAGED'))
     if staged != {'manifest': successor['manifest'], 'root': successor['root']}:

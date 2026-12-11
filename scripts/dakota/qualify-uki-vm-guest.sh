@@ -111,7 +111,10 @@ fi
 case $1 in
   stage)
     [[ $(cat /sys/class/block/vdb/serial) == finite-uki-update && $(blockdev --getro /dev/vdb) == 1 ]]
-    archive=/var/tmp/finite-qa-update.oci.tar
+    manifest=$(cat "${CREDENTIALS_DIRECTORY:?}/finite-uki-update-manifest")
+    [[ $manifest =~ ^sha256:[0-9a-f]{64}$ ]]
+    install -d -m 0700 /var/lib/finite-uki-qa
+    archive="/var/lib/finite-uki-qa/${manifest#sha256:}.oci.tar"
     dd if=/dev/vdb of="$archive" bs=8M status=none
     # Run staging after completion of the ordinary boot job transaction.
     boot_state=$(timeout 120 systemctl is-system-running --wait || true)
