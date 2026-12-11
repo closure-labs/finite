@@ -1,0 +1,6 @@
+usr/libexec/finite/has-ipu-camera
+usr/libexec/finite/configure-ipu-chromium
+usr/libexec/finite/ipu-camera.js
+usr/lib/systemd/system/finite-ipu-camera.service
+usr/lib/systemd/user/finite-ipu-chromium.service
+etc/firefox/defaults/pref/finite-ipu-camera.js

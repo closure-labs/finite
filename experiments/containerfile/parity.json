@@ -191,13 +191,15 @@
             "enabled": [
               "pcscd.socket",
               "wifi-ac-power.timer",
-              "finite-firstboot-rpm-ostree.service"
+              "finite-firstboot-rpm-ostree.service",
+              "finite-ipu-camera.service"
             ]
           },
           "user": {
             "enabled": [
               "finite-home-first-login.service",
-              "finite-app-update-notify.service"
+              "finite-app-update-notify.service",
+              "finite-ipu-chromium.service"
             ]
           }
         }

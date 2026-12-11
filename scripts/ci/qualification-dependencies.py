@@ -57,11 +57,14 @@ scripts/bluebuild/inspect-built.sh scripts/bluebuild/verify-image.sh
 ''')
 assign(('image', 'vm-acceptance'), '''
 files/system/usr/libexec/finite/check-initramfs
+files/system/usr/libexec/finite/configure-ipu-chromium
 files/system/usr/libexec/finite/desktop-integration
 files/system/usr/libexec/finite/fix-home-selinux-contexts
+files/system/usr/libexec/finite/has-ipu-camera
 files/system/usr/libexec/finite/home-first-login
 files/system/usr/libexec/finite/home-init
 files/system/usr/libexec/finite/install-determinate-nix-selinux-policy
+files/system/usr/libexec/finite/ipu-camera.js
 files/system/usr/libexec/finite/password-manager-setup
 files/system/usr/libexec/finite/provision-determinate-nix
 files/system/usr/libexec/finite/require-determinate-nix-version

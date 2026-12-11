@@ -1,0 +1,15 @@
+#!/bin/sh
+# Return success for an Intel IPU6 or IPU7 PCI function, including unbound ones.
+# Device IDs: https://github.com/torvalds/linux/blob/master/include/media/ipu6-pci-table.h
+sysfs=${1:-/sys}
+for device in "$sysfs"/bus/pci/devices/*; do
+    [ -r "$device/device" ] && [ -r "$device/vendor" ] || continue
+    IFS= read -r product < "$device/device" || continue
+    case "$product" in
+        0x9a19|0x4e19|0x465d|0x462e|0xa75d|0x7d19|0x645d|0xb05d)
+            IFS= read -r vendor < "$device/vendor" || continue
+            [ "$vendor" = 0x8086 ] && exit 0
+            ;;
+    esac
+done
+exit 1

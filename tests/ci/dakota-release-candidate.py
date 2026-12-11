@@ -220,10 +220,12 @@ class DakotaCandidate(unittest.TestCase):
                                                          'path': 'scripts/bluebuild/native_oci.py', 'sha': sha},
                                                         {'type': 'blob', 'mode': '100644',
                                                          'path': 'scripts/ci/dakota_release_candidate.py', 'sha': sha}]}
+        camera_pref = 'files/system/etc/firefox/defaults/pref/finite-ipu-camera.js'
+        tree['tree'].append({'type': 'blob', 'mode': '120000', 'path': camera_pref, 'sha': sha})
         self.client.api.return_value = tree
         self.assertEqual(candidate.checkout_tree(self.client, {'tree': {'sha': sha}}),
                          {'scripts/dakota/test.sh': ('100755', sha),
-                          'scripts/bluebuild/native_oci.py': ('100644', sha)})
+                          'scripts/bluebuild/native_oci.py': ('100644', sha), camera_pref: ('120000', sha)})
         tree['truncated'] = True
         with self.assertRaisesRegex(ValueError, 'Incomplete Git tree'):
             candidate.checkout_tree(self.client, {'tree': {'sha': sha}})

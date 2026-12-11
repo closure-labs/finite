@@ -1,0 +1,15 @@
+[Unit]
+Description=Enable PipeWire cameras for Chromium profiles on Intel IPU6 and IPU7 hosts
+ConditionUser=!@system
+DefaultDependencies=no
+After=systemd-tmpfiles-setup.service
+Before=basic.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+ExecCondition=/bin/sh /usr/libexec/finite/has-ipu-camera
+ExecStart=/usr/bin/python3 -I /usr/libexec/finite/configure-ipu-chromium
+
+[Install]
+WantedBy=basic.target

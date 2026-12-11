@@ -75,6 +75,8 @@ in {
     python3 tests/home/maintenance.py
     python3 tests/home/foundation-integration.py
     python3 tests/home/first-login.py
+    python3 tests/home/ipu-camera.py
+    python3 tests/home/ipu-chromium.py
   '';
   nix-lifecycle = check "nix-lifecycle" (with pkgs; [diffutils gawk gnugrep jq python3 systemd util-linux]) ''
     bash tests/bluebuild/nix-readiness.sh

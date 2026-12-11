@@ -19,15 +19,26 @@ trap 'rm -r -- "$context"' EXIT
 cp "$here/uki/Containerfile" "$here/uki/10-dakota-uki.toml" "$context/"
 identity=$repo/sources/boot-signing.json
 certificate=$(jq -er .certificate "$identity")
+browser_manifest=scripts/dakota/ipu-browser-inputs
+git -C "$repo" show "$revision:$browser_manifest" > "$context/ipu-browser-inputs"
+browser_inputs=()
+while IFS= read -r path; do
+    [[ -n $path ]]
+    browser_inputs+=("files/system/$path")
+done < "$context/ipu-browser-inputs"
+(( ${#browser_inputs[@]} > 0 ))
 camera_inputs=()
 if [[ $# == 4 ]]; then
     camera_inputs+=(scripts/dakota/xps9350-webcam/softisp/ov02c10.yaml)
 fi
-git -C "$repo" diff --quiet HEAD -- experiments/dakota-foundation "${camera_inputs[@]}" \
+git -C "$repo" diff --quiet HEAD -- experiments/dakota-foundation "$browser_manifest" "${browser_inputs[@]}" "${camera_inputs[@]}" \
     sources/{boot-signing,dakota,dakota-determinate-successor}.json "$certificate" || {
     echo 'Commit the image inputs before building a revision-labeled UKI root.' >&2
     exit 1
 }
+mkdir "$context/ipu-browsers"
+git -C "$repo" -c tar.umask=0022 archive "$revision" -- "${browser_inputs[@]}" |
+    tar -x --strip-components=2 -C "$context/ipu-browsers"
 cp "$repo/$certificate" "$context/finite-boot.pem"
 actual=$(openssl x509 -in "$context/finite-boot.pem" -outform DER | sha256sum)
 [[ ${actual%% *} == "$(jq -er .certificateDerSha256 "$identity")" ]]
