@@ -4,7 +4,7 @@ version: 1
 name: finite
 description: Finite bluefin with Home Manager and generic-x86_64
 base-image: ghcr.io/ublue-os/bluefin
-image-version: latest@sha256:41b23fff02b48968c06e179b4f22985fcb4c891fe60e646d7ee69464c1491713
+image-version: latest@sha256:62514ad6a92f13410d4255b05695dfcb012657b43c6277342bc66034b82686b9
 blue-build-tag: v0.9.42
 cosign-version: 3.1.3@sha256:9e5c2f2edc34351160407ca3416c61855bdf9403c3c5936e0f0be7fc261611b8
 alt-tags: [finite, latest]
