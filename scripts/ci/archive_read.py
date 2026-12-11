@@ -70,7 +70,7 @@ def single_archive_reader(artifact, repository, *, max_bytes, timeout, optional=
             download_optional_archive(archive, artifact, repository, max_bytes=max_bytes, timeout=timeout)
         else:
             subprocess.run(['gh', 'api', f'repos/{repository}/actions/artifacts/{artifact["id"]}/zip'],
-                           stdout=archive, check=True, timeout=timeout,
+                           stdout=archive, stderr=subprocess.PIPE, check=True, timeout=timeout,
                            preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (max_bytes, max_bytes)))
         authenticate(archive, artifact)
         yield archive

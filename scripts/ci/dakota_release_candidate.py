@@ -31,7 +31,7 @@ UUID = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
 PHASES = ('begin', 'tpm', 'recovery', 'stage', 'updated', 'rolled-back')
 INPUT_ROOTS = ('.github/actions/', '.tack/', 'files/dakota/', 'lib/', 'patches/nix/',
                'scripts/dakota/', 'scripts/native-installer/', 'sources/', 'tests/dakota/')
-INPUTS = {WORKFLOW, 'flake.lock', 'devenv.lock', 'secretspec.toml',
+INPUTS = {WORKFLOW, 'flake.lock', 'devenv.lock', 'secretspec.toml', 'scripts/bluebuild/native_oci.py',
           *('scripts/ci/' + name for name in ('cache-sqlite.py', 'ci-options.py', 'github_retry.py',
                                               'nix-cache.py', 'nix-resources.py', 'nix_observation.py', 'vm_tools.py'))}
 NON_PRODUCER_LIB = {'lib/bluebuild-checks.nix', 'lib/check-sources.nix'}
@@ -268,13 +268,15 @@ def object_json(raw):
 @contextmanager
 def archive(artifact, limit, seconds, expected):
     try:
-        with archive_read.single_archive_reader(artifact, REPOSITORY, max_bytes=limit, timeout=seconds,
-                                                optional=True) as raw, zipfile.ZipFile(raw) as zipped:
+        # Both archives are required release evidence. The optional metadata
+        # retry budget cannot accommodate the full physical pilot transfer.
+        with archive_read.single_archive_reader(artifact, REPOSITORY, max_bytes=limit,
+                                                timeout=seconds) as raw, zipfile.ZipFile(raw) as zipped:
             files = dict(archive_read.members(zipped, max_files=len(expected), max_bytes=limit))
             require(files.keys() == expected and all(entry.file_size for entry in files.values()),
                     'Dakota Actions archive member list differs from its native contract')
             yield zipped, files
-    except (archive_read.ArchiveUnavailable, OSError, subprocess.SubprocessError, zipfile.BadZipFile):
+    except (OSError, subprocess.SubprocessError, zipfile.BadZipFile):
         raise ValueError(f'Could not authenticate or stage Dakota Actions artifact {artifact["id"]}') from None
 
 
