@@ -174,6 +174,7 @@ class CompletedArchive(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
         (root / 'sources').mkdir()
+        (root / 'sources/boot-signing.json').write_text(json.dumps({'certificateDerSha256': 'c' * 64}))
         bootc = root / 'bootc'
         bootc.write_bytes(b'fixture importer')
         (root / 'sources/native-composefs-verifier.json').write_text(json.dumps({
@@ -225,6 +226,7 @@ class CompletedArchive(unittest.TestCase):
     def test_independent_final_import_and_signature_bind_evidence(self):
         result, calls = self.verify()
         self.assertEqual(result['bootableRootDigest'], DIGEST)
+        self.assertTrue(result['validationOnly'], 'Disposable cert with pinned importer must remain validation-only')
         self.assertEqual(len(result['ukis']), 1)
         self.assertTrue(any('oci' in call and 'pull' in call for call in calls))
         self.assertTrue(any(call[0] == 'sbverify' for call in calls))

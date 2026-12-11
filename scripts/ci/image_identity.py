@@ -29,7 +29,7 @@ NATIVE_ONLY = frozenset({
     '.github/workflows/native-qualification-inputs.yml',
     'scripts/bluebuild/bootc-runtime.Containerfile', 'scripts/bluebuild/build-bootc-runtime.sh',
     'scripts/bluebuild/stage-bootc-runtime.py', 'scripts/bluebuild/seal-native.py',
-    'scripts/bluebuild/verify-native-oci.py', 'scripts/bluebuild/native_oci.py',
+    'scripts/bluebuild/verify-native-oci.py', 'scripts/bluebuild/native_oci.py', 'scripts/bluebuild/dakota_uki.py',
     'scripts/bluebuild/native-handoff.py', 'files/scripts/native-initramfs.sh',
     'files/scripts/lib/native-kargs.toml', 'scripts/native-installer/shared-importer.sh',
 })
