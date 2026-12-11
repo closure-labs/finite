@@ -38,10 +38,24 @@ the supervisor, daemon, and derivation executables, plus labels for the
 private daemon root, persistent state, build logs, and sockets.
 [Determinate v3.24.5 policy sources](https://github.com/DeterminateSystems/nix-installer/tree/v3.24.5/src/action/linux/selinux)
 
-The Nix socket units require `finite-nix-relabel.service`, which applies
-the image's policy to the persistent pilot tree before systemd opens the
-sockets. This also updates labels left by previous deployments. Dakota's
-systemd was built with `-SELINUX`, so the policy uses executable labels for
+The Nix socket units require `finite-nix-relabel.service`. Its first run
+labels the existing persistent tree before systemd opens the sockets.
+The service records the file-context rules' digest and the store directory's
+modification time in a root-only extended attribute on `/nix/store`.
+An unchanged boot checks the service entry points and startup directories
+and skips the store walk. When Nix publishes or removes an output, the next
+boot checks the store entries individually. The `restorecon` directory
+digests let it skip the contents of previously labeled immutable outputs.
+Changing or rolling back the labeling rules triggers a full migration.
+
+After a restore or an offline edit that changes labels inside existing
+outputs, removing the receipt requests a full migration on the next boot.
+
+```sh
+sudo setfattr -x trusted.finite_nix_relabel /nix/store
+```
+
+Dakota's systemd was built with `-SELINUX`, so the policy uses executable labels for
 domain transitions. The companion enters `finite_nix_supervisor_t`. When
 it runs the pinned Nix executable, its child enters `finite_nix_daemon_t`.
 Keep the runtime file context and its build-time check in sync with the

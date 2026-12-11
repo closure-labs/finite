@@ -13,7 +13,7 @@ COPY finite-selinux-policy.service finite-nix-relabel.service /usr/lib/systemd/s
 COPY require-nix-relabel.conf /usr/lib/systemd/system/finite-nix-daemon.socket.d/10-relabel.conf
 COPY require-nix-relabel.conf /usr/lib/systemd/system/finite-nix-companion.socket.d/10-relabel.conf
 COPY build-hook.conf /usr/lib/systemd/system/finite-nix-daemon.service.d/10-build-hook.conf
-COPY finite-selinux-policy finite-nix-prepare-hook /usr/libexec/
+COPY finite-selinux-policy finite-nix-prepare-hook finite-nix-relabel /usr/libexec/
 COPY 90-finite-selinux-permissive.toml /usr/lib/bootc/kargs.d/
 RUN mkdir -p /usr/lib/systemd/system/sysinit.target.wants \
     && ln -s ../finite-selinux-policy.service /usr/lib/systemd/system/sysinit.target.wants/
