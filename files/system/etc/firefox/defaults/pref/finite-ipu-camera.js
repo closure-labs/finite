@@ -1,1 +1,0 @@
-/run/finite-ipu-camera/firefox.js

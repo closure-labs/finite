@@ -1,6 +1,5 @@
 """Exercise Finite's camera predicate using PCI sysfs fixtures."""
 
-from configparser import ConfigParser
 from pathlib import Path
 import shlex
 import subprocess
@@ -31,19 +30,23 @@ class IpuCamera(unittest.TestCase):
 
     def test_image_browser_services_share_the_detector(self):
         for name in ('system/finite-ipu-camera', 'user/finite-ipu-chromium'):
-            service = ConfigParser()
-            service.read(IMAGE / f'usr/lib/systemd/{name}.service')
-            condition = shlex.split(service['Service']['ExecCondition'])
+            lines = (IMAGE / f'usr/lib/systemd/{name}.service').read_text().splitlines()
+            condition, = [shlex.split(line.split('=', 1)[1]) for line in lines if line.startswith('ExecCondition=')]
             self.assertEqual(IMAGE / condition[-1].lstrip('/'), DETECTOR)
-            start = shlex.split(service['Service']['ExecStart'])
+            starts = [shlex.split(line.split('=', 1)[1]) for line in lines if line.startswith('ExecStart=')]
             if name.startswith('system/'):
-                pref = IMAGE / 'etc/firefox/defaults/pref/finite-ipu-camera.js'
-                self.assertEqual(str(pref.readlink()), start[-1])
+                install, tmpfiles = starts
+                rule = (IMAGE / tmpfiles[-1].lstrip('/')).read_text().split()
+                self.assertEqual(rule[:2], ['L', '/etc/firefox/defaults/pref/finite-ipu-camera.js'])
+                self.assertEqual(rule[-1], install[-1])
                 self.assertIn('pref("media.webrtc.camera.allow-pipewire", true, locked);',
-                              (IMAGE / start[-2].lstrip('/')).read_text())
+                              (IMAGE / install[-2].lstrip('/')).read_text())
             else:
+                start, = starts
                 self.assertTrue((IMAGE / start[-1].lstrip('/')).is_file())
-                self.assertIn(service['Install']['WantedBy'], service['Unit']['Before'].split())
+                self.assertIn('WantedBy=basic.target', lines)
+                self.assertIn('basic.target', next(line.split('=', 1)[1] for line in lines
+                                                   if line.startswith('Before=')).split())
 
     def test_ipu6_ipu7_and_ipu7p5_before_driver_binding(self):
         for product in ('0x9a19', '0x4e19', '0x465d', '0x462e', '0xa75d', '0x7d19',

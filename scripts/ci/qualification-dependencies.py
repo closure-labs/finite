@@ -64,6 +64,7 @@ files/system/usr/libexec/finite/has-ipu-camera
 files/system/usr/libexec/finite/home-first-login
 files/system/usr/libexec/finite/home-init
 files/system/usr/libexec/finite/install-determinate-nix-selinux-policy
+files/system/usr/libexec/finite/ipu-camera-tmpfiles.conf
 files/system/usr/libexec/finite/ipu-camera.js
 files/system/usr/libexec/finite/password-manager-setup
 files/system/usr/libexec/finite/provision-determinate-nix

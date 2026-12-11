@@ -4,16 +4,16 @@ index 2f7f4c89..04bc865e 100644
 +++ b/src/libcamera/pipeline/simple/simple.cpp
 @@ -209,6 +209,7 @@ public:
  	void clear();
- 
+
  	SimpleFrameInfo *find(uint32_t frame);
 +	std::vector<Request *> requests() const;
- 
+
  private:
  	std::map<uint32_t, SimpleFrameInfo> frameInfo_;
 @@ -239,6 +240,15 @@ SimpleFrameInfo *SimpleFrames::find(uint32_t frame)
  	return &info->second;
  }
- 
+
 +std::vector<Request *> SimpleFrames::requests() const
 +{
 +	std::vector<Request *> requests;
@@ -31,7 +31,7 @@ index 2f7f4c89..04bc865e 100644
  	void imageBufferReady(FrameBuffer *buffer);
  	void clearIncompleteRequests();
 +	void completePendingRequests();
- 
+
  	unsigned int streamIndex(const Stream *stream) const
  	{
 @@ -982,8 +993,42 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
@@ -77,15 +77,15 @@ index 2f7f4c89..04bc865e 100644
 +		}
  	}
  }
- 
+
 @@ -1775,8 +1820,9 @@ void SimplePipelineHandler::stopDevice(Camera *camera)
- 
+
  	video->bufferReady.disconnect(data, &SimpleCameraData::imageBufferReady);
- 
+
 -	data->frameInfo_.clear();
  	data->clearIncompleteRequests();
 +	data->completePendingRequests();
 +	data->frameInfo_.clear();
  	data->conversionBuffers_.clear();
- 
+
  	releasePipeline(data);
