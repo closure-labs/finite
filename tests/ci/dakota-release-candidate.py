@@ -1,10 +1,10 @@
 """Verify deterministic local Dakota release staging and fail-closed evidence binding."""
-from contextlib import contextmanager
 from datetime import datetime, timezone
 import io
 import json
 from pathlib import Path
 import ssl
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -120,16 +120,18 @@ class DakotaCandidate(unittest.TestCase):
         if corrupt_archive:
             artifacts[0]['digest'] = 'sha256:' + 'f' * 64
 
-        @contextmanager
-        def reader(meta, repository, *, max_bytes, timeout, optional):
-            self.assertEqual(repository, candidate.REPOSITORY)
-            self.assertLessEqual(meta['size_in_bytes'], max_bytes)
-            with io.BytesIO(raw[meta['id']]) as archive:
-                archive_read.authenticate(archive, meta)
-                yield archive
+        def download(command, *, stdout, stderr, timeout, **kwargs):
+            artifact_id = int(command[-1].split('/')[-2])
+            self.assertEqual(command, ['gh', 'api',
+                                       f'repos/{candidate.REPOSITORY}/actions/artifacts/{artifact_id}/zip'])
+            # Run the real archive reader with the production transfer budget.
+            self.assertEqual(timeout, {1: 1800, 2: 120}[artifact_id])
+            self.assertEqual(stderr, subprocess.PIPE)
+            stdout.write(raw[artifact_id])
+            return subprocess.CompletedProcess(command, 0)
 
         with patch.object(candidate, 'verify_producer', return_value=(ORIGIN, self.pins, None, *artifacts)), \
-                patch.object(archive_read, 'single_archive_reader', reader), patch.object(candidate, 'PART_SIZE', 13):
+                patch.object(archive_read.subprocess, 'run', side_effect=download), patch.object(candidate, 'PART_SIZE', 13):
             return candidate.stage(self.client, ORIGIN.run, ORIGIN.attempt, ORIGIN.pull_request, ORIGIN.merge, self.output)
 
     def test_stages_exact_flat_assets_and_deterministic_chunks(self):
@@ -215,10 +217,13 @@ class DakotaCandidate(unittest.TestCase):
         tree = {'sha': sha, 'truncated': False, 'tree': [{'type': 'blob', 'mode': '100755',
                                                          'path': 'scripts/dakota/test.sh', 'sha': sha},
                                                         {'type': 'blob', 'mode': '100644',
+                                                         'path': 'scripts/bluebuild/native_oci.py', 'sha': sha},
+                                                        {'type': 'blob', 'mode': '100644',
                                                          'path': 'scripts/ci/dakota_release_candidate.py', 'sha': sha}]}
         self.client.api.return_value = tree
         self.assertEqual(candidate.checkout_tree(self.client, {'tree': {'sha': sha}}),
-                         {'scripts/dakota/test.sh': ('100755', sha)})
+                         {'scripts/dakota/test.sh': ('100755', sha),
+                          'scripts/bluebuild/native_oci.py': ('100644', sha)})
         tree['truncated'] = True
         with self.assertRaisesRegex(ValueError, 'Incomplete Git tree'):
             candidate.checkout_tree(self.client, {'tree': {'sha': sha}})
