@@ -1,0 +1,189 @@
+; The companion and the daemon are distinct exec boundaries. The Nix client
+; and the daemon share a multi-call ELF; only the companion may use that ELF
+; to enter the daemon domain.
+(type finite_nix_supervisor_t)
+(type finite_nix_daemon_t)
+(type finite_nix_build_t)
+(typeattribute finite_nix_process)
+(typeattributeset finite_nix_process (finite_nix_supervisor_t finite_nix_daemon_t finite_nix_build_t))
+(typeattributeset domain (finite_nix_process))
+(roletype system_r finite_nix_supervisor_t)
+(roletype system_r finite_nix_daemon_t)
+(roletype system_r finite_nix_build_t)
+
+(type finite_nix_daemon_exec_t)
+(type finite_nix_runtime_exec_t)
+(type finite_nix_hook_exec_t)
+(type finite_nix_hook_dir_t)
+(type finite_nix_state_t)
+(type finite_nix_state_root_t)
+(type finite_nix_cache_t)
+(type finite_nix_gcroot_t)
+(type finite_nix_auto_gcroot_t)
+(type finite_nix_build_log_t)
+(type finite_nix_config_t)
+(type finite_nix_companion_state_t)
+(type finite_nix_socket_t)
+(type finite_nix_logger_socket_t)
+(type finite_nix_store_t)
+(type finite_nix_build_tmp_t)
+(type finite_nix_rootfs_t)
+(typeattributeset file_type
+    (finite_nix_daemon_exec_t finite_nix_runtime_exec_t finite_nix_hook_exec_t finite_nix_hook_dir_t
+     finite_nix_state_t finite_nix_state_root_t
+     finite_nix_cache_t finite_nix_config_t finite_nix_companion_state_t finite_nix_socket_t finite_nix_logger_socket_t
+     finite_nix_store_t finite_nix_build_tmp_t finite_nix_rootfs_t
+     finite_nix_gcroot_t finite_nix_auto_gcroot_t finite_nix_build_log_t))
+(typeattributeset exec_type (finite_nix_daemon_exec_t finite_nix_runtime_exec_t))
+
+(macro finite_nix_auto_transition ((type caller) (type exe) (type child))
+    (allow caller exe (file (getattr open read execute map)))
+    (allow child exe (file (getattr open read execute map entrypoint)))
+    (allow caller child (process (transition)))
+    (allow caller child (process2 (nosuid_transition)))
+    (allow child caller (process (sigchld)))
+    (typetransition caller exe process child))
+(call finite_nix_auto_transition (init_t finite_nix_daemon_exec_t finite_nix_supervisor_t))
+(call finite_nix_auto_transition (finite_nix_supervisor_t finite_nix_runtime_exec_t finite_nix_daemon_t))
+
+; Nix runs its trusted build scheduling hook as root. A private copy of the
+; pinned multicall binary distinguishes the hook from user-chosen builders.
+(allow finite_nix_daemon_t finite_nix_hook_dir_t (dir (getattr search)))
+(allow finite_nix_daemon_t finite_nix_hook_exec_t (file (getattr open read map execute execute_no_trans)))
+
+; A worker executing a derivation builder enters its own domain. This
+; applies even if the derivation selects the public Nix executable.
+(typeattribute finite_nix_builder_entry)
+(typeattributeset finite_nix_builder_entry (bin_t shell_exec_t usr_t lib_t ld_so_t finite_nix_store_t finite_nix_runtime_exec_t finite_nix_build_tmp_t))
+(call finite_nix_auto_transition (finite_nix_daemon_t finite_nix_builder_entry finite_nix_build_t))
+(allow finite_nix_daemon_t finite_nix_build_t (process2 (nnp_transition)))
+(allow finite_nix_build_t finite_nix_builder_entry (file (getattr open read execute execute_no_trans map)))
+
+; Preserve ordinary users' execution of the pinned client without a daemon
+; transition. New store paths can inherit the store type until relabeling.
+(allow userdomain finite_nix_runtime_exec_t (file (getattr open read execute execute_no_trans map)))
+(allow domain finite_nix_store_t (dir (getattr open read search)))
+(allow userdomain finite_nix_store_t (file (getattr open read map execute execute_no_trans)))
+(allow userdomain finite_nix_store_t (lnk_file (getattr read)))
+(allow finite_nix_process self (process (fork sigchld signal signull getpgid setpgid getsched getattr)))
+(allow finite_nix_supervisor_t finite_nix_daemon_t (process (signal signull getpgid setpgid)))
+(allow finite_nix_daemon_t finite_nix_build_t (process (signal sigkill signull getpgid setpgid)))
+(allow finite_nix_process self (fifo_file (create getattr open read write ioctl)))
+(allow finite_nix_process self (unix_stream_socket (create getattr getopt setopt connect read write shutdown)))
+(allow finite_nix_process self (unix_dgram_socket (create getattr getopt setopt connect read write)))
+(allow finite_nix_process self (fd (use)))
+
+; Runtime/config reads for the private systemd root and the shared store.
+(typeattribute finite_nix_read_dir)
+(typeattributeset finite_nix_read_dir
+    (root_t usr_t bin_t lib_t etc_t cert_t var_t var_lib_t var_run_t proc_t
+     proc_type sysfs_t device_t finite_nix_rootfs_t))
+(allow finite_nix_process finite_nix_read_dir (dir (getattr search)))
+(allow finite_nix_process finite_nix_read_dir (lnk_file (getattr read)))
+(typeattribute finite_nix_read_file)
+(typeattributeset finite_nix_read_file
+    (bin_t lib_t usr_t ld_so_t ld_so_cache_t etc_t passwd_file_t net_conf_t
+     cert_t locale_t proc_t finite_nix_store_t))
+(allow finite_nix_process finite_nix_read_file (file (getattr open read map)))
+(allow finite_nix_process lib_t (file (execute)))
+(allow finite_nix_process ld_so_t (file (execute)))
+(allow finite_nix_process null_device_t (chr_file (getattr open read write ioctl)))
+(allow finite_nix_process urandom_device_t (chr_file (getattr open read ioctl)))
+
+; The system manager creates and passes the two listening descriptors. On
+; this Dakota boot SO_PEERSEC reports kernel_t; on a native SELinux-enabled
+; system the system manager normally runs as init_t.
+(typeattribute finite_nix_socket_manager)
+(typeattributeset finite_nix_socket_manager (init_t kernel_t))
+(typeattribute finite_nix_service)
+(typeattributeset finite_nix_service (finite_nix_supervisor_t finite_nix_daemon_t))
+(allow finite_nix_service finite_nix_config_t (dir (getattr open read search)))
+(allow finite_nix_service finite_nix_config_t (file (getattr open read)))
+(allow userdomain finite_nix_config_t (dir (getattr search)))
+(allow userdomain finite_nix_config_t (file (getattr open read)))
+(allow finite_nix_service finite_nix_socket_manager (fd (use)))
+(allow finite_nix_service finite_nix_socket_manager (unix_stream_socket (accept getattr getopt ioctl listen read setopt write shutdown)))
+(allow finite_nix_service finite_nix_socket_manager (fifo_file (getattr read write ioctl)))
+(allow finite_nix_supervisor_t finite_nix_socket_manager (process (sigchld)))
+(allow finite_nix_daemon_t finite_nix_supervisor_t (fd (use)))
+(allow finite_nix_daemon_t finite_nix_supervisor_t (fifo_file (getattr read write ioctl)))
+(allow finite_nix_daemon_t finite_nix_supervisor_t (unix_stream_socket (connectto getattr getopt read write shutdown)))
+(allow finite_nix_build_t finite_nix_daemon_t (fd (use)))
+(allow finite_nix_build_t finite_nix_daemon_t (fifo_file (getattr read write ioctl)))
+(allow finite_nix_build_t finite_nix_daemon_t (unix_stream_socket (getattr getopt read write shutdown)))
+(allow finite_nix_supervisor_t self (unix_stream_socket (accept bind listen)))
+
+; HTTP(S) for binary substitution and companion requests. Builders do not
+; inherit this access. KVM probing is optional and needs no device grant.
+(allow finite_nix_service self (tcp_socket (connect create getattr getopt read setopt shutdown write)))
+(allow finite_nix_service http_port_t (tcp_socket (name_connect)))
+(typeattributeset nsswitch_domain (finite_nix_service))
+
+; State directories are separate from generic /var. SQLite requires map and
+; lock on database files and the daemon creates/removes per-operation locks.
+(macro finite_nix_manage_tree ((type subject) (type objects))
+    (allow subject objects (dir (add_name create getattr open read remove_name rename reparent rmdir search setattr write)))
+    (allow subject objects (file (append create getattr ioctl link lock map open read rename setattr unlink write)))
+    (allow subject objects (lnk_file (create getattr read rename setattr unlink))))
+(call finite_nix_manage_tree (finite_nix_daemon_t finite_nix_state_t))
+(call finite_nix_manage_tree (finite_nix_daemon_t finite_nix_cache_t))
+(call finite_nix_manage_tree (finite_nix_daemon_t finite_nix_store_t))
+(call finite_nix_manage_tree (finite_nix_supervisor_t finite_nix_companion_state_t))
+; The companion atomically replaces its generated daemon configuration.
+(allow finite_nix_supervisor_t finite_nix_config_t (dir (add_name remove_name write)))
+(allow finite_nix_supervisor_t finite_nix_config_t (file (create rename setattr unlink write)))
+(allow finite_nix_daemon_t finite_nix_companion_state_t (dir (getattr search)))
+(allow finite_nix_daemon_t finite_nix_companion_state_t (file (getattr open read)))
+(allow finite_nix_supervisor_t finite_nix_state_t (dir (getattr search)))
+(allow finite_nix_service finite_nix_rootfs_t (dir (getattr search)))
+
+; Assign state labels at creation as well as on upgrades. Existing per-user
+; profiles and GC roots retain their original policy contexts.
+(allow domain finite_nix_state_root_t (dir (getattr search)))
+(allow finite_nix_daemon_t finite_nix_state_root_t (dir (add_name open read remove_name write)))
+(typetransition finite_nix_daemon_t finite_nix_state_root_t dir "db" finite_nix_state_t)
+(typetransition finite_nix_daemon_t finite_nix_state_root_t dir "temproots" finite_nix_state_t)
+(typetransition finite_nix_daemon_t finite_nix_state_root_t dir "active-builds" finite_nix_state_t)
+(typetransition finite_nix_daemon_t finite_nix_state_root_t dir "userpool" finite_nix_state_t)
+(typetransition finite_nix_daemon_t finite_nix_state_root_t dir "builds" finite_nix_build_tmp_t)
+(typetransition finite_nix_daemon_t finite_nix_state_root_t file "gc.lock" finite_nix_state_t)
+(typetransition finite_nix_daemon_t finite_nix_state_root_t dir "gcroots" finite_nix_gcroot_t)
+(allow finite_nix_daemon_t finite_nix_gcroot_t (dir (add_name create getattr open read search write)))
+(allow userdomain finite_nix_gcroot_t (dir (getattr open read search)))
+; Only the daemon manages automatic GC-root symlinks. Per-user root links
+; continue to use Fedora's existing contexts and Unix ownership.
+(typetransition finite_nix_daemon_t finite_nix_gcroot_t dir "auto" finite_nix_auto_gcroot_t)
+(typetransition finite_nix_daemon_t finite_nix_gcroot_t dir "per-user" var_t)
+(allow finite_nix_daemon_t finite_nix_auto_gcroot_t (dir (add_name create getattr open read remove_name search write)))
+(allow finite_nix_daemon_t finite_nix_auto_gcroot_t (lnk_file (create getattr read rename unlink)))
+(allow userdomain finite_nix_auto_gcroot_t (dir (getattr open read search)))
+(allow userdomain finite_nix_auto_gcroot_t (lnk_file (getattr read)))
+
+; The daemon stores logs in hash-prefix subdirectories. Clients can read a
+; derivation log directly; only the daemon rotates or removes it.
+(allow finite_nix_daemon_t finite_nix_build_log_t (dir (add_name create getattr open read remove_name rmdir search write)))
+(allow finite_nix_daemon_t finite_nix_build_log_t (file (append create getattr open read rename unlink write)))
+(allow userdomain finite_nix_build_log_t (dir (getattr open read search)))
+(allow userdomain finite_nix_build_log_t (file (getattr open read)))
+(allow finite_nix_socket_manager finite_nix_state_root_t (dir (add_name search write)))
+(typetransition finite_nix_socket_manager finite_nix_state_root_t dir "daemon-socket" finite_nix_socket_t)
+
+; Limit ordinary clients to the public socket paths. The private logger has
+; its own type and accepts writes from the daemon.
+(allow userdomain finite_nix_companion_state_t (dir (getattr search)))
+(allow userdomain finite_nix_socket_t (dir (getattr search)))
+(allow userdomain finite_nix_socket_t (sock_file (getattr write)))
+(allow finite_nix_service finite_nix_socket_t (dir (getattr search)))
+(allow finite_nix_service finite_nix_socket_t (sock_file (getattr write)))
+(allow finite_nix_socket_manager finite_nix_socket_t (dir (add_name create getattr remove_name search setattr write)))
+(allow finite_nix_socket_manager finite_nix_socket_t (sock_file (create getattr setattr unlink)))
+(allow finite_nix_socket_manager finite_nix_companion_state_t (dir (add_name getattr remove_name search write)))
+(typetransition finite_nix_socket_manager finite_nix_companion_state_t sock_file "determinate-nixd.socket" finite_nix_socket_t)
+(typetransition finite_nix_supervisor_t finite_nix_companion_state_t sock_file "determinate-nixd-logger.socket" finite_nix_logger_socket_t)
+(allow finite_nix_supervisor_t finite_nix_logger_socket_t (sock_file (create getattr setattr unlink)))
+(allow finite_nix_daemon_t finite_nix_logger_socket_t (sock_file (getattr write)))
+
+; The daemon creates a transient build tree. The build domain gets write
+; permission only on that type, never on the database, cache, or socket.
+(call finite_nix_manage_tree (finite_nix_daemon_t finite_nix_build_tmp_t))
+(call finite_nix_manage_tree (finite_nix_build_t finite_nix_build_tmp_t))

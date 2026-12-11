@@ -2,7 +2,7 @@
 set -euo pipefail
 
 rpm -q selinux-policy-targeted policycoreutils
-semodule -n -i /tmp/determinate-nix.pp
+semodule -n -i /tmp/determinate-nix.pp -i /tmp/finite-nix-policy.cil
 printf "%s\n" "/var/lib/finite-nix/data /nix" >> /etc/selinux/targeted/contexts/files/file_contexts.subs
 contexts=/etc/selinux/targeted/contexts/files
 cat >> "$contexts/file_contexts" <<'CONTEXTS'
@@ -12,15 +12,33 @@ cat >> "$contexts/file_contexts" <<'CONTEXTS'
 CONTEXTS
 cat /tmp/nix.fc >> "$contexts/file_contexts"
 awk '/systemd_unit_file_t/ { print }' /tmp/nix.fc >> "$contexts/file_contexts.local"
-if [[ -f "$contexts/file_contexts.bin" ]]; then
-    unlink "$contexts/file_contexts.bin"
-fi
-for name in /nix /var/lib/finite-nix/data; do
-    matchpathcon "$name/store" "$name/store/test/bin/nix" "$name/store/test/lib/systemd/system/nix.service" "$name/var/nix/daemon-socket/socket"
-    [[ $(matchpathcon -n "$name/store") == system_u:object_r:usr_t:s0 ]]
-    [[ $(matchpathcon -n "$name/store/test/bin/nix") == system_u:object_r:bin_t:s0 ]]
-    [[ $(matchpathcon -n "$name/store/test/lib/systemd/system/nix.service") == system_u:object_r:systemd_unit_file_t:s0 ]]
-    [[ $(matchpathcon -n "$name/var/nix/daemon-socket/socket") == system_u:object_r:var_run_t:s0 ]]
+cat /tmp/finite-nix-policy.fc >> "$contexts/file_contexts.local"
+rm -f "$contexts/file_contexts.bin" "$contexts/file_contexts.local.bin"
+
+expect_type() {
+    local path=$1 type=$2 actual
+    actual=$(matchpathcon -n "$path")
+    if [[ $actual != "system_u:object_r:${type}:s0" ]]; then
+        printf 'Unexpected file context for %s: %s (expected %s)\n' "$path" "$actual" "$type" >&2
+        return 1
+    fi
+}
+
+expect_type /var/lib/finite-nix/control/determinate-nixd finite_nix_daemon_exec_t
+expect_type /var/lib/finite-nix/control/build-hook/nix finite_nix_hook_exec_t
+expect_type /var/lib/finite-nix/rootfs/root/.cache/nix/binary-cache.sqlite finite_nix_cache_t
+for prefix in /nix /var/lib/finite-nix/data; do
+    expect_type "$prefix/store" finite_nix_store_t
+    expect_type "$prefix/store/test/bin/nix" bin_t
+    expect_type "$prefix/store/xlzb95npcsv33fav24xl5pgkrwd2l968-determinate-nix-3.24.5/bin/nix" finite_nix_runtime_exec_t
+    expect_type "$prefix/store/test/lib/systemd/system/nix.service" systemd_unit_file_t
+    expect_type "$prefix/var/nix/db/db.sqlite-wal" finite_nix_state_t
+    expect_type "$prefix/var/nix/gcroots/auto/test-root" finite_nix_auto_gcroot_t
+    expect_type "$prefix/var/log/nix/drvs/ab/test.drv.bz2" finite_nix_build_log_t
+    expect_type "$prefix/var/nix/builds/test" finite_nix_build_tmp_t
+    expect_type "$prefix/var/nix/daemon-socket/socket" finite_nix_socket_t
+    expect_type "$prefix/var/determinate/determinate-nixd.socket" finite_nix_socket_t
+    expect_type "$prefix/var/determinate/determinate-nixd-logger.socket" finite_nix_logger_socket_t
 done
 test -s /etc/selinux/targeted/contexts/files/file_contexts
 policy=(/etc/selinux/targeted/policy/policy.*)

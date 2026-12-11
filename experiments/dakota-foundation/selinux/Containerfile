@@ -4,12 +4,16 @@ FROM ${POLICY_IMAGE} AS policy
 COPY selinux-payload /tmp/selinux-payload
 COPY determinate-nix.pp /tmp/determinate-nix.pp
 COPY nix.fc /tmp/nix.fc
+COPY finite-nix-policy.cil finite-nix-policy.fc /tmp/
 RUN bash /tmp/selinux-payload
 
 FROM ${DAKOTA_IMAGE}
 COPY --from=policy /out/ /
-COPY finite-selinux-policy.service /usr/lib/systemd/system/
-COPY finite-selinux-policy /usr/libexec/
+COPY finite-selinux-policy.service finite-nix-relabel.service /usr/lib/systemd/system/
+COPY require-nix-relabel.conf /usr/lib/systemd/system/finite-nix-daemon.socket.d/10-relabel.conf
+COPY require-nix-relabel.conf /usr/lib/systemd/system/finite-nix-companion.socket.d/10-relabel.conf
+COPY build-hook.conf /usr/lib/systemd/system/finite-nix-daemon.service.d/10-build-hook.conf
+COPY finite-selinux-policy finite-nix-prepare-hook /usr/libexec/
 COPY 90-finite-selinux-permissive.toml /usr/lib/bootc/kargs.d/
 RUN mkdir -p /usr/lib/systemd/system/sysinit.target.wants \
     && ln -s ../finite-selinux-policy.service /usr/lib/systemd/system/sysinit.target.wants/
