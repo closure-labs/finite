@@ -1,5 +1,8 @@
 # Dakota Foundation workstation experiment
 
+The [signed UKI candidate](uki/README.md) uses this GNOME OS desktop and
+documents how to qualify a fresh installation on a separate disk.
+
 Build the native-store derivative from the repository root:
 
 ```sh
