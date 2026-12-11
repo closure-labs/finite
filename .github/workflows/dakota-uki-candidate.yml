@@ -1,0 +1,172 @@
+name: Build a Finite-signed Dakota UKI candidate
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: finite-dakota-uki-candidate
+  cancel-in-progress: false
+env:
+  FINITE_CI_VARS: ${{ toJSON(vars) }}
+
+jobs:
+  prepare:
+    if: &protected-main >-
+      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.event_name == 'workflow_dispatch' &&
+      github.workflow_ref == 'closure-labs/finite/.github/workflows/dakota-uki-candidate.yml@refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    outputs:
+      artifact-id: ${{ steps.retain.outputs.artifact-id }}
+      root-sha256: ${{ steps.preflight.outputs.root-sha256 }}
+      revision: ${{ github.sha }}
+      run: ${{ github.run_id }}
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - &harden
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - &space
+        name: Free hosted runner space for OCI archives and independent imports
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+      - &nix
+        uses: $/.github/actions/setup-nix
+        with:
+          job-profile: image
+          resource-mode: native-qualification
+          cache-mode: none
+      - &cosign
+        uses: $/.github/actions/setup-cosign
+      - &tools
+        name: Prepare the reviewed host tools and upstream Dakota importer
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          sudo apt-get update
+          sudo apt-get install -y podman fuse-overlayfs uidmap
+          sudo modprobe fuse
+          sudo setfacl -m "u:$(id -un):rw" /dev/fuse
+          podman unshare true
+          [[ $(podman info --format '{{.Host.Security.Rootless}}') == true ]]
+          nix build --file lib/ci-tools.nix native-boot-tools --out-link "$RUNNER_TEMP/uki-tools"
+          export PATH="$RUNNER_TEMP/uki-tools/bin:$PATH"
+          upstream=$(bash scripts/dakota/upstream.sh update)
+          podman pull "$upstream"
+      - name: Build the reviewed Foundation and SELinux root
+        run: bash experiments/dakota-foundation/build-uki-root.sh "$RUNNER_TEMP/root.oci.tar"
+      - name: Seal with a disposable key and independently verify the candidate
+        id: preflight
+        run: |
+          umask 077
+          tools="$RUNNER_TEMP/uki-tools"
+          work="$RUNNER_TEMP/preflight"
+          mkdir "$work"
+          trap 'rm -f -- "$work/key.pem" "$work/validation.oci.tar"' EXIT
+          "$tools/bin/openssl" req -x509 -newkey rsa:2048 -noenc -sha256 -days 2 \
+            -subj '/CN=Disposable Dakota UKI preflight/' -keyout "$work/key.pem" -out "$work/cert.pem"
+          "$tools/bin/python3" scripts/bluebuild/seal-native.py --profile finite-dakota-foundation \
+            --revision "$GITHUB_SHA" --epoch "$(git show -s --format=%ct HEAD)" --tools "$tools" \
+            --source "$RUNNER_TEMP/root.oci.tar" --work "$work/seal" --output "$work/validation.oci.tar" \
+            --dakota-importer-container --validation-only --validation-key "$work/key.pem" \
+            --validation-certificate "$work/cert.pem"
+          sha=$(sha256sum < "$RUNNER_TEMP/root.oci.tar")
+          sha=${sha%% *}
+          jq -e --arg sha "$sha" --arg rev "$GITHUB_SHA" '
+            .profile == "finite-dakota-foundation" and .sourceRevision == $rev and
+            .sourceArchiveSha256 == $sha and .validationOnly == true and
+            .integrity.validationOnly == true and .integrity.strictVerity == true
+          ' "$work/seal/sealed.json"
+          printf 'root-sha256=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+      - name: Retain the unsigned root and its disposable preflight receipt
+        id: retain
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dakota-uki-root-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/root.oci.tar
+            ${{ runner.temp }}/preflight/seal/sealed.json
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
+
+  sign:
+    if: *protected-main
+    needs: prepare
+    environment: boot-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - *harden
+      - *checkout
+      - name: Bind the artifact to the successful prepare job
+        env:
+          ARTIFACT_ID: ${{ needs.prepare.outputs.artifact-id }}
+          PRODUCER_RUN: ${{ needs.prepare.outputs.run }}
+          PRODUCER_ATTEMPT: ${{ needs.prepare.outputs.attempt }}
+          PRODUCER_REVISION: ${{ needs.prepare.outputs.revision }}
+        run: |
+          [[ $ARTIFACT_ID =~ ^[1-9][0-9]*$ && $PRODUCER_REVISION == "$GITHUB_SHA" ]]
+          [[ $PRODUCER_RUN == "$GITHUB_RUN_ID" && $PRODUCER_ATTEMPT == "$GITHUB_RUN_ATTEMPT" ]]
+      - *space
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact-id }}
+          digest-mismatch: error
+          merge-multiple: true
+          path: ${{ runner.temp }}/input
+      - *nix
+      - *cosign
+      - *tools
+      - name: Check the downloaded root and current main before resolving the signing key
+        id: current
+        env:
+          ROOT_SHA256: ${{ needs.prepare.outputs.root-sha256 }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ $ROOT_SHA256 =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$ROOT_SHA256" "$RUNNER_TEMP/input/root.oci.tar" | sha256sum --check --strict
+          jq -e --arg sha "$ROOT_SHA256" --arg rev "$GITHUB_SHA" '
+            .sourceArchiveSha256 == $sha and .sourceRevision == $rev and .validationOnly == true
+            and .profile == "finite-dakota-foundation" and .integrity.strictVerity == true
+            and .integrity.validationOnly == true and .bootableRootDigest == .integrity.bootableRootDigest
+          ' "$RUNNER_TEMP/input/preflight/seal/sealed.json"
+          digest=$(jq -er '.bootableRootDigest' "$RUNNER_TEMP/input/preflight/seal/sealed.json")
+          [[ $digest =~ ^[0-9a-f]{128}$ ]]
+          [[ $(gh api repos/closure-labs/finite/git/ref/heads/main --jq .object.sha) == "$GITHUB_SHA" ]]
+          mkdir "$RUNNER_TEMP/candidate"
+          printf 'epoch=%s\nroot=%s\n' "$(git show -s --format=%ct HEAD)" "$digest" >> "$GITHUB_OUTPUT"
+      - name: Sign the exact Dakota UKI with the protected Finite key and verify the sealed archive
+        env:
+          FINITE_BOOT_SIGNING_KEY: ${{ secrets.FINITE_BOOT_SIGNING_KEY }}
+          BOOT_EPOCH: ${{ steps.current.outputs.epoch }}
+          EXPECTED_ROOT: ${{ steps.current.outputs.root }}
+        run: |
+          exec finite-ci-secrets-run boot-signing -- "$RUNNER_TEMP/uki-tools/bin/python3" scripts/bluebuild/seal-native.py \
+            --profile finite-dakota-foundation --revision "$GITHUB_SHA" --epoch "$BOOT_EPOCH" \
+            --tools "$RUNNER_TEMP/uki-tools" --dakota-importer-container --expected-bootable-root "$EXPECTED_ROOT" \
+            --source "$RUNNER_TEMP/input/root.oci.tar" \
+            --work "$RUNNER_TEMP/protected-seal" --output "$RUNNER_TEMP/candidate/dakota-uki.oci.tar"
+      - name: Check the authenticated root against preflight and collect the integrity receipt
+        run: |
+          jq -e --slurpfile preflight "$RUNNER_TEMP/input/preflight/seal/sealed.json" '
+            .validationOnly == false and .integrity.validationOnly == false and .integrity.strictVerity == true and
+            .bootableRootDigest == $preflight[0].bootableRootDigest and
+            .sourceArchiveSha256 == $preflight[0].sourceArchiveSha256
+          ' "$RUNNER_TEMP/protected-seal/sealed.json"
+          cp "$RUNNER_TEMP/protected-seal/sealed.json" "$RUNNER_TEMP/candidate/"
+      - name: Retain the Finite-signed physical qualification candidate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dakota-uki-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
