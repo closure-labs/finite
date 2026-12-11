@@ -101,6 +101,20 @@ to UKI measurements such as PCR 11 needs its own update and recovery design.
 [Dakota installer boot configuration](https://github.com/projectbluefin/dakota/blob/a1d710dc4462bb57483be21404d64c51c9961b43/files/live-iso/installer/daemon.py#L675-L688)
 · [Dakota TPM enrollment](https://github.com/projectbluefin/dakota/blob/a1d710dc4462bb57483be21404d64c51c9961b43/files/live-iso/installer/daemon.py#L559-L570)
 
+Provision Nix and verify ordinary-user daemon access on the first installed
+version before testing an OS update. The kit writes its socket units and build
+accounts into the running deployment's `/etc`, while the store and readiness
+marker live in persistent `/var`. In the VM, provisioning for the first time
+on the successor and rolling back to its unprovisioned predecessor restored
+the original signed OS successfully. On that predecessor the client could
+no longer connect to the daemon socket. If this applies, select the verified
+provisioned version in systemd-boot, then check `findmnt --mountpoint /nix`
+and run `nix store info --store daemon` as the desktop user. The current
+kit takes its fast path when it sees the shared readiness marker. Returning
+to the provisioned successor in the VM restored daemon access with
+`trusted=false` without rerunning the kit.
+[Provisioning script](../../../scripts/dakota/provision-nix.sh)
+
 Before using an internal daily-driver disk, test the **production-signed**
 artifact on a spare disk through installation, encrypted boot with TPM and
 recovery unlock, GNOME login, Nix provisioning from an empty store, and
