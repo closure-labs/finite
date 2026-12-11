@@ -153,8 +153,6 @@ DAKOTA_PILOT_ONLY = {
     'patches/nix/completed-resume-416-determinate-3.24.5.patch',
     'scripts/dakota/build-dakota-iso.sh',
     'scripts/dakota/dakota-mok-console.py',
-    'scripts/dakota/ipu-browser-inputs',
-    'scripts/dakota/ipu-browser/install.sh',
     'scripts/dakota/prepared-inputs.py',
     'scripts/dakota/provision-nix-namespace.sh',
     'scripts/dakota/provision-nix.sh',

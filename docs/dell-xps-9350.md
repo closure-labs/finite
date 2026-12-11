@@ -41,11 +41,11 @@ cam -l
 wpctl status
 ```
 
-Finite's IPU6/IPU7 browser aspect selects the PipeWire camera source exposed
-by WirePlumber. In native Firefox, including Nix Firefox, check
-`media.webrtc.camera.allow-pipewire` in `about:config`. In Chromium and
-Ungoogled Chromium, check `chrome://flags/#enable-webrtc-pipewire-camera`.
-[Browser setup on the Finite GNOME pilot](dakota-physical-pilot.md#browser-camera-capture-on-intel-ipu6-and-ipu7)
+Foundation manages browser camera settings in Home Manager. With its Intel IPU
+browser aspect, restart the Nix browser after activation. Check
+`media.webrtc.camera.allow-pipewire` in Firefox’s `about:config`, or check
+`chrome://version` for `WebRtcPipeWireCamera` in Chromium and Ungoogled Chromium.
+[Foundation camera guide](https://github.com/closure-labs/foundation/blob/main/docs/CAMERA.md)
 
 Module paths should match the running release and signatures should match the
 upstream provider. In-tree camera modules report `intree` as `Y`.

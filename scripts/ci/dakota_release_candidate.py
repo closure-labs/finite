@@ -32,7 +32,6 @@ PHASES = ('begin', 'tpm', 'recovery', 'stage', 'updated', 'rolled-back')
 INPUT_ROOTS = ('.github/actions/', '.tack/', 'files/dakota/', 'lib/', 'patches/nix/',
                'scripts/dakota/', 'scripts/native-installer/', 'sources/', 'tests/dakota/')
 INPUTS = {WORKFLOW, 'flake.lock', 'devenv.lock', 'secretspec.toml', 'scripts/bluebuild/native_oci.py',
-          *('files/system/' + name for name in (ROOT / 'scripts/dakota/ipu-browser-inputs').read_text().splitlines()),
           *('scripts/ci/' + name for name in ('cache-sqlite.py', 'ci-options.py', 'github_retry.py',
                                               'nix-cache.py', 'nix-resources.py', 'nix_observation.py', 'vm_tools.py'))}
 NON_PRODUCER_LIB = {'lib/bluebuild-checks.nix', 'lib/check-sources.nix'}

@@ -28,8 +28,7 @@ umask 022
 [[ $EUID == 0 && $(id -g) == 0 && $# == 1 ]] ||
   die 'run as root:root with the verified staged payload directory'
 kit=$(realpath -e -- "$1")
-script_dir=$(dirname -- "$(realpath -e -- "$0")")
-namespace=$script_dir/provision-nix-namespace.sh
+namespace=$(dirname -- "$(realpath -e -- "$0")")/provision-nix-namespace.sh
 payload=$kit/usr/lib/finite/dakota-nix/payload
 pin=$kit/determinate-nix.json
 companion=$kit/usr/bin/determinate-nixd
@@ -82,13 +81,6 @@ if [[ -e $control/runtime.json ]]; then
     die 'the installed Nix runtime differs; a runtime migration must be qualified separately'
 fi
 verify_seed_ownership "$payload" "$data"
-# The sealed pilot receives the same browser aspect as a composed image.
-# Older kits predate this companion. Composed images already ship the units.
-browser_aspect=$script_dir/ipu-browser
-if [[ -f $browser_aspect/install.sh && ! -f /usr/lib/systemd/system/finite-ipu-camera.service ]] &&
-   /bin/sh "$browser_aspect/usr/libexec/finite/has-ipu-camera"; then
-  /usr/bin/bash "$browser_aspect/install.sh"
-fi
 if [[ -e $control/ready ]]; then
   systemctl start finite-nix-daemon.socket finite-nix-companion.socket
   timeout 60 "$state/bin/nix" store ping --store daemon

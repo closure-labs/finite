@@ -107,28 +107,6 @@ links need their own integration to resolve private store paths.
 /var/lib/finite-nix/bin/finite-nix namespace /usr/bin/findmnt --mountpoint /nix
 ```
 
-## Browser camera capture on Intel IPU6 and IPU7
-
-Finite checks the Intel camera controller's PCI ID before applying its browser
-settings. On the sealed pilot, provisioning installs this aspect when it finds
-an IPU6 or IPU7. To add it to an already provisioned machine, run
-`sudo bash nix-provisioning/ipu-browser/install.sh` from the extracted kit.
-
-At boot the aspect supplies Firefox's `media.webrtc.camera.allow-pipewire`
-preference for all native profiles, including Nix Firefox. At login it enables
-`enable-webrtc-pipewire-camera` in the browser-wide Local State of Chromium
-and Ungoogled Chromium. This covers existing and future named profiles in both
-user-data directories. If a browser is already open, the service defers its update. To apply the
-setting in the current session, close that browser and run the service.
-
-```sh
-systemctl --user daemon-reload
-systemctl --user start finite-ipu-chromium.service
-```
-
-The browser still asks for site camera access. To check the result, open a local
-WebRTC preview or select **Built-in Front Camera** in the meeting preview.
-
 ## Enable the webcam on a Dell XPS 13 9350 (2024)
 
 The verified provisioning archive includes an optional installer for the
