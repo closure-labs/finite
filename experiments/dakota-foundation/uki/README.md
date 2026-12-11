@@ -78,7 +78,11 @@ certificates, checks the running UKI and root against the receipt, and tries
 the same disk with the UKI signer omitted from guest firmware. Pass
 `--update-archive` and `--update-receipt` for a second image signed by the
 same key to exercise an upgrade and rollback. Pass `--provisioning-kit` with
-the verified, extracted pilot kit to exercise first Nix provisioning.
+the verified, extracted pilot kit to exercise first Nix provisioning. With
+the kit provisioned before the switch, Nix 2.35.6 returned `trusted=false`
+on the initial image, on the other signed image, and after rollback. Use
+`--provision-at updated` to exercise the different case where provisioning
+first occurs on the second deployment.
 [VM qualification harness](../../../scripts/dakota/qualify-uki-vm.py)
 
 ## Moving from the split-kernel deployment
