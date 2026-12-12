@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Apply reviewed Fedora RPM security floors during the image build."""
 import fnmatch
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 PROTECTED = ('kernel*', 'bootc*', 'rpm-ostree*', 'ostree*')
 EVR = re.compile(r'[0-9]+:[A-Za-z0-9._+~^]+-[A-Za-z0-9._+~^]+')
@@ -18,6 +20,30 @@ def run(args):
         print(result.stdout, file=sys.stderr)
         result.check_returncode()
     return result.stdout.strip()
+
+
+def digest(path):
+    with Path(path).open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def download(url, destination, runner):
+    runner(['curl', '--fail', '--silent', '--show-error', '--location',
+            '--proto', '=https', '--proto-redir', '=https', '--connect-timeout', '15',
+            '--max-time', '120', '--retry', '2', '--retry-max-time', '300',
+            '--max-filesize', '134217728', '--output', str(destination), url])
+
+
+def authenticate(package, key, database, fingerprint, runner):
+    runner(['rpm', '--dbpath', str(database), '--initdb'])
+    runner(['rpmkeys', '--dbpath', str(database), '--import', str(key)])
+    output = runner(['rpmkeys', '--dbpath', str(database), '--checksig', '--verbose', str(package)])
+    signatures = [line.strip() for line in output.splitlines() if 'signature' in line.lower()]
+    if (not signatures or any(not line.endswith(': OK')
+                                  or f'key fingerprint: {fingerprint.lower()}: OK' not in line
+                                  for line in signatures)
+            or re.search(r'\b(?:NOKEY|NOT OK|BAD|FAILED|UNTRUSTED)\b', output, re.IGNORECASE)):
+        raise ValueError('RPM signature was not authenticated with the reviewed key')
 
 
 def protected(name):
@@ -36,7 +62,7 @@ def load_policy(path):
     for name, entry in policy['packages'].items():
         if (not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9+_.-]*', name) or protected(name)
                 or not isinstance(entry, dict)
-                or set(entry) != {'minimumEVR', 'advisories', 'source'}
+                or set(entry) - {'pinnedRpm'} != {'minimumEVR', 'advisories', 'source'}
                 or not isinstance(entry['minimumEVR'], str) or not EVR.fullmatch(entry['minimumEVR'])
                 or not entry['minimumEVR'].endswith(f".fc{policy['fedora']}")
                 or not isinstance(entry['advisories'], list) or not entry['advisories']
@@ -44,6 +70,12 @@ def load_policy(path):
                 or not isinstance(entry['source'], str)
                 or not re.fullmatch(r'https://bodhi\.fedoraproject\.org/updates/FEDORA-\d{4}-[a-f0-9]+', entry['source'])):
             raise ValueError(f'Invalid security floor: {name}')
+        if 'pinnedRpm' in entry:
+            pin = entry['pinnedRpm']
+            if (not isinstance(pin, dict) or set(pin) != {'arch', 'sha256', 'openPgpFingerprint'}
+                    or pin['arch'] != 'x86_64' or not re.fullmatch(r'[a-f0-9]{64}', pin['sha256'])
+                    or not re.fullmatch(r'[A-F0-9]{40}', pin['openPgpFingerprint'])):
+                raise ValueError(f'Invalid pinned Fedora RPM: {name}')
     return policy
 
 
@@ -86,6 +118,29 @@ def base_fedora(runner=None):
     return value
 
 
+def fedora_candidate(directory, fedora, name, entry, installed):
+    pin = entry['pinnedRpm']
+    if {arch for _, arch in installed} != {pin['arch']}:
+        raise ValueError(f'No reviewed Fedora RPM for installed architectures: {name}')
+    evr = entry['minimumEVR']
+    version, release = evr.split(':')[1].split('-')
+    filename = f"{name}-{version}-{release}.{pin['arch']}.rpm"
+    url = (f"https://kojipkgs.fedoraproject.org/packages/{name}/{version}/{release}/"
+           f"data/signed/{pin['openPgpFingerprint'][-8:].lower()}/{pin['arch']}/{filename}")
+    package = directory / filename
+    download(url, package, run)
+    if digest(package) != pin['sha256']:
+        raise ValueError(f'Fedora RPM digest mismatch: {name}')
+    database = directory / f'{name}-rpmdb'
+    database.mkdir()
+    key = Path(f'/usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-{fedora}-primary')
+    authenticate(package, key, database, pin['openPgpFingerprint'], run)
+    metadata = run(['rpm', '-qp', '--qf', '%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{ARCH}', str(package)])
+    if metadata != '\t'.join((name, evr, pin['arch'])):
+        raise ValueError(f'Unexpected Fedora RPM metadata: {name}')
+    return str(package)
+
+
 def remediate(policy, release_policy=None):
     fedora = base_fedora()
     before = inventory()
@@ -97,12 +152,20 @@ def remediate(policy, release_policy=None):
     if not outdated:
         print('Reviewed security RPM floors already satisfied; no repository access required')
         return
-    # Fedora repositories only, including dependencies; retain upstream boot stack.
-    run(['dnf5', '-y', '--refresh', '--releasever=' + fedora, '--disable-repo=*', '--enable-repo=fedora',
-         '--enable-repo=updates', '--setopt=gpgcheck=1', '--setopt=*.gpgcheck=1',
-         '--setopt=*.skip_if_unavailable=False', '--setopt=install_weak_deps=False',
-         '--exclude=' + ','.join(PROTECTED), 'upgrade', '--no-allow-downgrade',
-         *[f'{name} >= {floor}' for name, floor in sorted(outdated.items())]])
+    with tempfile.TemporaryDirectory(prefix='finite-fedora-security-') as directory:
+        requirements = []
+        for name, floor in sorted(outdated.items()):
+            entry = packages[name]
+            if 'pinnedRpm' in entry:
+                requirements.append(fedora_candidate(Path(directory), fedora, name, entry, before[name]))
+            else:
+                requirements.append(f'{name} >= {floor}')
+        # An authenticated Koji build may precede its arrival in stable updates.
+        # Keep all dependency resolution on the selected Fedora stable repos.
+        run(['dnf5', '-y', '--refresh', '--releasever=' + fedora, '--disable-repo=*', '--enable-repo=fedora',
+             '--enable-repo=updates', '--setopt=gpgcheck=1', '--setopt=*.gpgcheck=1', '--setopt=localpkg_gpgcheck=1',
+             '--setopt=*.skip_if_unavailable=False', '--setopt=install_weak_deps=False',
+             '--exclude=' + ','.join(PROTECTED), 'upgrade', '--no-allow-downgrade', *requirements])
     after = inventory()
     if {n: v for n, v in before.items() if protected(n)} != {n: v for n, v in after.items() if protected(n)}:
         raise ValueError('Security transaction changed the protected boot stack')

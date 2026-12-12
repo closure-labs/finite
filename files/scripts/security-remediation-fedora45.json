@@ -4,15 +4,40 @@
   "sourceImage": "ghcr.io/closure-labs/finite@sha256:f391530a206536d1180b7ad04dbda1eb029512498018bd6b17fc9f60798d2847",
   "sourceRun": 47283629572,
   "packages": {
+    "curl": {
+      "minimumEVR": "0:8.21.0-13.fc45",
+      "advisories": ["CVE-2026-107929", "CVE-2026-94266"],
+      "source": "https://bodhi.fedoraproject.org/updates/FEDORA-2026-37b304a832"
+    },
     "freerdp-libs": {
       "minimumEVR": "2:3.34.1-1.fc45",
       "advisories": ["FEDORA-2026-1004da1491"],
       "source": "https://bodhi.fedoraproject.org/updates/FEDORA-2026-1004da1491"
     },
+    "gdm": {
+      "minimumEVR": "1:51.2-1.fc45",
+      "advisories": ["CVE-2026-132858", "CVE-2026-133445"],
+      "source": "https://bodhi.fedoraproject.org/updates/FEDORA-2026-3aea3a0eb4"
+    },
+    "libcurl": {
+      "minimumEVR": "0:8.21.0-13.fc45",
+      "advisories": ["CVE-2026-107929", "CVE-2026-94266"],
+      "source": "https://bodhi.fedoraproject.org/updates/FEDORA-2026-37b304a832"
+    },
     "libwinpr": {
       "minimumEVR": "2:3.34.1-1.fc45",
       "advisories": ["FEDORA-2026-1004da1491"],
       "source": "https://bodhi.fedoraproject.org/updates/FEDORA-2026-1004da1491"
+    },
+    "rclone": {
+      "minimumEVR": "0:1.76.1-6.fc45",
+      "advisories": ["CVE-2026-111497", "FEDORA-2026-f6748cc6ed"],
+      "source": "https://bodhi.fedoraproject.org/updates/FEDORA-2026-f6748cc6ed",
+      "pinnedRpm": {
+        "arch": "x86_64",
+        "sha256": "2e15f7ea781786212885ef23dcbcb3e272658975e0d4d2b35fe39a30c64bc498",
+        "openPgpFingerprint": "4F50A6114CD5C6976A7F1179655A4B02F577861E"
+      }
     },
     "rpm-sequoia": {
       "minimumEVR": "0:1.10.3-2.fc45",

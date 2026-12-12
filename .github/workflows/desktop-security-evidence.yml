@@ -63,7 +63,7 @@ jobs:
           .bluebuild/go-tools/govulncheck -version > .bluebuild/go-tools/scanner-version.txt
       - uses: $/.github/actions/setup-cosign
         with:
-          cosign-release: v3.1.3
+          cosign-release: v3.1.6
       - name: Make room for authenticated image inspection
         uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
         with:

@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Upgrade an installed Tailscale RPM from its reviewed, authenticated vendor source."""
-import hashlib
 import importlib.util
 import json
 import os
@@ -56,28 +55,9 @@ def load_policy(path):
     return policy
 
 
-def digest(path):
-    with Path(path).open('rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
-
-
-def download(url, destination, runner):
-    runner(['curl', '--fail', '--silent', '--show-error', '--location',
-            '--proto', '=https', '--proto-redir', '=https', '--connect-timeout', '15',
-            '--max-time', '120', '--retry', '2', '--retry-max-time', '300',
-            '--max-filesize', '134217728', '--output', str(destination), url])
-
-
-def authenticate(package, key, database, fingerprint, runner):
-    runner(['rpm', '--dbpath', str(database), '--initdb'])
-    runner(['rpmkeys', '--dbpath', str(database), '--import', str(key)])
-    output = runner(['rpmkeys', '--dbpath', str(database), '--checksig', '--verbose', str(package)])
-    signatures = [line.strip() for line in output.splitlines() if 'signature' in line.lower()]
-    if (not signatures or any(not line.endswith(': OK')
-                                  or f'key fingerprint: {fingerprint.lower()}: OK' not in line
-                                  for line in signatures)
-            or re.search(r'\b(?:NOKEY|NOT OK|BAD|FAILED|UNTRUSTED)\b', output, re.IGNORECASE)):
-        raise ValueError('Tailscale RPM signature was not authenticated with the reviewed key')
+digest = rpm.digest
+download = rpm.download
+authenticate = rpm.authenticate
 
 
 def remediate(policy, key, runner=None, downloader=None, comparator=None):

@@ -9,12 +9,37 @@ import subprocess
 import tempfile
 import unittest
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'scripts/ci/diagnose-built-candidate.sh'
 PROFILE = 'finite'
 REVISION = 'a' * 40
 IDENTITY = 'v1:' + 'b' * 64
 BASE_DIGEST = 'sha256:' + 'd' * 64
+
+
+class NativeDeveloperWorkflow(unittest.TestCase):
+    def test_branch_scan_is_opt_in_and_uses_read_only_unpublished_image_build(self):
+        workflow = yaml.safe_load((ROOT / '.github/workflows/remediation-preflight.yml').read_text())
+        self.assertIs(workflow[True]['workflow_dispatch']['inputs']['native_dev_root']['default'], False)
+        jobs = workflow['jobs']
+        payload = jobs['native-dev-payload']
+        for guard in ('inputs.native_dev_root', "github.repository == 'closure-labs/finite'",
+                      "startsWith(github.ref, 'refs/heads/')", "github.ref != 'refs/heads/main'"):
+            self.assertIn(guard, payload['if'])
+        scan = jobs['native-dev-root']
+        self.assertEqual(scan['needs'], 'native-dev-payload')
+        self.assertEqual(scan['uses'], '$/.github/workflows/image.yml')
+        self.assertEqual(scan['permissions'], {'contents': 'read', 'actions': 'read', 'packages': 'read'})
+        inputs = scan['with']
+        self.assertIs(inputs['publish'], False)
+        self.assertIs(inputs['diagnostic_security'], True)
+        self.assertEqual((inputs['profile'], inputs['channel']), ('finite-native-dev', 'finite-native-dev'))
+        self.assertNotIn('secrets', scan)
+        for name in ('artifact_id', 'sha256', 'revision', 'run', 'attempt'):
+            self.assertIn(name, payload['outputs'])
+            self.assertEqual(inputs['payload_' + name], '${{ needs.native-dev-payload.outputs.' + name + ' }}')
 
 
 class DiagnoseBuiltCandidate(unittest.TestCase):

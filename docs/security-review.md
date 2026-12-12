@@ -24,6 +24,10 @@ risk opens another decision; unchanged or reduced risk carries forward.
 Acceptance has no renewal timer. Current scan health, signatures and exact-image
 boot qualification are checked independently for every publication.
 
+## Test a native developer remediation
+
+To check a remediation before merging it, dispatch **Validate remediation prerequisites** on the fix branch with `native_dev_root` enabled. The `diagnostic-finite-native-dev-RUN-ATTEMPT` artifact contains the scan result and source provenance for the exact unpublished root manifest. Compare its observations with the last accepted developer scan. Production sealing adds boot artifacts and changes the manifest digest. The protected `Build Finite` workflow scans that sealed digest on `main` before signing and promotion.
+
 ## Find a waiting decision
 
 Check the PR's latest checks first. A pending or failed authority check

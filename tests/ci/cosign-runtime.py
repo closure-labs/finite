@@ -48,7 +48,7 @@ class CosignRuntime(unittest.TestCase):
 
     def test_source_policy_and_four_recipe_pins(self):
         self.assertEqual(mod.recipe_pins(POLICY, ROOT), POLICY['version'] + '@' + POLICY['indexDigest'])
-        self.assertEqual(POLICY['annotations']['GIT_VERSION'], 'v3.1.3')
+        self.assertEqual(POLICY['annotations']['GIT_VERSION'], 'v3.1.6')
 
     def test_verified_index_platform_and_signed_annotations(self):
         report, calls = self.exercise()
@@ -63,7 +63,7 @@ class CosignRuntime(unittest.TestCase):
         self.assertIn(POLICY['certificateOidcIssuer'], verify[0])
         self.assertIn('--new-bundle-format=true', verify[0])
         self.assertIn('GIT_HASH=' + POLICY['annotations']['GIT_HASH'], verify[0])
-        self.assertIn('GIT_VERSION=v3.1.3', verify[0])
+        self.assertIn('GIT_VERSION=v3.1.6', verify[0])
         self.assertEqual(verify[0][-1], report['image'])
         for arg in verify[0]:
             self.assertNotIn('insecure', arg)
@@ -142,7 +142,7 @@ class CosignRuntime(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             shutil.copytree(ROOT / 'recipes', root / 'recipes')
-            target = root / 'recipes/finite.yml'
+            target = root / 'recipes/finite-native-dev.yml'
             original = target.read_text()
             expected = mod.recipe_pins(POLICY, ROOT)
             for text in (original.replace(expected, '3.1.3'), original.replace(expected, '3.1.1@' + POLICY['indexDigest']),
