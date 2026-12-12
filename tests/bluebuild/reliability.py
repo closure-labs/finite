@@ -139,6 +139,14 @@ class ReleaseEvidence(unittest.TestCase):
         self.assertEqual(release.validate_evidence(self.installation, self.acceptance,
                                                    self.publication, 'finite', 'd' * 40), self.image)
 
+    def test_vintage_evidence_must_match_the_release_edition(self):
+        installation = {**self.installation, 'updateChannel': 'ghcr.io/closure-labs/finite:finite-vintage'}
+        self.assertEqual(release.validate_evidence(installation, self.acceptance, self.publication,
+                                                   'finite', 'd' * 40), self.image)
+        installation['updateChannel'] += '-dev'
+        with self.assertRaises(ValueError):
+            release.validate_evidence(installation, self.acceptance, self.publication, 'finite', 'd' * 40)
+
     def test_mismatched_or_unsuccessful_evidence_is_rejected(self):
         for field in self.acceptance:
             with self.subTest(field=field), self.assertRaises(ValueError):
@@ -186,8 +194,9 @@ class PromotionQualification(unittest.TestCase):
         self.evidence.mkdir()
         self.profile = 'finite'
         self.image = 'ghcr.io/closure-labs/finite@sha256:' + 'a' * 64
-        self.record = {'publish': True, 'profile': self.profile, 'tags': ['finite', 'latest'],
+        self.record = {'publish': True, 'profile': self.profile, 'tags': ['finite-vintage', 'finite', 'latest'],
                        'revision': 'd' * 40, 'publishedDigest': '', 'previousDigest': '',
+                       'publishedAliases': {'finite': '', 'latest': ''},
                        'recoveryReason': '', 'buildIdentity': 'identity',
                        'qualificationMode': 'enforce', 'qualify': False}
         self.acceptance = {'accepted': True, 'candidate': self.image, 'previousDigest': '',
@@ -212,13 +221,13 @@ class PromotionQualification(unittest.TestCase):
         acceptance_path = self.evidence / (self.profile + '-acceptance.json')
         for event in ('schedule', 'schedule', 'push', 'workflow_dispatch'):
             with self.subTest(event=event):
-                recipe.write_text('alt-tags: [finite, latest]\nlabels:\n  test: fixture\n')
+                recipe.write_text('alt-tags: [finite-vintage, finite, latest]\nlabels:\n  test: fixture\n')
                 # Yesterday's failed or successful run must never qualify today's
                 # digest, including the first schedule after weekly failure.
                 acceptance_path.write_text(json.dumps(self.acceptance))
                 with patch.dict(os.environ, GITHUB_EVENT_NAME=event, FORCE_QUALIFICATION='false'), \
                         patch.object(publication.upstream, 'recipes', return_value={
-                            self.profile: {'tags': ['finite', 'latest']}}), \
+                            self.profile: {'tags': ['finite-vintage', 'finite', 'latest']}}), \
                         patch.object(publication.upstream, 'image_identity', return_value='identity'), \
                         patch.object(publication.upstream, 'inspect', return_value=previous), \
                         patch.object(publication.subprocess, 'run'):
@@ -278,7 +287,7 @@ class PromotionQualification(unittest.TestCase):
                 patch.object(publication.upstream, 'inspect', side_effect=lambda ref, **_kwargs: tags.get(ref)):
             self.promote()
         desktop_verify.assert_called_once_with(self.evidence, self.acceptance)
-        self.assertEqual(copy_image.call_count, 3)
+        self.assertEqual(copy_image.call_count, 4)
         self.assertEqual(copy_image.call_args_list[0].args[0][0:2], ['cosign', 'verify'])
         for call in copy_image.call_args_list[1:]:
             self.assertIn('docker://' + self.image, call.args[0])

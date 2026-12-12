@@ -728,7 +728,8 @@ class PublicationBoundary(unittest.TestCase):
             profile = 'finite'
             (root / 'recipes').mkdir()
             (root / 'recipes/finite.yml').write_text('labels: {}\n')
-            record = {'publish': True, 'profile': profile, 'tags': ['finite', 'latest'],
+            record = {'publish': True, 'profile': profile, 'tags': ['finite-vintage', 'finite', 'latest'],
+                      'publishedAliases': {'finite': '', 'latest': ''},
                       'revision': 'revision', 'publishedDigest': '', 'previousDigest': '',
                       'recoveryReason': '', 'buildIdentity': 'identity', 'qualificationMode': 'enforce'}
             acceptance = {'accepted': True, 'candidate': image, 'previousDigest': '',

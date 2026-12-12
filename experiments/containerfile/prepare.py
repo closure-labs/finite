@@ -140,6 +140,7 @@ def prepare(profile, root=ROOT):
     experiment = 'containerfile-v1:' + hashlib.sha256(json.dumps(
         {'reference': reference, 'files': implementation}, sort_keys=True).encode()).hexdigest()
     plan = {'schema': 1, 'profile': profile, 'foundation': PROFILES[profile],
+            'updateChannel': recipe['alt-tags'][0],
             'sourceRevision': revision, 'created': datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'),
             'version': 'containerfile-' + revision[:12],
             'description': recipe['description'] + ' (unpublished Containerfile experiment)',

@@ -130,6 +130,11 @@ if [[ $local_validation == true && $qualification_profile == finite-dev ]]; then
   vm_disk_size=80G
   local_host_min_free_bytes=55000000000
 fi
+if [[ $local_validation != true ]]; then
+  [[ $channel == "ghcr.io/closure-labs/finite:$qualification_profile" ||
+     $channel == "ghcr.io/closure-labs/finite:${qualification_profile/finite/finite-vintage}" ]]
+  [[ $qualification_profile == finite || $qualification_profile == finite-dev ]]
+fi
 target="${2-$channel}"
 if [[ -n $target ]]; then
   if [[ $target == "$channel" ]]; then
@@ -153,7 +158,6 @@ LOCAL_CONTEXT
   [[ "sha256:$(sha256sum "$state/source-manifest.json" | cut -d' ' -f1)" == "${source##*@}" ]]
 else
 [[ $source =~ ^ghcr.io/closure-labs/finite@sha256:[0-9a-f]{64}$ ]]
-[[ $channel =~ ^ghcr.io/closure-labs/finite:(finite|finite-dev)$ ]]
 cosign verify --new-bundle-format=false --key cosign.pub "$source" >"$state/signature.json"
 skopeo inspect --raw "docker://$source" >"$state/source-manifest.json"
 fi

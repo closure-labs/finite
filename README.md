@@ -5,8 +5,10 @@ use Nix and Home Manager to keep your settings across system updates.
 
 ## Get started
 
-Choose `finite` for everyday use or `finite-dev` for the Bluefin DX developer
-desktop. Both images are published at `ghcr.io/closure-labs/finite`.
+Choose Finite Vintage (`finite-vintage`) for the Bluefin OSTree desktop or
+Finite Vintage Dev (`finite-vintage-dev`) for Bluefin DX. Both images use
+`ghcr.io/closure-labs/finite`. Existing installations can keep the `finite`,
+`latest`, and `finite-dev` tags.
 
 - [Download, verify, and install an ISO](docs/installation.md)
 - [Switch an existing native installation to Finite Dev](docs/installation.md#switch-an-existing-native-installation-to-finite-dev)

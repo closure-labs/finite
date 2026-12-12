@@ -52,7 +52,8 @@ class ReleaseSelection(unittest.TestCase):
         selection.validate_resume('push', 'automatic', False, '', '', '', '')
 
     def test_each_channel_selects_only_its_profile_and_requires_checks(self):
-        expected = {'finite': 'finite', 'finite-dev': 'finite-dev'}
+        expected = {'finite': 'finite', 'finite-vintage': 'finite',
+                    'finite-dev': 'finite-dev', 'finite-vintage-dev': 'finite-dev'}
         for channel, profile in expected.items():
             with self.subTest(channel=channel):
                 plan = selection.select('workflow_dispatch', channel, False)
@@ -67,8 +68,8 @@ class ReleaseSelection(unittest.TestCase):
     def test_manual_branch_vm_requires_an_explicit_unpublished_channel(self):
         env = {'FORCE_QUALIFY': 'true', 'GITHUB_EVENT_NAME': 'workflow_dispatch',
                'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_REF': 'refs/heads/qualification/foundation'}
-        for profile in ('finite', 'finite-dev'):
-            result, output, _ = self.invoke(**env, RELEASE_TARGET=profile)
+        for target, profile in selection.CHANNELS.items():
+            result, output, _ = self.invoke(**env, RELEASE_TARGET=target)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(f'profiles=["{profile}"]', output)
         for target in ('automatic', 'finite-native'):
@@ -130,7 +131,7 @@ class ReleaseSelection(unittest.TestCase):
             'docs': {'result': 'success'},
             'repository-secrets': {'result': 'skipped'},
             'checks': {'result': 'success', 'outputs': {'images': 'true',
-                       'matrix': json.dumps({'include': [{'profile': profile, 'channel': channel}]})}},
+                       'matrix': json.dumps({'include': [{'profile': profile, 'channel': impact.PROFILES[profile]}]})}},
             'payload': {'result': 'success'},
             'images': {'result': 'skipped' if publish else 'success'},
             'publish': {'result': 'success' if publish else 'skipped'},

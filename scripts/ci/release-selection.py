@@ -7,11 +7,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+from image_identity import VINTAGE_TAGS
 from impact import PROFILES
 
 ACTIVE_PROFILES = {'finite', 'finite-dev'}
 
 CHANNELS = {channel: profile for profile, channel in PROFILES.items() if profile in ACTIVE_PROFILES}
+CHANNELS.update({tag: profile for profile, tag in VINTAGE_TAGS.items()})
 RECOVERY_CHANNELS = {*CHANNELS, 'finite-native-dev'}
 
 
@@ -59,12 +61,12 @@ def validate_branch_qualification(env, target):
     qualify = env.get('FORCE_QUALIFY') == 'true'
     if qualify and ref != 'refs/heads/main':
         if not branch or target not in CHANNELS:
-            raise ValueError('Branch VM qualification requires one explicit finite or finite-dev channel on a repository branch')
+            raise ValueError('Branch VM qualification requires one explicit Vintage channel on a repository branch')
     gnome = env.get('GNOME_WAYLAND', 'false')
     if gnome not in ('true', 'false'):
         raise ValueError('GNOME Wayland qualification must be true or false')
-    if gnome == 'true' and not (branch and qualify and target == 'finite-dev'):
-        raise ValueError('GNOME Wayland qualification requires a non-main Finite Dev branch dispatch with qualify=true')
+    if gnome == 'true' and not (branch and qualify and CHANNELS.get(target) == 'finite-dev'):
+        raise ValueError('GNOME Wayland qualification requires a non-main Finite Vintage Dev branch dispatch with qualify=true')
 
 
 def select(event_name, target, reconcile):

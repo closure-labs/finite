@@ -19,6 +19,7 @@ import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
 from github_api import get_json, get_metadata
+from image_identity import VINTAGE_TAGS
 from release_readiness import eligible_build, read_build_run
 
 desktop_spec = importlib.util.spec_from_file_location('desktop_qualification', Path(__file__).with_name('desktop-qualification.py'))
@@ -103,7 +104,8 @@ def validate_evidence(installation, acceptance, publication, channel, revision, 
             or acceptance.get('sourceRevision', revision) != source_revision):
         raise ValueError('Release evidence has inconsistent image source provenance')
     if not all((installation['profile'] == profile,
-                installation['updateChannel'] == 'ghcr.io/closure-labs/finite:' + channel,
+                installation['updateChannel'] in (f'ghcr.io/closure-labs/finite:{channel}',
+                                                  f'ghcr.io/closure-labs/finite:{VINTAGE_TAGS[profile]}'),
                 acceptance['candidate'] == image, acceptance['profile'] == profile,
                 acceptance['accepted'] is True, acceptance['secureBoot'] is True,
                 acceptance.get('encryptedRoot') is True,
