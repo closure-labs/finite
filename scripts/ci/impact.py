@@ -210,7 +210,7 @@ def product_plan(paths, pins=frozenset(), *, native_jobs_changed=True):
             if path not in pins or not actions_file(path):
                 profiles.update(NATIVE_PRODUCTS)
             continue
-        if path in DAKOTA_PILOT_ONLY:
+        if path in DAKOTA_PILOT_ONLY or path.startswith('scripts/dakota/xps9350-webcam/'):
             nix = True
             continue
         if path in QUALIFICATION_ONLY or path in pins and actions_file(path):

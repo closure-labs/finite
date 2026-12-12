@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# Runs only inside the isolated KVM bootstrap or its installed system.
+set -Eeuo pipefail
+trap 'echo "Finite UKI VM check failed at line $LINENO" >&2' ERR
+[[ $(cat /sys/class/dmi/id/product_name) == 'Finite Dakota UKI Test' ]]
+finish() {
+    local rc=$?
+    echo "FINITE_UKI_VM_EXIT $rc"
+    sync
+    systemctl --no-block poweroff || true
+}
+trap finish EXIT
+
+esp_device() {
+    lsblk -nrpo NAME,PARTTYPE "$1" | awk '$2 == "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" {print $1}'
+}
+
+if [[ $1 == install ]]; then
+    grep -qw 'finite.vm.install=1' /proc/cmdline
+    udevadm settle
+    [[ $(cat /sys/class/block/vdb/serial) == finite-uki-target ]]
+    [[ $(blockdev --getsize64 /dev/vdb) == 42949672960 && $(blockdev --getro /dev/vdc) == 1 ]]
+    mkdir -p /var/tmp/finite-qa
+    candidate=/var/tmp/finite-qa/candidate.oci.tar
+    dd if=/dev/vdc of="$candidate" bs=8M status=none
+    bootc install to-disk --wipe --generic-image --skip-fetch-check --filesystem btrfs \
+        --composefs-backend --bootloader systemd --source-imgref "oci-archive:$candidate" \
+        --target-transport oci-archive --target-imgref "$candidate" /dev/vdb
+    udevadm settle
+    esp=$(esp_device /dev/vdb)
+    [[ $esp =~ ^/dev/vdb[0-9]+$ ]]
+    mount --mkdir "$esp" /mnt/vmesp
+    # Match the upstream Dakota installer’s shim -> systemd-boot fallback.
+    fallback=/mnt/vmesp/EFI/BOOT
+    mkdir -p "$fallback"
+    install -m0644 /usr/lib/dakota/secure-boot/shimx64.efi "$fallback/BOOTX64.EFI"
+    install -m0644 /usr/lib/dakota/secure-boot/mmx64.efi "$fallback/mmx64.efi"
+    install -m0644 /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed "$fallback/grubx64.efi"
+    sha256sum "$fallback/"* /mnt/vmesp/EFI/Linux/bootc/*.efi
+    umount /mnt/vmesp
+    exit
+fi
+
+[[ $1 =~ ^(verify|stage|rollback)$ ]]
+# Login's serial getty can hang up ttyS0 while a long upgrade is running.
+udevadm settle
+[[ -c /dev/virtio-ports/org.finite.qualification ]]
+exec >/dev/virtio-ports/org.finite.qualification 2>&1
+echo FINITE_UKI_VM_CHECK_START
+secure_boot=$(mokutil --sb-state)
+printf '%s\n' "$secure_boot"
+[[ ${secure_boot%%$'\n'*} == 'SecureBoot enabled' && $secure_boot != *'validation is disabled'* ]]
+[[ $(findmnt -nr -o FSTYPE --mountpoint /sysroot) == btrfs ]]
+findmnt -nr -o OPTIONS --mountpoint / | tr ',' '\n' | grep -qx verity=require
+cat /proc/cmdline
+cat /sys/kernel/security/lockdown
+grep -Eq '\[(integrity|confidentiality)\]' /sys/kernel/security/lockdown
+
+python3 - <<'PY'
+import json
+from pathlib import Path
+import subprocess
+
+state = json.loads(subprocess.check_output(['bootc', 'status', '--json']))['status']['booted']
+cfs = state['composefs']
+assert cfs['bootType'] == 'Uki' and cfs['bootloader'] == 'systemd' and cfs['missingVerityAllowed'] is False
+assert Path('/proc/cmdline').read_text().split().count('composefs.digest=v1-sha512-12:' + cfs['verity']) == 1
+efi = Path('/sys/firmware/efi/efivars')
+def variable(name):
+    path = efi / (name + '-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f')
+    return path.read_bytes()[4:].decode('utf-16-le').rstrip(chr(0))
+facts = {name: variable(name) for name in ('LoaderInfo', 'LoaderImageIdentifier', 'StubInfo', 'StubImageIdentifier', 'StubPcrKernelImage')}
+print('Firmware reports', facts, flush=True)
+assert facts['LoaderInfo'].startswith('systemd-boot ') and facts['StubInfo'].startswith('systemd-stub ')
+assert facts['LoaderImageIdentifier'].replace(chr(92), '/').lower() == '/efi/boot/grubx64.efi'
+assert facts['StubPcrKernelImage'] == '11'
+path = Path(facts['StubImageIdentifier'].replace('\\', '/'))
+assert path.as_posix().lower() == '/efi/linux/bootc/bootc_composefs-' + cfs['verity'] + '.efi'
+Path('/run/finite-qa-uki-name').write_text(path.name)
+print('FINITE_UKI_VM_EVIDENCE ' + json.dumps(dict(manifest=state['image']['imageDigest'], composefs=cfs, **facts)))
+PY
+esp=$(esp_device /dev/vda)
+[[ $esp =~ ^/dev/vda[0-9]+$ ]]
+stat /boot/EFI/Linux/bootc >/dev/null
+[[ "$esp" -ef $(findmnt -nro SOURCE -t vfat --mountpoint /boot) ]]
+digest=$(sha256sum "/boot/EFI/Linux/bootc/$(cat /run/finite-qa-uki-name)")
+echo "FINITE_UKI_VM_BOOTED_SHA ${digest%% *}"
+cmp /boot/EFI/BOOT/BOOTX64.EFI /usr/lib/dakota/secure-boot/shimx64.efi
+cmp /boot/EFI/BOOT/grubx64.efi /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed
+bootctl --esp-path=/boot --no-pager list
+
+kit=/dev/disk/by-id/virtio-finite-dakota-nix
+if [[ -b $kit ]]; then
+    [[ $(blockdev --getro "$kit") == 1 && $kit -ef /dev/disk/by-label/DAKOTANIX ]]
+    [[ ! -e /var/lib/finite-nix/control/ready ]]
+    mount --mkdir -o ro,noload,nodev,nosuid,noexec "$kit" /run/finite-qa-kit
+    bash /run/finite-qa-kit/provision-nix.sh /run/finite-qa-kit
+    umount /run/finite-qa-kit
+    [[ -e /var/lib/finite-nix/control/ready ]]
+    echo FINITE_UKI_VM_NIX_PROVISIONED
+fi
+if [[ -e /var/lib/finite-nix/control/ready ]]; then
+    systemctl is-active --quiet nix.mount
+    # Unprivileged daemon access and host-visible Nix are Foundation prerequisites.
+    info=$(setpriv --reuid=nobody --regid="$(id -g nobody)" --clear-groups \
+        env HOME=/ /usr/bin/nix store info --store daemon --json)
+    printf '%s\n' "$info"
+    jq -e '.url == "daemon" and .trusted == false' <<< "$info" >/dev/null
+    echo FINITE_UKI_VM_NIX_UNPRIVILEGED
+fi
+case $1 in
+  stage)
+    [[ $(cat /sys/class/block/vdb/serial) == finite-uki-update && $(blockdev --getro /dev/vdb) == 1 ]]
+    manifest=$(cat "${CREDENTIALS_DIRECTORY:?}/finite-uki-update-manifest")
+    [[ $manifest =~ ^sha256:[0-9a-f]{64}$ ]]
+    install -d -m 0700 /var/lib/finite-uki-qa
+    archive="/var/lib/finite-uki-qa/${manifest#sha256:}.oci.tar"
+    dd if=/dev/vdb of="$archive" bs=8M status=none
+    # Run staging after completion of the ordinary boot job transaction.
+    boot_state=$(timeout 120 systemctl is-system-running --wait || true)
+    [[ $boot_state == running || $boot_state == degraded ]]
+    df -h /sysroot /boot
+    bootc switch --transport oci-archive "$archive"
+    bootc status --json | jq -cer '.status.staged | select(.composefs.bootType == "Uki" and .composefs.missingVerityAllowed == false) | {manifest: .image.imageDigest, root: .composefs.verity}' | sed 's/^/FINITE_UKI_VM_STAGED /'
+    ;;
+  rollback)
+    bootc rollback
+    bootc status --json | jq -e '.status.rollbackQueued == true' >/dev/null
+    ;;
+esac

@@ -1,0 +1,13 @@
+[Unit]
+Description=Native mount for the Finite Determinate Nix store
+# The provisioning kit seeds the database before starting the sockets. It
+# records daemon readiness only after the first successful socket connection.
+ConditionPathExists=/var/lib/finite-nix/data/var/nix/db/db.sqlite
+RequiresMountsFor=/var/lib/finite-nix/data
+Before=finite-nix-daemon.socket finite-nix-companion.socket
+
+[Mount]
+What=/var/lib/finite-nix/data
+Where=/nix
+Type=none
+Options=bind,nosuid,nodev

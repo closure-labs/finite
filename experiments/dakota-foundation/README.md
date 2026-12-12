@@ -1,0 +1,113 @@
+# Dakota Foundation workstation experiment
+
+The [signed UKI candidate](uki/README.md) uses this GNOME OS desktop and
+documents how to qualify a fresh installation on a separate disk.
+
+Build the native-store derivative from the repository root:
+
+```sh
+podman build --tag localhost/finite-dakota-foundation:20261210 experiments/dakota-foundation/native
+```
+
+On a workstation provisioned with the Dakota pilot Nix kit, the derivative
+bind-mounts the existing store at `/nix` before the desktop starts and adds
+native Nix clients. It uses the pilot's daemon, build users and configuration.
+Verify the mount and `nix store info` from the desktop account and its systemd
+user manager before activating Foundation with the `bluefin-gnomeos` preset.
+
+When Home Manager derives its activation PATH from `nix-env`, put the installed
+runtime's `bin` directory first so it can also resolve `nix-build`:
+
+```sh
+read -r nix_runtime < /var/lib/finite-nix/control/runtime
+export PATH="$nix_runtime/bin:$PATH"
+export NIX_CONF_DIR=/var/lib/finite-nix/control/config NIX_REMOTE=daemon
+```
+
+## Permissive SELinux candidate
+
+```sh
+experiments/dakota-foundation/build-selinux.sh
+```
+
+This layers the pinned Fedora 44 targeted policy and the verified Determinate
+Nix module and file contexts onto the native-store image. Fedora tools run
+with their own dynamic loader and libraries. The early-boot service loads
+the policy only when the kernel command line contains `enforcing=0`.
+
+Determinate's installer policy supplies store and socket labels. Its type
+enforcement module lets systemd read a symlink. The pilot adds domains for
+the supervisor, daemon, and derivation executables, plus labels for the
+private daemon root, persistent state, build logs, and sockets.
+[Determinate v3.24.5 policy sources](https://github.com/DeterminateSystems/nix-installer/tree/v3.24.5/src/action/linux/selinux)
+
+The Nix socket units require `finite-nix-relabel.service`. Its first run
+labels the existing persistent tree before systemd opens the sockets.
+The service records the file-context rules' digest and the store directory's
+modification time in a root-only extended attribute on `/nix/store`.
+An unchanged boot checks the service entry points and startup directories
+and skips the store walk. When Nix publishes or removes an output, the next
+boot checks the store entries individually. The `restorecon` directory
+digests let it skip the contents of previously labeled immutable outputs.
+Changing or rolling back the labeling rules triggers a full migration.
+
+After a restore or an offline edit that changes labels inside existing
+outputs, removing the receipt requests a full migration on the next boot.
+
+```sh
+sudo setfattr -x trusted.finite_nix_relabel /nix/store
+```
+
+Dakota's systemd was built with `-SELINUX`, so the policy uses executable labels for
+domain transitions. The companion enters `finite_nix_supervisor_t`. When
+it runs the pinned Nix executable, its child enters `finite_nix_daemon_t`.
+Keep the runtime file context and its build-time check in sync with the
+store path in the provisioning receipt when qualifying a new Nix runtime.
+
+The remote-build hook also uses the Nix multi-call executable. The pilot
+gives this root-only helper a separate inode and label so it can use the
+daemon database. A derivation invoking the public Nix executable enters
+the build domain. Built-in operations that Nix handles without executing a
+builder run within the daemon process domain.
+
+Local builds still require permissive mode on this image. The pinned Nix runtime
+creates a private output store inside a per-derivation chroot under
+`/nix/store`. A sandboxed build in a permissive Dakota guest completed,
+but the kernel reported that the builder needed to create its output in a
+directory labeled like the real store. The policy denies the builder that
+access. An enforcing implementation needs to distinguish writable sandbox
+outputs from published store objects when Nix moves them into place. The
+guest audit also recorded denials during sandbox namespace and mount setup.
+
+After boot, check that the loader and relabel service are active. Connecting
+to the Nix store starts the supervisor, whose context should contain
+`finite_nix_supervisor_t`.
+
+```sh
+getenforce
+systemctl is-active finite-selinux-policy.service finite-nix-relabel.service
+nix store info
+pid=$(systemctl show --property=MainPID --value finite-nix-daemon.service)
+sudo cat "/proc/$pid/attr/current"
+sudo getfattr -n security.selinux /nix/var/nix/db /nix/var/nix/daemon-socket/socket
+```
+
+The expected database and socket types are `finite_nix_state_t` and
+`finite_nix_socket_t`. Verify Nix builds, Foundation activation and new AVCs
+on the permissive deployment. The bundled `restorecon` can show which labels
+it would change in the persistent Nix tree.
+
+```sh
+bundle=/usr/libexec/finite-selinux
+sudo "$bundle/lib/ld-linux-x86-64.so.2" --library-path "$bundle/lib" \
+    "$bundle/bin/restorecon" -nRv /var/lib/finite-nix/data
+```
+
+From the repository root, query the loaded policy's transitions and access
+vectors. The checker covers Nix clients, the supervisor, daemon, build workers,
+and the sockets that systemd creates. It also checks that workers cannot write
+the daemon's database or enter its domain. It runs in permissive mode.
+
+```sh
+sudo bash tests/dakota/selinux-nix-access.sh
+```

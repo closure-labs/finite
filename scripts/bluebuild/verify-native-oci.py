@@ -14,6 +14,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import native_oci as oci
+import dakota_uki as dakota
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -65,35 +66,73 @@ def check_importer(bootc, lock, validation_sha=None):
     return actual
 
 
+def import_root(bootc, layout, repo, container_pin=None):
+    if container_pin:
+        repo.mkdir(mode=0o700)
+        directory = Path(layout.removeprefix('oci:').removesuffix(':candidate'))
+        mounts = [(directory, '/layout', 'ro'), (repo, '/repo', 'rw')]
+        cfs = [*dakota.podman_command(container_pin, '/usr/bin/bootc', mounts),
+               'internals', 'cfs', '--', '--repo', '/repo']
+        layout = 'oci:/layout:candidate'
+    else:
+        cfs = [bootc, 'internals', 'cfs', '--', '--repo', repo]
+    run([*cfs, 'init', '--insecure'])
+    run([*cfs, 'oci', 'pull', '--bootable', layout, 'candidate'])
+    imported = capture([*cfs, 'oci', 'compute-id', '--bootable', 'candidate'])
+    if not re.fullmatch(r'[0-9a-f]{128}', imported):
+        raise ValueError('Importer produced an unexpected bootable-root digest')
+    return imported
+
+
+def importer_identity(bootc, lock, container, validation_sha):
+    if container:
+        if platform.machine() != lock['architecture']:
+            raise ValueError('Dakota container importer requires the pinned architecture')
+        return dakota.check_container(lock)
+    return check_importer(bootc, lock, validation_sha)
+
+
 def verify(args, validation_sha=None):
-    for tool in ('bootc', 'openssl', 'umoci', 'sbverify', 'objcopy'):
+    profile = getattr(args, 'profile', 'finite-native')
+    container = getattr(args, 'dakota_importer_container', False)
+    if container and profile != dakota.PROFILE:
+        raise ValueError('Container importer is restricted to the pinned Dakota profile')
+    if profile == dakota.PROFILE and validation_sha is not None:
+        raise ValueError('Dakota requires its pinned upstream importer')
+    for tool in ('podman' if container else 'bootc', 'openssl', 'umoci', 'sbverify', 'objcopy'):
         if not shutil.which(tool):
             raise ValueError('Missing canonical verification tool: ' + tool)
-    lock = json.loads((ROOT / 'sources/native-composefs-verifier.json').read_text())
+    lock = dakota.verifier_pin(profile, ROOT)
     bootc = Path(shutil.which('bootc') or '/missing-bootc').resolve()
-    importer_sha = check_importer(bootc, lock, validation_sha)
+    importer_sha = importer_identity(bootc, lock, container, validation_sha)
     archive = args.archive.resolve(strict=True)
     certificate = args.certificate.resolve(strict=True)
     if not re.fullmatch(r'[0-9a-f]{64}', args.certificate_sha256):
-        raise ValueError('Supply the reviewed production certificate DER SHA256')
+        raise ValueError('Supply the expected certificate DER SHA256')
     der = subprocess.check_output(['openssl', 'x509', '-in', certificate, '-outform', 'DER'])
     if hashlib.sha256(der).hexdigest() != args.certificate_sha256:
-        raise ValueError('Signing certificate differs from the reviewed production identity')
+        raise ValueError('Signing certificate differs from the expected fingerprint')
     run(['openssl', 'x509', '-in', certificate, '-checkend', '0', '-noout'])
     if args.output.exists():
         raise ValueError('Refusing to overwrite verification evidence')
+    identity = json.loads((ROOT / 'sources/boot-signing.json').read_text())
+    validation_only = (getattr(args, 'validation_only', False) or validation_sha is not None
+                       or args.certificate_sha256 != identity['certificateDerSha256'])
     archive_hash = sha256(archive)
+    if profile == dakota.PROFILE:
+        image = oci.Image(archive)
+        try:
+            if image.config.get('architecture') != 'amd64' or image.config.get('os') != 'linux':
+                raise ValueError('Dakota UKI requires the Linux x86_64 image')
+            dakota.check_labels(image.config.get('config', {}).get('Labels', {}), lock)
+        finally:
+            image.close()
     # A new repository for every final image prevents cached roots from masking
     # a bad archive. Insecure build storage does not relax installed fs-verity.
     with tempfile.TemporaryDirectory(prefix='finite-native-import-', dir=getattr(args, 'temporary_root', None)) as directory:
         work = Path(directory)
-        cfs = [bootc, 'internals', 'cfs', '--', '--repo', work / 'repo']
         layout = oci.extract_layout(archive, work / 'oci')
-        run([*cfs, 'init', '--insecure'])
-        run([*cfs, 'oci', 'pull', '--bootable', layout, 'candidate'])
-        imported = capture([*cfs, 'oci', 'compute-id', '--bootable', 'candidate'])
-        if not re.fullmatch(r'[0-9a-f]{128}', imported):
-            raise ValueError('Importer produced an unexpected bootable-root digest')
+        imported = import_root(bootc, layout, work / 'repo', lock if container else None)
         shutil.rmtree(work / 'repo')
         # Unpack separately from the importer. Neither this tree's ownership
         # nor Docker's mounted metadata is used to compute the authenticated root.
@@ -103,6 +142,10 @@ def verify(args, validation_sha=None):
         ukis = sorted(uki_dir.glob('*.efi'))
         if not ukis or uki_dir.resolve() != uki_dir:
             raise ValueError('Completed image has no independent UKI directory')
+        if profile == dakota.PROFILE:
+            dakota.check_boot_files(rootfs, lock, work, sealed=True)
+            if ukis != [uki_dir / (lock['kernelRelease'] + '.efi')]:
+                raise ValueError('Dakota final image must contain exactly its pinned Type 2 UKI')
         verified = []
         for index, uki in enumerate(ukis):
             if not uki.is_file() or uki.resolve() != uki:
@@ -112,15 +155,22 @@ def verify(args, validation_sha=None):
             run(['objcopy', '-O', 'binary', '--only-section=.cmdline', uki, section])
             if digest_arguments(section.read_text()) != imported:
                 raise ValueError('Signed UKI root digest differs from the independently imported final OCI')
+            if profile == dakota.PROFILE:
+                for section_name, file in (('.linux', 'vmlinuz'), ('.initrd', 'initramfs.img')):
+                    extracted = work / file
+                    run(['objcopy', '-O', 'binary', '--only-section=' + section_name, uki, extracted])
+                    if sha256(extracted) != lock['bootFiles'][f'usr/lib/modules/{lock["kernelRelease"]}/{file}']:
+                        raise ValueError('Signed UKI contains an unexpected Dakota ' + section_name)
             verified.append({'path': str(uki.relative_to(rootfs)), 'sha256': sha256(uki)})
         if sha256(archive) != archive_hash:
             raise ValueError('OCI archive changed during verification')
-        if sha256(bootc) != importer_sha:
+        final_importer_sha = dakota.check_container(lock) if container else sha256(bootc)
+        if final_importer_sha != importer_sha:
             raise ValueError('Canonical importer changed during verification')
         report = {'schema': 1, 'archiveSha256': archive_hash,
                   'bootableRootDigest': imported, 'strictVerity': True,
                   'certificateDerSha256': args.certificate_sha256,
-                  'importerBinarySha256': importer_sha, 'validationOnly': validation_sha is not None,
+                  'importerBinarySha256': importer_sha, 'validationOnly': validation_only,
                   'importer': lock, 'ukis': verified,
                   'scope': 'artifact integrity only; not release or migration approval'}
     with args.output.open('x') as stream:
@@ -132,6 +182,9 @@ def verify(args, validation_sha=None):
 def main():
     os.umask(0o077)
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--profile', choices=('finite-native', 'finite-native-dev', dakota.PROFILE), default='finite-native')
+    p.add_argument('--dakota-importer-container', action='store_true',
+                   help='run only the upstream digest-pinned Dakota importer in isolated Podman')
     p.add_argument('--archive', type=Path, required=True)
     p.add_argument('--certificate', type=Path, required=True)
     p.add_argument('--certificate-sha256', required=True)

@@ -1,0 +1,79 @@
+#!/usr/bin/bash
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+unset LD_LIBRARY_PATH LD_PRELOAD
+
+state=/var/lib/finite-xps9350-webcam
+runtime=/run/finite-xps9350-webcam
+system_lib=/usr/lib/x86_64-linux-gnu
+soname=libcamera.so.0.8
+env_file=$runtime/wireplumber.env
+
+clear_override() {
+    rm -f -- "$env_file" "$runtime/lib/$soname"
+}
+
+# The earlier XPS 13 9350 (Skylake) shares this product name. The ACPI
+# devices distinguish the tested Lunar Lake camera before drivers bind.
+if [[ $(cat /sys/class/dmi/id/sys_vendor 2>/dev/null) != 'Dell Inc.' ||
+      $(cat /sys/class/dmi/id/product_name 2>/dev/null) != 'XPS 13 9350' ||
+      ! -d /sys/bus/acpi/devices/INTC10DE:00 ||
+      ! -d /sys/bus/acpi/devices/OVTI02C1:00 ]]; then
+    clear_override
+    exit 0
+fi
+
+# The patched SONAME uses the native libcamera-base, IPA and plugins.
+# Check the libraries resolved through their SONAMEs on every boot so an
+# image update can take over even if it keeps the same version number.
+if [[ -f "$state/$soname" && -f "$system_lib/$soname" &&
+      -f "$system_lib/libcamera-base.so.0.8" ]] &&
+   sha256sum --check --status <<EOF
+9afb50fe1a932cba63357807a3f334e290d02387e1df9118135c91b61f3279de  $system_lib/$soname
+91a44e54c2187412d8f348f5ba1590b9055ea0108c1d57f76e2adfe549ec54ff  $system_lib/libcamera-base.so.0.8
+EOF
+then
+    install -d -m 0755 "$runtime/lib"
+    stage=$(mktemp -d "$runtime/.prepare.XXXXXXXX")
+    trap 'rm -rf -- "$stage"' EXIT
+    install -m 0644 "$state/$soname" "$stage/$soname"
+    printf 'LD_LIBRARY_PATH=%s/lib\n' "$runtime" > "$stage/wireplumber.env"
+    chmod 0644 "$stage/wireplumber.env"
+    mv -fT -- "$stage/$soname" "$runtime/lib/$soname"
+    mv -fT -- "$stage/wireplumber.env" "$env_file"
+    rmdir -- "$stage"
+    trap - EXIT
+else
+    clear_override
+    echo 'Using the libcamera shipped with this image.'
+fi
+
+if [[ ! -d /sys/module/intel_cvs ]]; then
+    if modinfo -n intel_cvs >/dev/null 2>&1; then
+        modprobe intel_cvs
+    # The enrolled-MOK fallback was built for one physical kernel. An
+    # identically numbered kernel from a different build can have another ABI.
+    elif [[ $(< /proc/sys/kernel/osrelease) == 7.3.8 && -r /sys/kernel/btf/vmlinux ]] &&
+         sha256sum --check --status <<'EOF'
+4293232368bbced2b7ddcc53c16507626079cf4de9b0057d239aa572f92a6e68  /sys/kernel/btf/vmlinux
+EOF
+    then
+        modprobe ipu-bridge
+        insmod "$state/intel_cvs.ko"
+    else
+        echo 'Skipping external intel_cvs for this kernel.'
+        exit 0
+    fi
+fi
+
+# Loading intel_cvs releases the sensor asynchronously. WirePlumber must
+# enumerate after both drivers bind, including when udev loaded them first.
+for ((second = 0; second < 15; second++)); do
+    if [[ $(readlink /sys/bus/acpi/devices/INTC10DE:00/physical_node/driver) == */intel_cvs &&
+          $(readlink /sys/bus/acpi/devices/OVTI02C1:00/physical_node/driver) == */ov02c10 ]]; then
+        exit 0
+    fi
+    sleep 1
+done
+echo 'Timed out waiting for the XPS 9350 webcam drivers to bind.' >&2
+exit 1

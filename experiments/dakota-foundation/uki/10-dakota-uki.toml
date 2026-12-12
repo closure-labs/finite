@@ -1,0 +1,2 @@
+# The Type 1 installer supplied these outside the image's kargs.d files.
+kargs = ["rw", "systemd.firstboot=no"]

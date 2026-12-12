@@ -85,6 +85,9 @@ install -m 0644 files/dakota/common/usr/lib/sysusers.d/finite-dakota-nix.conf "$
 install -m 0644 files/dakota/common/usr/lib/finite/dakota-nix/host.conf "$kit/host.conf"
 install -m 0644 files/dakota/common/usr/libexec/finite/dakota-nix-runtime "$kit/nix-seed.sh"
 install -m 0644 sources/dakota-determinate-successor.json "$kit/determinate-nix.json"
+# Ship the optional webcam installer from the same reviewed revision as the kit.
+git -c tar.umask=0022 archive "$GITHUB_SHA" scripts/dakota/xps9350-webcam |
+	tar --extract --strip-components=2 --same-permissions --no-same-owner --directory "$kit"
 
 jq -n --arg revision "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
 	--slurpfile base "$pilot/integrity.json" --slurpfile update "$evidence/iso-update-integrity.json" \

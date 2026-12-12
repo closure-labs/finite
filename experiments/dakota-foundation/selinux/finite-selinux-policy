@@ -1,0 +1,15 @@
+#!/usr/bin/bash
+set -euo pipefail
+
+if [[ $(getenforce) == Permissive ]]; then
+    exit 0
+fi
+if [[ $(getenforce) != Disabled ]]; then
+    printf '%s\n' 'Refusing to replace an active enforcing SELinux policy.' >&2
+    exit 1
+fi
+mountpoint -q /sys/fs/selinux || mount -t selinuxfs selinuxfs /sys/fs/selinux
+bundle=/usr/libexec/finite-selinux
+"$bundle/lib/ld-linux-x86-64.so.2" --library-path "$bundle/lib" \
+    "$bundle/bin/load_policy" -i
+[[ $(getenforce) == Permissive ]]

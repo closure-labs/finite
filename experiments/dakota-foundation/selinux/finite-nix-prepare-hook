@@ -1,0 +1,18 @@
+#!/usr/bin/bash
+set -euo pipefail
+
+state=/var/lib/finite-nix
+receipt=$state/control/runtime.json
+hook=$state/control/build-hook/nix
+runtime=$(jq -er '.runtime' "$receipt")
+[[ $runtime =~ ^/nix/store/[0-9a-z]{32}-determinate-nix-[0-9]+\.[0-9]+\.[0-9]+$ ]]
+source=$state/data/${runtime#/nix/}/bin/nix
+[[ $(matchpathcon -n "$source") == system_u:object_r:finite_nix_runtime_exec_t:s0 ]]
+sha256=$(jq -er '.binarySha256 | select(test("^[0-9a-f]{64}$"))' "$receipt")
+printf '%s  %s\n' "$sha256" "$source" | sha256sum --check
+
+# The multicall binary dispatches its private subcommand by argv. A separate
+# inode and root-only directory keep its SELinux type off the public client.
+install -d -o root -g root -m 0700 "${hook%/*}"
+install -C -o root -g root -m 0500 -T "$source" "$hook"
+[[ ! "$source" -ef "$hook" ]]

@@ -1,0 +1,17 @@
+#!/usr/bin/bash
+set -euo pipefail
+
+control=/var/lib/finite-nix/control
+if ! mountpoint -q /nix || ! read -r runtime < "$control/runtime"; then
+    printf '%s\n' 'The Finite Nix store is not mounted at /nix.' >&2
+    exit 1
+fi
+[[ $runtime =~ ^/nix/store/[0-9a-z]{32}-determinate-nix-[0-9]+\.[0-9]+\.[0-9]+$ ]]
+case "${0##*/}" in
+    nix|nix-store|nix-build|nix-env|nix-shell|nix-instantiate|nix-collect-garbage)
+        ;;
+    *) exit 2 ;;
+esac
+export NIX_CONF_DIR="$control/config"
+export NIX_REMOTE=daemon
+exec "$runtime/bin/${0##*/}" "$@"

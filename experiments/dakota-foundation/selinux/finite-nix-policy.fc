@@ -1,0 +1,20 @@
+/var/lib/finite-nix/control/determinate-nixd -- system_u:object_r:finite_nix_daemon_exec_t:s0
+/var/lib/finite-nix/control/build-hook -d system_u:object_r:finite_nix_hook_dir_t:s0
+/var/lib/finite-nix/control/build-hook/nix -- system_u:object_r:finite_nix_hook_exec_t:s0
+/var/lib/finite-nix/control/config -d system_u:object_r:finite_nix_config_t:s0
+/var/lib/finite-nix/control/config/(nix\.conf|nix\.custom\.conf|finite-host\.conf) -- system_u:object_r:finite_nix_config_t:s0
+/nix/store/xlzb95npcsv33fav24xl5pgkrwd2l968-determinate-nix-3\.24\.5/bin/nix -- system_u:object_r:finite_nix_runtime_exec_t:s0
+/nix/store -d system_u:object_r:finite_nix_store_t:s0
+/nix/var/nix -d system_u:object_r:finite_nix_state_root_t:s0
+/nix/var/nix/(db|temproots|active-builds|userpool)(/.*)? system_u:object_r:finite_nix_state_t:s0
+/nix/var/nix/gc\.lock -- system_u:object_r:finite_nix_state_t:s0
+/nix/var/nix/gcroots -d system_u:object_r:finite_nix_gcroot_t:s0
+/nix/var/nix/gcroots/auto(/.*)? system_u:object_r:finite_nix_auto_gcroot_t:s0
+/nix/var/log/nix/drvs(/.*)? system_u:object_r:finite_nix_build_log_t:s0
+/nix/var/nix/builds(/.*)? system_u:object_r:finite_nix_build_tmp_t:s0
+/var/lib/finite-nix/rootfs(/.*)? system_u:object_r:finite_nix_rootfs_t:s0
+/var/lib/finite-nix/rootfs/root/\.cache/nix(/.*)? system_u:object_r:finite_nix_cache_t:s0
+/nix/var/determinate(/.*)? system_u:object_r:finite_nix_companion_state_t:s0
+/nix/var/determinate/determinate-nixd\.socket -s system_u:object_r:finite_nix_socket_t:s0
+/nix/var/determinate/determinate-nixd-logger\.socket -s system_u:object_r:finite_nix_logger_socket_t:s0
+/nix/var/nix/daemon-socket(/.*)? system_u:object_r:finite_nix_socket_t:s0

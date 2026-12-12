@@ -1,0 +1,18 @@
+[Unit]
+Description=Apply the Dakota Nix file contexts before socket activation
+DefaultDependencies=no
+Requires=finite-selinux-policy.service
+After=finite-selinux-policy.service local-fs.target
+RequiresMountsFor=/var/lib/finite-nix /nix
+Before=shutdown.target
+Conflicts=shutdown.target
+AssertPathExists=/var/lib/finite-nix/control/determinate-nixd
+AssertPathExists=/sys/fs/selinux/policy
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/finite-nix-prepare-hook
+ExecStart=/usr/bin/install -d -o root -g root -m 0700 /var/lib/finite-nix/rootfs/root/.cache/nix
+ExecStart=/usr/bin/install -d -o root -g root -m 0755 /var/lib/finite-nix/data/var/nix/gcroots/auto /var/lib/finite-nix/data/var/log/nix/drvs
+ExecStart=/usr/libexec/finite-nix-relabel

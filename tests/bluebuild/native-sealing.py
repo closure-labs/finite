@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""Signed kernel arguments must not weaken or replace the native root binding."""
+"""Exercise authenticated kernel arguments and the Dakota signing boundary."""
+import argparse
+import hashlib
 import importlib.util
+import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/bluebuild'))
@@ -43,6 +47,72 @@ class KernelArguments(unittest.TestCase):
                      'kargs = ["rw"]\nunknown = true']:
             with self.subTest(text=text), self.assertRaises(ValueError):
                 self.arguments(text)
+
+
+class DakotaProfile(unittest.TestCase):
+    def test_dakota_importer_and_labels_match_the_specific_upstream(self):
+        module = sealer.dakota
+        pin = module.verifier_pin(module.PROFILE)
+        upstream = json.loads((ROOT / 'sources/dakota.json').read_text())
+        revision = 'b' * 40
+        labels = {'io.finite.dakota.base-digest': upstream['update']['digest'],
+                  'io.finite.profile': module.PROFILE, 'io.finite.boot-architecture': 'native-composefs',
+                  'org.opencontainers.image.revision': revision}
+        module.check_labels(labels, pin, revision)
+        for key in labels:
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'candidate'):
+                module.check_labels({**labels, key: 'stale'}, pin, revision)
+        self.assertNotEqual(pin['bootcSha256'], module.verifier_pin('finite-native')['bootcSha256'])
+
+    def test_only_the_protected_dakota_workflow_can_authorize_its_profile(self):
+        module = sealer.dakota
+        identity = {'repository': 'closure-labs/finite'}
+        env = {'GITHUB_WORKFLOW_REF': 'closure-labs/finite/.github/workflows/dakota-uki-candidate.yml@refs/heads/main',
+               'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_REF_PROTECTED': 'true'}
+        with patch.dict(module.os.environ, env):
+            module.check_signing_workflow(identity)
+            for name in env:
+                with self.subTest(name=name), patch.dict(module.os.environ, {name: 'wrong'}), self.assertRaises(ValueError):
+                    module.check_signing_workflow(identity)
+
+    def test_container_import_mounts_only_the_named_layout_and_repository(self):
+        module = sealer.dakota
+        pin = module.verifier_pin(module.PROFILE)
+        flags = module.podman_command(pin, '/usr/bin/bootc', [
+            ('/source/layout', '/layout', 'ro'), ('/work/repo', '/repo', 'rw')])
+        self.assertIn('--network=none', flags)
+        self.assertIn('--cap-drop=all', flags)
+        self.assertIn('--pull=never', flags)
+        self.assertIn('--read-only', flags)
+        self.assertEqual([flags[i + 1] for i, v in enumerate(flags) if v == '--volume'],
+                         ['/source/layout:/layout:ro', '/work/repo:/repo:rw'])
+        self.assertEqual(flags[-1], pin['sourceImage'] + '@' + pin['sourceDigest'])
+
+    def test_boot_file_mismatch_fails_before_signing_or_import(self):
+        module = sealer.dakota
+        pin = module.verifier_pin(module.PROFILE)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            importer = root / 'usr/bin/bootc'
+            importer.parent.mkdir(parents=True)
+            importer.write_bytes(b'fixture importer')
+            pin = {**pin, 'bootcSha256': hashlib.sha256(importer.read_bytes()).hexdigest()}
+            kernel = root / 'usr/lib/modules' / pin['kernelRelease'] / 'vmlinuz'
+            kernel.parent.mkdir(parents=True)
+            kernel.touch()
+            with self.assertRaisesRegex(ValueError, 'differs from the pinned Dakota image'):
+                module.check_boot_files(root, pin, root)
+
+    def test_failed_final_verification_leaves_no_candidate_archive(self):
+        def fail(args, secret, output):
+            output.write_bytes(b'unverified')
+            raise ValueError('wrong final root')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = argparse.Namespace(output=root / 'final.tar', work=root / 'work')
+            with patch.object(sealer, 'seal_and_verify', side_effect=fail), self.assertRaises(ValueError):
+                sealer.seal(args, '')
+            self.assertEqual(list(root.iterdir()), [])
 
 
 if __name__ == '__main__':

@@ -124,6 +124,7 @@ in {
     python3 tests/ci/dakota-release-candidate.py
     python3 tests/ci/dakota-release-transport.py
     python3 tests/ci/dakota-release-attestation.py
+    python3 tests/ci/dakota-uki-candidate.py
     python3 tests/ci/dakota-iso-reconciliation.py
     python3 tests/ci/validation-preflight.py
     python3 tests/ci/foundation-diagnostics.py
