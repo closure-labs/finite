@@ -1,4 +1,4 @@
-ARG POLICY_IMAGE=quay.io/fedora/fedora-bootc@sha256:aa29282a563691ecaf86aaf540cc23bafcdd08fd9baab70606a3abe81e6e35cd
+ARG POLICY_IMAGE=registry.fedoraproject.org/fedora-bootc@sha256:aa29282a563691ecaf86aaf540cc23bafcdd08fd9baab70606a3abe81e6e35cd
 ARG DAKOTA_IMAGE=localhost/finite-dakota-foundation:20261210
 FROM ${POLICY_IMAGE} AS policy
 COPY selinux-payload /tmp/selinux-payload
