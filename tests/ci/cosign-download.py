@@ -127,6 +127,8 @@ class DownloadTests(unittest.TestCase):
         self.assertCountEqual([(path, job) for path, job, _step in calls], [
             ('bootability-pilot.yml', 'pilot'),
             ('dakota-pilot.yml', 'prepare'),
+            ('dakota-uki-candidate.yml', 'prepare'),
+            ('dakota-uki-candidate.yml', 'sign'),
             ('desktop-security-evidence.yml', 'evidence'),
             ('build.yml', 'native-exact-media'),
             ('build.yml', 'native-registry-sign'),
