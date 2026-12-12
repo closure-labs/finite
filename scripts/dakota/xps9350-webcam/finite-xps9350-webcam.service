@@ -1,0 +1,16 @@
+[Unit]
+Description=Prepare the Finite XPS 13 9350 webcam
+RequiresMountsFor=/var/lib/finite-xps9350-webcam
+After=local-fs.target systemd-modules-load.service
+Before=systemd-logind.service systemd-user-sessions.service display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash /var/lib/finite-xps9350-webcam/prepare-webcam
+RemainAfterExit=yes
+RuntimeDirectory=finite-xps9350-webcam
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=restart
+
+[Install]
+WantedBy=multi-user.target

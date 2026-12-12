@@ -70,6 +70,8 @@ class Selection(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue((ROOT / path).is_file())
                 self.assertEqual(impact.product_plan([path]), {'checks': True, 'nix': True, 'profiles': []})
+        webcam = 'scripts/dakota/xps9350-webcam/install.sh'
+        self.assertEqual(impact.product_plan([webcam]), {'checks': True, 'nix': True, 'profiles': []})
         for path in ('scripts/dakota/unknown-helper.sh', 'files/system/usr/lib/finite/nix',
                      'scripts/bluebuild/seal-native.py', 'lib/image-payload.nix',
                      'sources/determinate-nix.json', 'recipes/finite-dev.yml'):

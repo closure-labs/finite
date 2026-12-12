@@ -107,6 +107,24 @@ links need their own integration to resolve private store paths.
 /var/lib/finite-nix/bin/finite-nix namespace /usr/bin/findmnt --mountpoint /nix
 ```
 
+## Enable the webcam on a Dell XPS 13 9350 (2024)
+
+The verified provisioning archive includes an optional installer for the
+OV02C10 webcam on the Intel Lunar Lake XPS. This fix was tested with Dakota
+`stable-20261210`, kernel 7.3.8, and libcamera 0.8.0. Follow the build and signing
+instructions in `nix-provisioning/xps9350-webcam/README.md` to obtain the
+module for the running kernel and the patched libcamera library. Enroll the
+module signer's public certificate with MokManager if the laptop has not
+already enrolled it. Then install both artifacts from the extracted kit.
+
+```bash
+cd nix-provisioning
+sudo bash xps9350-webcam/install.sh /path/to/signed/intel_cvs.ko /path/to/tested/libcamera.so.0.8
+```
+
+After rebooting, open **Built-in Front Camera** in Firefox. Check that the
+preview moves, then close and reopen it to verify that capture resumes.
+
 ## Record the result
 
 - Verify Secure Boot, systemd-boot Type #1, and the expected strict composefs

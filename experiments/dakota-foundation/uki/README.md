@@ -19,6 +19,37 @@ base and the Foundation and permissive SELinux layers.
 experiments/dakota-foundation/build-uki-root.sh "$PWD/dakota-uki-root.oci.tar"
 ```
 
+### Dell XPS 13 9350 with the Intel IPU7 webcam
+
+For the Lunar Lake XPS 9350, add the signed `intel_cvs.ko` and the patched
+`libcamera.so.0.8` when building the root. Use the module signed for the
+Dakota 7.3.8 kernel with a key trusted by the target laptop. Finite's UKI
+signing step signs the boot image; the kernel checks the module signature
+separately. The [libcamera build script](../../../scripts/dakota/xps9350-webcam/source-build-libcamera.sh)
+accepts an output directory and an optional local source archive.
+
+```sh
+experiments/dakota-foundation/build-uki-root.sh "$PWD/dakota-xps9350-root.oci.tar" \
+  --xps9350-webcam /path/to/signed/intel_cvs.ko /path/to/patched/libcamera.so.0.8
+```
+
+The camera layer verifies the base kernel and library fingerprints, installs
+the driver under `/usr/lib/modules/7.3.8/updates`, rebuilds the module alias
+index, and checks the Intel CVS ACPI alias. It installs the Dell OV02C10
+color profile and libcamera 0.8.0 with the camera-stop patch. The resulting
+OCI image records the module and library SHA-256 digests in the
+`io.finite.camera.intel-cvs.sha256` and `io.finite.camera.libcamera.sha256`
+labels. This root can then follow the same sealing and verification process.
+
+To validate only the camera layer against an existing local root, supply a
+separate output tag. This step runs offline and uses no signing key.
+
+```sh
+experiments/dakota-foundation/build-xps9350-webcam-layer.sh \
+  "localhost/finite-dakota-foundation-uki-root:$revision" localhost/finite-xps9350:trial \
+  /path/to/signed/intel_cvs.ko /path/to/patched/libcamera.so.0.8
+```
+
 The [candidate workflow](../../../.github/workflows/dakota-uki-candidate.yml)
 builds from protected `main`. Its first job seals with a disposable certificate
 and independently verifies the result. The signing job consumes the exact

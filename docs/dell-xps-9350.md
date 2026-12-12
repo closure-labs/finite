@@ -24,9 +24,6 @@ systemctl --user status finite-dell-xps-9350-panel.service
 gdctl show --modes --properties
 ```
 
-On this model, Home Manager sets Nix Firefox to use the PipeWire camera source
-that WirePlumber exposes from libcamera.
-
 ## IPU7 camera
 
 Driver availability depends on the selected upstream kernel. Check the CVS
@@ -44,8 +41,11 @@ cam -l
 wpctl status
 ```
 
-In Firefox `about:config`, check that `media.webrtc.camera.allow-pipewire` is
-`true`. Home Manager sets this through the Firefox package policy.
+Foundation manages browser camera settings in Home Manager. With its Intel IPU
+browser aspect, restart the Nix browser after activation. Check
+`media.webrtc.camera.allow-pipewire` in Firefox’s `about:config`, or check
+`chrome://version` for `WebRtcPipeWireCamera` in Chromium and Ungoogled Chromium.
+[Foundation camera guide](https://github.com/closure-labs/foundation/blob/main/docs/CAMERA.md)
 
 Module paths should match the running release and signatures should match the
 upstream provider. In-tree camera modules report `intree` as `Y`.

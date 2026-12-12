@@ -1,0 +1,9 @@
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+RUN --mount=type=bind,source=inputs,target=/run/finite-camera-inputs,ro \
+    /usr/bin/bash /run/finite-camera-inputs/install-xps9350.sh
+ARG MODULE_SHA
+ARG LIBCAMERA_SHA
+LABEL io.finite.hardware="dell-xps-13-9350-lunar-lake" \
+      io.finite.camera.intel-cvs.sha256="${MODULE_SHA}" \
+      io.finite.camera.libcamera.sha256="${LIBCAMERA_SHA}"
