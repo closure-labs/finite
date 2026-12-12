@@ -230,6 +230,32 @@ class LocalCandidate(unittest.TestCase):
         scan.assert_not_called()
         self.assertIn('approved baseline', json.loads((output / 'security-result.json').read_text())['error'])
 
+    def test_native_developer_root_digest_and_stage_are_bound_to_the_observed_image(self):
+        profile = 'finite-native-dev'
+        context, result = self.context(), self.result('complete')
+        labels = self.config['config']['Labels']
+        labels['io.finite.profile'] = profile
+        labels['org.opencontainers.image.base.name'] = 'ghcr.io/ublue-os/bluefin-dx:stable@sha256:' + 'd' * 64
+        self.rebuild()
+        image = 'ghcr.io/closure-labs/finite@' + self.manifest['digest']
+        context.update(profile=profile, image=image, baseImage='ghcr.io/ublue-os/bluefin-dx@sha256:' + 'd' * 64)
+        path = self.root / 'approved.json'
+        mod.write_json(path, context)
+        self.policy['mode'] = 'maintainer-decision'
+        result.update(mode='maintainer-decision', image=image, approvedBaseline=context, scannerHealth='healthy')
+        output = self.root / 'native-dev'
+        with patch.dict(mod.os.environ, self.environment(), clear=True), patch.object(mod, 'scan_candidate', return_value=result):
+            self.assertEqual(mod.main([str(self.layout), str(output), '--profile', profile, '--identity', IDENTITY,
+                                       '--approved-baseline', str(path)]), 0)
+        for name in ('source-provenance.json', 'security-result.json', 'security-summary.json'):
+            record = json.loads((output / name).read_text())
+            self.assertEqual(record['image'], image)
+            self.assertEqual(record['imageStage'], 'native-root-before-sealing')
+            self.assertFalse(record['releaseEligible'])
+            self.assertFalse(record['signatureVerified'])
+        with self.assertRaises(ValueError):
+            mod.validate_candidate(self.layout, 'finite-dev', IDENTITY, REVISION)
+
     def test_maintainer_native_health_is_diagnostic_only_and_never_calls_approval_api(self):
         self.policy['mode'] = 'maintainer-decision'
         context = self.context()

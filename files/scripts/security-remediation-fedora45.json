@@ -14,6 +14,16 @@
       "advisories": ["FEDORA-2026-1004da1491"],
       "source": "https://bodhi.fedoraproject.org/updates/FEDORA-2026-1004da1491"
     },
+    "rclone": {
+      "minimumEVR": "0:1.76.1-6.fc45",
+      "advisories": ["CVE-2026-111497", "FEDORA-2026-f6748cc6ed"],
+      "source": "https://bodhi.fedoraproject.org/updates/FEDORA-2026-f6748cc6ed",
+      "pinnedRpm": {
+        "arch": "x86_64",
+        "sha256": "2e15f7ea781786212885ef23dcbcb3e272658975e0d4d2b35fe39a30c64bc498",
+        "openPgpFingerprint": "4F50A6114CD5C6976A7F1179655A4B02F577861E"
+      }
+    },
     "rpm-sequoia": {
       "minimumEVR": "0:1.10.3-2.fc45",
       "advisories": ["FEDORA-2026-47958caa3e"],

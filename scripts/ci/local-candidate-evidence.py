@@ -24,7 +24,7 @@ SPEC.loader.exec_module(scan_module)
 policy_module = scan_module.policy_module
 LIMIT = policy_module.MANIFEST_LIMIT
 DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
-PROFILES = {'finite', 'finite-dev'}
+PROFILES = {'finite', 'finite-dev', 'finite-native-dev'}
 CONFIG_TYPES = {'application/vnd.oci.image.config.v1+json', 'application/vnd.docker.container.image.v1+json'}
 LAYER_TYPES = {'application/vnd.oci.image.layer.v1.tar', 'application/vnd.oci.image.layer.v1.tar+gzip',
                'application/vnd.oci.image.layer.v1.tar+zstd', 'application/vnd.docker.image.rootfs.diff.tar',
@@ -283,8 +283,10 @@ def main(argv=None):
             (directory / 'approved-baseline.json').write_bytes(context_raw)
         (directory / 'local-index.json').write_bytes(candidate['indexRaw'])
         (directory / 'image-config.json').write_bytes(candidate['configRaw'])
+        stage = 'native-root-before-sealing' if args.profile == 'finite-native-dev' else 'assembled-ostree-image'
         write_json(directory / 'source-provenance.json', {
             'schema': 1, 'sourceType': 'locally-built-unpublished', 'signatureVerified': False,
+            'imageStage': stage,
             'releaseEligible': False, 'image': image, 'immutableManifestDigest': image.split('@')[1],
             'scannedManifestDigest': candidate['platformDigest'], 'configurationDigest': candidate['configurationDigest'],
             'revision': os.environ['GITHUB_SHA'], 'repository': 'closure-labs/finite',
@@ -336,12 +338,13 @@ def main(argv=None):
         if (result['status'] == 'blocked') != bool(result['blocked'] or holds):
             raise ValueError('Native policy status contradicts blocking findings or source release blockers')
         result.update({'sourceType': 'locally-built-unpublished', 'signatureVerified': False, 'releaseEligible': False})
+        result['imageStage'] = stage
         if maintainer:
             result['admissionStatus'] = 'not-evaluated'
         code = 0 if result['status'] in ('pass', 'complete') else 1
         write_json(directory / 'security-result.json', result)
         summary = {key: result[key] for key in ('schema', 'status', 'image', 'scannedAt', 'scanner', 'policySha256',
-                                                'sourceType', 'signatureVerified', 'releaseEligible')}
+                                                'sourceType', 'imageStage', 'signatureVerified', 'releaseEligible')}
         summary.update({'blockingRecords': len(result['blocked']), 'exceptionRecords': len(result['exceptionsApplied']),
                         'advisoryRecords': len(result.get('advisories', [])),
                         'blockingBasis': result.get('blockingBasis'),

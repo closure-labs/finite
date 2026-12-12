@@ -2,13 +2,22 @@ name: Validate remediation prerequisites
 
 on:
   workflow_dispatch:
+    inputs:
+      native_dev_root:
+        description: Build and scan the unpublished finite-native-dev root on this branch
+        type: boolean
+        default: false
 
 permissions:
   contents: read
   actions: read
 
+env:
+  FINITE_CI_VARS: ${{ toJSON(vars) }}
+
 jobs:
   prerequisites:
+    if: ${{ !inputs.native_dev_root }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -42,3 +51,43 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 30
+
+  native-dev-payload:
+    name: Prepare the native developer diagnostic payload
+    if: inputs.native_dev_root && github.repository == 'closure-labs/finite' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      artifact_id: ${{ steps.payload.outputs.artifact-id }}
+      sha256: ${{ steps.payload.outputs.sha256 }}
+      revision: ${{ steps.payload.outputs.revision }}
+      run: ${{ steps.payload.outputs.run }}
+      attempt: ${{ steps.payload.outputs.attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: image
+      - id: payload
+        uses: $/.github/actions/materialize-image-payload
+
+  native-dev-root:
+    name: Scan unpublished native developer root before sealing
+    needs: native-dev-payload
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    uses: $/.github/workflows/image.yml
+    with:
+      profile: finite-native-dev
+      channel: finite-native-dev
+      publish: false
+      diagnostic_security: true
+      payload_artifact_id: ${{ needs.native-dev-payload.outputs.artifact_id }}
+      payload_sha256: ${{ needs.native-dev-payload.outputs.sha256 }}
+      payload_revision: ${{ needs.native-dev-payload.outputs.revision }}
+      payload_run: ${{ needs.native-dev-payload.outputs.run }}
+      payload_attempt: ${{ needs.native-dev-payload.outputs.attempt }}

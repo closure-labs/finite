@@ -4,6 +4,7 @@ import copy
 import importlib.util
 from pathlib import Path
 import subprocess
+import tempfile
 import re
 import unittest
 from unittest.mock import patch
@@ -273,6 +274,54 @@ class Remediation(unittest.TestCase):
                                                    'rpm-sequoia >= 0:1.10.3-2.fc45'])
                 else:
                     run.assert_not_called()
+
+    def test_rclone_candidate_checks_digest_signer_identity_and_architecture(self):
+        release = mod.load_policy(ROOT / 'files/scripts/security-remediation-fedora45.json')
+        entry = release['packages']['rclone']
+        pin = entry['pinnedRpm']
+        old = [('0:1.75.2-2.fc45', 'x86_64')]
+        signed = f"Header OpenPGP V4 RSA/SHA256 signature, key fingerprint: {pin['openPgpFingerprint'].lower()}: OK"
+        identity = 'rclone\t0:1.76.1-6.fc45\tx86_64'
+        def attempt(checksum=pin['sha256'], signature=signed, metadata=identity, installed=old):
+            def run(args):
+                if '--import' in args:
+                    self.assertEqual(args[-1], '/usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-45-primary')
+                if '--checksig' in args:
+                    return signature
+                if '-qp' in args:
+                    return metadata
+                return ''
+            with tempfile.TemporaryDirectory() as tmp, patch.object(mod, 'download') as download, \
+                    patch.object(mod, 'digest', return_value=checksum), patch.object(mod, 'run', run):
+                path = mod.fedora_candidate(Path(tmp), '45', 'rclone', entry, installed)
+                url, destination, _ = download.call_args.args
+                self.assertEqual(url, 'https://kojipkgs.fedoraproject.org/packages/rclone/1.76.1/6.fc45/'
+                                      'data/signed/f577861e/x86_64/rclone-1.76.1-6.fc45.x86_64.rpm')
+                self.assertEqual(path, str(destination))
+        attempt()
+        for change, message in (({'checksum': '0' * 64}, 'digest mismatch'),
+                                ({'signature': 'Header SHA256 digest: OK'}, 'signature was not authenticated'),
+                                ({'metadata': identity.replace('x86_64', 'aarch64')}, 'Unexpected Fedora RPM metadata'),
+                                ({'installed': [(old[0][0], 'aarch64')]}, 'installed architectures')):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, message):
+                attempt(**change)
+
+    def test_rclone_candidate_transaction_and_skip(self):
+        release = mod.load_policy(ROOT / 'files/scripts/security-remediation-fedora45.json')
+        old = {'rclone': [('0:1.75.2-2.fc45', 'x86_64')]}
+        fixed = {'rclone': [(release['packages']['rclone']['minimumEVR'], 'x86_64')]}
+        with patch.object(mod, 'base_fedora', return_value='45'), patch.object(mod, 'compare', fixture_compare), \
+                patch.object(mod, 'inventory', side_effect=[old, fixed, fixed, {}]), \
+                patch.object(mod, 'fedora_candidate', return_value='/tmp/rclone.rpm') as prepare, \
+                patch.object(mod, 'run') as run:
+            for _ in range(3):
+                mod.remediate(POLICY, release)
+            prepare.assert_called_once()
+            run.assert_called_once()
+            args = run.call_args.args[0]
+            self.assertIn('--setopt=localpkg_gpgcheck=1', args)
+            self.assertEqual(args[-1], '/tmp/rclone.rpm')
+            self.assertNotIn('--enable-repo=updates-testing', args)
 
     def test_native_rpm_comparison_if_available(self):
         import shutil
