@@ -4,10 +4,25 @@
   "sourceImage": "ghcr.io/closure-labs/finite@sha256:f391530a206536d1180b7ad04dbda1eb029512498018bd6b17fc9f60798d2847",
   "sourceRun": 47283629572,
   "packages": {
+    "curl": {
+      "minimumEVR": "0:8.21.0-13.fc45",
+      "advisories": ["CVE-2026-107929", "CVE-2026-94266"],
+      "source": "https://bodhi.fedoraproject.org/updates/FEDORA-2026-37b304a832"
+    },
     "freerdp-libs": {
       "minimumEVR": "2:3.34.1-1.fc45",
       "advisories": ["FEDORA-2026-1004da1491"],
       "source": "https://bodhi.fedoraproject.org/updates/FEDORA-2026-1004da1491"
+    },
+    "gdm": {
+      "minimumEVR": "1:51.2-1.fc45",
+      "advisories": ["CVE-2026-132858", "CVE-2026-133445"],
+      "source": "https://bodhi.fedoraproject.org/updates/FEDORA-2026-3aea3a0eb4"
+    },
+    "libcurl": {
+      "minimumEVR": "0:8.21.0-13.fc45",
+      "advisories": ["CVE-2026-107929", "CVE-2026-94266"],
+      "source": "https://bodhi.fedoraproject.org/updates/FEDORA-2026-37b304a832"
     },
     "libwinpr": {
       "minimumEVR": "2:3.34.1-1.fc45",

@@ -256,10 +256,16 @@ class Remediation(unittest.TestCase):
 
     def test_fedora45_uses_the_reviewed_security_updates_for_installed_packages(self):
         updates = mod.load_policy(ROOT / 'files/scripts/security-remediation-fedora45.json')
-        before = {'freerdp-libs': [('2:3.33.1-1.fc45', 'x86_64')],
+        before = {'curl': [('0:8.21.0-12.fc45', 'x86_64')],
+                  'freerdp-libs': [('2:3.33.1-1.fc45', 'x86_64')],
+                  'gdm': [('1:51.1.1-1.fc45', 'x86_64')],
+                  'libcurl': [('0:8.21.0-12.fc45', 'x86_64')],
                   'libwinpr': [('2:3.33.1-1.fc45', 'x86_64')],
                   'rpm-sequoia': [('0:1.10.3-1.fc45', 'x86_64')]}
-        after = {'freerdp-libs': [('2:3.34.1-1.fc45', 'x86_64')],
+        after = {'curl': [('0:8.21.0-13.fc45', 'x86_64')],
+                 'freerdp-libs': [('2:3.34.1-1.fc45', 'x86_64')],
+                 'gdm': [('1:51.2-1.fc45', 'x86_64')],
+                 'libcurl': [('0:8.21.0-13.fc45', 'x86_64')],
                  'libwinpr': [('2:3.34.1-1.fc45', 'x86_64')],
                  'rpm-sequoia': [('0:1.10.3-2.fc45', 'x86_64')]}
         for fedora in ('44', '45'):
@@ -270,8 +276,10 @@ class Remediation(unittest.TestCase):
                 if fedora == '45':
                     command = run.call_args.args[0]
                     self.assertIn('--releasever=45', command)
-                    self.assertEqual(command[-3:], ['freerdp-libs >= 2:3.34.1-1.fc45', 'libwinpr >= 2:3.34.1-1.fc45',
-                                                   'rpm-sequoia >= 0:1.10.3-2.fc45'])
+                    self.assertEqual(command[command.index('--no-allow-downgrade') + 1:], [
+                        'curl >= 0:8.21.0-13.fc45', 'freerdp-libs >= 2:3.34.1-1.fc45',
+                        'gdm >= 1:51.2-1.fc45', 'libcurl >= 0:8.21.0-13.fc45',
+                        'libwinpr >= 2:3.34.1-1.fc45', 'rpm-sequoia >= 0:1.10.3-2.fc45'])
                 else:
                     run.assert_not_called()
 
