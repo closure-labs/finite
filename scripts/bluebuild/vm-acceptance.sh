@@ -130,12 +130,12 @@ if [[ $local_validation == true && $qualification_profile == finite-dev ]]; then
   vm_disk_size=80G
   local_host_min_free_bytes=55000000000
 fi
+target="${2-$channel}"
 if [[ $local_validation != true ]]; then
+  [[ $qualification_profile == finite || $qualification_profile == finite-dev ]]
   [[ $channel == "ghcr.io/closure-labs/finite:$qualification_profile" ||
      $channel == "ghcr.io/closure-labs/finite:${qualification_profile/finite/finite-vintage}" ]]
-  [[ $qualification_profile == finite || $qualification_profile == finite-dev ]]
 fi
-target="${2-$channel}"
 if [[ -n $target ]]; then
   if [[ $target == "$channel" ]]; then
     target="ghcr.io/closure-labs/finite@$(skopeo inspect --format '{{.Digest}}' "docker://$channel")"
