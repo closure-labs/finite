@@ -36,7 +36,8 @@ workflow_revision=$(jq -er '.workflowRevision // .revision' <<<"$selected")
 reference=$image@$digest
 identity=(--certificate-identity "$signer" --certificate-oidc-issuer "$issuer")
 
-cosign verify "${identity[@]}" "$reference" > /dev/null
+# Dakota publishes the image signature under the legacy .sig tag and SLSA as an OCI referrer.
+cosign verify --new-bundle-format=false "${identity[@]}" "$reference" > /dev/null
 cosign verify-attestation --type slsaprovenance1 "${identity[@]}" "$reference" |
   jq -es --arg name "$image" --arg digest "${digest#sha256:}" \
     --arg repo "$repository" --arg ref "$workflow_ref" --arg revision "$workflow_revision" '
