@@ -31,18 +31,20 @@ class Manifest(unittest.TestCase):
     def test_current_workflow_and_catalog_choices_include_only_active_variants(self):
         channels = {'finite', 'finite-dev'}
         profiles = {'finite', 'finite-dev'}
+        vintage_tags = {'finite-vintage', 'finite-vintage-dev'}
         for path in (ROOT / '.github/workflows').glob('*.yml'):
             workflow = yaml.safe_load(path.read_text())
             inputs = (workflow.get(True, {}).get('workflow_dispatch') or {}).get('inputs', {})
             for name, value in inputs.items():
                 choices = value.get('options', [])
-                if set(choices) & channels:
-                    with self.subTest(workflow=path.name, input=name):
-                        expected = (channels | {'finite-native', 'finite-native-dev'}
-                                    if path.name == 'build.yml' and name == 'target' else channels)
-                        self.assertEqual(set(choices) - {'automatic'}, expected)
-                if set(choices) & profiles and name != 'target':
-                    with self.subTest(workflow=path.name, input=name):
+                with self.subTest(workflow=path.name, input=name):
+                    if (path.name, name) == ('build.yml', 'target'):
+                        self.assertEqual(set(choices), channels | vintage_tags | {
+                            'automatic', 'finite-native', 'finite-native-dev',
+                        })
+                    elif (path.name, name) == ('iso.yml', 'channel'):
+                        self.assertEqual(set(choices), channels | vintage_tags)
+                    elif set(choices) & channels:
                         self.assertEqual(set(choices), profiles)
         audit = yaml.safe_load((ROOT / '.github/workflows/image-security.yml').read_text())
         self.assertEqual(set(audit['jobs']['audit']['strategy']['matrix']['channel']),

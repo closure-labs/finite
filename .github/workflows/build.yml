@@ -21,7 +21,7 @@ on:
         description: Select one channel for complete validation/publication, or retain automatic selection
         type: choice
         default: automatic
-        options: [automatic, finite, finite-dev, finite-native, finite-native-dev]
+        options: [automatic, finite-vintage, finite-vintage-dev, finite, finite-dev, finite-native, finite-native-dev]
       resume_run:
         description: Original trusted main build run for an existing candidate (requires target and resume_digest)
         type: string
@@ -47,7 +47,7 @@ on:
         type: boolean
         default: false
       gnome_wayland:
-        description: Exercise a real GNOME Wayland login in a Finite Dev branch qualification VM
+        description: Exercise a real GNOME Wayland login in a Finite Vintage Dev branch qualification VM
         type: boolean
         default: false
       decision_request:
@@ -344,7 +344,10 @@ jobs:
       profile: ${{ matrix.profile }}
       channel: ${{ matrix.channel }}
       publish: false
-      vm_validation: ${{ github.repository == 'closure-labs/finite' && startsWith(github.ref, 'refs/heads/') && inputs.qualify && inputs.target == matrix.channel }}
+      vm_validation: >-
+        ${{ github.repository == 'closure-labs/finite' && startsWith(github.ref, 'refs/heads/') && inputs.qualify &&
+            (inputs.target == matrix.channel || (inputs.target == 'finite-vintage' && matrix.channel == 'finite') ||
+             (inputs.target == 'finite-vintage-dev' && matrix.channel == 'finite-dev')) }}
       gnome_wayland: ${{ inputs.gnome_wayland || false }}
       force_qualification: ${{ inputs.qualify || false }}
       diagnostic_security: ${{ inputs.diagnostic_security || false }}

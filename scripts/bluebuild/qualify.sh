@@ -45,7 +45,7 @@ run_phase() {
       FINITE_PREDECESSOR_DIGEST="$PREVIOUS_DIGEST" ISO_OUTPUT_DIR="$iso_dir" \
         bash scripts/bluebuild/iso.sh "$CHANNEL" "$digest"
     else
-      ISO_OUTPUT_DIR="$iso_dir" bash scripts/bluebuild/iso.sh "$CHANNEL" "$digest"
+      ISO_OUTPUT_DIR="$iso_dir" bash scripts/bluebuild/iso.sh "${CHANNEL/finite/finite-vintage}" "$digest"
     fi
   fi
   # Media generation or reuse can outlive a change to protected release inputs.

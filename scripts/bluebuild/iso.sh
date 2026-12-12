@@ -3,7 +3,8 @@ set -euo pipefail
 channel="${1:?update channel required}"
 digest="${2:?verified image digest required}"
 case "$channel" in
-finite|latest|finite-dev) ;;
+finite|latest|finite-vintage) channel_profile=finite ;;
+finite-dev|finite-vintage-dev) channel_profile=finite-dev ;;
 *) echo 'Unsupported update channel' >&2; exit 2 ;;
 esac
 [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
@@ -25,12 +26,12 @@ jq -e --arg tag "$tag" '.Tags | index($tag) == null' "$ISO_OUTPUT_DIR"/tags.json
 skopeo inspect "docker://$source" >"$ISO_OUTPUT_DIR"/source.json
 [[ $(jq -r .Digest "$ISO_OUTPUT_DIR"/source.json) == "$digest" ]]
 profile=$(jq -er '.Labels["io.finite.profile"]' "$ISO_OUTPUT_DIR"/source.json)
-case "$channel:$profile" in
-finite:finite|latest:finite|finite-dev:finite-dev) ;;
+case "$channel_profile:$profile" in
+finite:finite|finite-dev:finite-dev) ;;
 finite:bluefin-generic|finite-dev:bluefin-dx-generic)
   # Only the exact published predecessor may retain its historical profile.
   # Keep that value in installation.json; never relabel its signed image.
-  [[ ${FINITE_PREDECESSOR_DIGEST:-} == "$digest" && ${PROFILE:-} == "$channel" ]] || {
+  [[ $channel != latest && ${FINITE_PREDECESSOR_DIGEST:-} == "$digest" && ${PROFILE:-} == "$channel_profile" ]] || {
     echo 'Historical image profiles are permitted only for the exact upgrade predecessor' >&2
     exit 1
   }
@@ -51,7 +52,7 @@ jq -n --arg image "$source" --arg tag "$repository:$tag" \
 # The CLI constructs IMAGE_TAG from a tag; a digest-only reference becomes latest.
 iso_command=(sudo bluebuild generate-iso)
 python3 "$(dirname "${BASH_SOURCE[0]}")/measure.py" iso-build "${iso_command[@]}" --run-driver docker --variant kinoite --output-dir "$ISO_OUTPUT_DIR" \
-  --iso-name "${channel/latest/finite}.iso" image "$repository:$tag"
+  --iso-name "$channel_profile.iso" image "$repository:$tag"
 # Confirm that the install source tag has not changed while the ISO was assembled.
 [[ $(skopeo inspect --format '{{.Digest}}' "docker://$repository:$tag") == "$digest" ]]
 (cd "$ISO_OUTPUT_DIR" && sha256sum -- *.iso installation.json >SHA256SUMS)

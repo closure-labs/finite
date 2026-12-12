@@ -43,8 +43,9 @@
   }) (catalog.classificationsByName or {});
 in
   assert builtins.attrNames expanded.foundationsByName == ["bluefin" "bluefin-dx" "finite"];
-  assert builtins.attrNames expanded.profilesByName == ["finite" "finite-dev"];
-  assert expanded.profilesByName.finite-dev.foundation == "bluefin-dx";
+  assert builtins.attrNames expanded.profilesByName == ["finite-vintage" "finite-vintage-dev"];
+  assert expanded.profilesByName.finite-vintage.foundation == "bluefin";
+  assert expanded.profilesByName.finite-vintage-dev.foundation == "bluefin-dx";
   assert expanded.foundationsByName.finite.profiles == {};
   assert current.classifications == expectedGroups;
   assert builtins.all (name: current.roles.${name}.classification == (catalog.rolesByName.${name}.classification or null)) catalog.roleNames;

@@ -377,7 +377,8 @@ class PromotionState(unittest.TestCase):
         self.revision = 'a' * 40
         self.digest = 'sha256:' + 'b' * 64
         self.record = {'revision': self.revision, 'publishedDigest': self.digest,
-                       'tags': ['finite', 'latest']}
+                       'tags': ['finite-vintage', 'finite', 'latest'],
+                       'publishedAliases': {'finite': self.digest, 'latest': self.digest}}
         self.main = {'ref': 'refs/heads/main', 'object': {'type': 'commit', 'sha': self.revision}}
 
     def check(self, main=None, current=None):
@@ -390,7 +391,7 @@ class PromotionState(unittest.TestCase):
                 patch.object(pub.upstream, 'inspect', return_value={'Digest': self.digest}) as inspect:
             pub.promotion_state(self.record)
         api.assert_called_once_with('git/ref/heads/main')
-        inspect.assert_called_once_with(pub.upstream.REPOSITORY + ':finite', allow_missing=True)
+        inspect.assert_called_once_with(pub.upstream.REPOSITORY + ':finite-vintage', allow_missing=True)
 
     def test_main_advancing_rejects_before_registry_read(self):
         advanced = {'ref': 'refs/heads/main', 'object': {'type': 'commit', 'sha': 'c' * 40}}

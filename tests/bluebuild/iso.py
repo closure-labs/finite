@@ -71,7 +71,7 @@ class IsoBoundary(unittest.TestCase):
         env = dict(os.environ, PATH=str(bindir)+':'+os.environ['PATH'], DIGEST=DIGEST,
                    GITHUB_ACTIONS='true', GITHUB_REPOSITORY='closure-labs/finite',
                    GITHUB_RUN_ID='123', GITHUB_RUN_ATTEMPT='2', GITHUB_SHA='d'*40)
-        env.update(IMAGE_PROFILE='finite' if channel == 'latest' else channel)
+        env.update(IMAGE_PROFILE='finite' if channel == 'latest' else channel.replace('-vintage', ''))
         env.update(extra)
         result = subprocess.run(['bash',str(SCRIPT),channel,DIGEST],cwd=root,env=env,capture_output=True,text=True)
         self.assertTrue((root/'calls.jsonl').exists(), result.stderr)
@@ -101,24 +101,28 @@ class IsoBoundary(unittest.TestCase):
         self.assertTrue((root/'.bluebuild/iso/SHA256SUMS').is_file())
 
     def test_both_current_images_have_product_iso_names(self):
-        for channel in ('finite', 'finite-dev', 'latest'):
+        for channel in ('finite', 'finite-dev', 'latest', 'finite-vintage', 'finite-vintage-dev'):
             with self.subTest(channel=channel):
                 root, result, _ = self.run_iso(channel)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                name = 'finite' if channel == 'latest' else channel
+                name = 'finite' if channel == 'latest' else channel.replace('-vintage', '')
                 self.assertTrue((root / '.bluebuild/iso' / (name + '.iso')).is_file())
+                installation = json.loads((root / '.bluebuild/iso/installation.json').read_text())
+                self.assertEqual(installation['updateChannel'], 'ghcr.io/closure-labs/finite:' + channel)
 
     def test_historical_profile_is_only_an_exact_same_foundation_predecessor(self):
-        for channel, historical in (('finite', 'bluefin-generic'), ('finite-dev', 'bluefin-dx-generic')):
+        for channel, historical in (('finite', 'bluefin-generic'), ('finite-dev', 'bluefin-dx-generic'),
+                                    ('finite-vintage', 'bluefin-generic'), ('finite-vintage-dev', 'bluefin-dx-generic')):
             with self.subTest(channel=channel):
+                profile = channel.replace('-vintage', '')
                 root, result, _ = self.run_iso(channel, IMAGE_PROFILE=historical,
-                    PROFILE=channel, FINITE_PREDECESSOR_DIGEST=DIGEST)
+                    PROFILE=profile, FINITE_PREDECESSOR_DIGEST=DIGEST)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 installation = json.loads((root / '.bluebuild/iso/installation.json').read_text())
                 self.assertEqual(installation['profile'], historical)
-                self.assertTrue((root / '.bluebuild/iso' / (channel + '.iso')).is_file())
-                for values in ({}, {'PROFILE': channel, 'FINITE_PREDECESSOR_DIGEST': 'sha256:' + 'b' * 64},
-                               {'PROFILE': 'finite-dev' if channel == 'finite' else 'finite', 'FINITE_PREDECESSOR_DIGEST': DIGEST}):
+                self.assertTrue((root / '.bluebuild/iso' / (profile + '.iso')).is_file())
+                for values in ({}, {'PROFILE': profile, 'FINITE_PREDECESSOR_DIGEST': 'sha256:' + 'b' * 64},
+                               {'PROFILE': 'finite-dev' if profile == 'finite' else 'finite', 'FINITE_PREDECESSOR_DIGEST': DIGEST}):
                     _, rejected, calls = self.run_iso(channel, IMAGE_PROFILE=historical, **values)
                     self.assertNotEqual(rejected.returncode, 0)
                     self.assertFalse(any(c[0] in ('sudo', 'docker') or c[:2] == ['skopeo', 'copy'] for c in calls))

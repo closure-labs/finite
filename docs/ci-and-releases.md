@@ -5,8 +5,8 @@ as `image-version: latest@sha256:…`. The OSTree and native recipes for each
 base share its channel and digest. The updater follows the channel recorded
 in the recipes. Each profile publishes independently to `ghcr.io/closure-labs/finite`.
 
-`finite-dev` and `finite-native-dev` follow Bluefin DX. Legacy `finite-dev`
-is the primary Dell XPS workstation channel and gets its own regular Dev
+`finite-dev` and `finite-native-dev` follow Bluefin DX. Finite Vintage Dev (`finite-vintage-dev`)
+is the OSTree Dell XPS workstation channel and gets its own regular Dev
 updates. The standard profiles share the Bluefin Classic base. All four
 can reuse the same trusted Foundation payload when its derivation matches.
 
@@ -264,7 +264,10 @@ promotion still recheck reused evidence; predecessor ISO eligibility is unchange
 See [workstation qualification](workstation-qualification.md) for enforcement,
 upstream kernel/module preservation and durable release bundles.
 
-The active channels are `finite` and `finite-dev`. Kernel and module updates
+The OSTree images publish to `finite-vintage` and `finite-vintage-dev`. The
+standard image also publishes to `finite` and `latest`, and the developer image
+to `finite-dev`. The first Vintage publication qualifies an upgrade from the
+previously signed image at the corresponding old tag. Kernel and module updates
 arrive together through authenticated upstream image updates. See the
 [upstream preservation contract](upstream-kernel-variants.md) for details.
 
@@ -304,7 +307,7 @@ the exact governed PR and merge-queue trees.
 
 A separate job checks all four profiles against the approved image inputs on
 main independently of upstream observation and PR validation. It
-reports missing or mismatched tags and divergent `finite`/`latest` aliases.
+reports missing or mismatched tags and differences between each Vintage tag and its compatibility aliases.
 It dispatches per-profile recovery for `finite`, `finite-dev`, and
 `finite-native-dev` when that profile has no matching active publication.
 If a run at the same revision is still selecting the relevant publication jobs,

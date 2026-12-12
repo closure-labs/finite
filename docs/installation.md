@@ -1,8 +1,9 @@
 # Install and update
 
-Install Finite on an x86-64 UEFI system. Choose `finite` for the Bluefin GNOME
-desktop or `finite-dev` for the Bluefin DX developer environment. On a Dell
-XPS 13 9350, also follow the [hardware guide](dell-xps-9350.md).
+Install Finite on an x86-64 UEFI system. For the OSTree edition, choose
+`finite-vintage` for the Bluefin GNOME desktop or `finite-vintage-dev` for the
+Bluefin DX developer environment. On a Dell XPS 13 9350, also follow the
+[hardware guide](dell-xps-9350.md).
 
 ## Get an ISO
 
@@ -51,11 +52,13 @@ cat /usr/share/finite/update-image
 ### Switch an existing OSTree installation
 
 Use the [current signing key and registry policy](ci-and-releases.md#image-signing)
-before switching channels. The command below stages standard Finite. Use
-`finite-dev` in the image reference to stage the developer environment.
+before switching channels. The command below stages Finite Vintage. Use
+`finite-vintage-dev` in the image reference to stage Finite Vintage Dev. Switch
+after the new tag has been published. Both editions continue to receive updates
+through their existing `finite` and `finite-dev` aliases.
 
 ```bash
-sudo bootc switch --enforce-container-sigpolicy ghcr.io/closure-labs/finite:finite
+sudo bootc switch --enforce-container-sigpolicy ghcr.io/closure-labs/finite:finite-vintage
 sudo bootc status
 ```
 

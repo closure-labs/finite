@@ -66,7 +66,7 @@ python3 scripts/bluebuild/measure.py local-vm-iso-build sudo docker run --rm --p
   "VERSION=$version" VARIANT=Kinoite "ISO_NAME=build/$profile.iso" \
   SECURE_BOOT_KEY_URL=pinned ENROLLMENT_PASSWORD=universalblue
 jq -n --arg image "local-image@$digest" --arg tag "$local_ref" \
-  --arg channel "ghcr.io/closure-labs/finite:$profile" --arg profile "$profile" \
+  --arg channel "ghcr.io/closure-labs/finite:${profile/finite/finite-vintage}" --arg profile "$profile" \
   --arg revision "$GITHUB_SHA" --slurpfile installer "$ISO_OUTPUT_DIR/installer.json" \
   '{localValidation:true,sourceRevision:$revision,image:$image,installationTag:$tag,
     updateChannel:$channel,profile:$profile,installer:$installer[0]}' >"$ISO_OUTPUT_DIR/installation.json"

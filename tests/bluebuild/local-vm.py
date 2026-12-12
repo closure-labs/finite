@@ -142,6 +142,7 @@ fi
             document = json.loads((root / 'result.json').read_text())
             self.assertTrue(document['localValidation'])
             self.assertTrue(document['image'].startswith('local-image@sha256:'))
+            self.assertEqual(document['updateChannel'], 'ghcr.io/closure-labs/finite:' + profile.replace('finite', 'finite-vintage', 1))
             self.assertEqual(document['sourceRevision'], 'a' * 40)
             self.assertFalse(list((root / '.bluebuild').glob('*.iso')))
             timings = [json.loads(line) for line in (root / f'.bluebuild/{profile}-timings.jsonl').read_text().splitlines()]

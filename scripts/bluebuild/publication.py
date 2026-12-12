@@ -283,14 +283,18 @@ def prepare(profile, publish, root=upstream.ROOT, source_revision=None, resume_o
     mode = os.environ.get('FINITE_QUALIFICATION_MODE', 'enforce')
     if mode != 'enforce':
         raise ValueError('Boot qualification must be enforced')
-    previous = upstream.inspect(upstream.REPOSITORY + ':' + recipe['tags'][0], allow_missing=True) if publish else None
-    previous_digest = upstream.digest(previous['Digest']) if previous else ''
-    if previous_digest:
+    primary = upstream.inspect(upstream.REPOSITORY + ':' + recipe['tags'][0], allow_missing=True) if publish else None
+    published_digest = upstream.digest(primary['Digest']) if primary else ''
+    # Qualify the first Vintage publication as an upgrade from its old tag.
+    # Keep the new primary's empty state so promotion can detect a racing write.
+    legacy_tag = profile if publish and not primary and profile in upstream.PROFILES else None
+    previous = upstream.inspect(upstream.REPOSITORY + ':' + legacy_tag, allow_missing=True) if legacy_tag else primary
+    predecessor_digest = upstream.digest(previous['Digest']) if previous else ''
+    if predecessor_digest:
         if (previous.get('Labels') or {}).get('io.finite.profile') != profile:
             raise ValueError('Published predecessor belongs to a different profile')
-        authenticate_predecessor(profile, previous_digest, root)
-    published_digest = previous_digest
-    previous_digest, recovery_reason = recovery_baseline(profile, published_digest, root)
+        authenticate_predecessor(profile, predecessor_digest, root)
+    previous_digest, recovery_reason = recovery_baseline(profile, predecessor_digest, root)
     if recovery_reason:
         baseline = upstream.REPOSITORY + '@' + previous_digest
         subprocess.run(['cosign', 'verify', '--new-bundle-format=false', '--key', str(root / 'cosign.pub'), baseline],
@@ -314,7 +318,10 @@ def prepare(profile, publish, root=upstream.ROOT, source_revision=None, resume_o
               'publishedDigest': published_digest, 'recoveryReason': recovery_reason,
               'qualify': qualify, 'qualificationMode': mode}
     if publish and profile in upstream.PROFILES:
-        record['publishedAliases'] = {tag: public_digest(tag) for tag in recipe['tags'][1:]}
+        record['publishedAliases'] = {
+            tag: predecessor_digest if tag == legacy_tag else public_digest(tag)
+            for tag in recipe['tags'][1:]
+        }
     if resume_origin is not None:
         record['resumeOrigin'] = resume_origin
     (evidence / f'{profile}-publication.json').write_text(json.dumps(record, indent=2) + '\n')
@@ -409,23 +416,17 @@ def promotion_state(record, *, expected_main=None, candidate_digest=None, rechec
     return observed, current
 
 
-def promote_tags(record, image, candidate_digest):
+def promote_tags(record, image, candidate_digest, prior_aliases, predecessor_digest):
     """Reconcile one exact candidate under the channel's publication lock."""
     primary, *aliases = record['tags']
-    # Historical records did not capture aliases. Only their recorded
-    # predecessor or the exact candidate can establish a retry boundary.
-    prior_aliases = record.get('publishedAliases', dict.fromkeys(aliases, record['publishedDigest']))
-    if (not isinstance(prior_aliases, dict) or set(prior_aliases) != set(aliases)
-            or any(not isinstance(digest, str) or (digest and not DIGEST.fullmatch(digest))
-                   for digest in prior_aliases.values())):
-        raise ValueError('Invalid captured publication aliases')
     published, eligible_main = promotion_state(record, candidate_digest=candidate_digest)
     before = {primary: published}
     for tag in aliases:
         before[tag] = public_digest(tag)
         # The predecessor's publisher may have finished its aliases after
         # the build observed its already-updated primary tag.
-        if before[tag] not in (prior_aliases[tag], record['publishedDigest'], candidate_digest):
+        if before[tag] not in (prior_aliases[tag], candidate_digest) and not (
+                predecessor_digest and before[tag] == predecessor_digest):
             raise ValueError(f'{tag}: public alias changed after qualification was prepared')
 
     for tag, prior in before.items():
@@ -454,7 +455,15 @@ def promote(profile, root=upstream.ROOT):
         raise ValueError('Invalid publication record')
     if record['revision'] != os.environ['GITHUB_SHA']:
         raise ValueError('Publication record is from a different revision')
-    baseline, reason = recovery_baseline(profile, record['publishedDigest'], root)
+    # Older receipts only captured the primary. Their aliases may still be at
+    # that digest or at the exact candidate after a partial promotion.
+    prior_aliases = record.get('publishedAliases', dict.fromkeys(record['tags'][1:], record['publishedDigest']))
+    if (not isinstance(prior_aliases, dict) or set(prior_aliases) != set(record['tags'][1:])
+            or any(not isinstance(digest, str) or (digest and not DIGEST.fullmatch(digest))
+                   for digest in prior_aliases.values())):
+        raise ValueError('Invalid captured publication aliases')
+    predecessor_digest = record['publishedDigest'] or prior_aliases[profile]
+    baseline, reason = recovery_baseline(profile, predecessor_digest, root)
     if (record['previousDigest'] != baseline or record.get('recoveryReason') != reason or
             (reason and record.get('qualify') is not True)):
         raise ValueError('Publication record does not match the reviewed recovery baseline')
@@ -503,7 +512,7 @@ def promote(profile, root=upstream.ROOT):
     security.verify(evidence / ('security-' + profile), image, root / 'automation/security/image-policy.json')
     subprocess.run(['cosign', 'verify', '--new-bundle-format=false', '--key', str(root / 'cosign.pub'), image],
                    check=True, stdout=subprocess.DEVNULL, timeout=150)
-    promote_tags(record, image, expected)
+    promote_tags(record, image, expected, prior_aliases, predecessor_digest)
     (evidence / f'{profile}-promoted.json').write_text(json.dumps(
         {**record, 'image': image, 'accepted': accepted}, indent=2) + '\n')
 

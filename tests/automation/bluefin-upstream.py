@@ -398,8 +398,8 @@ class BluefinTests(unittest.TestCase):
                 patch.object(upstream, 'image_identity', side_effect=identity), \
                 patch.object(upstream, 'inspect', side_effect=inspect):
             self.assertEqual(upstream.reconcile(self.root)['profiles'], [])
-        self.assertEqual(events, ['payload', 'identity:finite', 'inspect:finite', 'inspect:latest',
-                                  'identity:finite-dev', 'inspect:finite-dev'])
+        self.assertEqual(events, ['payload', 'identity:finite', 'inspect:finite-vintage', 'inspect:finite', 'inspect:latest',
+                                  'identity:finite-dev', 'inspect:finite-vintage-dev', 'inspect:finite-dev'])
 
     def test_registry_failure_after_shared_evaluation_is_not_a_success(self):
         with patch.object(upstream, 'inspect', side_effect=RuntimeError('registry unavailable')):
@@ -632,8 +632,8 @@ class BluefinTests(unittest.TestCase):
         self.recovery_policy()
         baseline = {'Digest': NEW, 'Labels': {'io.finite.profile': 'finite'}}
         with patch.dict(os.environ, GITHUB_SHA='f' * 40), \
-                patch.object(publication.upstream, 'inspect', side_effect=[self.published(upstream.REPOSITORY + ':finite'),
-                             baseline, self.published(upstream.REPOSITORY + ':latest')]), \
+                patch.object(publication.upstream, 'inspect', side_effect=[self.published(upstream.REPOSITORY + ':finite-vintage'), baseline,
+                             self.published(upstream.REPOSITORY + ':finite'), self.published(upstream.REPOSITORY + ':latest')]), \
                 patch.object(publication.subprocess, 'run') as run:
             publication.prepare('finite', True, self.root)
         self.assertEqual([call.args[0][-1] for call in run.call_args_list],
@@ -699,9 +699,9 @@ class BluefinTests(unittest.TestCase):
                     publication.promote('finite', self.root)
             self.assertFalse(any(call.args[0][0] == 'skopeo' for call in run.call_args_list))
         with patch.dict(os.environ, GITHUB_SHA='f' * 40), \
-                self.promotion_registry({'finite': IMAGE, 'latest': IMAGE}) as run:
+                self.promotion_registry({'finite-vintage': IMAGE, 'finite': IMAGE, 'latest': IMAGE}) as run:
             publication.promote('finite', self.root)
-            self.assertEqual(run.call_count, 3)
+            self.assertEqual(run.call_count, 4)
 
     def test_recovery_record_cannot_skip_or_change_reviewed_baseline(self):
         evidence = self.prepare_recovery()
@@ -720,7 +720,42 @@ class BluefinTests(unittest.TestCase):
         self.assertEqual(recipe['alt-tags'], ['candidate-finite'])
         self.assertEqual(recipe['image-version'], self.approved['finite']['channel'] + '@' + self.approved['finite']['digest'])
         record = json.loads((self.root / '.bluebuild/finite-publication.json').read_text())
-        self.assertEqual(record['tags'], ['finite', 'latest'])
+        self.assertEqual(record['tags'], ['finite-vintage', 'finite', 'latest'])
+
+    def test_first_vintage_publication_qualifies_the_signed_legacy_predecessor(self):
+        for profile, tag in (('finite', 'finite-vintage'), ('finite-dev', 'finite-vintage-dev')):
+            with self.subTest(profile=profile):
+                recipe_path = self.root / 'recipes' / f'{profile}.yml'
+                original_recipe = recipe_path.read_bytes()
+                evidence = self.root / '.bluebuild'
+                revision = 'f' * 40
+                image = upstream.REPOSITORY + '@' + NEW
+
+                def inspect(reference, **kwargs):
+                    return None if reference.endswith(':' + tag) else self.published(reference, **kwargs)
+
+                with patch.dict(os.environ, GITHUB_SHA=revision), \
+                        patch.object(publication.upstream, 'inspect', side_effect=inspect), \
+                        patch.object(publication, 'authenticate_predecessor') as authenticate:
+                    publication.prepare(profile, True, self.root)
+                    authenticate.assert_called_once_with(profile, IMAGE, self.root)
+                recipe_path.write_bytes(original_recipe)
+                record = json.loads((evidence / f'{profile}-publication.json').read_text())
+                self.assertEqual(record['publishedDigest'], '')
+                self.assertEqual(record['previousDigest'], IMAGE)
+                self.assertEqual(record['publishedAliases'][profile], IMAGE)
+                acceptance = {'accepted': True, 'candidate': image, 'previousDigest': IMAGE,
+                              'profile': profile, 'revision': revision, 'buildIdentity': IDENTITY,
+                              'secureBoot': True, 'encryptedRoot': True}
+                (evidence / f'{profile}-image-ref.txt').write_text(image)
+                (evidence / f'{profile}-acceptance.json').write_text(json.dumps(acceptance))
+                tags = record['publishedAliases'].copy()
+                with patch.dict(os.environ, GITHUB_SHA=revision), self.promotion_registry(tags) as run:
+                    publication.promote(profile, self.root)
+                    written_tags = [call.args[0][-1].rsplit(':', 1)[1]
+                                    for call in run.call_args_list if call.args[0][0] == 'skopeo']
+                    self.assertEqual(written_tags, record['tags'])
+                self.assertEqual(tags, dict.fromkeys(record['tags'], NEW))
 
     def test_manual_qualification_overrides_matching_input_identity(self):
         with patch.dict(os.environ, FORCE_QUALIFICATION='true'):
@@ -741,7 +776,7 @@ class BluefinTests(unittest.TestCase):
         self.prepare(False)
         after = self.snapshot()
         self.assertEqual(before['finite-dev.yml'], after['finite-dev.yml'])
-        self.assertEqual(upstream.yaml.safe_load(after['finite.yml'])['alt-tags'], ['finite', 'latest'])
+        self.assertEqual(upstream.yaml.safe_load(after['finite.yml'])['alt-tags'], ['finite-vintage', 'finite', 'latest'])
         with self.assertRaises(ValueError), patch.object(publication.subprocess, 'run') as run:
             publication.promote('finite', self.root)
         run.assert_not_called()
@@ -763,7 +798,7 @@ class BluefinTests(unittest.TestCase):
     def promotion_registry(self, tags, *, stop_before=None):
         def inspect(reference, **_kwargs):
             tag = reference.removeprefix(upstream.REPOSITORY + ':')
-            self.assertIn(tag, ('finite', 'latest'))
+            self.assertIn(tag, {name for recipe in self.approved.values() for name in recipe['tags']})
             return {'Digest': tags[tag]} if tag in tags else None
 
         def run(command, **_kwargs):
@@ -792,23 +827,23 @@ class BluefinTests(unittest.TestCase):
             inspect.assert_not_called()
         self.assertFalse((self.root / '.bluebuild/finite-promoted.json').exists())
 
-    def test_promotion_uses_verified_digest_for_both_aliases(self):
+    def test_promotion_uses_verified_digest_for_primary_and_aliases(self):
         self.prepare()
         image = upstream.REPOSITORY + '@' + NEW
         (self.root / '.bluebuild/finite-image-ref.txt').write_text(image + '\n')
         self.accepted_candidate(image)
-        tags = {'finite': IMAGE, 'latest': IMAGE}
+        tags = {'finite-vintage': IMAGE, 'finite': IMAGE, 'latest': IMAGE}
         with patch.dict(os.environ, GITHUB_SHA='f' * 40), self.promotion_registry(tags) as run:
             publication.promote('finite', self.root)
             self.desktop.assert_called_once()
             self.assertEqual(self.desktop.call_args.args[0], self.root / '.bluebuild')
             self.assertEqual(self.desktop.call_args.args[1]['candidate'], image)
-            self.assertEqual(run.call_count, 3)
+            self.assertEqual(run.call_count, 4)
             self.assertEqual(run.call_args_list[0].args[0], ['cosign', 'verify', '--new-bundle-format=false', '--key', str(self.root / 'cosign.pub'), image])
             for call in run.call_args_list[1:]:
                 self.assertIn('docker://' + image, call.args[0])
                 self.assertIn('--preserve-digests', call.args[0])
-            self.assertEqual(tags, {'finite': NEW, 'latest': NEW})
+            self.assertEqual(tags, {'finite-vintage': NEW, 'finite': NEW, 'latest': NEW})
             self.assertTrue((self.root / '.bluebuild/finite-promoted.json').exists())
 
     def test_qualified_overlap_never_overwrites_the_winning_candidate(self):
@@ -816,7 +851,7 @@ class BluefinTests(unittest.TestCase):
         image_ref = self.root / '.bluebuild/finite-image-ref.txt'
         first = upstream.REPOSITORY + '@' + NEW
         second = upstream.REPOSITORY + '@sha256:' + 'd' * 64
-        tags = {'finite': IMAGE, 'latest': IMAGE}
+        tags = {'finite-vintage': IMAGE, 'finite': IMAGE, 'latest': IMAGE}
         with patch.dict(os.environ, GITHUB_SHA='f' * 40), self.promotion_registry(tags) as run:
             image_ref.write_text(first)
             self.accepted_candidate(first)
@@ -827,8 +862,8 @@ class BluefinTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Public channel changed'):
                 publication.promote('finite', self.root)
             self.assertEqual([call.args[0][-2] for call in run.call_args_list if call.args[0][0] == 'skopeo'],
-                             ['docker://' + first, 'docker://' + first])
-            self.assertEqual(tags, {'finite': NEW, 'latest': NEW})
+                             ['docker://' + first] * 3)
+            self.assertEqual(tags, {'finite-vintage': NEW, 'finite': NEW, 'latest': NEW})
             self.assertFalse((self.root / '.bluebuild/finite-promoted.json').exists())
 
     def test_retry_repairs_only_unfinished_alias_and_records_verified_readback(self):
@@ -836,13 +871,13 @@ class BluefinTests(unittest.TestCase):
         image = upstream.REPOSITORY + '@' + NEW
         (self.root / '.bluebuild/finite-image-ref.txt').write_text(image)
         self.accepted_candidate(image)
-        tags = {'finite': IMAGE, 'latest': IMAGE}
+        tags = {'finite-vintage': IMAGE, 'finite': IMAGE, 'latest': IMAGE}
         receipt = self.root / '.bluebuild/finite-promoted.json'
         with patch.dict(os.environ, GITHUB_SHA='f' * 40):
             with self.promotion_registry(tags, stop_before='latest'):
                 with self.assertRaises(subprocess.CalledProcessError):
                     publication.promote('finite', self.root)
-            self.assertEqual(tags, {'finite': NEW, 'latest': IMAGE})
+            self.assertEqual(tags, {'finite-vintage': NEW, 'finite': NEW, 'latest': IMAGE})
             self.assertFalse(receipt.exists())
             with self.promotion_registry(tags) as run:
                 publication.promote('finite', self.root)
@@ -851,7 +886,7 @@ class BluefinTests(unittest.TestCase):
             with self.promotion_registry(tags) as run:
                 publication.promote('finite', self.root)
                 self.assertEqual([call.args[0][0] for call in run.call_args_list], ['cosign'])
-        self.assertEqual(tags, {'finite': NEW, 'latest': NEW})
+        self.assertEqual(tags, {'finite-vintage': NEW, 'finite': NEW, 'latest': NEW})
         self.assertEqual(json.loads(receipt.read_text())['image'], image)
 
     def test_alias_change_blocks_primary_mutation_and_partial_retry(self):
@@ -860,13 +895,43 @@ class BluefinTests(unittest.TestCase):
         (self.root / '.bluebuild/finite-image-ref.txt').write_text(image)
         self.accepted_candidate(image)
         for primary in (IMAGE, NEW):
-            tags = {'finite': primary, 'latest': 'sha256:' + 'd' * 64}
+            tags = {'finite-vintage': primary, 'finite': IMAGE, 'latest': 'sha256:' + 'd' * 64}
             with self.subTest(primary=primary), patch.dict(os.environ, GITHUB_SHA='f' * 40), \
                     self.promotion_registry(tags) as run:
                 with self.assertRaisesRegex(ValueError, 'public alias changed'):
                     publication.promote('finite', self.root)
                 self.assertEqual([call.args[0][0] for call in run.call_args_list], ['cosign'])
-                self.assertEqual(tags['finite'], primary)
+                self.assertEqual(tags['finite-vintage'], primary)
+
+    def test_receipt_without_alias_snapshot_can_finish_same_candidate(self):
+        self.prepare()
+        path = self.root / '.bluebuild/finite-publication.json'
+        record = json.loads(path.read_text())
+        del record['publishedAliases']
+        path.write_text(json.dumps(record))
+        image = upstream.REPOSITORY + '@' + NEW
+        (self.root / '.bluebuild/finite-image-ref.txt').write_text(image)
+        self.accepted_candidate(image)
+        tags = {'finite-vintage': NEW, 'finite': IMAGE, 'latest': IMAGE}
+        with patch.dict(os.environ, GITHUB_SHA='f' * 40), self.promotion_registry(tags):
+            publication.promote('finite', self.root)
+        self.assertEqual(tags, dict.fromkeys(record['tags'], NEW))
+
+    def test_missing_primary_does_not_allow_deletion_of_captured_predecessor(self):
+        self.prepare()
+        path = self.root / '.bluebuild/finite-publication.json'
+        record = json.loads(path.read_text())
+        record['publishedDigest'] = ''
+        path.write_text(json.dumps(record))
+        image = upstream.REPOSITORY + '@' + NEW
+        (self.root / '.bluebuild/finite-image-ref.txt').write_text(image)
+        self.accepted_candidate(image)
+        tags = {'latest': IMAGE}
+        with patch.dict(os.environ, GITHUB_SHA='f' * 40), self.promotion_registry(tags) as run:
+            with self.assertRaisesRegex(ValueError, 'public alias changed'):
+                publication.promote('finite', self.root)
+            self.assertEqual([call.args[0][0] for call in run.call_args_list], ['cosign'])
+        self.assertEqual(tags, {'latest': IMAGE})
 
     def test_alias_can_finish_predecessor_promotion_while_candidate_builds(self):
         self.prepare()
@@ -877,17 +942,17 @@ class BluefinTests(unittest.TestCase):
         image = upstream.REPOSITORY + '@' + NEW
         (self.root / '.bluebuild/finite-image-ref.txt').write_text(image)
         self.accepted_candidate(image)
-        tags = {'finite': IMAGE, 'latest': IMAGE}
+        tags = {'finite-vintage': IMAGE, 'finite': IMAGE, 'latest': IMAGE}
         with patch.dict(os.environ, GITHUB_SHA='f' * 40), self.promotion_registry(tags):
             publication.promote('finite', self.root)
-        self.assertEqual(tags, {'finite': NEW, 'latest': NEW})
+        self.assertEqual(tags, {'finite-vintage': NEW, 'finite': NEW, 'latest': NEW})
 
     def test_main_advance_after_alias_preflight_blocks_public_writes(self):
         self.prepare()
         image = upstream.REPOSITORY + '@' + NEW
         (self.root / '.bluebuild/finite-image-ref.txt').write_text(image)
         self.accepted_candidate(image)
-        tags = {'finite': IMAGE, 'latest': IMAGE}
+        tags = {'finite-vintage': IMAGE, 'finite': IMAGE, 'latest': IMAGE}
         current = {'ref': 'refs/heads/main', 'object': {'type': 'commit', 'sha': 'f' * 40}}
         moved = {**current, 'object': {**current['object'], 'sha': 'e' * 40}}
         with patch.dict(os.environ, GITHUB_SHA='f' * 40), self.promotion_registry(tags) as run, \
@@ -895,7 +960,7 @@ class BluefinTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Main changed during the public tag transaction'):
                 publication.promote('finite', self.root)
             self.assertEqual([call.args[0][0] for call in run.call_args_list], ['cosign'])
-        self.assertEqual(tags, {'finite': IMAGE, 'latest': IMAGE})
+        self.assertEqual(tags, {'finite-vintage': IMAGE, 'finite': IMAGE, 'latest': IMAGE})
 
     def test_failed_promotion_does_not_report_success(self):
         self.prepare()
@@ -1132,7 +1197,7 @@ class DeterministicIdentity(unittest.TestCase):
         return identity_module.identity(profile, self.root, '/nix/store/fixture.drv')
 
     def published(self, reference, **kwargs):
-        profile = 'finite-dev' if reference.endswith(':finite-dev') else 'finite'
+        profile = 'finite-dev' if reference.endswith((':finite-dev', ':finite-vintage-dev')) else 'finite'
         recipe = upstream.recipes(self.root)[profile]
         return {'Digest': IMAGE, 'Labels': {'org.opencontainers.image.base.digest': recipe['digest'],
                 'io.finite.profile': profile, 'io.finite.build-inputs': self.identity(profile),
