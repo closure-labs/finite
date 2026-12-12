@@ -68,8 +68,10 @@ def main():
     if run('git', 'rev-parse', 'HEAD') != revision:
         raise RuntimeError('Checkout differs from authorized head')
     version = run('cosign', 'version', '--json')
-    if json.loads(version).get('gitVersion', '').lstrip('v') != '3.1.3':
-        raise RuntimeError('Fixture requires the production Cosign 3.1.3 cohort')
+    runtime = Path(__file__).resolve().parents[2] / 'sources/cosign-runtime.json'
+    expected = json.loads(runtime.read_text())['version']
+    if json.loads(version).get('gitVersion', '').lstrip('v') != expected:
+        raise RuntimeError(f'Fixture requires the production Cosign {expected} cohort')
     output = Path('.bluebuild/signature-fixture/result.json')
     output.parent.mkdir(parents=True, exist_ok=True)
     output.unlink(missing_ok=True)

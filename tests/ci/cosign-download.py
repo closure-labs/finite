@@ -2,6 +2,7 @@
 """Exercise transient/permanent download outcomes with the real curl client."""
 import contextlib
 import importlib.util
+import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 import re
@@ -101,7 +102,9 @@ class DownloadTests(unittest.TestCase):
 
     def test_upstream_verification_is_preserved_and_configuration_is_scoped(self):
         action = yaml.safe_load((ACTION / 'action.yml').read_text())
-        self.assertEqual(action['inputs']['cosign-release']['default'], 'v3.1.3')
+        runtime = json.loads((ROOT / 'sources/cosign-runtime.json').read_text())
+        release = 'v' + runtime['version']
+        self.assertEqual(action['inputs']['cosign-release']['default'], release)
         steps = action['runs']['steps']
         self.assertEqual(len(steps), 1)
         self.assertTrue(pinned_installer(steps[0]['uses']), steps[0]['uses'])
@@ -144,9 +147,10 @@ class DownloadTests(unittest.TestCase):
             ('vm-acceptance.yml', 'vm'),
         ])
         for workflow, job, step in calls:
-            if workflow in ('publication.yml', 'native-recovery-sign.yml') or job in ('native-exact-media', 'native-registry-sign'):
+            if (workflow in ('desktop-security-evidence.yml', 'native-recovery-sign.yml', 'publication.yml')
+                    or job in ('native-exact-media', 'native-registry-sign')):
                 with self.subTest(workflow=workflow, job=job):
-                    self.assertEqual(step['with']['cosign-release'], 'v3.1.3')
+                    self.assertEqual(step['with']['cosign-release'], release)
 
     def test_changed_download_policy_keeps_vm_coverage_without_os_payload_rebuild(self):
         import sys
