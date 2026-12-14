@@ -228,6 +228,10 @@ class DakotaIsoTests(unittest.TestCase):
 
     def test_installed_diagnostics_parse_only_complete_known_stages_and_matching_failure(self):
         inspect = HARNESS["installed_diagnostics"]
+        progress = ("nix-accounts-ready", "nix-users-verified", "nix-witness-verified", "nix-runtime-check")
+        markers = b"".join(f"FINITE_DAKOTA_BOOT_STAGE {stage}\n".encode() for stage in progress)
+        self.assertEqual(inspect(markers + b"Dakota ISO boot phase begin failed at line 98\n", "begin"),
+                         (progress, "phase-script-failed at line 98"))
         output = (b"private host and disk details\nFINITE_DAKOTA_BOOT_STAGE service-started\r\n"
                   b"FINITE_DAKOTA_BOOT_STAGE private-content\nFINITE_DAKOTA_BOOT_STAGE observer-started\n"
                   b"FINITE_DAKOTA_BOOT_STAGE service-started\nDakota ISO boot phase recovery failed at line 12\n"
@@ -271,6 +275,14 @@ class DakotaIsoTests(unittest.TestCase):
             guest.installed_receipt(monitor, MOK, native)
         self.assertNotIn("private", str(failure.exception))
         self.assertTrue(failure.exception.__suppress_context__)
+
+    def test_every_installed_phase_has_a_private_monitor_and_only_its_own_media(self):
+        for phase in HARNESS["PHASES"]:
+            with self.subTest(phase=phase):
+                monitor = Path("boots") / f"{phase}.sock"
+                devices = HARNESS["installed_devices"](phase, monitor, ["kit"], ["update"])
+                media = {"begin": ["kit"], "stage": ["update"]}.get(phase, [])
+                self.assertEqual(devices, ["-qmp", f"unix:{monitor},server=on,wait=off", *media])
 
     def test_installed_screen_uses_only_read_only_qmp_and_discards_the_private_frame(self):
         guest = Mock()

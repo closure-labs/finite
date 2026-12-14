@@ -38,10 +38,12 @@ Omitting this backend avoids the probe in both community environments.
 Large BLAKE3 hashes may take longer. Build concurrency and garbage
 collection are unchanged.
 
-The pin also verifies `globals.cc` before and after adding the
-`FINITE_DAKOTA_NO_KVM=1` opt-out for the early KVM feature probe.
-Feature detection stays at its upstream default unless the caller opts out.
-Evaluate both startup changes separately when retiring the HTTP patch.
+The same pin records the before and after hashes for `globals.cc`.
+The Foundation UKI sets `FINITE_DAKOTA_NO_KVM=1` for the community daemon
+and its clients. This skips the early device probe that would advertise
+KVM to builds before Nix reads its configuration. The stock private CLI
+retains upstream feature detection. This change is independent of the
+transfer fix and must be evaluated separately when retiring that fix.
 
 Run the same checks as kit preparation and the trusted cache writer.
 

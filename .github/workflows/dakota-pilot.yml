@@ -25,6 +25,12 @@ jobs:
       attempt: ${{ steps.checkpoint.outputs.attempt }}
       receipt-sha256: ${{ steps.checkpoint.outputs.receipt-sha256 }}
     steps:
+      - name: Explain the qualification deadline
+        if: github.event_name == 'push'
+        run: |
+          message="Keep the PR for $GITHUB_SHA out of the merge queue until this entire run succeeds. A merge before qualification finishes makes this run ineligible for ISO publication."
+          echo "::notice::$message"
+          echo "$message" >>"$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -200,3 +206,13 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+      - name: Record the ISO publication inputs
+        if: github.event_name == 'push'
+        run: |
+          {
+            echo '### ISO publication'
+            echo "Wait for this run to succeed before queueing the reviewed PR for $GITHUB_SHA."
+            echo 'After it merges, run **Publish or withdraw Finite GNOME ISO** on main with'
+            echo "operation=publish, qualification_run=$GITHUB_RUN_ID, qualification_attempt=$GITHUB_RUN_ATTEMPT"
+            echo 'and qualification_pr set to the merged PR number.'
+          } >>"$GITHUB_STEP_SUMMARY"

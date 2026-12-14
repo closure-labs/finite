@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Install and boot the independently verified Dakota UKI in disposable QEMU guests."""
 import argparse
+from collections import Counter
 import hashlib
 import json
 import os
@@ -16,7 +17,7 @@ ISO = runpy.run_path(str(HERE / 'qualify-dakota-iso.py'))
 GUEST = (HERE / 'qualify-uki-vm-guest.sh').read_text()
 BOOTSTRAP = """
 set -euo pipefail
-container=$(podman create --pull=never "$1" /bin/true)
+container=$(podman create --pull=missing "$1" /bin/true)
 trap 'podman rm "$container" >/dev/null' EXIT
 tree=$(podman mount "$container")
 cp "$tree/usr/lib/modules/$2/vmlinuz" kernel
@@ -82,7 +83,12 @@ def guest(work, name, arguments, seconds, *, negative=False):
     text = log.read_bytes().decode(errors='replace')
     records = work / f'{name}.records'
     if records.exists():
-        text += '\n' + records.read_bytes().decode(errors='replace')
+        evidence = records.read_bytes().decode(errors='replace')
+        text += '\n' + evidence
+        # Keep diagnostics even when the guest failed before the final audit.
+        report = denial_summary(evidence.splitlines())
+        if report:
+            (work / f'{name}-selinux.log').write_text(json.dumps(report, indent=2) + '\n')
     if code or (not negative and not re.search(r'(?m)^FINITE_UKI_VM_EXIT 0\r?$', text)):
         raise ValueError(f'{name} failed, see {log}')
     return text
@@ -92,7 +98,6 @@ def prepare(work, pin):
     sparse(work / 'installer.raw', 28)
     sparse(work / 'target.raw', 40)
     image = pin['sourceImage'] + '@' + pin['sourceDigest']
-    run('podman', 'pull', '--policy=missing', image)
     run('podman', 'unshare', 'bash', '-c', BOOTSTRAP, 'bootstrap', image, pin['kernelRelease'], cwd=work)
     if sha256(work / 'dakota.der') != pin['bootFiles']['usr/lib/dakota/secure-boot/dakota-secure-boot.der']:
         raise ValueError('Bootstrap MOK differs from its Dakota pin')
@@ -216,6 +221,25 @@ def sandbox_denial(record):
         if kind == 'filesystem' and obj in ('tmpfs_t', 'proc_t', 'sysfs_t', 'devpts_t'):
             return perms <= {'mount', 'unmount'}
     return False
+
+
+def denial_summary(lines):
+    """Group unexpected AVCs for review without logging paths, arguments or PIDs."""
+    counts = Counter()
+    for record in lines:
+        if not record.startswith('FINITE_UKI_VM_AVC ') or sandbox_denial(record):
+            continue
+        match = re.search(
+            r'avc:\s+denied\s+\{([\w ]+)\}.*?\bscontext=\w+:\w+:(\w+):'
+            r'.*?\btcontext=\w+:\w+:(\w+):.*?\btclass=(\w+)\b.*?\bpermissive=([01])\b', record)
+        if match:
+            permissions, source, target, kind, permissive = match.groups()
+            counts[source, target, kind, ' '.join(sorted(permissions.split())), permissive] += 1
+        else:
+            counts['unknown', 'unknown', 'unknown', 'unknown', 'unknown'] += 1
+    return [dict(source=source, target=target, objectClass=kind, permissions=permissions,
+                 permissive=permissive, count=count)
+            for (source, target, kind, permissions, permissive), count in counts.most_common()]
 
 
 def audit(work):

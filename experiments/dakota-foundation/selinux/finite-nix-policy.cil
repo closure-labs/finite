@@ -13,6 +13,7 @@
 (type finite_nix_daemon_exec_t)
 (type finite_nix_runtime_exec_t)
 (type finite_nix_community_exec_t)
+(type finite_nix_worker_exec_t)
 (type finite_nix_hook_exec_t)
 (type finite_nix_hook_dir_t)
 (type finite_nix_state_t)
@@ -26,15 +27,19 @@
 (type finite_nix_socket_t)
 (type finite_nix_logger_socket_t)
 (type finite_nix_store_t)
+(type finite_nix_store_unit_t)
+(type finite_nix_pty_t)
 (type finite_nix_build_tmp_t)
 (type finite_nix_rootfs_t)
 (typeattributeset file_type
-    (finite_nix_daemon_exec_t finite_nix_runtime_exec_t finite_nix_community_exec_t finite_nix_hook_exec_t finite_nix_hook_dir_t
+    (finite_nix_daemon_exec_t finite_nix_runtime_exec_t finite_nix_community_exec_t
+     finite_nix_worker_exec_t finite_nix_hook_exec_t finite_nix_hook_dir_t
      finite_nix_state_t finite_nix_state_root_t
      finite_nix_cache_t finite_nix_config_t finite_nix_companion_state_t finite_nix_socket_t finite_nix_logger_socket_t
      finite_nix_store_t finite_nix_build_tmp_t finite_nix_rootfs_t
-     finite_nix_gcroot_t finite_nix_auto_gcroot_t finite_nix_build_log_t))
-(typeattributeset exec_type (finite_nix_daemon_exec_t finite_nix_runtime_exec_t finite_nix_community_exec_t))
+     finite_nix_gcroot_t finite_nix_auto_gcroot_t finite_nix_build_log_t
+     finite_nix_store_unit_t finite_nix_pty_t))
+(typeattributeset exec_type (finite_nix_daemon_exec_t finite_nix_runtime_exec_t finite_nix_community_exec_t finite_nix_worker_exec_t))
 
 (macro finite_nix_auto_transition ((type caller) (type exe) (type child))
     (allow caller exe (file (getattr open read execute map)))
@@ -48,8 +53,13 @@
 (call finite_nix_auto_transition (init_t finite_nix_daemon_exec_t finite_nix_supervisor_t))
 (call finite_nix_auto_transition (kernel_t finite_nix_daemon_exec_t finite_nix_supervisor_t))
 (call finite_nix_auto_transition (finite_nix_supervisor_t finite_nix_runtime_exec_t finite_nix_daemon_t))
-(call finite_nix_auto_transition (init_t finite_nix_community_exec_t finite_nix_daemon_t))
-(call finite_nix_auto_transition (kernel_t finite_nix_community_exec_t finite_nix_daemon_t))
+; Community Nix re-execs its own inode for each connection. Only the
+; root-only daemon copy may do this without entering the builder domain.
+(allow init_t finite_nix_hook_dir_t (dir (getattr search)))
+(allow kernel_t finite_nix_hook_dir_t (dir (getattr search)))
+(call finite_nix_auto_transition (init_t finite_nix_worker_exec_t finite_nix_daemon_t))
+(call finite_nix_auto_transition (kernel_t finite_nix_worker_exec_t finite_nix_daemon_t))
+(allow finite_nix_daemon_t finite_nix_worker_exec_t (file (execute_no_trans)))
 
 ; Nix runs its trusted build scheduling hook as root. A private copy of the
 ; pinned multicall binary distinguishes the hook from user-chosen builders.
@@ -95,6 +105,19 @@
 (allow finite_nix_process ld_so_t (file (execute)))
 (allow finite_nix_process null_device_t (chr_file (getattr open read write ioctl)))
 (allow finite_nix_process urandom_device_t (chr_file (getattr open read ioctl)))
+
+; The daemon binds the random device into build sandboxes. For build logs
+; it allocates a PTY, hands the slave to the build uid and passes an open
+; descriptor across exec. Never open a login session's terminal.
+(allow finite_nix_daemon_t random_device_t (chr_file (getattr)))
+(allow finite_nix_daemon_t ptmx_t (chr_file (getattr open read write ioctl)))
+(allow finite_nix_daemon_t devpts_t (dir (search)))
+(allow finite_nix_daemon_t devpts_t (chr_file (getattr)))
+(typetransition finite_nix_daemon_t devpts_t chr_file finite_nix_pty_t)
+(allow finite_nix_pty_t devpts_t (filesystem (associate)))
+(allow finite_nix_daemon_t finite_nix_pty_t (chr_file (getattr setattr open read write ioctl)))
+; Both versions dup an O_RDWR slave to stderr before crossing domains.
+(allow finite_nix_build_t finite_nix_pty_t (chr_file (getattr read write)))
 
 ; The system manager creates and passes the listening descriptors. On
 ; this Dakota boot SO_PEERSEC reports kernel_t; on a native SELinux-enabled
@@ -142,6 +165,18 @@
 (allow finite_nix_daemon_t finite_nix_companion_state_t (file (getattr open read)))
 (allow finite_nix_supervisor_t finite_nix_state_t (dir (getattr search)))
 (allow finite_nix_service finite_nix_rootfs_t (dir (getattr search)))
+; Only the service manager mounts the prepared private root and bind targets.
+(allow init_t finite_nix_rootfs_t (dir (mounton)))
+(allow init_t finite_nix_rootfs_t (file (mounton)))
+(allow finite_nix_daemon_t finite_nix_rootfs_t (dir (open read)))
+
+; Hash verification traverses the units shipped in immutable Nix outputs.
+; Distinguish these from host units and from daemon-writable store objects.
+(typeattribute finite_nix_unit_reader)
+(typeattributeset finite_nix_unit_reader (init_t userdomain finite_nix_daemon_t))
+(allow finite_nix_unit_reader finite_nix_store_unit_t (dir (getattr search open read)))
+(allow finite_nix_unit_reader finite_nix_store_unit_t (file (getattr open read)))
+(allow finite_nix_unit_reader finite_nix_store_unit_t (lnk_file (getattr read)))
 
 ; Assign state labels at creation as well as on upgrades. Existing per-user
 ; profiles and GC roots retain their original policy contexts.

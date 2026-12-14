@@ -21,6 +21,19 @@ USER = 'FINITE_UKI_VM_NIX_UNPRIVILEGED\n'
 
 
 class ProviderChecks(unittest.TestCase):
+    def test_bootstrap_uses_create_pull_policy_and_pinned_dakota(self):
+        prepare = VM['prepare']
+        pin = json.loads((ROOT / 'sources/dakota-uki-verifier.json').read_text())
+        image = pin['sourceImage'] + '@' + pin['sourceDigest']
+        run = Mock()
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.dict(prepare.__globals__, run=run, sparse=Mock(), sha256=Mock(return_value='wrong')):
+            with self.assertRaisesRegex(ValueError, 'Bootstrap MOK'):
+                prepare(Path(directory), pin)
+            run.assert_called_once_with('podman', 'unshare', 'bash', '-c', VM['BOOTSTRAP'], 'bootstrap',
+                                        image, pin['kernelRelease'], cwd=Path(directory))
+        self.assertIn('podman create --pull=missing "$1" /bin/true', VM['BOOTSTRAP'])
+
     def test_validation_only_workflow_is_paired_and_has_no_secrets(self):
         self.assertEqual(WORKFLOW['permissions'], {'contents': 'read'})
         self.assertEqual(set(WORKFLOW[True]), {'workflow_call', 'workflow_dispatch'})
@@ -147,11 +160,24 @@ class ProviderChecks(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertFalse((work / 'selected').exists())
 
+    def test_denial_summary_retains_unparsed_and_enforcing_events_without_guest_paths(self):
+        event = ('FINITE_UKI_VM_AVC avc: denied { write read } for pid=1 path="/sensitive" '
+                 'scontext=system_u:system_r:finite_nix_build_t:s0 '
+                 'tcontext=system_u:object_r:finite_nix_cache_t:s0 tclass=file permissive=1')
+        report = VM['denial_summary']([event, event.replace('write read', 'read write'),
+                                       event.replace('permissive=1', 'permissive=0'),
+                                       'FINITE_UKI_VM_AVC malformed /sensitive', 'unrelated'])
+        self.assertEqual([row['count'] for row in report], [2, 1, 1])
+        self.assertEqual([row['permissive'] for row in report], ['1', '0', 'unknown'])
+        self.assertEqual(report[0]['permissions'], 'read write')
+        self.assertNotIn('sensitive', json.dumps(report))
+
     def test_permissive_audit_rejects_unexpected_permissions_or_missing_boot_records(self):
         denial = ('FINITE_UKI_VM_AVC avc:  denied  { add_name } for pid=1 '
                   'scontext=system_u:system_r:finite_nix_build_t:s0 '
                   'tcontext=system_u:object_r:finite_nix_store_t:s0 tclass=dir permissive=1\n')
         collected = 'FINITE_UKI_VM_AUDIT_COLLECTED\n'
+        self.assertEqual(VM['denial_summary']([denial]), [])
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             for phase in ('fresh', 'stage', 'updated', 'rolled-back'):

@@ -46,7 +46,8 @@ QEMU_FAILURES = (
 BOOT_STAGES = frozenset((
     "service-started", "observer-started", "secure-boot-verified", "first-boot-services-verified",
     "installed-entry-verified", "encrypted-root-verified", "observer-passed", "nix-kit-mounted",
-    "nix-kit-provisioned", "nix-daemon-verified", "receipt-ready",
+    "nix-kit-provisioned", "nix-accounts-ready", "nix-users-verified", "nix-witness-verified",
+    "nix-runtime-check", "nix-daemon-verified", "receipt-ready",
 ))
 BOOT_STAGE = re.compile(rb"(?m)^FINITE_DAKOTA_BOOT_STAGE ([a-z-]{1,40})\r?$")
 EFI_READER_FAILURE = re.compile(rb"(?m)^FINITE_DAKOTA_BOOT_EFI (unavailable|malformed)\r?$")
@@ -322,6 +323,17 @@ def provisioning_media(kit, work):
             "-device", "virtio-blk-pci,drive=nixkit,serial=finite-dakota-nix"]
 
 
+def installed_devices(phase, monitor, nix_media, update_media):
+    # Every installed boot can time out before the guest service starts.
+    # The private monitor lets the host classify a single frame on failure.
+    devices = ["-qmp", f"unix:{monitor},server=on,wait=off"]
+    if phase == "begin":
+        devices.extend(nix_media)
+    if phase == "stage":
+        devices.extend(update_media)
+    return devices
+
+
 def validate(receipt, expected):
     files = expected.get("bootFiles", {})
     observed = receipt.get("bootFiles", {})
@@ -426,13 +438,8 @@ def qualify(args, work):
             f"/usr/bin/bash %d/finite-dakota-qa {phase} {args.provider}",
             {"finite-dakota-observer": (HERE / "qualify-dakota-iso-guest.sh").read_text()},
         ))
-        monitor = phase_work / "qmp.sock"
-        if phase in ("begin", "recovery"):
-            command.extend(["-qmp", f"unix:{monitor},server=on,wait=off"])
-        if phase == "begin":
-            command.extend(nix_media)
-        if phase == "stage":
-            command.extend(update_media)
+        monitor = boots / f"{phase}.sock"
+        command.extend(installed_devices(phase, monitor, nix_media, update_media))
         with tpm(state, phase != "recovery") as device, (phase_work / "serial.log").open("xb") as log:
             with InstalledGuest([*command, *device], log, 2200 if phase == "stage" else 600, phase) as guest:
                 if phase == "recovery":

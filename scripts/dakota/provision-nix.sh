@@ -76,27 +76,50 @@ verify_runtime_files() {
   fi
 }
 
-# A private daemon root and a host bind mount can name the same inode
-# differently. Match the executable mapping by device and inode instead.
+# A private daemon root and a host bind mount can name the same file differently.
+# On Btrfs, maps reports the superblock device but stat reports a subvolume
+# device. Compare the kernel's mapping link to the verified file in that case.
 check_mapped_library() {
-  local library=$1 maps=$2 major minor inode device
+  local library=$1 maps=$2 major minor inode device range mapped_device
   read -r major minor inode < <(stat -Lc '%Hd %Ld %i' -- "$library") || return 1
   printf -v device '%02x:%02x' "$major" "$minor"
-  awk -v dev="$device" -v ino="$inode" '
-    $2 ~ /x/ && $4 == dev && ("i" $5) == ("i" ino) { matched=1 }
-    END { exit !matched }
-  ' "$maps"
+  while read -r range mapped_device; do
+    [[ $range =~ ^[0-9a-f]+-[0-9a-f]+$ ]] || continue
+    if [[ $mapped_device == "$device" || $library -ef ${maps%/*}/map_files/$range ]]; then
+      return 0
+    fi
+  done < <(awk -v ino="$inode" '$2 ~ /x/ && ("i" $5) == ("i" ino) { print $1, $4 }' "$maps")
+  return 1
+}
+
+# Only the SELinux UKI prepares a separately labeled copy before activation.
+community_daemon() {
+  if [[ -x /usr/libexec/finite-nix-prepare-executables ]]; then
+    echo /.finite-nix/build-hook/nix-daemon
+  else
+    echo "$1/bin/nix-daemon"
+  fi
+}
+
+check_private_daemon() {
+  local running=$1 private=$2 public=$3
+  [[ ! -L $private && $running -ef $private && ! $running -ef $public ]] ||
+    die 'the private Nix daemon must have a separate inode'
+  cmp -s "$running" "$public" || die 'the private Nix daemon differs from the verified executable'
 }
 
 # Guest checks use the same receipt and file validation as provisioning.
 check_provider_runtime() {
-  local pid=$1 receipt=$2 runtime library group worker root
+  local pid=$1 receipt=$2 runtime library group worker root executable
   local -a workers
   [[ $pid =~ ^[1-9][0-9]*$ ]] || die 'missing Nix service PID'
   runtime=$(jq -er .runtime "$receipt")
   library=$(jq -er .library "$receipt")
+  executable=$runtime/bin/nix
   case $(jq -er .provider "$receipt") in
-    community) workers=("$pid") ;;
+    community)
+      workers=("$pid")
+      executable=$(community_daemon "$runtime") ;;
     determinate)
       printf '%s  %s\n' "$(jq -er .companionSha256 "$receipt")" "/proc/$pid/exe" |
         sha256sum --check --status || die 'unexpected running Determinate companion'
@@ -107,8 +130,11 @@ check_provider_runtime() {
   esac
   for worker in "${workers[@]}"; do
     root=/proc/$worker/root
-    [[ $worker =~ ^[1-9][0-9]*$ && /proc/$worker/exe -ef $root$runtime/bin/nix ]] || continue
+    [[ $worker =~ ^[1-9][0-9]*$ && /proc/$worker/exe -ef $root$executable ]] || continue
     verify_runtime_files "$root/nix/store" "$receipt"
+    if [[ $executable == /.finite-nix/* ]]; then
+      check_private_daemon "/proc/$worker/exe" "$root$executable" "$root$runtime/bin/nix"
+    fi
     if check_mapped_library "$root$library" "/proc/$worker/maps"; then return 0; fi
   done
   die 'no active Nix daemon mapped the verified store library'
@@ -137,6 +163,26 @@ check_directory() {
   [[ ! -L $path && -d $path && $(stat -c %u -- "$path") == 0 &&
      $((8#$(stat -c %a -- "$path") & 022)) == 0 ]] ||
     die "unsafe directory: $path"
+}
+
+check_native_mount() {
+  local target=$1 source=$2
+  [[ -d $target && ! -L $target && ! -L $source ]] || die 'unsafe native Nix mount'
+  if mountpoint -q "$target"; then
+    # For an active bind mount systemd can report the backing device in What.
+    # Verify the actual directory, not just the device shared by all of /var.
+    [[ $target -ef $source ]] || die 'another store is mounted on /nix'
+    systemctl is-active --quiet nix.mount || die 'inactive native Nix mount'
+  else
+    [[ $(systemctl show -p What --value nix.mount) == "$source" ]] ||
+      die 'use a matching Foundation UKI with the standard Nix mount'
+  fi
+}
+
+start_native_mount() {
+  systemctl start nix.mount
+  mountpoint -q /nix || die 'nix.mount did not mount /nix'
+  [[ /nix -ef $1 && ! -L /nix && ! -L $1 ]] || die 'wrong native Nix mount'
 }
 
 select_provider() {
@@ -199,7 +245,7 @@ verify_runtime_files "$payload/store" "$receipt"
 if [[ $provider == community ]]; then
   [[ ! -e $units/finite-nix-companion.socket && ! -L $units/finite-nix-companion.socket && ! -e $control/determinate-nixd ]] ||
     die 'refusing to replace an existing Determinate installation'
-  daemon=$runtime/bin/nix-daemon
+  daemon=$(community_daemon "$runtime")
 else
   printf '%s  %s\n' "$(jq -er .companionSha256 "$receipt")" "$companion" |
     sha256sum --check --status || die 'the staged companion does not match the receipt'
@@ -217,8 +263,7 @@ while IFS=: read -r _ _ _ _ _ home _; do
 done <<< "$homes"
 native=false
 if [[ -f /usr/lib/systemd/system/nix.mount ]]; then
-  [[ -d /nix && ! -L /nix && $(systemctl show -p What --value nix.mount) == "$data" ]] ||
-    die 'use a matching Foundation UKI with the standard Nix mount'
+  check_native_mount /nix "$data"
   native=true
 elif [[ -e /nix || -L /nix ]]; then
   die 'unexpected existing host /nix'
@@ -269,7 +314,7 @@ done
 if [[ -f $control/ready ]]; then
   [[ -s $data/var/nix/db/db.sqlite && -x $data/${runtime#/nix/}/bin/nix ]] ||
     die 'the installed Nix store is incomplete'
-  if $native; then systemctl start nix.mount; fi
+  if $native; then start_native_mount "$data"; fi
   # /etc is deployment-specific. A rollback can lack the other deployment's units.
   if [[ -f $units/finite-nix-daemon.service && -f $units/finite-nix-daemon.socket &&
         ( $provider == community || -f $units/finite-nix-companion.socket ) ]]; then
@@ -369,10 +414,7 @@ LimitSTACK=64M
 TasksMax=1048576
 UNIT
 systemctl daemon-reload
-if $native; then
-  systemctl start nix.mount
-  [[ /nix -ef $data ]] || die 'wrong native Nix mount'
-fi
+if $native; then start_native_mount "$data"; fi
 if $migrate; then
   "$state/bin/finite-nix" namespace /usr/bin/env NIX_REMOTE=local "$runtime/bin/nix-store" --verify --check-contents
 fi

@@ -12,7 +12,24 @@ In a private PID and network namespace, the pinned `determinate-nixd`
 any client connected. The scan persisted with `DETSYS_IDS_TELEMETRY=disabled`,
 an empty `NIX_SENTRY_ENDPOINT`, and even with automatic GC explicitly
 disabled in the test. Keep the supervisor's access to other services denied.
-The trace establishes local reads only.
+
+The control used the original installer payload, companion, socket names
+and [vendor launch arguments](https://github.com/DeterminateSystems/nix-installer/blob/v3.25.0/src/action/common/configure_determinate_nixd_init_service/nix-daemon.determinate-nixd.service).
+Each run had its own synthetic filesystem, no network and an unrelated
+`sleep` process. A test launcher supplied systemd's socket descriptors.
+Neither the Finite module nor an installed host store was involved.
+
+| Two seconds before client traffic | Opens on the unrelated PID | Symlink reads |
+| --- | ---: | ---: |
+| Installer payload with the original companion | 14 | 6 |
+| Same pair with telemetry and Sentry disabled | 14 | 6 |
+| Finite CLI, companion and service options | 14 | 6 |
+| Same Finite setup with automatic GC off | 14 | 6 |
+| Original Nix daemon with no companion | 0 | 0 |
+
+The supervisor visited ten paths twice, including `cmdline`, `environ`,
+`exe` and `cwd`. The trace records opens and symlink reads. It cannot
+show how much data the program read or whether it sent any data elsewhere.
 
 The public Determinate IDS client reproduces this pattern. Its
 [check-in worker](https://github.com/DeterminateSystems/detsys-ids-client/blob/ee0792153b2734ca159381212474c835712271e4/src/configuration_proxy.rs#L148-L175)
@@ -28,9 +45,35 @@ let mut system = System::new();
 system.refresh_memory_specifics(sysinfo::MemoryRefreshKind::nothing().with_ram());
 ```
 
-Finite pins a prebuilt companion. Its exact call site is unconfirmed.
+The public client visited the same ten paths twice in a two-event test.
+A subsequent debugger trace on the pinned 3.25.0 companion confirmed
+the first two startup sweeps in both the original vendor setup and the
+Finite setup with automatic GC disabled. The session property handler
+and the event handler each called `SystemSnapshot::default`, followed by
+`System::new_all` and the Linux `refresh_procs` function. The exact
+embedded source revision remains unknown.
 Changing the Nix store library cannot apply this Rust change to the companion.
-Verify a vendor build with the same idle startup trace and full UKI audit.
+Repeat the idle trace and full UKI audit on any proposed replacement.
+
+## Why the SELinux results differ
+
+The pinned Determinate module has one access rule, allowing `init_t` to
+read a `default_t` symlink. It supplies file contexts and no supervisor
+transition. With the pinned Fedora policy, an ordinary `bin_t` launch
+from `init_t` selects `unconfined_service_t`. Starting from `kernel_t`
+selects `kernel_generic_helper_t`. Finite deliberately puts the supervisor
+in `finite_nix_supervisor_t` for either starting context.
+
+Replaying the [Determinate](https://github.com/closure-labs/finite/actions/runs/49301365365/job/151750393896)
+and [community](https://github.com/closure-labs/finite/actions/runs/49301365365/job/151798913966)
+archives against the combined policy reproduced all 48,984 and 25,919
+denied permission bits, respectively. Some audit events cover multiple
+permissions. Of the supervisor procfs events targeting types shared by both
+policy configurations, the unconfined service could perform all 33,287.
+The generic kernel helper and Finite supervisor could perform none.
+The startup scan occurs independently of Finite. These offline decisions
+explain why service confinement makes it visible and give no indication
+that the installer module was applied incorrectly.
 
 ## Store daemon
 
@@ -45,5 +88,23 @@ The disposable UKI round trip tests the initial, alternate and restored
 providers. A separate unprivileged process holds one unrooted file open and
 maps a second with no remaining descriptor. The first collection must remove
 a third file and preserve both live paths. The second must reclaim both
-after release. Ordinary profiles, store contents and database checks still
-run after collection. Never run this collection test on an installed store.
+after release. A separate dead output containing a relabeled unit tests
+collection across the same label boundary used by store verification.
+Ordinary profiles, store contents and database checks still run after
+collection. Never run this collection test on an installed store.
+
+## Community startup probes
+
+Nix 2.36.1 checks `/dev/kvm` before parsing its configuration. The UKI
+opts out of automatic KVM discovery and checks both the advertised
+features and the sandbox's devices. A separate startup trace identified
+`libtbbmalloc.so.2.17` in oneTBB 2022.3.0 opening
+`/proc/sys/vm/nr_hugepages` during allocator initialization. Setting
+`TBB_MALLOC_USE_HUGE_PAGES=0` still produced this open. The community build
+therefore uses the same pinned BLAKE3 library with its optional oneTBB
+backend off. This affects both community environments. Large BLAKE3 hashes
+may take longer. No changes to Nix build concurrency or GC are required.
+
+Nix also checks
+`/proc/sys/user/max_user_namespaces` when setting up the build sandbox.
+These probes do not justify access to arbitrary sysctls or process data.

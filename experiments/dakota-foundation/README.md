@@ -82,15 +82,37 @@ sudo setfattr -x trusted.finite_nix_relabel /nix/store
 Dakota's systemd was built with `-SELINUX`, so the policy uses executable labels for
 domain transitions. The Determinate companion enters `finite_nix_supervisor_t`.
 Its child enters `finite_nix_daemon_t`. Community Nix starts directly in
-`finite_nix_daemon_t` without the companion. Only the exact pinned
-executables receive these runtime entry point labels. Build-time checks
+`finite_nix_daemon_t` without the companion. For each connection it runs
+`/proc/self/exe` again. The UKI prepares a root-only copy of the pinned CLI
+as `/.finite-nix/build-hook/nix-daemon` inside the service. This gives the
+listener and its workers a distinct inode and label. The copy must match
+the runtime receipt, and the running daemon must map the verified store
+library. The stock ISO still runs the store executable. Build-time checks
 test the native and backing paths and reject similarly named runtimes.
+
+The daemon can read systemd units in hashed store outputs to verify
+their contents. These units have a separate type from host system units.
+The daemon cannot edit either kind. The UKI prepares empty bind targets
+before service startup. For build logs, Nix allocates a private PTY and
+passes the open slave to the builder. The builder cannot open a terminal
+by path. The switch test checks that the build's stderr reaches the client.
+
+The community UKI opts out of automatic KVM detection. Both UKI providers
+stop a build if Nix cannot create the sandbox. The existing permissive
+pilot still has unresolved access decisions for namespace setup, process
+references during collection and removal of relabeled outputs. See the
+[process visibility investigation](procfs.md) for scope and controls.
 
 The remote-build hook also uses the Nix multi-call executable. The pilot
 gives this root-only helper a separate inode and label so it can use the
 daemon database. A derivation invoking the public Nix executable enters
 the build domain. Built-in operations that Nix handles without executing a
 builder run within the daemon process domain.
+
+The UKI service opts out of Determinate telemetry and sets an empty
+`NIX_SENTRY_ENDPOINT`. This prevents the optional Crashpad process from
+starting in the builder domain and trying to write the daemon's cache.
+Neither setting changes SELinux audit collection.
 
 Local builds still require permissive mode on this image. The pinned Nix runtime
 creates a private output store inside a per-derivation chroot under
