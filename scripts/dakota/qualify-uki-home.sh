@@ -48,8 +48,16 @@ systemctl start "$manager"
 manager_pid=$(systemctl show --property=MainPID --value "$manager")
 [[ $manager_pid =~ ^[1-9][0-9]+$ && /proc/$manager_pid/exe -ef /usr/lib/systemd/systemd ]]
 [[ $(tr -d '\000' < "/proc/$manager_pid/attr/current") == user_u:user_r:user_t:s0 ]]
-grep -qxE "Uid:[[:space:]]+$uid([[:space:]]+$uid){3}" "/proc/$manager_pid/status"
-grep -qxE 'NoNewPrivs:[[:space:]]+1' "/proc/$manager_pid/status"
+verify_user_status() {
+    local status field
+    status=$(cat)
+    grep -qxE "Uid:[[:space:]]+$uid([[:space:]]+$uid){3}" <<< "$status"
+    grep -qxE 'NoNewPrivs:[[:space:]]+1' <<< "$status"
+    for field in CapInh CapPrm CapEff CapAmb; do
+        grep -qxE "$field:[[:space:]]+0+" <<< "$status"
+    done
+}
+verify_user_status < "/proc/$manager_pid/status"
 session() {
     setpriv --reuid="$uid" --regid="$(id -g finite-qa)" --init-groups \
         env -i USER=finite-qa HOME=/var/home/finite-qa PATH=/usr/bin:/bin \
@@ -72,7 +80,7 @@ as_user() {
 # Check a real child of the user manager before running Nix or Home Manager.
 [[ $(as_user /usr/bin/id -u) == "$uid" ]]
 [[ $(as_user /usr/bin/cat /proc/self/attr/current | tr -d '\000') == user_u:user_r:user_t:s0 ]]
-as_user /usr/bin/cat /proc/self/status | grep -xE 'NoNewPrivs:[[:space:]]+1' >/dev/null
+as_user /usr/bin/cat /proc/self/status | verify_user_status
 echo FINITE_UKI_VM_CONFINED_USER_MANAGER
 as_user /usr/bin/nix store info --store daemon --json | jq -e '.trusted == false'
 as_user "$home/activate"

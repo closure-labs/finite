@@ -112,7 +112,9 @@ Only the disposable activation account selects it through a per-UID drop-in
 under `/run`. The launcher checks all four user IDs, enters the confined user
 domain and runs `setpriv --no-new-privs` before starting `systemd --user`.
 The test verifies the manager executable, UID, context and privilege flag
-before activating Home Manager. Normal login setup is unchanged.
+before activating Home Manager. It also checks that both the manager and a
+child have empty permitted, effective, inheritable and ambient capability
+sets. Normal login setup is unchanged.
 
 The daemon can read systemd units in hashed store outputs to verify
 their contents. These units have a separate type from host system units.

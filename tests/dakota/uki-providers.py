@@ -83,6 +83,21 @@ class ProviderChecks(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 check(invalid)
 
+    def test_activation_rejects_privileged_or_incomplete_manager_and_child_status(self):
+        source = (ROOT / 'scripts/dakota/qualify-uki-home.sh').read_text()
+        verify = source[source.index('verify_user_status() {'):source.index('verify_user_status <')]
+        command = ['bash', '-euc', 'uid=1001\n' + verify + 'verify_user_status']
+        fields = ['Uid:\t1001\t1001\t1001\t1001', 'NoNewPrivs:\t1']
+        fields.extend(f'Cap{field}:\t0000000000000000' for field in ('Inh', 'Prm', 'Eff', 'Amb'))
+        status = '\n'.join(fields)
+        subprocess.run(command, input=status, text=True, check=True)
+        for field in fields:
+            bad = field.replace('1001', '0', 1) if field.startswith('Uid:') else field[:-1] + str(1 - int(field[-1]))
+            for replacement in ('', bad):
+                with self.subTest(field=field, replacement=replacement):
+                    result = subprocess.run(command, input=status.replace(field, replacement), text=True)
+                    self.assertNotEqual(result.returncode, 0)
+
     def test_round_trip_requires_both_directions_and_all_controls(self):
         round_trip = VM['round_trip']
         for provider, other in (('community', 'determinate'), ('determinate', 'community')):
