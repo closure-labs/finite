@@ -74,7 +74,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(rest)
             return
         self.send_response(416)
-        self.send_header('Content-Range', f'bytes */{len(payload)}')
+        for value in self.server.unsatisfied_ranges:
+            self.send_header('Content-Range', value)
         self.send_header('Content-Length', '0')
         self.end_headers()
 
@@ -85,10 +86,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
 class Server:
     """Context manager around the fixture; `ranges` records each Range header."""
 
-    def __init__(self, payload, path='/completed-resume-416.bin'):
+    def __init__(self, payload, path='/completed-resume-416.bin', *, unsatisfied_ranges=None):
         self.httpd = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         self.httpd.daemon_threads = True
         self.httpd.payload, self.httpd.path, self.httpd.ranges = payload, path, []
+        # An empty sequence intentionally omits Content-Range from the 416.
+        self.httpd.unsatisfied_ranges = ((f'bytes */{len(payload)}',) if unsatisfied_ranges is None
+                                         else unsatisfied_ranges)
         self.url = f'http://127.0.0.1:{self.httpd.server_port}{path}'
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
 
@@ -120,13 +124,14 @@ def verdict(returncode, delivered, ranges, length, *, stderr, url):
     return 'inconclusive'
 
 
-def reproduce(prefetch, timeout=120):
+def reproduce(prefetch, timeout=120, *, unsatisfied_ranges=None):
     prefetch = Path(prefetch)
     if not prefetch.is_file() or not os.access(prefetch, os.X_OK):
         raise ValueError(f'Not an executable nix-prefetch-url: {prefetch}')
     payload = secrets.token_bytes(PAYLOAD_BYTES)
     expected = hashlib.sha256(payload).hexdigest()
-    with tempfile.TemporaryDirectory(prefix='finite-resume-416-') as directory, Server(payload) as server:
+    with tempfile.TemporaryDirectory(prefix='finite-resume-416-') as directory, \
+            Server(payload, unsatisfied_ranges=unsatisfied_ranges) as server:
         root = Path(directory)
         environment = {
             'PATH': os.environ.get('PATH', ''), 'HOME': str(root / 'home'),

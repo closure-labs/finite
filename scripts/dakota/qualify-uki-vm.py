@@ -142,7 +142,7 @@ def make_firmware(work, vmtools, cert):
         (work / variables / 'tpm').mkdir(mode=0o700, parents=True)
 
 
-def installed(work, phase, action, *, negative=False, media=(), update_manifest=None):
+def installed(work, phase, action, *, negative=False, media=(), update_manifest=None, provider=None):
     variables = 'missing-mok' if negative else 'trusted'
     with ISO['tpm'](work / variables / 'tpm') as tpm:
         # Let the desktop boot transaction complete while the observer runs.
@@ -150,18 +150,23 @@ def installed(work, phase, action, *, negative=False, media=(), update_manifest=
         extras = {'systemd.unit-dropin.finite-dakota-iso.service': '[Service]\nType=exec\n'}
         if update_manifest:
             extras['finite-uki-update-manifest'] = update_manifest
+        if provider:
+            extras['finite-nix-provider'] = provider
+        if action == 'roundtrip':
+            extras['finite-provider-roundtrip'] = provider
+        snapshot = negative or action == 'roundtrip'
         return guest(work, phase, [
             '-global', 'driver=cfi.pflash01,property=secure,value=on',
             '-drive', 'if=pflash,unit=0,format=raw,readonly=on,file=firmware.fd',
             '-drive', f'if=pflash,unit=1,format=raw,file={variables}.fd',
-            '-drive', 'if=none,id=target,format=raw,file=target.raw' + (',snapshot=on' if negative else ''),
+            '-drive', 'if=none,id=target,format=raw,file=target.raw' + (',snapshot=on' if snapshot else ''),
             '-device', 'virtio-blk-pci,drive=target,serial=finite-uki-target',
             '-device', 'virtio-rng-pci', *tpm, *media,
             '-chardev', f'file,id=evidence,path={phase}.records',
             '-device', 'virtio-serial-pci,id=evidencebus',
             '-device', 'virtserialport,bus=evidencebus.0,chardev=evidence,name=org.finite.qualification',
             *ISO['credentials'](GUEST, f'/usr/bin/bash %d/finite-dakota-qa {action}', extras),
-        ], 1200 if action == 'stage' else 240, negative=negative)
+        ], 1200 if action == 'stage' or provider or action.startswith('installer-') else 240, negative=negative)
 
 
 def field(console, name):
@@ -171,7 +176,7 @@ def field(console, name):
     return match.group(1)
 
 
-def compare(console, expected):
+def compare(console, expected, provider=None):
     facts = json.loads(field(console, 'EVIDENCE'))
     digest = field(console, 'BOOTED_SHA')
     if (facts['manifest'] != expected['manifest'] or digest != expected['ukiSha256']
@@ -182,6 +187,109 @@ def compare(console, expected):
         result['nixDaemonTrusted'] = False
     if 'FINITE_UKI_VM_NIX_PROVISIONED' in console:
         result['firstProvisioning'] = True
+    if provider:
+        if result.get('nixDaemonTrusted') is not False or field(console, 'PROVIDER') != provider:
+            raise ValueError('Expected the selected provider with an unprivileged daemon connection')
+        result['provider'] = provider
+    return result
+
+
+def sandbox_denial(record):
+    """Recognize the known permissive pilot limitations, never grant policy access."""
+    denial = re.search(r'avc:\s+denied\s+\{([^}]+)\}', record)
+    source = re.search(r'\bscontext=\w+:\w+:(\w+):', record)
+    target = re.search(r'\btcontext=\w+:\w+:(\w+):', record)
+    category = re.search(r'\btclass=(\w+)', record)
+    if not (denial and source and target and category and re.search(r'\bpermissive=1\b', record)):
+        return False
+    actor, obj, kind = source[1], target[1], category[1]
+    perms = set(denial[1].split())
+    if not perms:
+        return False
+    if actor == 'finite_nix_build_t' and obj == 'finite_nix_store_t':
+        # Nix creates the private chroot outputs under the same type as the store.
+        return ((kind == 'dir' and perms <= {'add_name', 'write', 'create'})
+                or (kind == 'file' and perms <= {'create', 'open', 'write', 'setattr'}))
+    if actor == 'finite_nix_daemon_t':
+        if kind == 'dir' and obj in ('finite_nix_store_t', 'finite_nix_build_tmp_t', 'tmpfs_t'):
+            return perms == {'mounton'}
+        if kind == 'filesystem' and obj in ('tmpfs_t', 'proc_t', 'sysfs_t', 'devpts_t'):
+            return perms <= {'mount', 'unmount'}
+    return False
+
+
+def audit(work):
+    counts = {}
+    for phase in ('fresh', 'stage', 'updated', 'rolled-back', 'roundtrip'):
+        lines = (work / (phase + '.records')).read_text(errors='replace').splitlines()
+        if 'FINITE_UKI_VM_AUDIT_COLLECTED' not in lines:
+            raise ValueError('Missing SELinux audit evidence for ' + phase)
+        records = [line for line in lines if line.startswith('FINITE_UKI_VM_AVC ')]
+        unknown = sum(not sandbox_denial(record) for record in records)
+        if unknown:
+            raise ValueError(f'{unknown} unrecognized Nix denials require review in {phase}.records')
+        counts[phase] = len(records)
+    return counts
+
+
+def download_evidence(records, kit, order):
+    """Bind each HTTP 416 proof to the tested executable and its daemon."""
+    payloads = kit / 'usr/lib/finite/dakota-nix'
+    runs = re.split(r'(?m)^FINITE_UKI_VM_DOWNLOADS ', records)[1:]
+    if len(runs) != len(order):
+        raise ValueError('Expected download tests on both providers')
+    results = {}
+    for provider, run_text in zip(order, runs):
+        runtime, output = run_text.split('\n', 1)
+        payload = 'payload-community' if provider == 'community' else 'payload'
+        expected = json.loads((payloads / payload / 'runtime.json').read_text())
+        if expected['provider'] != provider or runtime != expected['runtime']:
+            raise ValueError('Download test used a different Nix runtime')
+        # The isolated prefetch emits a pretty-printed JSON record. The
+        # daemon test emits one compact record. Keep the originals in the log.
+        decoder = json.JSONDecoder()
+        resume, end = decoder.raw_decode(output)
+        signed, _ = decoder.raw_decode(output[end:].lstrip())
+        if (not isinstance(resume, dict) or resume.get('binary') != runtime + '/bin/nix'
+                or resume.get('status') != 'pass'
+                or resume.get('delivered') is not True or resume.get('exitStatus') != 0
+                or resume.get('payloadBytes') != 262144 or resume.get('ranges') != [None, 'bytes=262144-']):
+            raise ValueError('Incomplete or mismatched completed-download proof')
+        signatures = [('signed', True, 1), ('unsigned', False, 0), ('wrong-key', False, 0),
+                      ('bad-hash', False, 1), ('signed-complete', True, 2)]
+        cases = signed.get('cases') if isinstance(signed, dict) else None
+        if (not isinstance(cases, list) or len(cases) != len(signatures)
+                or signed.get('status') != 'pass' or signed.get('target') != 'daemon'
+                or signed.get('requireSignatures') is not True or signed.get('persistentTrustChanged') is not False
+                or any(not isinstance(case, dict) or case.get('case') != name
+                       or case.get('accepted') is not accepted or case.get('narRequests') != requests
+                       for case, (name, accepted, requests) in zip(cases, signatures))):
+            raise ValueError('Missing signed download or rejection evidence')
+        results[provider] = {'runtime': runtime, 'ranges': resume['ranges'], 'cases': cases}
+    return results
+
+
+def round_trip(work, base, kit, provider):
+    console = installed(work, 'roundtrip', 'roundtrip', media=kit, provider=provider)
+    compare(console, base, provider)
+    evidence = json.loads(field(console, 'ROUNDTRIP'))
+    other = 'community' if provider == 'determinate' else 'determinate'
+    if (evidence.get('from') != provider or evidence.get('via') != other
+            or evidence.get('restored') != provider or evidence.get('databaseSchema') != 10
+            or any(evidence.get(check) is not True for check in
+                   ('signedNars', 'completedResume', 'profiles', 'sandbox'))):
+        raise ValueError('Incomplete provider round trip or failed transfer fixture')
+    return evidence
+
+
+def installer_trial(work, base, media):
+    result = {}
+    for mode in ('install', 'verify'):
+        action = 'installer-' + mode
+        console = installed(work, action, action, media=media)
+        result[mode] = compare(console, base)
+        if f'FINITE_COMMUNITY_INSTALLER_{mode.upper()}_OK' not in console:
+            raise ValueError('Missing community installer evidence: ' + mode)
     return result
 
 
@@ -195,19 +303,20 @@ def reject(work, root_digest):
     return rejection.group(0)
 
 
-def lifecycle(work, base, successor, nix_media=(), *, preprovisioned=False):
+def lifecycle(work, base, successor, nix_media=(), *, preprovisioned=False, provider=None):
     media = ['-drive', 'if=none,id=update,format=raw,readonly=on,file=update.oci.tar',
              '-device', 'virtio-blk-pci,drive=update,serial=finite-uki-update']
-    console = installed(work, 'stage', 'stage', media=media, update_manifest=successor['manifest'])
-    original = compare(console, base)
+    console = installed(work, 'stage', 'stage', media=media, update_manifest=successor['manifest'],
+                        provider=provider if preprovisioned else None)
+    original = compare(console, base, provider if preprovisioned else None)
     staged = json.loads(field(console, 'STAGED'))
     if staged != {'manifest': successor['manifest'], 'root': successor['root']}:
         raise ValueError('Unexpected staged deployment')
-    updated_console = installed(work, 'updated', 'rollback', media=nix_media)
-    updated = compare(updated_console, successor)
+    updated_console = installed(work, 'updated', 'rollback', media=nix_media, provider=provider)
+    updated = compare(updated_console, successor, provider)
     if nix_media and 'FINITE_UKI_VM_NIX_PROVISIONED' not in updated_console:
         raise ValueError('Updated guest did not attest first provisioning')
-    restored = compare(installed(work, 'rolled-back', 'verify'), base)
+    restored = compare(installed(work, 'rolled-back', 'verify', provider=provider), base, provider)
     if preprovisioned and any(boot.get('nixDaemonTrusted') is not False for boot in (original, updated, restored)):
         raise ValueError('The unprivileged Nix daemon must work before the switch, after the switch, and after rollback')
     return {'original': original, 'staged': staged, 'updated': updated, 'rolledBack': restored}
@@ -220,6 +329,12 @@ def qualify(args):
         raise ValueError('Supply both the update archive and its sealing receipt')
     if args.provision_at == 'updated' and not (args.update_archive and args.provisioning_kit):
         raise ValueError('--provision-at updated requires both a successor and a provisioning kit')
+    if args.provider and not args.provisioning_kit:
+        raise ValueError('--provider requires a provisioning kit')
+    if args.provider_roundtrip and not (args.provider and args.provision_at == 'fresh' and args.update_archive):
+        raise ValueError('Round trips require an explicit provider on a fresh installation and an update')
+    if args.installer_trial and args.update_archive:
+        raise ValueError('The upstream installer trial must run on a separate clean image')
     cert = args.certificate.resolve(strict=True)
     base = verified(args.archive, args.receipt, cert)
     update = verified(args.update_archive, args.update_receipt, cert) if args.update_archive else None
@@ -232,19 +347,33 @@ def qualify(args):
     pin = json.loads((REPO / 'sources/dakota-uki-verifier.json').read_text())
     prepare(work, pin)
     run_install(work)
+    (work / 'installer.raw').unlink()
     make_firmware(work, args.vm_tools.resolve(strict=True), cert)
-    kit = ISO['provisioning_media'](args.provisioning_kit.resolve(strict=True), work) if args.provisioning_kit else []
-    fresh_kit = kit if args.provision_at == 'fresh' else []
-    console = installed(work, 'fresh', 'verify', media=fresh_kit)
-    result = {'freshBoot': compare(console, base), 'missingSigner': reject(work, base['root'])}
-    if fresh_kit and not result['freshBoot'].get('firstProvisioning'):
-        raise ValueError('Fresh guest did not attest first provisioning')
-    if update:
-        (work / 'update.oci.tar').symlink_to(args.update_archive.resolve(strict=True))
-        result['lifecycle'] = lifecycle(work, base, update, kit if args.provision_at == 'updated' else [],
-                                        preprovisioned=bool(fresh_kit))
+    media = args.provisioning_kit or args.installer_trial
+    kit = ISO['provisioning_media'](media.resolve(strict=True), work) if media else []
+    if args.installer_trial:
+        result = {'installer': installer_trial(work, base, kit)}
+    else:
+        fresh_kit = kit if args.provision_at == 'fresh' else []
+        provider = args.provider if fresh_kit else None
+        console = installed(work, 'fresh', 'verify', media=fresh_kit, provider=provider)
+        result = {'freshBoot': compare(console, base, provider), 'missingSigner': reject(work, base['root'])}
+        if fresh_kit and not result['freshBoot'].get('firstProvisioning'):
+            raise ValueError('Fresh guest did not attest first provisioning')
+        if update:
+            (work / 'update.oci.tar').symlink_to(args.update_archive.resolve(strict=True))
+            result['lifecycle'] = lifecycle(work, base, update, kit if args.provision_at == 'updated' else [],
+                                            preprovisioned=bool(fresh_kit), provider=args.provider)
+        if args.provider_roundtrip:
+            # Switch only on an overlay after the initial store survived rollback.
+            result['roundTrip'] = round_trip(work, base, kit, args.provider)
+            result['downloads'] = download_evidence((work / 'roundtrip.records').read_text(errors='replace'),
+                                                     args.provisioning_kit, (provider, result['roundTrip']['via']))
+            result['permissiveSandboxDenials'] = audit(work)
     (work / 'qualification.json').write_text(json.dumps(result, indent=2) + '\n')
-    for ephemeral in ('installer.raw', 'target.raw', 'kernel'):
+    if kit:
+        (work / 'provision-nix.raw').unlink()
+    for ephemeral in ('target.raw', 'kernel'):
         (work / ephemeral).unlink()
     print(f"Passed. Evidence in {work / 'qualification.json'}", flush=True)
 
@@ -253,7 +382,11 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('archive', 'receipt', 'certificate', 'vm-tools', 'work-dir'):
         parser.add_argument('--' + name, required=True, type=Path)
-    parser.add_argument('--provisioning-kit', type=Path, help='verified, extracted Dakota Nix kit directory')
+    media = parser.add_mutually_exclusive_group()
+    media.add_argument('--installer-trial', type=Path, help='standalone upstream installer trial media')
+    parser.add_argument('--provider', choices=('determinate', 'community'))
+    parser.add_argument('--provider-roundtrip', action='store_true', help='test switching on a disposable overlay')
+    media.add_argument('--provisioning-kit', type=Path, help='verified, extracted Dakota Nix kit directory')
     parser.add_argument('--provision-at', choices=('fresh', 'updated'), default='fresh',
                         help='first provision before the switch (default) or only on the updated deployment')
     parser.add_argument('--update-archive', type=Path)

@@ -1,4 +1,4 @@
-"""Generate an inert schema-3 seed using the bundled Foundation's pure rules."""
+"""Generate an inert schema-4 seed using the bundled Foundation's pure rules."""
 import argparse
 import json
 from pathlib import Path
@@ -14,7 +14,7 @@ def csv(value):
 
 
 def parser(*, profile_only=False):
-    description = "Export a validated schema-3 profile without cloud-init media." if profile_only else __doc__
+    description = "Export a validated schema-4 profile without cloud-init media." if profile_only else __doc__
     result = argparse.ArgumentParser(description=description)
     for name in ("foundation", "user", "output"):
         result.add_argument("--" + name, required=True)
@@ -33,18 +33,19 @@ def run(command, **kwargs):
 
 def normalize(args, validator, catalog_file):
     if not validator.is_file():
-        raise ValueError("The selected schema-3 Foundation has no bundled profile generator")
+        raise ValueError("The selected schema-4 Foundation has no bundled profile generator")
     catalog = json.loads(catalog_file.read_text())
     descriptor = json.loads((validator.parent / "profile-capabilities.json").read_text())
     if not isinstance(catalog, dict) or not isinstance(descriptor, dict):
         raise ValueError("Invalid Foundation writer metadata")
-    if (type(catalog.get("schema")) is not int or catalog["schema"] != 3
-            or type(catalog.get("profileSchema")) is not int or catalog["profileSchema"] != 3
-            or descriptor.get("writeSchema") != 3 or 3 not in descriptor.get("initializeSchemas", [])
-            or 3 not in descriptor.get("normalizeSchemas", [])
+    if (type(catalog.get("schema")) is not int or catalog["schema"] != 4
+            or type(catalog.get("profileSchema")) is not int or catalog["profileSchema"] != 4
+            or descriptor.get("writeSchema") != 4 or 4 not in descriptor.get("initializeSchemas", [])
+            or 4 not in descriptor.get("normalizeSchemas", [])
+            or 4 not in descriptor.get("catalogSchemas", [])
             or catalog.get("profileCapabilities") != descriptor):
-        raise ValueError("Catalog does not match the bundled schema-3 Foundation writer")
-    profile = {"schema": 3, "foundation": args.foundation,
+        raise ValueError("Catalog does not match the bundled schema-4 Foundation writer")
+    profile = {"schema": 4, "foundation": args.foundation,
                "roles": csv(args.roles), "packages": csv(args.packages), "capabilities": csv(args.capabilities),
                "identity": {"username": args.user, "homeDirectory": "/var/home/" + args.user}}
     if args.hardware is not None:
@@ -64,9 +65,9 @@ def normalize(args, validator, catalog_file):
                      stdout=subprocess.PIPE)
         canonical = json.loads(result.stdout)["profile"]
     foundations = catalog.get("foundations", {})
-    selection = foundations.get(args.foundation, {}) if isinstance(foundations, dict) else {}
-    choices = selection.get("hardware", []) if isinstance(selection, dict) else []
-    if not isinstance(choices, list) or canonical["hardware"] not in choices:
+    hardware = catalog.get("hardware", {})
+    if (not isinstance(foundations, dict) or args.foundation not in foundations
+            or not isinstance(hardware, dict) or canonical["hardware"] not in hardware):
         raise ValueError("Profile is incompatible with the selected Finite image catalog")
     for field in ("roles", "packages", "capabilities"):
         available = catalog.get(field, {})

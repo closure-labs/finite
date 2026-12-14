@@ -14,6 +14,36 @@ still lacks the completed-download recovery. The installer-version assertion
 couples the installer to the patched runtime until a released fix passes both
 the transfer fixture and the signed-NAR guest check.
 
+## Community Nix on Finite GNOME
+
+The [NixOS 2.36.1 release](https://github.com/NixOS/nix/releases/tag/2.36.1)
+also fails the completed-download test. Finite builds that revision using
+its own locked Nixpkgs and package scopes. The community and Determinate
+implementations have different transfer callbacks, so each has a separate
+patch. The community change accepts one unambiguous `Content-Range: bytes */N`
+on a successful curl transfer only when the resumed GET already delivered
+exactly `N` bytes. A malformed, missing or duplicate header fails the transfer.
+
+[`sources/dakota-community-nix.json`](../sources/dakota-community-nix.json)
+pins the release commit, source tree, patch, original and patched
+`filetransfer.cc` hashes, and expected CLI store path.
+[`lib/community-nix-backport.nix`](../lib/community-nix-backport.nix)
+rebuilds the CLI against the patched store library. A separate unmodified
+installer runs on a clean VM to test upstream OSTree integration.
+
+Run the same checks as kit preparation and the trusted cache writer.
+
+```bash
+nix build --impure --no-link --file scripts/dakota/provisioning-payload.nix 'communityRuntime^out'
+bash scripts/dakota/check-community-runtime.sh
+```
+
+The checks use disposable local stores. They cover range parsing, interrupted
+downloads, signatures and hash rejection. The UKI tests also check the active
+daemon's mapped library. When changing the pin, verify a newer release with
+these checks before retiring the patch. The Determinate retirement switch
+below is independent of this pin.
+
 ## Workflow privileges and verified results
 
 Run isolated transfer and signed-NAR fixtures as an ordinary user with a

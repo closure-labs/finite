@@ -7,42 +7,23 @@ let
   pinFile = ../../sources/dakota-determinate-successor.json;
   pin = builtins.fromJSON (builtins.readFile pinFile);
   backport = pin.nativeBackport;
-  sourceNarHash = builtins.replaceStrings ["+" "/" "="] ["%2B" "%2F" "%3D"] backport.sourceNarHash;
-  upstream = builtins.getFlake "github:DeterminateSystems/nix-src/${backport.revision}?narHash=${sourceNarHash}";
-  runtimePkgs = import upstream.inputs.nixpkgs {inherit system;};
-
-  patchFile = ../../patches/nix/completed-resume-416.patch;
-  patch = builtins.path {
-    path = patchFile;
-    name = "completed-resume-416.patch";
+  inputs = (builtins.getFlake (toString ../..)).inputs;
+  native = import ../../lib/native-nix-backport.nix {
+    inherit inputs system pin;
   };
-  components = (upstream.lib.makeComponents {pkgs = runtimePkgs;}).overrideScope (
-    _: previous: {
-      nix-store = previous.nix-store.overrideAttrs (old: {
-        postPatch =
-          (old.postPatch or "")
-          + ''
-            echo '${backport.originalSourceSha256}  filetransfer.cc' | sha256sum -c -
-            patch -p3 --fuzz=0 < ${patch}
-            echo '${backport.patchedSourceSha256}  filetransfer.cc' | sha256sum -c -
-          '';
-      });
-    }
-  );
-  runtime = components.nix-cli;
-  library = "${components.nix-store}/lib/libnixstore.so";
-  closure = runtimePkgs.closureInfo {rootPaths = [runtime];};
-in {
-  filesystem-tools = pkgs.e2fsprogs.bin;
-  iso-host-tools = pkgs.just;
-
-  payload = assert backport != null;
-  assert pin.version == "3.25.0";
-  assert upstream.rev == backport.revision;
-  assert builtins.hashFile "sha256" patchFile == backport.patchSha256;
-    pkgs.runCommand "finite-dakota-nix-payload" {} ''
+  checked = assert inputs.native-nix.narHash == backport.sourceNarHash;
+  assert native.originalSourceSha256 == backport.originalSourceSha256;
+  assert native.patchedSourceSha256 == backport.patchedSourceSha256; native;
+  communityPin = ../../sources/dakota-community-nix.json;
+  community = import ../../lib/community-nix-backport.nix {inherit system;};
+  mkPayload = name: manifest: file: components: let
+    inherit (components) runtime closure patch;
+    libraryPath = "${components.library}/lib/libnixstore.so";
+    source = (builtins.fromJSON (builtins.readFile file)).nativeBackport;
+  in
+    pkgs.runCommand "finite-dakota-${name}-payload" {} ''
       mkdir -p "$out/nix-runtime/store"
-      cp ${pinFile} "$out/determinate-nix.json"
+      cp ${file} "$out/${manifest}.json"
       cp ${closure}/registration "$out/nix-runtime/registration"
       cp ${closure}/store-paths "$out/nix-runtime/store-paths"
       while IFS= read -r path; do
@@ -54,12 +35,22 @@ in {
       pathlib.Path(sys.argv[1]).write_text(json.dumps({
         "schema": 1, "runtime": "${runtime}",
         "binarySha256": digest("${runtime}/bin/nix"),
-        "library": "${library}",
-        "librarySha256": digest("${library}"),
-        "sourceRevision": "${backport.revision}",
-        "patchedSourceSha256": "${backport.patchedSourceSha256}",
+        "library": "${libraryPath}",
+        "librarySha256": digest("${libraryPath}"),
+        "sourceRevision": "${source.revision}",
+        "patchedSourceSha256": "${source.patchedSourceSha256}",
         "patchSha256": digest("${patch}")
       }, indent=2) + "\n")
       PY
     '';
+in {
+  # Keep each patched pair independently evaluable by the cache workflow.
+  inherit (checked) runtime library;
+  communityRuntime = community.runtime;
+  communityLibrary = community.library;
+  filesystem-tools = pkgs.e2fsprogs.bin;
+  iso-host-tools = pkgs.just;
+
+  payload = mkPayload "nix" "determinate-nix" pinFile checked;
+  communityPayload = mkPayload "community-nix" "community-nix" communityPin community;
 }

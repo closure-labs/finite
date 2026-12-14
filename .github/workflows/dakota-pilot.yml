@@ -17,7 +17,7 @@ jobs:
       github.repository == 'closure-labs/finite' &&
       ((github.event_name == 'push' && startsWith(github.ref, 'refs/heads/fix/dakota-qualification/')) ||
        (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'))
-    name: Prepare the Determinate validation inputs
+    name: Prepare shared Nix validation inputs
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     outputs:
@@ -55,9 +55,13 @@ jobs:
       - name: Check stock ISO and Nix provisioning contracts
         run: |
           bash tests/dakota/runtime.sh --noexec-payload
+          bash tests/dakota/community-payload.sh
+          bash tests/dakota/provider-storage.sh
+          bash tests/dakota/provider-switch.sh
           python3 tests/dakota/type1.py
           python3 tests/dakota/iso.py
           python3 tests/dakota/prepared-inputs.py
+          python3 tests/dakota/package-qualification.py
           bash tests/dakota/iso-guest.sh
       - name: Prepare verified Dakota validation inputs
         id: checkpoint
@@ -83,9 +87,13 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  determinate:
+  stock:
     needs: prepare
-    name: Boot and qualify the Determinate candidate
+    name: Qualify stock Dakota with ${{ matrix.provider }} Nix
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: [determinate, community]
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -122,16 +130,67 @@ jobs:
           test -r /dev/kvm && test -w /dev/kvm
       - name: Qualify stock Dakota and post-install Nix
         env:
+          NIX_PROVIDER: ${{ matrix.provider }}
           FINITE_DAKOTA_PREPARED_ATTEMPT: ${{ needs.prepare.outputs.attempt }}
           FINITE_DAKOTA_PREPARED_RECEIPT_SHA256: ${{ needs.prepare.outputs.receipt-sha256 }}
-        run: python3 scripts/native-installer/watch-memory.py bash scripts/dakota/qualify-hosted.sh qualify
+        run: python3 scripts/native-installer/watch-memory.py bash scripts/dakota/qualify-hosted.sh qualify "$NIX_PROVIDER"
+      - name: Retain stock qualification evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: finite-gnome-stock-${{ matrix.provider }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/finite-dakota-evidence/stock-qualification.json
+          if-no-files-found: error
+          retention-days: 7
+
+  uki:
+    name: Qualify the Foundation UKI
+    needs: prepare
+    uses: $/.github/workflows/dakota-community-nix.yml
+    with:
+      artifact-id: ${{ needs.prepare.outputs.artifact-id }}
+      attempt: ${{ needs.prepare.outputs.attempt }}
+      receipt-sha256: ${{ needs.prepare.outputs.receipt-sha256 }}
+
+  package:
+    name: Package the qualified Nix providers
+    needs: [prepare, stock, uki]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
+        with:
+          skip-if-available: "45G"
+      - name: Check the prepared artifact reference
+        env:
+          PREPARED_ARTIFACT_ID: ${{ needs.prepare.outputs.artifact-id }}
+        run: '[[ $PREPARED_ARTIFACT_ID =~ ^[1-9][0-9]*$ ]]'
+      - name: Download the current workflow run's prepared inputs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact-id }}
+          digest-mismatch: error
+          merge-multiple: true
+          path: ${{ runner.temp }}/finite-dakota-prepared/
+      - name: Download provider receipts from this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: 'finite-gnome-{stock,uki}-{community,determinate}-${{ github.run_id }}-*'
+          digest-mismatch: error
+          path: ${{ runner.temp }}/finite-dakota-receipts/
+      - name: Bind the four provider receipts to the prepared kit
+        env:
+          FINITE_DAKOTA_PREPARED_ATTEMPT: ${{ needs.prepare.outputs.attempt }}
+          FINITE_DAKOTA_PREPARED_RECEIPT_SHA256: ${{ needs.prepare.outputs.receipt-sha256 }}
+        run: bash scripts/dakota/qualify-hosted.sh package
       - name: Retain qualification evidence
-        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: finite-gnome-qualification-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/finite-dakota-evidence/
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 7
       - name: 'Retain the Dakota-signed Type #1 physical pilot kit'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -56,10 +56,16 @@ permission() {
   fi
 }
 
-transition init_t finite_nix_daemon_exec_t finite_nix_supervisor_t
+for manager in init_t kernel_t; do
+  transition "$manager" finite_nix_daemon_exec_t finite_nix_supervisor_t
+  transition "$manager" finite_nix_community_exec_t finite_nix_daemon_t
+  permission allow "$manager" system_r:finite_nix_supervisor_t process transition
+  permission allow "$manager" system_r:finite_nix_daemon_t process transition
+done
 transition finite_nix_supervisor_t finite_nix_runtime_exec_t finite_nix_daemon_t
 transition finite_nix_daemon_t bin_t finite_nix_build_t
 transition finite_nix_daemon_t finite_nix_runtime_exec_t finite_nix_build_t
+transition finite_nix_daemon_t finite_nix_community_exec_t finite_nix_build_t
 transition finite_nix_daemon_t finite_nix_hook_exec_t finite_nix_daemon_t
 permission allow finite_nix_daemon_t object_r:finite_nix_hook_exec_t file execute_no_trans
 permission deny finite_nix_build_t object_r:finite_nix_hook_dir_t dir search
@@ -67,9 +73,10 @@ permission deny finite_nix_build_t object_r:finite_nix_hook_exec_t file execute
 permission deny finite_nix_build_t object_r:finite_nix_hook_exec_t file entrypoint
 permission deny finite_nix_build_t object_r:finite_nix_store_t dir add_name
 client=unconfined_u:unconfined_r:unconfined_t:s0
-runtime=system_u:object_r:finite_nix_runtime_exec_t:s0
-client_context=$(query create "$client" "$runtime" process)
-[[ "$client_context" == "$client" ]] || { echo "Ordinary client would enter $client_context" >&2; exit 1; }
+for type in finite_nix_runtime_exec_t finite_nix_community_exec_t; do
+  client_context=$(query create "$client" "system_u:object_r:$type:s0" process)
+  [[ "$client_context" == "$client" ]] || { echo "Ordinary client would enter $client_context" >&2; exit 1; }
+done
 
 check_named_type() {
   local creator=$1 parent=$2 class=$3 name=$4 expected=$5 context
@@ -88,7 +95,6 @@ permission allow finite_nix_daemon_t object_r:finite_nix_logger_socket_t sock_fi
 permission allow user_u:user_r:user_t:s0 object_r:finite_nix_socket_t sock_file write
 permission deny user_u:user_r:user_t:s0 object_r:finite_nix_logger_socket_t sock_file write
 
-permission allow init_t system_r:finite_nix_supervisor_t process transition
 permission allow finite_nix_supervisor_t system_r:finite_nix_daemon_t process transition
 for type in finite_nix_state_t finite_nix_cache_t; do
   for perm in lock map open create unlink write; do
@@ -121,10 +127,42 @@ for type in var_t var_lib_t unlabeled_t bin_t; do
   permission deny finite_nix_daemon_t "object_r:$type" file write
 done
 permission deny init_t object_r:var_t file map
-for type in finite_nix_state_t finite_nix_cache_t finite_nix_companion_state_t finite_nix_store_t finite_nix_runtime_exec_t finite_nix_daemon_exec_t; do
+for type in finite_nix_state_t finite_nix_cache_t finite_nix_companion_state_t finite_nix_store_t finite_nix_runtime_exec_t finite_nix_community_exec_t finite_nix_daemon_exec_t; do
   permission deny finite_nix_build_t "object_r:$type" file write
 done
 permission deny finite_nix_build_t system_r:finite_nix_daemon_t process transition
 permission deny finite_nix_daemon_t object_r:shadow_t file write
+
+# The policy queries alone do not prove that the live inodes received these
+# labels. Check both views of a provisioned store after socket activation.
+check_label() {
+  local path=$1 type=$2 actual
+  actual=$(getfattr --absolute-names --only-values -n security.selinux "$path" | tr -d '\000')
+  [[ "$actual" == *":object_r:$type:"* ]] || {
+    printf 'Expected %s on %s, got %s\n' "$type" "$path" "$actual" >&2
+    exit 1
+  }
+}
+
+receipt=/var/lib/finite-nix/control/runtime.json
+if [[ -f $receipt ]]; then
+  mountpoint -q /nix
+  [[ /nix -ef /var/home/nix ]]
+  runtime=$(jq -er .runtime "$receipt")
+  provider=$(jq -er .provider "$receipt")
+  [[ $provider == "$(< /nix/.finite-provider)" ]]
+  case "$provider" in
+    determinate)
+      runtime_type=finite_nix_runtime_exec_t
+      check_label /var/lib/finite-nix/control/determinate-nixd finite_nix_daemon_exec_t ;;
+    community) runtime_type=finite_nix_community_exec_t ;;
+    *) exit 1 ;;
+  esac
+  for prefix in /nix /var/home/nix; do
+    check_label "$prefix/${runtime#/nix/}/bin/nix" "$runtime_type"
+    check_label "$prefix/var/nix/db" finite_nix_state_t
+    check_label "$prefix/var/nix/daemon-socket/socket" finite_nix_socket_t
+  done
+fi
 
 echo 'SELinux Nix transition and access checks passed.'

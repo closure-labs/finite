@@ -33,7 +33,7 @@
       "library": "${native.library}/lib/libnixstore.so",
       "librarySha256": digest("${native.library}/lib/libnixstore.so"),
       "sourceRevision": "${native.revision}",
-      "patchedSourceSha256": "5db950d3c17467d0ea9c8420be3dadafe96b2e2400cfa4a5ba629d5c22f8e687",
+      "patchedSourceSha256": "${native.patchedSourceSha256}",
       "patchSha256": digest("${native.patch}")
     }, indent=2) + "\n")
     PY

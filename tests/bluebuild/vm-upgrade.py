@@ -139,10 +139,10 @@ class Upgrade(unittest.TestCase):
             home = Path(temporary)
             initializer = home / 'initializer.py'
             initializer.write_text('import pathlib,sys\npathlib.Path.home().joinpath("initializer-input").write_text(sys.stdin.read())\n')
-            for entry in ('home-init', 'home-first-login'):
+            for entry in ('home-init --capabilities', 'home-init --profile', 'home-first-login'):
                 with self.subTest(entry=entry):
-                    program = '/usr/libexec/finite/' + entry
-                    command = next(line for line in source.splitlines() if program in line)
+                    program = '/usr/libexec/finite/' + entry.split()[0]
+                    command = next(line for line in source.splitlines() if '/usr/libexec/finite/' + entry in line)
                     command = command.replace(program, shlex.join([sys.executable, str(initializer)]))
                     script = command + '\nprintf "created\\n" >"$HOME/following-command"\n'
                     subprocess.run(['bash', '-s'], input=script, text=True, check=True,

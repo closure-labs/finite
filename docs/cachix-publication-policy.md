@@ -1,20 +1,69 @@
-# Small useful CI results in Cachix
+# Finite binary cache policy
 
-Cachix publication selects the current flake's named `checks` outputs. The
-allowlist is evaluated from the checked-out source and locked inputs, recording
-each check name, derivation and output path. Outputs do not need a proof label
-or cryptographic content: a successful tiny formatting, dependency-lock,
-workflow, home evaluation or runtime-contract result is useful because Nix can
-reuse its exact derivation result. This policy does not claim FINite caused
-recent cache growth.
+The public substituter is `https://finite-os.cachix.org`. The shared setup
+action applies its pinned public key to every Nix CI job. Two workflows use the
+same upload credential with separate sets of allowed outputs.
+
+## Patched Nix runtime
+
+[Cache patched Nix runtimes](../.github/workflows/runtime-cache.yml) runs on
+canonical `main` pushes touching runtime pins, patches, locked inputs,
+build definitions or workflow. Use **Run workflow** on `main` to retry after
+a failure or eviction. No path or revision input is accepted. The runtime
+writer works independently of the default-off `FINITE_CACHIX_WRITER` switch.
+Disable this workflow in Actions to suspend runtime uploads.
+
+Separate matrix jobs seed the patched Determinate and community Nix CLIs.
+Each provider selects its own pinned build and matching `libnixstore` from
+`scripts/dakota/provisioning-payload.nix`. The normal image and Dakota kit
+share the Determinate derivation. The upstream installers remain unmodified.
+
+Only the selected CLI is a publication root. Its recursive closure must
+include its evaluated store library and fit within **512 paths and 1 GiB
+of uncompressed NAR bytes per provider**. The writer excludes installers,
+the proprietary companion, deployment kits and disk images as roots.
+
+1. The writer verifies the checkout SHA and builds both outputs without
+   credentials. It checks the resulting derivations and paths and hashes a
+   receipt binding the provider, revision, target cache and complete closure
+   metadata. Each matrix job emits its own digest and build time. The
+   community job runs the HTTP 416 and signed NAR checks before upload.
+2. Anonymous NAR metadata checks count hits and reject conflicting hashes,
+   sizes or references. Both patched outputs must be on `finite-os`. An exact
+   match on `cache.nixos.org` also counts for dependencies. A complete match
+   skips the upload. A miss first prepares the pinned devenv and Cachix CLIs
+   without credentials. Publishing requires the repository secret
+   `CACHIX_AUTH_TOKEN` with write access to `finite-os`. Only the upload
+   step maps it to `FINITE_CACHIX_TOKEN` for devenv's SecretSpec provider.
+   The step rechecks identities, the receipt and anonymous cache inventory
+   before upload. A missing token or incomplete post-upload inventory fails
+   the job. No secret values are logged.
+3. A fresh runner for each provider checks that both paths are absent
+   and requests the same outputs with signature checks enabled and all
+   builds disabled. The receipt must match. The reader runs `nix store verify`
+   on both outputs with only the pinned `finite-os` signing key trusted.
+
+The Actions summaries report hits, compressed NAR bytes for newly available
+paths, realization time and clean substitution time. The avoided build time
+counts only the CLI and library when Nix reported local build timing and CPU
+usage. A warm writer has no fresh compilation measurement. Neither the size
+nor the time is an estimate of total CI savings.
+
+## Small CI check results
+
+The optional check writer selects the current flake's named `checks` outputs.
+It evaluates the allowlist from the checked-out source and locked inputs,
+recording each check name, derivation and output path. Nix can reuse the exact
+derivation result of a successful formatting, dependency-lock, workflow, home
+evaluation or runtime-contract check.
 
 The current check families are home, nix-lifecycle, bluebuild, vm-iso,
 vm-firmware, dependency-updates, dependency-locks, workflows,
 repository-security, formatting, home-configurations, flake-input-boundary,
 payload-entry and cache-configuration. CI check source changes naturally change
-their derivation/output identities. No image payload, scanner, SecretSpec,
-interpreter or generic tool root is selected for publication. Read-only
-substitution of toolchains remains available.
+their derivation and output identities. The writer excludes image payloads,
+scanners, SecretSpec, interpreters and other tool roots. Read-only substitution
+of toolchains remains available.
 
 Before uploading, publication queries the recursive closure of the complete
 selection. Every path and reference must be another evaluated current check

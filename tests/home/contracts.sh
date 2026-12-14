@@ -4,7 +4,7 @@ profile_command="${1:?profile command is required}"
 init_command="${2:?home init command is required}"
 cloud_init_command="${3:?cloud-init command is required}"
 template="${4:?consumer template is required}"
-jq -e '.profileCapabilities.writeSchema == 3' "${FINITE_HOME_CATALOG_PATH:?catalog required}" >/dev/null
+jq -e '.profileCapabilities.writeSchema == 4' "${FINITE_HOME_CATALOG_PATH:?catalog required}" >/dev/null
 for required in flake.nix flake.lock foundation.json profile.json customize.nix modules/local.nix; do
   test -f "$template/$required"
 done
@@ -25,9 +25,9 @@ test -x "$cloud_init_command"
 seed_test=$(mktemp -d)
 trap 'rm -rf -- "$seed_test"' EXIT
 "$cloud_init_command" --foundation bluefin --hardware generic-x86_64 \
-  --roles it,developer --packages uv,jj --user finite-test --output "$seed_test/seed"
+  --roles support,developer --packages uv,jj --user finite-test --output "$seed_test/seed"
 yq -o=json '.' "$seed_test/seed/profile.yaml" | jq -e '
-  .schema == 3 and .roles == ["developer", "it"] and .packages == ["jj", "uv"] and
+  .schema == 4 and .roles == ["developer", "support"] and .packages == ["jj", "uv"] and
   .identity == {username: "finite-test", homeDirectory: "/var/home/finite-test"}
 ' >/dev/null
 test -s "$seed_test/seed/seed.iso"

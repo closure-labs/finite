@@ -9,9 +9,24 @@ Build the native-store derivative from the repository root:
 podman build --tag localhost/finite-dakota-foundation:20261210 experiments/dakota-foundation/native
 ```
 
-On a workstation provisioned with the Dakota pilot Nix kit, the derivative
-bind-mounts the existing store at `/nix` before the desktop starts and adds
-native Nix clients. It uses the pilot's daemon, build users and configuration.
+On a workstation provisioned with the matching Dakota pilot Nix kit, the
+derivative bind-mounts `/var/home/nix` at `/nix` before the desktop starts
+and adds native Nix clients. The kit selects Determinate by default or
+community Nix with `--provider community`. Both use the same store layout,
+build users and trust settings. The Finite control files remain in
+`/var/lib/finite-nix/control`. The image only mounts a directory claimed
+by a kit. It never moves a legacy installation or changes its provider.
+See the [physical pilot guide](../../docs/dakota-physical-pilot.md) before
+using an existing disk.
+
+Confirm that both paths refer to the same directory.
+
+```sh
+findmnt --mountpoint /nix
+test /nix -ef /var/home/nix
+cat /nix/.finite-provider
+```
+
 Verify the mount and `nix store info` from the desktop account and its systemd
 user manager before activating Foundation with the `bluefin-gnomeos` preset.
 
@@ -30,7 +45,10 @@ export NIX_CONF_DIR=/var/lib/finite-nix/control/config NIX_REMOTE=daemon
 experiments/dakota-foundation/build-selinux.sh
 ```
 
-This layers the pinned Fedora 44 targeted policy and the verified Determinate
+The build evaluates both patched runtime paths from the same Nix expressions
+as the kit. It checks the community path against its source pin and rejects
+the unmodified installer runtime for this label.
+It layers the pinned Fedora 44 targeted policy and the verified Determinate
 Nix module and file contexts onto the native-store image. Fedora tools run
 with their own dynamic loader and libraries. The early-boot service loads
 the policy only when the kernel command line contains `enforcing=0`.
@@ -59,10 +77,11 @@ sudo setfattr -x trusted.finite_nix_relabel /nix/store
 ```
 
 Dakota's systemd was built with `-SELINUX`, so the policy uses executable labels for
-domain transitions. The companion enters `finite_nix_supervisor_t`. When
-it runs the pinned Nix executable, its child enters `finite_nix_daemon_t`.
-Keep the runtime file context and its build-time check in sync with the
-store path in the provisioning receipt when qualifying a new Nix runtime.
+domain transitions. The Determinate companion enters `finite_nix_supervisor_t`.
+Its child enters `finite_nix_daemon_t`. Community Nix starts directly in
+`finite_nix_daemon_t` without the companion. Only the exact pinned
+executables receive these runtime entry point labels. Build-time checks
+test the native and backing paths and reject similarly named runtimes.
 
 The remote-build hook also uses the Nix multi-call executable. The pilot
 gives this root-only helper a separate inode and label so it can use the
@@ -80,8 +99,8 @@ outputs from published store objects when Nix moves them into place. The
 guest audit also recorded denials during sandbox namespace and mount setup.
 
 After boot, check that the loader and relabel service are active. Connecting
-to the Nix store starts the supervisor, whose context should contain
-`finite_nix_supervisor_t`.
+to the Nix store starts the selected service. Expect `finite_nix_supervisor_t`
+for Determinate and `finite_nix_daemon_t` for community Nix.
 
 ```sh
 getenforce
@@ -100,7 +119,7 @@ it would change in the persistent Nix tree.
 ```sh
 bundle=/usr/libexec/finite-selinux
 sudo "$bundle/lib/ld-linux-x86-64.so.2" --library-path "$bundle/lib" \
-    "$bundle/bin/restorecon" -nRv /var/lib/finite-nix/data
+    "$bundle/bin/restorecon" -nRv /var/home/nix
 ```
 
 From the repository root, query the loaded policy's transitions and access

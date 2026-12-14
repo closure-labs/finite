@@ -39,14 +39,14 @@ exit 3
         nix = executable('nix', 'exit 0\n')
         home_init = executable('home-init', """
 if [[ ${1:-} == --capabilities ]]; then
-  printf '%s\n' '{"schema":1,"initializeSchemas":[3],"normalizeSchemas":[3],"writeSchema":3,"catalogSchemas":[3]}'
+  printf '%s\n' '{"schema":1,"initializeSchemas":[4],"normalizeSchemas":[4],"writeSchema":4,"catalogSchemas":[4]}'
   exit 0
 fi
 [[ $# == 2 && $1 == --profile ]]
 cp -- "$2" "$LOGIN_ROOT/initialized"
 printf '%s\\n' "$FINITE_NIX_COMMAND" >"$LOGIN_ROOT/nix-command"
 """)
-        (self.root / 'seed.yaml').write_text('schema: 3\n')
+        (self.root / 'seed.yaml').write_text('schema: 4\n')
         (self.root / 'running.json').write_text('{}\n')
         self.env = {**os.environ, 'PATH': str(binaries) + ':' + os.environ['PATH'],
                     'LOGIN_ROOT': str(self.root), 'ACTIVE': 'both', 'FINITE_NIX_COMMAND': nix,
@@ -108,12 +108,12 @@ printf '%s\\n' "$FINITE_NIX_COMMAND" >"$LOGIN_ROOT/nix-command"
         }))
         catalog = self.root / 'catalog.json'
         catalog.write_text(json.dumps({
-            'schema': 3, 'profileSchema': 3,
+            'schema': 4, 'profileSchema': 4,
             'profileCapabilities': {
-                'schema': 1, 'initializeSchemas': [3], 'normalizeSchemas': [3], 'writeSchema': 3, 'catalogSchemas': [3]
+                'schema': 1, 'initializeSchemas': [4], 'normalizeSchemas': [4], 'writeSchema': 4, 'catalogSchemas': [4]
             },
-            'foundations': {'finite': {'hardware': ['generic-x86_64']}},
-            'classifications': {}, 'roles': {}
+            'foundations': {'finite': {'name': 'finite'}},
+            'hardware': {'generic-x86_64': {'imageHardware': ['generic-x86_64']}}, 'roles': {}
         }))
         self.env.update(FINITE_NIX_PROVIDER='fedora', ACTIVE='nix-daemon.socket',
                         FINITE_FOUNDATION_CATALOG=str(catalog), FINITE_DMI_ROOT=str(self.root / 'no-dmi'))

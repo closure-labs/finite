@@ -1,6 +1,5 @@
-; The companion and the daemon are distinct exec boundaries. The Nix client
-; and the daemon share a multi-call ELF; only the companion may use that ELF
-; to enter the daemon domain.
+; Determinate starts a supervisor. Community Nix runs directly under systemd.
+; Each runtime shares a multi-call ELF between its daemon and ordinary clients.
 (type finite_nix_supervisor_t)
 (type finite_nix_daemon_t)
 (type finite_nix_build_t)
@@ -13,6 +12,7 @@
 
 (type finite_nix_daemon_exec_t)
 (type finite_nix_runtime_exec_t)
+(type finite_nix_community_exec_t)
 (type finite_nix_hook_exec_t)
 (type finite_nix_hook_dir_t)
 (type finite_nix_state_t)
@@ -29,12 +29,12 @@
 (type finite_nix_build_tmp_t)
 (type finite_nix_rootfs_t)
 (typeattributeset file_type
-    (finite_nix_daemon_exec_t finite_nix_runtime_exec_t finite_nix_hook_exec_t finite_nix_hook_dir_t
+    (finite_nix_daemon_exec_t finite_nix_runtime_exec_t finite_nix_community_exec_t finite_nix_hook_exec_t finite_nix_hook_dir_t
      finite_nix_state_t finite_nix_state_root_t
      finite_nix_cache_t finite_nix_config_t finite_nix_companion_state_t finite_nix_socket_t finite_nix_logger_socket_t
      finite_nix_store_t finite_nix_build_tmp_t finite_nix_rootfs_t
      finite_nix_gcroot_t finite_nix_auto_gcroot_t finite_nix_build_log_t))
-(typeattributeset exec_type (finite_nix_daemon_exec_t finite_nix_runtime_exec_t))
+(typeattributeset exec_type (finite_nix_daemon_exec_t finite_nix_runtime_exec_t finite_nix_community_exec_t))
 
 (macro finite_nix_auto_transition ((type caller) (type exe) (type child))
     (allow caller exe (file (getattr open read execute map)))
@@ -43,8 +43,13 @@
     (allow caller child (process2 (nosuid_transition)))
     (allow child caller (process (sigchld)))
     (typetransition caller exe process child))
+; Dakota loads policy after PID 1 starts. Cover both system manager labels
+; while restricting each transition to its exact executable type.
 (call finite_nix_auto_transition (init_t finite_nix_daemon_exec_t finite_nix_supervisor_t))
+(call finite_nix_auto_transition (kernel_t finite_nix_daemon_exec_t finite_nix_supervisor_t))
 (call finite_nix_auto_transition (finite_nix_supervisor_t finite_nix_runtime_exec_t finite_nix_daemon_t))
+(call finite_nix_auto_transition (init_t finite_nix_community_exec_t finite_nix_daemon_t))
+(call finite_nix_auto_transition (kernel_t finite_nix_community_exec_t finite_nix_daemon_t))
 
 ; Nix runs its trusted build scheduling hook as root. A private copy of the
 ; pinned multicall binary distinguishes the hook from user-chosen builders.
@@ -54,7 +59,7 @@
 ; A worker executing a derivation builder enters its own domain. This
 ; applies even if the derivation selects the public Nix executable.
 (typeattribute finite_nix_builder_entry)
-(typeattributeset finite_nix_builder_entry (bin_t shell_exec_t usr_t lib_t ld_so_t finite_nix_store_t finite_nix_runtime_exec_t finite_nix_build_tmp_t))
+(typeattributeset finite_nix_builder_entry (bin_t shell_exec_t usr_t lib_t ld_so_t finite_nix_store_t finite_nix_runtime_exec_t finite_nix_community_exec_t finite_nix_build_tmp_t))
 (call finite_nix_auto_transition (finite_nix_daemon_t finite_nix_builder_entry finite_nix_build_t))
 (allow finite_nix_daemon_t finite_nix_build_t (process2 (nnp_transition)))
 (allow finite_nix_build_t finite_nix_builder_entry (file (getattr open read execute execute_no_trans map)))
@@ -62,6 +67,7 @@
 ; Preserve ordinary users' execution of the pinned client without a daemon
 ; transition. New store paths can inherit the store type until relabeling.
 (allow userdomain finite_nix_runtime_exec_t (file (getattr open read execute execute_no_trans map)))
+(allow userdomain finite_nix_community_exec_t (file (getattr open read execute execute_no_trans map)))
 (allow domain finite_nix_store_t (dir (getattr open read search)))
 (allow userdomain finite_nix_store_t (file (getattr open read map execute execute_no_trans)))
 (allow userdomain finite_nix_store_t (lnk_file (getattr read)))
@@ -90,7 +96,7 @@
 (allow finite_nix_process null_device_t (chr_file (getattr open read write ioctl)))
 (allow finite_nix_process urandom_device_t (chr_file (getattr open read ioctl)))
 
-; The system manager creates and passes the two listening descriptors. On
+; The system manager creates and passes the listening descriptors. On
 ; this Dakota boot SO_PEERSEC reports kernel_t; on a native SELinux-enabled
 ; system the system manager normally runs as init_t.
 (typeattribute finite_nix_socket_manager)

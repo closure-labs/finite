@@ -4,7 +4,7 @@ FROM ${POLICY_IMAGE} AS policy
 COPY selinux-payload /tmp/selinux-payload
 COPY determinate-nix.pp /tmp/determinate-nix.pp
 COPY nix.fc /tmp/nix.fc
-COPY finite-nix-policy.cil finite-nix-policy.fc /tmp/
+COPY finite-nix-policy.cil finite-nix-policy.fc runtimes /tmp/
 RUN bash /tmp/selinux-payload
 
 FROM ${DAKOTA_IMAGE}

@@ -9,8 +9,8 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-CAPABILITIES = {"schema": 1, "initializeSchemas": [3], "normalizeSchemas": [3],
-                "writeSchema": 3, "catalogSchemas": [3]}
+CAPABILITIES = {"schema": 1, "initializeSchemas": [4], "normalizeSchemas": [4], "editSchemas": [4],
+                "writeSchema": 4, "catalogSchemas": [4], "softwarePackages": 1}
 
 
 class FoundationIntegration(unittest.TestCase):
@@ -76,11 +76,13 @@ class FirstLoginReaders(unittest.TestCase):
         self.log = self.root / "events.jsonl"
         self.catalog = self.root / "catalog.json"
         self.catalog.write_text(json.dumps({
-            "schema": 3, "profileSchema": 3, "profileCapabilities": CAPABILITIES,
-            "classifications": {"professional": {"label": "Professional"}},
-            "foundations": {"bluefin": {"hardware": ["generic-x86_64", "dell-xps-9350-intel"]}},
-            "roles": {"it": {"label": "IT", "order": 60, "classification": "professional"},
-                      "developer": {"label": "Developer", "order": 10, "classification": "professional"}},
+            "schema": 4, "profileSchema": 4, "profileCapabilities": CAPABILITIES,
+            "foundations": {"bluefin": {"name": "bluefin"}},
+            "hardware": {model: {"imageHardware": ["generic-x86_64"]}
+                         for model in ("generic-x86_64", "dell-xps-9350-intel")},
+            "roles": {"support": {"label": "Support", "order": 30},
+                      "productivity": {"label": "Office and mail", "order": 20},
+                      "developer": {"label": "Developer", "order": 10}},
         }))
         self.running = self.root / "running.json"
         self.running.write_text(json.dumps({"foundation": "bluefin", "hardware": "generic-x86_64"}))
@@ -100,7 +102,7 @@ if command == "home-init":
         sys.exit(int(os.environ.get("LOGIN_CAPABILITY_STATUS", "0")))
     sys.exit(int(os.environ.get("LOGIN_INIT_STATUS", "0")))
 if command == "zenity" and "--list" in sys.argv:
-    print(os.environ.get("LOGIN_ROLES", "developer,it"))
+    print(os.environ.get("LOGIN_ROLES", "developer,support"))
     sys.exit(int(os.environ.get("LOGIN_DIALOG_STATUS", "0")))
 ''')
             executable.chmod(0o755)
@@ -127,7 +129,7 @@ if command == "zenity" and "--list" in sys.argv:
         return [event for event in events if event[0] == "home-init" and "--profile" in event]
 
     def test_legacy_saved_profiles_are_rejected_without_replacement(self):
-        for schema in (1, 2):
+        for schema in (1, 2, 3):
             self.saved.write_text(json.dumps({"schema": schema, "roles": ["developer"], "packages": []}))
             with self.subTest(schema=schema):
                 result, events = self.run_login()
@@ -141,18 +143,18 @@ if command == "zenity" and "--list" in sys.argv:
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.selections(events), [])
         self.assertFalse(any("--list" in event for event in events))
-        self.assertIn("must use schema 3", result.stderr)
+        self.assertIn("must use schema 4", result.stderr)
 
     def test_saved_profile_takes_precedence_over_seed(self):
-        self.saved.write_text('{"schema":3,"roles":["developer"]}')
-        self.seed.write_text("schema: 3\nroles: [it]\n")
+        self.saved.write_text('{"schema":4,"roles":["developer"]}')
+        self.seed.write_text("schema: 4\nroles: [support]\n")
         result, events = self.run_login()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.selections(events)[0][2], str(self.saved))
 
     def test_unsupported_or_malformed_saved_profile_never_selects_a_replacement(self):
-        self.seed.write_text("schema: 3\nroles: [it]\n")
-        for content in ('{"schema":4}', '{"schema":true}', '{}', 'not: [valid yaml', ''):
+        self.seed.write_text("schema: 4\nroles: [support]\n")
+        for content in ('{"schema":5}', '{"schema":true}', '{}', 'not: [valid yaml', ''):
             self.saved.write_text(content)
             with self.subTest(content=content):
                 result, events = self.run_login()
@@ -161,8 +163,8 @@ if command == "zenity" and "--list" in sys.argv:
                 self.assertFalse(any("--list" in event for event in events))
 
     def test_helper_validation_failure_does_not_open_selector_or_use_seed(self):
-        self.saved.write_text('{"schema":3,"roles":["unknown","unknown"]}')
-        self.seed.write_text("schema: 3\n")
+        self.saved.write_text('{"schema":4,"roles":["unknown","unknown"]}')
+        self.seed.write_text("schema: 4\n")
         result, events = self.run_login(LOGIN_INIT_STATUS="2")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(len(self.selections(events)), 1)
@@ -171,7 +173,7 @@ if command == "zenity" and "--list" in sys.argv:
 
     def test_dangling_saved_profile_is_preserved_without_replacement(self):
         self.saved.symlink_to(self.root / "missing-profile.json")
-        self.seed.write_text("schema: 3\n")
+        self.seed.write_text("schema: 4\n")
         result, events = self.run_login()
         self.assertNotEqual(result.returncode, 0)
         self.assertTrue(self.saved.is_symlink())
@@ -179,21 +181,21 @@ if command == "zenity" and "--list" in sys.argv:
         self.assertFalse(any("--list" in event for event in events))
 
     def test_seed_yaml_is_used_only_without_saved_profile(self):
-        self.seed.write_text("schema: 3\nroles: [developer]\npackages: []\n")
+        self.seed.write_text("schema: 4\nroles: [developer]\npackages: []\n")
         result, events = self.run_login()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.selections(events)[0][2], str(self.seed))
 
     def test_helper_without_capabilities_is_rejected(self):
-        self.saved.write_text(json.dumps({"schema": 3}))
+        self.saved.write_text(json.dumps({"schema": 4}))
         result, events = self.run_login(LOGIN_CAPABILITY_STATUS="2")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.selections(events), [])
         self.assertFalse(any("--list" in event for event in events))
 
-    def test_schema_three_saved_and_seeded_profiles_follow_actual_helper_capabilities(self):
-        reader = {**CAPABILITIES, "initializeSchemas": [3], "normalizeSchemas": [3]}
-        value = {"schema": 3, "roles": ["family", "creative"], "packages": [],
+    def test_schema_four_saved_and_seeded_profiles_follow_actual_helper_capabilities(self):
+        reader = {**CAPABILITIES, "initializeSchemas": [4], "normalizeSchemas": [4]}
+        value = {"schema": 4, "roles": ["developer", "productivity"], "packages": [],
                  "capabilities": ["recording"], "custom": {"retain": True}}
         for path in (self.saved, self.seed):
             self.saved.unlink(missing_ok=True)
@@ -208,17 +210,17 @@ if command == "zenity" and "--list" in sys.argv:
                 self.assertEqual(json.loads(selected[0][-1]), value)
                 self.assertFalse(any("--list" in event for event in events))
 
-    def test_schema_three_is_not_regenerated_when_a_helper_cannot_read_it(self):
+    def test_schema_three_is_not_regenerated_even_with_a_valid_schema_four_seed(self):
         value = {"schema": 3, "roles": ["family"], "capabilities": ["notes"], "custom": "retain"}
         self.saved.write_text(json.dumps(value))
-        self.seed.write_text("schema: 3\nroles: [developer]\n")
-        result, events = self.run_login(LOGIN_CAPABILITIES=json.dumps({**CAPABILITIES, "initializeSchemas": [4], "normalizeSchemas": [4], "writeSchema": 4}))
+        self.seed.write_text("schema: 4\nroles: [developer]\n")
+        result, events = self.run_login()
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.selections(events), [])
         self.assertFalse(any("--list" in event for event in events))
 
     def test_explicit_malformed_helper_capabilities_fail(self):
-        self.saved.write_text('{"schema":3}')
+        self.saved.write_text('{"schema":4}')
         for value in ("not JSON", "{}", "null", json.dumps({**CAPABILITIES, "initializeSchemas": []})):
             with self.subTest(value=value):
                 result, events = self.run_login(LOGIN_CAPABILITIES=value)
@@ -235,16 +237,18 @@ if command == "zenity" and "--list" in sys.argv:
         events = [json.loads(line) for line in self.log.read_text().splitlines()]
         self.assertFalse(any(event[0] == "home-init" for event in events))
 
-    def test_fresh_choices_use_catalog_labels_order_and_classification(self):
+    def test_fresh_choices_use_catalog_labels_and_order(self):
         result, events = self.run_login()
         self.assertEqual(result.returncode, 0, result.stderr)
         dialog = next(event for event in events if "--list" in event)
-        self.assertIn("--hide-column=4", dialog)
+        self.assertIn("--hide-column=3", dialog)
+        self.assertIn("--print-column=3", dialog)
         start = dialog.index("FALSE")
-        self.assertEqual(dialog[start:], ["FALSE", "Professional", "Developer", "developer", "FALSE", "Professional", "IT", "it"])
+        self.assertEqual(dialog[start:], ["FALSE", "Developer", "developer", "FALSE", "Office and mail",
+                                          "productivity", "FALSE", "Support", "support"])
         generated = json.loads(self.selections(events)[0][-1])
-        self.assertEqual(generated, {"schema": 3, "foundation": "bluefin", "hardware": "generic-x86_64",
-                                     "roles": ["developer", "it"], "packages": [], "capabilities": [], "identity": {}})
+        self.assertEqual(generated, {"schema": 4, "foundation": "bluefin", "hardware": "generic-x86_64",
+                                     "roles": ["developer", "support"], "packages": [], "capabilities": [], "identity": {}})
 
     def test_finite_preset_is_used_when_the_bundled_catalog_supports_it(self):
         catalog = json.loads(self.catalog.read_text())
@@ -273,49 +277,45 @@ if command == "zenity" and "--list" in sys.argv:
         self.assertFalse(any("--list" in event for event in events))
 
     def test_newer_helper_does_not_change_the_fresh_login_writer_format(self):
-        future = {**CAPABILITIES, "initializeSchemas": [3, 4], "normalizeSchemas": [3, 4], "writeSchema": 4}
+        future = {**CAPABILITIES, "initializeSchemas": [4, 5], "normalizeSchemas": [4, 5], "writeSchema": 5}
         result, events = self.run_login(LOGIN_CAPABILITIES=json.dumps(future))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(self.selections(events)[0][-1])["schema"], 3)
+        self.assertEqual(json.loads(self.selections(events)[0][-1])["schema"], 4)
 
-    def current_catalog(self):
-        reader = {**CAPABILITIES, "initializeSchemas": [3], "normalizeSchemas": [3]}
-        value = json.loads(self.catalog.read_text())
-        value.update(profileSchema=3, profileCapabilities={**reader, "writeSchema": 3})
-        value["classifications"]["personal"] = {"label": "Personal"}
-        value["roles"]["family"] = {"label": "Family", "order": 70, "classification": "personal"}
-        self.catalog.write_text(json.dumps(value))
-        return reader
-
-    def test_current_catalog_selects_schema_three_with_a_capable_reader(self):
-        reader = self.current_catalog()
-        result, events = self.run_login(LOGIN_CAPABILITIES=json.dumps(reader), LOGIN_ROLES="developer,family")
+    def test_current_catalog_validates_dell_hardware_against_the_running_image(self):
+        dmi = self.root / "dmi"
+        dmi.mkdir()
+        (dmi / "sys_vendor").write_text("Dell Inc.")
+        (dmi / "product_name").write_text("XPS 13 9350")
+        result, events = self.run_login(FINITE_DMI_ROOT=str(dmi))
         self.assertEqual(result.returncode, 0, result.stderr)
         generated = json.loads(self.selections(events)[0][-1])
-        self.assertEqual(generated, {"schema": 3, "foundation": "bluefin", "hardware": "generic-x86_64",
-                                    "roles": ["developer", "family"], "packages": [], "capabilities": [], "identity": {}})
-        dialog = next(event for event in events if "--list" in event)
-        self.assertIn("Personal", dialog)
+        self.assertEqual(generated["hardware"], "dell-xps-9350-intel")
+        catalog = json.loads(self.catalog.read_text())
+        catalog["hardware"]["dell-xps-9350-intel"]["imageHardware"] = ["other"]
+        self.catalog.write_text(json.dumps(catalog))
+        result, events = self.run_login(FINITE_DMI_ROOT=str(dmi))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.selections(events), [])
+        self.assertFalse(any("--list" in event for event in events))
 
     def test_current_writer_rejects_an_incapable_helper_before_selection(self):
-        self.current_catalog()
-        result, events = self.run_login(LOGIN_CAPABILITIES=json.dumps({**CAPABILITIES, "initializeSchemas": [4], "normalizeSchemas": [4], "writeSchema": 4}))
+        old = {**CAPABILITIES, "initializeSchemas": [3], "normalizeSchemas": [3], "writeSchema": 3}
+        result, events = self.run_login(LOGIN_CAPABILITIES=json.dumps(old))
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.selections(events), [])
         self.assertFalse(any("--list" in event for event in events))
 
     def test_declared_profile_schema_must_match_selected_writer(self):
-        reader = self.current_catalog()
         value = json.loads(self.catalog.read_text())
         value["profileSchema"] = 2
         self.catalog.write_text(json.dumps(value))
-        result, events = self.run_login(LOGIN_CAPABILITIES=json.dumps(reader))
+        result, events = self.run_login()
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(any("--list" in event for event in events))
 
     def test_current_catalog_does_not_override_saved_profile_precedence(self):
-        self.current_catalog()
-        self.saved.write_text('{"schema":3,"roles":["it"]}')
+        self.saved.write_text('{"schema":4,"roles":["support"]}')
         result, events = self.run_login()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.selections(events)[0][2], str(self.saved))
@@ -323,8 +323,8 @@ if command == "zenity" and "--list" in sys.argv:
 
     def test_fresh_catalog_mismatch_prevents_selector_and_writer(self):
         baseline = json.loads(self.catalog.read_text())
-        for change in ({"writeSchema": 2}, {"catalogSchemas": [4]}, {"initializeSchemas": [True]},
-                       {"initializeSchemas": [3, 3]}, {"normalizeSchemas": []}):
+        for change in ({"writeSchema": 2}, {"catalogSchemas": [3]}, {"initializeSchemas": [True]},
+                       {"initializeSchemas": [4, 4]}, {"normalizeSchemas": []}):
             value = {**baseline, "profileCapabilities": {**baseline["profileCapabilities"], **change}}
             self.catalog.write_text(json.dumps(value))
             with self.subTest(change=change):

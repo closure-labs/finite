@@ -1,4 +1,5 @@
 """Verify deterministic local Dakota release staging and fail-closed evidence binding."""
+from copy import deepcopy
 from datetime import datetime, timezone
 import io
 import json
@@ -10,6 +11,8 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 import zipfile
+
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/ci'))
@@ -98,7 +101,16 @@ def fixture():
                         'bootFiles': {'kernelSha256': '1'*64, 'initrdSha256': '2'*64, 'loaderSha256': '3'*64, 'shimSha256': '4'*64,
                                       'certificateDerSha256': cert, 'entry': 'bootc_bluefin_dakota-test.conf',
                                       'shimPath': '/EFI/dakota/shimx64.efi', 'loaderPath': '/EFI/dakota/grubx64.efi'}}
-    qualification = {'schema': 1, 'isoSha256': iso['sha256'], 'bootTests': boots, 'updateTransport': 'verified-local-oci-archive'}
+    kit = candidate.descriptor(KIT)['sha256']
+    qualification = dict(schema=2, isoSha256=iso['sha256'], kitSha256=kit, providers={})
+    for provider in ('determinate', 'community'):
+        result = dict(schema=1, isoSha256=iso['sha256'], bootTests=deepcopy(boots), updateTransport='verified-local-oci-archive')
+        for boot in result['bootTests'].values():
+            boot['nix']['provider'] = provider
+        identity = dict(schema=1, sourceRevision=ORIGIN.revision, runId=str(ORIGIN.run),
+                        runAttempt=str(ORIGIN.attempt), kitSha256=kit, provider=provider)
+        qualification['providers'][provider] = dict(stock=dict(**identity, result=result),
+                                                   uki=dict(**identity, roundTrip=True, transferResume=True, signedNar=True))
     evidence = {'dakota-iso-qualification.json': encoded(qualification), 'inputs.json': encoded(inputs),
                 'iso-update-integrity.json': update_bytes, 'prepared-inputs.json': encoded(checkpoint)}
     pilot['dakota-iso-qualification.json'] = evidence['dakota-iso-qualification.json']
@@ -131,6 +143,7 @@ class DakotaCandidate(unittest.TestCase):
             return subprocess.CompletedProcess(command, 0)
 
         with patch.object(candidate, 'verify_producer', return_value=(ORIGIN, self.pins, None, *artifacts)), \
+                patch.object(candidate, 'verify_qualifiers'), \
                 patch.object(archive_read.subprocess, 'run', side_effect=download), patch.object(candidate, 'PART_SIZE', 13):
             return candidate.stage(self.client, ORIGIN.run, ORIGIN.attempt, ORIGIN.pull_request, ORIGIN.merge, self.output)
 
@@ -172,9 +185,9 @@ class DakotaCandidate(unittest.TestCase):
 
     def test_later_boot_cannot_lose_nix_or_secure_boot_evidence(self):
         qualification = json.loads(self.evidence['dakota-iso-qualification.json'])
-        for phase, field in [('updated', 'nix'), ('recovery', 'secureBoot')]:
+        for provider, phase, field in [('determinate', 'updated', 'nix'), ('community', 'recovery', 'secureBoot')]:
             with self.subTest(phase=phase, field=field):
-                tests = qualification['bootTests']
+                tests = qualification['providers'][provider]['stock']['result']['bootTests']
                 original = tests[phase][field]
                 tests[phase][field] = False
                 self.pilot['dakota-iso-qualification.json'] = self.evidence['dakota-iso-qualification.json'] = encoded(qualification)
@@ -182,6 +195,57 @@ class DakotaCandidate(unittest.TestCase):
                     self.stage()
                 tests[phase][field] = original
         self.assertFalse(self.output.exists())
+
+    def test_provider_evidence_requires_every_successful_native_job_and_original_receipt(self):
+        qualification = json.loads(self.evidence['dakota-iso-qualification.json'])
+        times = [f'2026-12-10T16:00:{second:02d}Z' for second in range(60)]
+        jobs, artifacts, originals = [], [], {}
+        origin = dict(id=ORIGIN.run, head_sha=ORIGIN.revision, head_branch=ORIGIN.branch,
+                      head_repository_id=candidate.REPOSITORY_ID, repository_id=candidate.REPOSITORY_ID)
+        workflow = yaml.safe_load((ROOT / candidate.WORKFLOW).read_text())['jobs']
+        uki = yaml.safe_load((ROOT / workflow['uki']['uses'][2:]).read_text())['jobs']['qualify']
+        self.assertEqual(set(workflow['package']['needs']), {'prepare', 'stock', 'uki'})
+
+        def add_job(job, start, provider='', prefix=''):
+            name = prefix + job['name'].replace('${{ matrix.provider }}', provider)
+            steps = [step['name'] for step in job['steps'] if 'name' in step]
+            jobs.append(dict(id=len(jobs) + 1, name=name, started_at=times[start], completed_at=times[start + len(steps)],
+                             head_sha=ORIGIN.revision, run_id=ORIGIN.run, run_attempt=1, labels=['ubuntu-24.04'],
+                             status='completed', conclusion='success',
+                             steps=[dict(name=step, started_at=times[i], completed_at=times[i + 1],
+                                         status='completed', conclusion='success') for i, step in enumerate(steps, start)]))
+            return next(step['started_at'] for step in jobs[-1]['steps'] if step['name'].startswith('Retain'))
+
+        add_job(workflow['prepare'], 0)
+        for provider, targets in qualification['providers'].items():
+            uploads = {'stock': add_job(workflow['stock'], 20, provider),
+                       'uki': add_job(uki, 20, provider, workflow['uki']['name'] + ' / ')}
+            for target, record in targets.items():
+                name = f'finite-gnome-{target}-{provider}-{ORIGIN.run}-1'
+                artifacts.append(dict(id=len(artifacts) + 1, name=name, expired=False, size_in_bytes=400,
+                                      digest='sha256:' + 'a' * 64, workflow_run=origin, created_at=uploads[target],
+                                      expires_at='2099-01-01T00:00:00Z'))
+                originals[name] = encoded(record)
+        self.client.api.return_value = dict(total_count=len(jobs), jobs=jobs)
+        context = (candidate.stamp(times[0]), candidate.stamp(times[50])), artifacts
+        args = self.client, ORIGIN, context, 1, qualification
+        with patch.object(candidate, 'archive') as archive, patch.object(candidate, 'small') as small:
+            small.side_effect = lambda *_: originals[archive.call_args.args[0]['name']]
+            candidate.verify_qualifiers(*args)
+            self.assertEqual(archive.call_count, 4)
+            jobs[-1]['conclusion'] = 'skipped'
+            with self.assertRaisesRegex(ValueError, 'job did not succeed'):
+                candidate.verify_qualifiers(*args)
+            jobs[-1]['conclusion'] = 'success'
+            installer = next(step for job in jobs if 'community' in job['name']
+                             for step in job['steps'] if 'upstream installer' in step['name'])
+            installer['conclusion'] = 'skipped'
+            with self.assertRaisesRegex(ValueError, 'upstream installer'):
+                candidate.verify_qualifiers(*args)
+            installer['conclusion'] = 'success'
+            originals[artifacts[-1]['name']] = encoded({'replacement': True})
+            with self.assertRaisesRegex(ValueError, 'receipt differs'):
+                candidate.verify_qualifiers(*args)
 
     def test_never_overwrites_existing_or_linked_destination(self):
         self.output.symlink_to(self.output.with_name('missing'))

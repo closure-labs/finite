@@ -9,7 +9,7 @@ fi
 [[ $(rpm -qf --qf '%{NAME}' "$FINITE_NIX_COMMAND") == nix-core ]]
 [[ $NIX_REMOTE == daemon && $NIX_CONF_DIR == /usr/lib/finite/fedora-nix-pilot ]]
 [[ -v NIX_USER_CONF_FILES && -z $NIX_USER_CONF_FILES && ! -v NIX_CONFIG ]]
-jq -e '.schema == 3 and .foundation == "finite" and .hardware == "generic-x86_64"' "$2" >/dev/null
+jq -e '.schema == 4 and .foundation == "finite" and .hardware == "generic-x86_64"' "$2" >/dev/null
 
 nix store ping >/dev/null
 fixture=$(readlink -e /nix/var/nix/gcroots/finite-roundtrip)
