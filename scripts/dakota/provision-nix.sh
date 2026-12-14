@@ -92,15 +92,34 @@ check_mapped_library() {
   return 1
 }
 
+# Only the SELinux UKI prepares a separately labeled copy before activation.
+community_daemon() {
+  if [[ -x /usr/libexec/finite-nix-prepare-executables ]]; then
+    echo /.finite-nix/build-hook/nix-daemon
+  else
+    echo "$1/bin/nix-daemon"
+  fi
+}
+
+check_private_daemon() {
+  local running=$1 private=$2 public=$3
+  [[ ! -L $private && $running -ef $private && ! $running -ef $public ]] ||
+    die 'the private Nix daemon must have a separate inode'
+  cmp -s "$running" "$public" || die 'the private Nix daemon differs from the verified executable'
+}
+
 # Guest checks use the same receipt and file validation as provisioning.
 check_provider_runtime() {
-  local pid=$1 receipt=$2 runtime library group worker root
+  local pid=$1 receipt=$2 runtime library group worker root executable
   local -a workers
   [[ $pid =~ ^[1-9][0-9]*$ ]] || die 'missing Nix service PID'
   runtime=$(jq -er .runtime "$receipt")
   library=$(jq -er .library "$receipt")
+  executable=$runtime/bin/nix
   case $(jq -er .provider "$receipt") in
-    community) workers=("$pid") ;;
+    community)
+      workers=("$pid")
+      executable=$(community_daemon "$runtime") ;;
     determinate)
       printf '%s  %s\n' "$(jq -er .companionSha256 "$receipt")" "/proc/$pid/exe" |
         sha256sum --check --status || die 'unexpected running Determinate companion'
@@ -111,8 +130,11 @@ check_provider_runtime() {
   esac
   for worker in "${workers[@]}"; do
     root=/proc/$worker/root
-    [[ $worker =~ ^[1-9][0-9]*$ && /proc/$worker/exe -ef $root$runtime/bin/nix ]] || continue
+    [[ $worker =~ ^[1-9][0-9]*$ && /proc/$worker/exe -ef $root$executable ]] || continue
     verify_runtime_files "$root/nix/store" "$receipt"
+    if [[ $executable == /.finite-nix/* ]]; then
+      check_private_daemon "/proc/$worker/exe" "$root$executable" "$root$runtime/bin/nix"
+    fi
     if check_mapped_library "$root$library" "/proc/$worker/maps"; then return 0; fi
   done
   die 'no active Nix daemon mapped the verified store library'
@@ -223,7 +245,7 @@ verify_runtime_files "$payload/store" "$receipt"
 if [[ $provider == community ]]; then
   [[ ! -e $units/finite-nix-companion.socket && ! -L $units/finite-nix-companion.socket && ! -e $control/determinate-nixd ]] ||
     die 'refusing to replace an existing Determinate installation'
-  daemon=$runtime/bin/nix-daemon
+  daemon=$(community_daemon "$runtime")
 else
   printf '%s  %s\n' "$(jq -er .companionSha256 "$receipt")" "$companion" |
     sha256sum --check --status || die 'the staged companion does not match the receipt'

@@ -3,7 +3,7 @@ set -euo pipefail
 
 state=/var/lib/finite-nix
 receipt=$state/control/runtime.json
-hook=$state/control/build-hook/nix
+private=$state/control/build-hook
 runtime=$(jq -er '.runtime' "$receipt")
 [[ $runtime =~ ^/nix/store/[0-9a-z]{32}-(determinate-)?nix-[0-9]+\.[0-9]+\.[0-9]+$ ]]
 provider=$(jq -er '.provider' "$receipt")
@@ -26,6 +26,21 @@ printf '%s  %s\n' "$sha256" "$source" | sha256sum --check
 
 # The multicall binary dispatches its private subcommand by argv. A separate
 # inode and root-only directory keep its SELinux type off the public client.
-install -d -o root -g root -m 0700 "${hook%/*}"
-install -C -o root -g root -m 0500 -T "$source" "$hook"
-[[ ! "$source" -ef "$hook" ]]
+[[ ! -L $private ]]
+install -d -o root -g root -m 0700 "$private"
+install_private() {
+    local path=$private/$1
+    [[ ! -L $path && ! $source -ef $path ]]
+    if [[ -e $path ]]; then
+        [[ -f $path && $(stat -c %h "$path") == 1 ]]
+    fi
+    install -C -o root -g root -m 0500 -T "$source" "$path"
+    [[ $(stat -c '%u:%g:%a:%h' "$path") == 0:0:500:1 ]]
+    printf '%s  %s\n' "$sha256" "$path" | sha256sum --check
+}
+install_private nix
+# Community workers re-exec /proc/self/exe on every socket connection.
+# Neither the public client nor the remote scheduling hook is a daemon entry point.
+if [[ $provider == community ]]; then
+    install_private nix-daemon
+fi

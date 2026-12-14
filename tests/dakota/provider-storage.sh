@@ -86,6 +86,15 @@ for name in community determinate; do
     reject verify_runtime_receipt "$name" "$runtime" "$pin" "$work/invalid"
   done
   if [[ $name == community ]]; then
+    private=$work/nix-daemon
+    cp "$bin/nix" "$private"
+    ln -s "$private" "$work/running"
+    check_private_daemon "$work/running" "$private" "$bin/nix"
+    reject check_private_daemon "$bin/nix" "$private" "$bin/nix"
+    reject check_private_daemon "$work/running" "$work/running" "$bin/nix"
+    reject check_private_daemon "$bin/nix" "$bin/nix" "$bin/nix"
+    echo tampered > "$private"
+    reject check_private_daemon "$work/running" "$private" "$bin/nix"
     for mutation in '.runtime = .installer.runtime' '.installer.runtime = .runtime'; do
       jq "$mutation" "$pin" > "$work/invalid"
       reject verify_runtime_receipt "$name" "$runtime" "$work/invalid" "$receipt"

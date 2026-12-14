@@ -10,9 +10,11 @@ restorecon=("$bundle/lib/ld-linux-x86-64.so.2" --library-path "$bundle/lib" "$bu
 runtime=$(jq -er '.runtime' "$state/control/runtime.json")
 
 # Check the entry points and directories prepared for socket activation.
-# The hook may have a fresh inode even on an otherwise unchanged boot.
+# Private executables may have fresh inodes even on an otherwise unchanged boot.
 if [[ $(< /nix/.finite-provider) == determinate ]]; then
     "${restorecon[@]}" "$state/control/determinate-nixd" /nix/var/determinate
+else
+    "${restorecon[@]}" "$state/control/build-hook/nix-daemon"
 fi
 "${restorecon[@]}" /var /var/lib "$state" /nix "$store" "$runtime/bin/nix" \
     "$state/control/build-hook" "$state/control/build-hook/nix" \

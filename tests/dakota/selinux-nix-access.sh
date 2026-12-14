@@ -58,7 +58,8 @@ permission() {
 
 for manager in init_t kernel_t; do
   transition "$manager" finite_nix_daemon_exec_t finite_nix_supervisor_t
-  transition "$manager" finite_nix_community_exec_t finite_nix_daemon_t
+  transition "$manager" finite_nix_worker_exec_t finite_nix_daemon_t
+  transition "$manager" finite_nix_community_exec_t "$manager"
   permission allow "$manager" system_r:finite_nix_supervisor_t process transition
   permission allow "$manager" system_r:finite_nix_daemon_t process transition
 done
@@ -66,6 +67,12 @@ transition finite_nix_supervisor_t finite_nix_runtime_exec_t finite_nix_daemon_t
 transition finite_nix_daemon_t bin_t finite_nix_build_t
 transition finite_nix_daemon_t finite_nix_runtime_exec_t finite_nix_build_t
 transition finite_nix_daemon_t finite_nix_community_exec_t finite_nix_build_t
+transition finite_nix_daemon_t finite_nix_worker_exec_t finite_nix_daemon_t
+permission allow finite_nix_daemon_t object_r:finite_nix_worker_exec_t file execute_no_trans
+permission deny finite_nix_daemon_t object_r:finite_nix_worker_exec_t file write
+for perm in execute entrypoint write; do
+  permission deny finite_nix_build_t object_r:finite_nix_worker_exec_t file "$perm"
+done
 transition finite_nix_daemon_t finite_nix_hook_exec_t finite_nix_daemon_t
 permission allow finite_nix_daemon_t object_r:finite_nix_hook_exec_t file execute_no_trans
 permission deny finite_nix_build_t object_r:finite_nix_hook_dir_t dir search
@@ -138,6 +145,7 @@ for type in finite_nix_state_t finite_nix_cache_t finite_nix_companion_state_t f
   permission deny finite_nix_build_t "object_r:$type" file write
 done
 permission deny finite_nix_build_t system_r:finite_nix_daemon_t process transition
+permission deny finite_nix_daemon_t object_r:shadow_t file read
 permission deny finite_nix_daemon_t object_r:shadow_t file write
 
 # The policy queries alone do not prove that the live inodes received these
@@ -162,7 +170,16 @@ if [[ -f $receipt ]]; then
     determinate)
       runtime_type=finite_nix_runtime_exec_t
       check_label /var/lib/finite-nix/control/determinate-nixd finite_nix_daemon_exec_t ;;
-    community) runtime_type=finite_nix_community_exec_t ;;
+    community)
+      runtime_type=finite_nix_community_exec_t
+      private=/var/lib/finite-nix/control/build-hook
+      check_label "$private" finite_nix_hook_dir_t
+      check_label "$private/nix-daemon" finite_nix_worker_exec_t
+      check_label "$private/nix" finite_nix_hook_exec_t
+      [[ $(stat -c '%u:%g:%a' "$private") == 0:0:700 ]]
+      [[ $(stat -c '%u:%g:%a:%h' "$private/nix-daemon") == 0:0:500:1 ]]
+      [[ ! "$private/nix-daemon" -ef "$private/nix" && ! "$private/nix-daemon" -ef "$runtime/bin/nix" ]]
+      cmp "$private/nix-daemon" "$runtime/bin/nix" ;;
     *) exit 1 ;;
   esac
   for prefix in /nix /var/home/nix; do

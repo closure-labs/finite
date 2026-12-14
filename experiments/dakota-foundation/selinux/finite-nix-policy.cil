@@ -13,6 +13,7 @@
 (type finite_nix_daemon_exec_t)
 (type finite_nix_runtime_exec_t)
 (type finite_nix_community_exec_t)
+(type finite_nix_worker_exec_t)
 (type finite_nix_hook_exec_t)
 (type finite_nix_hook_dir_t)
 (type finite_nix_state_t)
@@ -29,12 +30,13 @@
 (type finite_nix_build_tmp_t)
 (type finite_nix_rootfs_t)
 (typeattributeset file_type
-    (finite_nix_daemon_exec_t finite_nix_runtime_exec_t finite_nix_community_exec_t finite_nix_hook_exec_t finite_nix_hook_dir_t
+    (finite_nix_daemon_exec_t finite_nix_runtime_exec_t finite_nix_community_exec_t
+     finite_nix_worker_exec_t finite_nix_hook_exec_t finite_nix_hook_dir_t
      finite_nix_state_t finite_nix_state_root_t
      finite_nix_cache_t finite_nix_config_t finite_nix_companion_state_t finite_nix_socket_t finite_nix_logger_socket_t
      finite_nix_store_t finite_nix_build_tmp_t finite_nix_rootfs_t
      finite_nix_gcroot_t finite_nix_auto_gcroot_t finite_nix_build_log_t))
-(typeattributeset exec_type (finite_nix_daemon_exec_t finite_nix_runtime_exec_t finite_nix_community_exec_t))
+(typeattributeset exec_type (finite_nix_daemon_exec_t finite_nix_runtime_exec_t finite_nix_community_exec_t finite_nix_worker_exec_t))
 
 (macro finite_nix_auto_transition ((type caller) (type exe) (type child))
     (allow caller exe (file (getattr open read execute map)))
@@ -48,8 +50,13 @@
 (call finite_nix_auto_transition (init_t finite_nix_daemon_exec_t finite_nix_supervisor_t))
 (call finite_nix_auto_transition (kernel_t finite_nix_daemon_exec_t finite_nix_supervisor_t))
 (call finite_nix_auto_transition (finite_nix_supervisor_t finite_nix_runtime_exec_t finite_nix_daemon_t))
-(call finite_nix_auto_transition (init_t finite_nix_community_exec_t finite_nix_daemon_t))
-(call finite_nix_auto_transition (kernel_t finite_nix_community_exec_t finite_nix_daemon_t))
+; Community Nix re-execs its own inode for each connection. Only the
+; root-only daemon copy may do this without entering the builder domain.
+(allow init_t finite_nix_hook_dir_t (dir (getattr search)))
+(allow kernel_t finite_nix_hook_dir_t (dir (getattr search)))
+(call finite_nix_auto_transition (init_t finite_nix_worker_exec_t finite_nix_daemon_t))
+(call finite_nix_auto_transition (kernel_t finite_nix_worker_exec_t finite_nix_daemon_t))
+(allow finite_nix_daemon_t finite_nix_worker_exec_t (file (execute_no_trans)))
 
 ; Nix runs its trusted build scheduling hook as root. A private copy of the
 ; pinned multicall binary distinguishes the hook from user-chosen builders.
