@@ -9,7 +9,7 @@ pin=$root/sources/dakota-determinate-successor.json
 target=$stage/usr/lib/finite/dakota-nix/payload
 [[ -d $stage && ! -e $target ]]
 cmp -- "$pin" "$source_payload/determinate-nix.json"
-version=$(jq -er '.version | select(. == "3.24.5")' "$pin")
+version=$(jq -er '.version | select(. == "3.25.0")' "$pin")
 companion_url=$(jq -er '.determinateNixd.url' "$pin")
 companion_sha=$(jq -er '.determinateNixd.sha256 | select(test("^[0-9a-f]{64}$"))' "$pin")
 [[ $(jq -er '.determinateNixd.version' "$pin") == "$version" ]]

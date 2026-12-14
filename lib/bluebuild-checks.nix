@@ -31,7 +31,7 @@
       ../tests
       ../modules/outputs.nix
       ../lib
-      ../patches/nix/completed-resume-416-determinate-3.24.5.patch
+      ../patches/nix/completed-resume-416.patch
       ../sources
       ../cosign.pub
       ../VERSION

@@ -20,7 +20,7 @@
 
   inputs = {
     # Temporary native upstream backport; remove when a released fix is verified.
-    native-nix.url = "github:DeterminateSystems/nix-src/f43bee4f45c2d42e7d1f4e37908ec5c7bb0fdba1";
+    native-nix.url = "github:DeterminateSystems/nix-src/c767ae7a4446ed6ab469bd44b3850ea11bb91bb2";
     # Update Den and the gen hub together: newer Den APIs may require a newer schema.
     den.url = "github:denful/den/90c303be407632d3983fb619e714c53b2349b8e6";
 

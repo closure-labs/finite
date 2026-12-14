@@ -15,19 +15,26 @@ nix_stub="${test_root}/nix"
 } >"${nix_stub}"
 chmod 0755 "${nix_stub}"
 
-FINITE_TEST_NIX_VERSION='nix (Determinate Nix 3.21.9) 2.34.8' \
-	bash "${checker}" 3.21.9 "${nix_stub}" >/dev/null
-FINITE_TEST_NIX_VERSION='nix (Determinate Nix 3.22.0) 2.35.0' \
-	bash "${checker}" 3.21.9 "${nix_stub}" >/dev/null
+for pin in determinate-nix dakota-determinate-successor; do
+	source_pin="${repo_root}/sources/${pin}.json"
+	minimum="$(jq -er .minimumRuntimeVersion "${source_pin}")"
+	version="$(jq -er .version "${source_pin}")"
+	printf '%s\n' 3.25.0 "${minimum}" "${version}" | sort --version-sort --check=silent
+	FINITE_TEST_NIX_VERSION="nix (Determinate Nix ${version}) 2.35.6" \
+		bash "${checker}" "${minimum}" "${nix_stub}" >/dev/null
+done
 
-if FINITE_TEST_NIX_VERSION='nix (Determinate Nix 3.21.8) 2.34.8' \
-	bash "${checker}" 3.21.9 "${nix_stub}" >/dev/null 2>&1; then
+FINITE_TEST_NIX_VERSION='nix (Determinate Nix 3.25.1) 2.35.6' \
+	bash "${checker}" 3.25.0 "${nix_stub}" >/dev/null
+
+if FINITE_TEST_NIX_VERSION='nix (Determinate Nix 3.24.5) 2.35.6' \
+	bash "${checker}" 3.25.0 "${nix_stub}" >/dev/null 2>&1; then
 	echo 'An outdated Determinate Nix runtime was unexpectedly accepted' >&2
 	exit 1
 fi
 
 if FINITE_TEST_NIX_VERSION='nix (Nix) 2.34.8' \
-	bash "${checker}" 3.21.9 "${nix_stub}" >/dev/null 2>&1; then
+	bash "${checker}" 3.25.0 "${nix_stub}" >/dev/null 2>&1; then
 	echo 'An upstream Nix runtime was unexpectedly accepted' >&2
 	exit 1
 fi

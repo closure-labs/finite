@@ -11,7 +11,7 @@ let
   upstream = builtins.getFlake "github:DeterminateSystems/nix-src/${backport.revision}?narHash=${sourceNarHash}";
   runtimePkgs = import upstream.inputs.nixpkgs {inherit system;};
 
-  patchFile = ../../patches/nix/completed-resume-416-determinate-3.24.5.patch;
+  patchFile = ../../patches/nix/completed-resume-416.patch;
   patch = builtins.path {
     path = patchFile;
     name = "completed-resume-416.patch";
@@ -37,7 +37,7 @@ in {
   iso-host-tools = pkgs.just;
 
   payload = assert backport != null;
-  assert pin.version == "3.24.5";
+  assert pin.version == "3.25.0";
   assert upstream.rev == backport.revision;
   assert builtins.hashFile "sha256" patchFile == backport.patchSha256;
     pkgs.runCommand "finite-dakota-nix-payload" {} ''

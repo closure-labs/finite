@@ -35,7 +35,7 @@ jobs:
         with:
           job-profile: image
           resource-mode: native-qualification
-          installer-tag: v3.24.5
+          installer-tag: v3.25.0
       - uses: $/.github/actions/setup-cosign
       - name: Prepare the disposable Dakota ISO builder
         run: |
@@ -109,7 +109,7 @@ jobs:
         with:
           job-profile: image
           resource-mode: native-qualification
-          installer-tag: v3.24.5
+          installer-tag: v3.25.0
       - uses: $/.github/actions/setup-vm-tools
       - name: Prepare the disposable VM host
         run: |

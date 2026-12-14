@@ -20,7 +20,7 @@ inputs:
   installer-tag:
     description: Determinate installer release tag
     required: false
-    default: v3.24.3
+    default: v3.25.0
   merge-queue-token:
     description: Optional GitHub Actions secret used for trusted update pull requests
     required: false
@@ -54,7 +54,7 @@ runs:
       run: python3 scripts/ci/nix-resources.py
 
     - name: Install Determinate Nix
-      uses: DeterminateSystems/determinate-nix-action@dc616ff0f765e3d16f5719801515cdfbddd37cd2 # v3.24.4
+      uses: DeterminateSystems/determinate-nix-action@cd3e3d6d91e9e7ba9b416a3ad5e5ea1fbc2c072f # v3.25.0
       # Disable implicit FlakeHub login only during installation; later signing
       # and attestation steps retain their own OIDC access.
       env:
