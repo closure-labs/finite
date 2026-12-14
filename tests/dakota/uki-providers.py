@@ -65,10 +65,17 @@ class ProviderChecks(unittest.TestCase):
         for provider, other in (('community', 'determinate'), ('determinate', 'community')):
             evidence = {'from': provider, 'via': other, 'restored': provider, 'databaseSchema': 10,
                         'profiles': True, 'sandbox': True, 'completedResume': True, 'signedNars': True}
-            console = BOOT + USER + f'FINITE_UKI_VM_PROVIDER {provider}\nFINITE_UKI_VM_ROUNDTRIP '
+            roots = (f'FINITE_UKI_VM_LIVE_GC {provider} initial\n'
+                     f'FINITE_UKI_VM_LIVE_GC {other} alternate\n'
+                     f'FINITE_UKI_VM_LIVE_GC {provider} restored\n')
+            console = BOOT + USER + f'FINITE_UKI_VM_PROVIDER {provider}\n' + roots + 'FINITE_UKI_VM_ROUNDTRIP '
             installed = Mock(return_value=console + json.dumps(evidence))
             with patch.dict(round_trip.__globals__, installed=installed):
                 self.assertEqual(round_trip(ROOT, IMAGE, [], provider), evidence)
+                for wrong in ('', roots * 2, roots.replace(other, provider), roots.replace('restored', 'initial')):
+                    with self.subTest(provider=provider, roots=wrong), self.assertRaisesRegex(ValueError, 'live GC'):
+                        installed.return_value = console.replace(roots, wrong) + json.dumps(evidence)
+                        round_trip(ROOT, IMAGE, [], provider)
                 for key, value in evidence.items():
                     with self.subTest(provider=provider, key=key), self.assertRaises(ValueError):
                         installed.return_value = console + json.dumps({**evidence, key: False if value is True else ''})

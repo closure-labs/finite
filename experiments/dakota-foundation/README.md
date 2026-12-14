@@ -41,6 +41,9 @@ export NIX_CONF_DIR=/var/lib/finite-nix/control/config NIX_REMOTE=daemon
 
 ## Permissive SELinux candidate
 
+The [supervisor and garbage collection checks](procfs.md) distinguish
+startup process scans from the store daemon's discovery of live paths.
+
 ```sh
 experiments/dakota-foundation/build-selinux.sh
 ```

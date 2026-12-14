@@ -96,6 +96,13 @@ permission allow user_u:user_r:user_t:s0 object_r:finite_nix_socket_t sock_file 
 permission deny user_u:user_r:user_t:s0 object_r:finite_nix_logger_socket_t sock_file write
 
 permission allow finite_nix_supervisor_t system_r:finite_nix_daemon_t process transition
+# The store daemon discovers runtime GC roots. Its supervisor must not
+# acquire access to other services' procfs entries to take system snapshots.
+for peer in init_t kernel_t unconfined_service_t; do
+  permission deny finite_nix_supervisor_t "system_r:$peer" dir search
+  permission deny finite_nix_supervisor_t "system_r:$peer" file read
+  permission deny finite_nix_supervisor_t "system_r:$peer" lnk_file read
+done
 for type in finite_nix_state_t finite_nix_cache_t; do
   for perm in lock map open create unlink write; do
     permission allow finite_nix_daemon_t "object_r:$type" file "$perm"
