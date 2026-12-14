@@ -34,7 +34,8 @@ PHASES = providers.PHASES
 INPUT_ROOTS = ('.github/actions/', '.tack/', 'experiments/dakota-foundation/', 'files/dakota/', 'lib/', 'patches/nix/',
                'scripts/dakota/', 'scripts/native-installer/', 'sources/', 'tests/dakota/')
 INPUTS = {WORKFLOW, '.github/workflows/dakota-community-nix.yml', 'scripts/ci/dakota_provider_evidence.py',
-          'tests/nix/completed-resume-416.py', 'files/system/usr/share/finite/secure-boot/finite-boot.pem',
+          'tests/nix/completed-resume-416.py', 'tests/nix/community-resume-416.py',
+          'files/system/usr/share/finite/secure-boot/finite-boot.pem',
           'flake.lock', 'devenv.lock', 'secretspec.toml',
           *('scripts/bluebuild/' + name for name in ('seal-native.py', 'dakota_uki.py', 'native_oci.py',
                                                      'verify-native-oci.py', 'check-native-nix-nars.py')),

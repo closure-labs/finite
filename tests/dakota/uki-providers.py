@@ -1,8 +1,10 @@
 """Exercise UKI test admission and guest evidence checks without a signing key or KVM."""
 import contextlib
+import hashlib
 import json
 from pathlib import Path
 import runpy
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -71,6 +73,72 @@ class ProviderChecks(unittest.TestCase):
                     with self.subTest(provider=provider, key=key), self.assertRaises(ValueError):
                         installed.return_value = console + json.dumps({**evidence, key: False if value is True else ''})
                         round_trip(ROOT, IMAGE, [], provider)
+
+    def test_download_controls_are_bound_to_both_kit_executables(self):
+        check = VM['download_evidence']
+        order = ('determinate', 'community')
+        with tempfile.TemporaryDirectory() as directory:
+            kit = Path(directory)
+            records = []
+            for provider in order:
+                runtime = '/nix/store/' + provider
+                payload = kit / 'usr/lib/finite/dakota-nix' / ('payload' if provider == 'determinate' else 'payload-community')
+                payload.mkdir(parents=True)
+                (payload / 'runtime.json').write_text(json.dumps(dict(provider=provider, runtime=runtime)))
+                resume = dict(binary=runtime + '/bin/nix', status='pass', ranges=[None, 'bytes=262144-'],
+                              exitStatus=0, payloadBytes=262144, delivered=True)
+                cases = [dict(case=name, accepted=name.startswith('signed'), narRequests=requests)
+                         for name, requests in (('signed', 1), ('unsigned', 0), ('wrong-key', 0),
+                                                ('bad-hash', 1), ('signed-complete', 2))]
+                signed = dict(target='daemon', status='pass', persistentTrustChanged=False,
+                              requireSignatures=True, cases=cases)
+                records.append(f'FINITE_UKI_VM_DOWNLOADS {runtime}\n' + json.dumps(resume, indent=2)
+                               + '\n' + json.dumps(signed) + '\n')
+            self.assertEqual(tuple(check(''.join(records), kit, order)), order)
+            for bad in ('', records[0], records[1].replace('community/bin', 'installer/bin'),
+                        records[1].replace('bytes=262144-', 'bytes=262143-'),
+                        records[1].replace('wrong-key', 'signed'), records[1].replace('daemon', 'local'),
+                        records[1].replace('"narRequests": 0', '"narRequests": 1'),
+                        records[1].replace('"persistentTrustChanged": false', '"persistentTrustChanged": true'),
+                        records[1].replace('"narRequests": 2', '"narRequests": 1')):
+                with self.assertRaises(ValueError):
+                    check(records[0] + bad, kit, order)
+
+    def test_policy_selects_only_evaluated_patched_paths(self):
+        script = ROOT / 'experiments/dakota-foundation/build-selinux.sh'
+        determinate = '/nix/store/' + 'a' * 32 + '-determinate-nix-3.25.0'
+        community = '/nix/store/' + 'b' * 32 + '-nix-2.36.1'
+        installer = '/nix/store/' + 'c' * 32 + '-nix-2.36.1'
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            sources = work / 'sources'
+            sources.mkdir()
+            policy = work / 'experiments/dakota-foundation'
+            (policy / 'selinux').mkdir(parents=True)
+            (policy / 'selinux/Containerfile').touch()
+            (policy / script.name).write_text(script.read_text())
+            data = dict(url='fixture', sha256=hashlib.sha256(b'').hexdigest())
+            (sources / 'dakota-determinate-successor.json').write_text(json.dumps(
+                dict(version='3.25.0', selinuxPolicy=data, selinuxFileContexts=data)))
+            for declared, evaluated in ((community, community), (community, installer), (installer, installer)):
+                (sources / 'dakota-community-nix.json').write_text(json.dumps(
+                    dict(version='2.36.1', runtime=declared, installer=dict(runtime=installer))))
+                result = subprocess.run(['bash', '-c', """
+                    nix() { [[ $* == *communityRuntime.outPath* ]] || exit 1; echo "$NIX_PATHS"; }
+                    curl() { touch "${!#}"; }
+                    podman() { cp "${!#}/runtimes" selected; }
+                    NIX_PATHS=$1
+                    source experiments/dakota-foundation/build-selinux.sh
+                """, 'test', json.dumps(dict(determinate=determinate, community=evaluated))],
+                    cwd=work, capture_output=True, text=True)
+                if declared == evaluated == community:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual((work / 'selected').read_text().splitlines(),
+                                     [determinate + ' finite_nix_runtime_exec_t', community + ' finite_nix_community_exec_t'])
+                    (work / 'selected').unlink()
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse((work / 'selected').exists())
 
     def test_permissive_audit_rejects_unexpected_permissions_or_missing_boot_records(self):
         denial = ('FINITE_UKI_VM_AVC avc:  denied  { add_name } for pid=1 '

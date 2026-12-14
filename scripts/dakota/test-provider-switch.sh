@@ -49,6 +49,7 @@ check_provider() {
     as_user nix store info --store daemon --json | jq -e '.url == "daemon" and .trusted == false' >/dev/null
     pid=$(systemctl show --value --property=MainPID finite-nix-daemon.service)
     [[ $pid =~ ^[1-9][0-9]*$ ]]
+    check_provider_runtime "$pid" "$state/control/runtime.json"
     if [[ $expected == determinate ]]; then
         [[ /proc/$pid/exe -ef "$state/control/determinate-nixd" ]]
         grep -q ':finite_nix_supervisor_t:' "/proc/$pid/attr/current"
@@ -93,7 +94,7 @@ NIX
 }
 
 check_downloads() {
-    echo "Checking HTTP 416 and signed substitutions for $runtime"
+    echo "FINITE_UKI_VM_DOWNLOADS $runtime"
     # Collect both failures and still run the reverse transition. A failed or
     # inconclusive control prevents qualification, even if rollback succeeds.
     as_user timeout 180 python3 -I "$kit/completed-resume-416.py" "$runtime/bin" || resumed=false
@@ -162,6 +163,7 @@ trap 'echo "Provider round trip failed at line $LINENO" >&2' ERR
 kit=$1
 media=/dev/disk/by-id/virtio-finite-dakota-nix
 [[ -b $media && $(blockdev --getro "$media") == 1 && $media -ef $(findmnt -nro SOURCE --mountpoint "$kit") ]]
+source "$kit/provision-nix.sh"
 [[ /nix -ef /var/home/nix && $(< /nix/.finite-provider) == "$2" ]]
 state=/var/lib/finite-nix
 scratch=$(mktemp -d /var/lib/finite-roundtrip.XXXXXXXX)

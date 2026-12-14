@@ -19,6 +19,101 @@ verify_seed_ownership() {
     die 'the installed Nix runtime closure contains non-root-owned files; rebuild or restore the private store from a trusted source'
 }
 
+# Both providers use a source-pinned runtime and a patched store library.
+# Only Determinate also starts a separately pinned companion.
+verify_runtime_receipt() {
+  local provider=$1 runtime=$2 pin=$3 receipt=$4 package version library
+  case $provider in
+    determinate) package=determinate-nix ;;
+    community) package=nix ;;
+    *) die 'unknown Nix provider' ;;
+  esac
+  [[ $runtime =~ ^/nix/store/[0-9a-z]{32}-$package-([0-9]+\.[0-9]+\.[0-9]+)$ ]] ||
+    die 'invalid provider runtime path'
+  version=${BASH_REMATCH[1]}
+  library=$(jq -er '.library | strings' "$receipt") || die 'missing Nix store library'
+  [[ $library =~ ^/nix/store/[0-9a-z]{32}-$package-store-[0-9.]+/lib/libnixstore\.so$ &&
+     $library == *"-$package-store-$version/lib/libnixstore.so" ]] ||
+    die 'invalid provider library path'
+  jq -e --slurpfile pin "$pin" --arg provider "$provider" --arg runtime "$runtime" --arg version "$version" '
+    def sha256: type == "string" and test("^[0-9a-f]{64}$");
+    ($pin | length) == 1 and $pin[0].schema == 1 and $pin[0].architecture == "x86_64-linux" and
+    .schema == 1 and .provider == $provider and .runtime == $runtime and
+    .version == $version and .version == $pin[0].version and
+    (.sourceRevision | type == "string" and test("^[0-9a-f]{40}$")) and
+    .sourceRevision == $pin[0].nativeBackport.revision and
+    .patchSha256 == $pin[0].nativeBackport.patchSha256 and
+    .patchedSourceSha256 == $pin[0].nativeBackport.patchedSourceSha256 and
+    ([.patchSha256, .patchedSourceSha256, .binarySha256, .librarySha256] | all(.[]; sha256)) and
+    (if $provider == "determinate" then
+       .version == $pin[0].determinateNixd.version and (.companionSha256 | sha256) and
+       .companionSha256 == $pin[0].determinateNixd.sha256
+     else
+       .runtime == $pin[0].runtime and .runtime != $pin[0].installer.runtime and
+       (has("companionSha256") | not)
+     end)
+  ' "$receipt" >/dev/null || die 'the Nix payload differs from the reviewed provider or source pins'
+}
+
+verify_runtime_files() {
+  local store=$1 receipt=$2 mode=${3:-complete} runtime library binary path hash
+  runtime=$(jq -er .runtime "$receipt")
+  library=$(jq -er .library "$receipt")
+  binary=$store/${runtime##*/}/bin/nix
+  if [[ $mode == complete || -e $store/${runtime##*/} || -L $store/${runtime##*/} ]]; then
+    [[ -f $binary && ! -L $binary && $binary -ef $binary-store && $binary -ef $binary-daemon &&
+       $binary -ef $binary-prefetch-url ]] ||
+      die 'the Nix CLI and daemon must share the verified executable'
+    hash=$(jq -er .binarySha256 "$receipt")
+    printf '%s  %s\n' "$hash" "$binary" | sha256sum --check --status ||
+      die 'the Nix executable does not match the receipt'
+  fi
+  path=$store/${library#/nix/store/}
+  if [[ $mode == complete || -e ${path%/lib/*} || -L ${path%/lib/*} ]]; then
+    hash=$(jq -er .librarySha256 "$receipt")
+    printf '%s  %s\n' "$hash" "$path" | sha256sum --check --status ||
+      die 'the patched Nix store library does not match the receipt'
+  fi
+}
+
+# A private daemon root and a host bind mount can name the same inode
+# differently. Match the executable mapping by device and inode instead.
+check_mapped_library() {
+  local library=$1 maps=$2 major minor inode device
+  read -r major minor inode < <(stat -Lc '%Hd %Ld %i' -- "$library") || return 1
+  printf -v device '%02x:%02x' "$major" "$minor"
+  awk -v dev="$device" -v ino="$inode" '
+    $2 ~ /x/ && $4 == dev && ("i" $5) == ("i" ino) { matched=1 }
+    END { exit !matched }
+  ' "$maps"
+}
+
+# Guest checks use the same receipt and file validation as provisioning.
+check_provider_runtime() {
+  local pid=$1 receipt=$2 runtime library group worker root
+  local -a workers
+  [[ $pid =~ ^[1-9][0-9]*$ ]] || die 'missing Nix service PID'
+  runtime=$(jq -er .runtime "$receipt")
+  library=$(jq -er .library "$receipt")
+  case $(jq -er .provider "$receipt") in
+    community) workers=("$pid") ;;
+    determinate)
+      printf '%s  %s\n' "$(jq -er .companionSha256 "$receipt")" "/proc/$pid/exe" |
+        sha256sum --check --status || die 'unexpected running Determinate companion'
+      group=$(systemctl show --value --property=ControlGroup finite-nix-daemon.service)
+      [[ $group == /system.slice/finite-nix-daemon.service ]] || die 'unexpected Nix service cgroup'
+      mapfile -t workers < "/sys/fs/cgroup$group/cgroup.procs" ;;
+    *) die 'unknown running Nix provider' ;;
+  esac
+  for worker in "${workers[@]}"; do
+    root=/proc/$worker/root
+    [[ $worker =~ ^[1-9][0-9]*$ && /proc/$worker/exe -ef $root$runtime/bin/nix ]] || continue
+    verify_runtime_files "$root/nix/store" "$receipt"
+    if check_mapped_library "$root$library" "/proc/$worker/maps"; then return 0; fi
+  done
+  die 'no active Nix daemon mapped the verified store library'
+}
+
 # Never adopt a home directory, an unknown store, or another provider's tree.
 validate_data() {
   local data=$1 control=$2 provider=$3 receipt=$4
@@ -99,43 +194,17 @@ done
 [[ $(< "$payload/provider") == "$provider" && -s $payload/registration && -d $payload/store ]]
 [[ -f $namespace && -s $kit/nix-seed.sh && -s $kit/nix-sysusers.conf && -s $kit/host.conf ]]
 read -r runtime < "$payload/runtime"
-jq -e --arg provider "$provider" --arg runtime "$runtime" '
-  .schema == 1 and .provider == $provider and .runtime == $runtime and
-  (.binarySha256 | strings | test("^[0-9a-f]{64}$"))
-' "$receipt" >/dev/null || die 'invalid provider or runtime receipt'
+verify_runtime_receipt "$provider" "$runtime" "$pin" "$receipt"
+verify_runtime_files "$payload/store" "$receipt"
 if [[ $provider == community ]]; then
-  [[ $runtime =~ ^/nix/store/[0-9a-z]{32}-nix-([0-9]+\.[0-9]+\.[0-9]+)$ ]]
-  jq -e --slurpfile pin "$pin" --arg version "${BASH_REMATCH[1]}" '
-    .version == $version and .version == $pin[0].version and
-    .runtime == $pin[0].runtime and .binarySha256 == $pin[0].binarySha256 and
-    .tarballSha256 == $pin[0].tarball.sha256
-  ' "$receipt" >/dev/null || die 'the community payload differs from the official Nix release pin'
   [[ ! -e $units/finite-nix-companion.socket && ! -L $units/finite-nix-companion.socket && ! -e $control/determinate-nixd ]] ||
     die 'refusing to replace an existing Determinate installation'
   daemon=$runtime/bin/nix-daemon
 else
-  [[ $runtime =~ ^/nix/store/[0-9a-z]{32}-determinate-nix-([0-9]+\.[0-9]+\.[0-9]+)$ ]]
-  version=${BASH_REMATCH[1]}
-  library=$(jq -er '.library | strings' "$receipt")
-  [[ $library =~ ^/nix/store/[0-9a-z]{32}-determinate-nix-store-[0-9.]+/lib/libnixstore.so$ ]]
-  [[ $library == *"-determinate-nix-store-$version/lib/libnixstore.so" ]]
-  jq -e --slurpfile pin "$pin" --arg runtime "$runtime" --arg version "$version" '
-    .schema == 1 and .runtime == $runtime and .version == $version and
-    .version == $pin[0].version and .version == $pin[0].determinateNixd.version and
-    .sourceRevision == $pin[0].nativeBackport.revision and .patchSha256 == $pin[0].nativeBackport.patchSha256 and
-    .patchedSourceSha256 == $pin[0].nativeBackport.patchedSourceSha256 and
-    .companionSha256 == $pin[0].determinateNixd.sha256 and
-    ([.binarySha256, .librarySha256, .companionSha256] |
-     all(.[]; type == "string" and test("^[0-9a-f]{64}$")))
-  ' "$receipt" >/dev/null || die 'the Nix payload differs from the reviewed source and companion pins'
-  printf '%s  %s\n' \
-    "$(jq -er .librarySha256 "$receipt")" "$payload/store/${library#/nix/store/}" \
-    "$(jq -er .companionSha256 "$receipt")" "$companion" |
-    sha256sum --check --status || die 'the staged library or companion does not match the receipt'
+  printf '%s  %s\n' "$(jq -er .companionSha256 "$receipt")" "$companion" |
+    sha256sum --check --status || die 'the staged companion does not match the receipt'
   daemon="/.finite-nix/determinate-nixd --nix-bin $runtime/bin daemon"
 fi
-printf '%s  %s\n' "$(jq -er .binarySha256 "$receipt")" "$payload/store/${runtime##*/}/bin/nix" |
-  sha256sum --check --status || die 'the staged Nix executable does not match the receipt'
 
 for path in "$state" /var/home; do
   if [[ ! -e $path && ! -L $path ]]; then install -d -m 0755 "$path"; fi
@@ -171,6 +240,13 @@ if mountpoint -q /nix; then
   [[ /nix -ef $data ]] || die 'another store is mounted on /nix'
 fi
 verify_seed_ownership "$payload" "$data"
+# Before running the staged nix-store, check either output already present
+# on disk. A partial seed can have one output without the other.
+if [[ -f $control/ready ]]; then
+  verify_runtime_files "$data/store" "$receipt"
+else
+  verify_runtime_files "$data/store" "$receipt" partial
+fi
 
 systemd-sysusers "$kit/nix-sysusers.conf"
 expected_gid=$(awk '$1 == "g" && $2 == "nixbld" {print $3}' "$kit/nix-sysusers.conf")
@@ -190,10 +266,6 @@ for specification in "${accounts[@]}"; do
   [[ $(cut -d: -f3-4 <<< "$account") == "$ids" && ,${group##*:}, == *",$name,"* ]] ||
     die "the $name build account differs from the reviewed allocation"
 done
-if [[ -e $data/store/${runtime##*/} ]]; then
-  printf '%s  %s\n' "$(jq -er .binarySha256 "$receipt")" "$data/${runtime#/nix/}/bin/nix" |
-    sha256sum --check --status || die 'the existing runtime differs from the verified kit'
-fi
 if [[ -f $control/ready ]]; then
   [[ -s $data/var/nix/db/db.sqlite && -x $data/${runtime#/nix/}/bin/nix ]] ||
     die 'the installed Nix store is incomplete'
@@ -241,6 +313,7 @@ done
 
 "$control/provision-nix-namespace.sh" seed "$payload"
 verify_seed_ownership "$payload" "$data"
+verify_runtime_files "$data/store" "$receipt"
 for tool in finite-nix nix nix-store nix-build nix-env nix-shell nix-instantiate nix-collect-garbage; do
   ln -sfn -- ../control/provision-nix-namespace.sh "$state/bin/$tool"
 done

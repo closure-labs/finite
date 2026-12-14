@@ -32,10 +32,14 @@ if [[ $phase == begin ]]; then
   boot_stage nix-kit-mounted
   bash "$kit/provision-nix.sh" "$kit" --provider "$provider" >&2
   boot_stage nix-kit-provisioned
+  # Subsequent boots have no provisioning disk. Keep the verified helper
+  # and the first receipt in the disposable guest for the rollback check.
+  install -d -m 0755 "$state"
+  install -m 0400 "$kit/provision-nix.sh" "$state/provision-nix.sh"
+  install -m 0400 /var/lib/finite-nix/control/runtime.json "$state/runtime.json"
   umount "$kit"
   rmdir "$kit"
   trap - EXIT
-  install -d -m 0755 "$state"
   printf '%s
 ' 'Finite Dakota provisioning and rollback witness' > "$state/witness"
   chmod 0644 "$state/witness"
@@ -82,6 +86,9 @@ else
   systemctl is-active --quiet finite-nix-companion.socket
 fi
 systemctl is-active --quiet finite-nix-daemon.service
+cmp "$state/runtime.json" /var/lib/finite-nix/control/runtime.json
+source "$state/provision-nix.sh"
+check_provider_runtime "$(systemctl show --property=MainPID --value finite-nix-daemon.service)" "$state/runtime.json"
 [[ ! -e /nix && ! -L /nix ]]
 boot_stage nix-daemon-verified
 boot_manifest=$(bootc status --json | jq -er .status.booted.image.imageDigest)

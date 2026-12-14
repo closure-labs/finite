@@ -45,8 +45,9 @@ export NIX_CONF_DIR=/var/lib/finite-nix/control/config NIX_REMOTE=daemon
 experiments/dakota-foundation/build-selinux.sh
 ```
 
-The build uses Nix with flake support to evaluate the pinned Determinate
-runtime store path and reads the community runtime from its release pin.
+The build evaluates both patched runtime paths from the same Nix expressions
+as the kit. It checks the community path against its source pin and rejects
+the unmodified installer runtime for this label.
 It layers the pinned Fedora 44 targeted policy and the verified Determinate
 Nix module and file contexts onto the native-store image. Fedora tools run
 with their own dynamic loader and libraries. The early-boot service loads

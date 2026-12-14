@@ -38,7 +38,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.server.nar_length = len(content)
             self.server.ranges.append(self.headers.get('Range'))
             if self.server.case == 'bad-hash':
-                content = content[:-1]+bytes([content[-1] ^ 1])
+                # Corrupt the payload, preserving NAR framing, size and padding.
+                # A parser error would not demonstrate hash verification.
+                offset = content.index(b'Finite signed NAR fixture: ')
+                content = content[:offset] + b'f' + content[offset+1:]
             if self.server.case == 'signed-complete':
                 if self.headers.get('Range'):
                     self.send_response(416)
@@ -105,13 +108,15 @@ def validate(runtime, target):
                 if good:
                     physical = Path(path) if target == 'daemon' else Path(target.split('root=', 1)[1])/path.lstrip('/')
                     assert physical.read_bytes() == (root/(case+'.txt')).read_bytes()
-                    assert len(httpd.ranges) == (2 if case == 'signed-complete' else 1)
-                    if case == 'signed-complete': assert httpd.ranges[1] == f'bytes={httpd.nar_length}-'
+                    expected = [None]
+                    if case == 'signed-complete':
+                        expected.append(f'bytes={httpd.nar_length}-')
+                    assert httpd.ranges == expected, 'Unexpected signed NAR request sequence'
                 elif case in ('unsigned', 'wrong-key'):
                     assert not httpd.ranges, 'Untrusted NAR body was requested'
                     assert 'not signed by any of the keys' in result.stderr.lower(), 'Expected signature rejection'
                 else:
-                    assert httpd.ranges and 'hash' in result.stderr.lower(), 'Expected NAR/hash rejection'
+                    assert httpd.ranges and 'hash mismatch' in result.stderr.lower(), 'Expected NAR/hash rejection'
                 rows.append({'case': case, 'expectedAccepted': good, 'accepted': result.returncode == 0,
                              'narRequests': len(httpd.ranges)})
         finally:

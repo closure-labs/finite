@@ -18,6 +18,63 @@ select_provider kit --migrate-storage
 reject select_provider kit --provider other
 reject select_provider kit --provider community --migrate-storage
 reject select_provider kit --switch
+
+# Exercise both patched closures without executing the staged binaries.
+for name in community determinate; do
+  package=nix
+  version=2.36.1
+  if [[ $name == determinate ]]; then package=determinate-nix; version=3.25.0; fi
+  runtime=/nix/store/0123456789abcdef0123456789abcdef-$package-$version
+  library=/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-$package-store-$version/lib/libnixstore.so
+  store=$work/$name
+  bin=$store/${runtime##*/}/bin
+  lib=$store/${library#/nix/store/}
+  receipt=$work/runtime.json
+  pin=$work/pin.json
+  mkdir -p "$bin" "${lib%/*}"
+  printf executable > "$bin/nix"
+  for tool in nix-store nix-daemon nix-prefetch-url; do ln -s nix "$bin/$tool"; done
+  printf library > "$lib.$version"
+  ln -s "libnixstore.so.$version" "$lib"
+  jq -n --arg runtime "$runtime" --arg version "$version" '
+    {schema:1, architecture:"x86_64-linux", version:$version, runtime:$runtime,
+     installer:{runtime:"/nix/store/unpatched"}, determinateNixd:{version:$version,sha256:("c"*64)},
+     nativeBackport:{revision:("d"*40),patchSha256:("e"*64),patchedSourceSha256:("f"*64)}}' >"$pin"
+  jq --arg provider "$name" --arg library "$library" \
+    --arg binary "$(sha256sum <"$bin/nix" | cut -d" " -f1)" \
+    --arg digest "$(sha256sum <"$lib" | cut -d" " -f1)" '
+    {schema, runtime, version, provider:$provider, library:$library, binarySha256:$binary, librarySha256:$digest,
+     sourceRevision:.nativeBackport.revision,patchSha256:.nativeBackport.patchSha256,
+     patchedSourceSha256:.nativeBackport.patchedSourceSha256} +
+    (if $provider == "determinate" then {companionSha256:.determinateNixd.sha256} else {} end)' "$pin" >"$receipt"
+  verify_runtime_receipt "$name" "$runtime" "$pin" "$receipt"
+  verify_runtime_files "$store" "$receipt"
+  verify_runtime_files "$work/empty" "$receipt" partial
+  reject verify_runtime_files "$work/empty" "$receipt"
+  for mutation in '.sourceRevision="a"*40' '.patchSha256="a"*64' '.patchedSourceSha256="a"*64' \
+      'del(.librarySha256)' '.library |= sub("store-";"store-other-")' '.provider="other"' \
+      '.companionSha256="a"*64' 'del(.library)'; do
+    jq "$mutation" "$receipt" > "$work/invalid"
+    reject verify_runtime_receipt "$name" "$runtime" "$pin" "$work/invalid"
+  done
+  if [[ $name == community ]]; then
+    for mutation in '.runtime = .installer.runtime' '.installer.runtime = .runtime'; do
+      jq "$mutation" "$pin" > "$work/invalid"
+      reject verify_runtime_receipt "$name" "$runtime" "$work/invalid" "$receipt"
+    done
+  fi
+  echo tampered >"$lib"
+  reject verify_runtime_files "$store" "$receipt"
+  reject verify_runtime_files "$store" "$receipt" partial
+  printf library >"$lib"
+  echo tampered >"$bin/nix"
+  reject verify_runtime_files "$store" "$receipt"
+  printf executable >"$bin/nix"
+  unlink "$bin/nix-daemon"
+  cp "$bin/nix" "$bin/nix-daemon"
+  reject verify_runtime_files "$store" "$receipt"
+done
+
 state=$work/state
 units=$work/units
 data=$work/home/nix

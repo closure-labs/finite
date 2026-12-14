@@ -26,8 +26,8 @@ if [[ $# == 4 ]]; then
 fi
 git -C "$repo" diff --quiet HEAD -- experiments/dakota-foundation "${camera_inputs[@]}" \
     sources/{boot-signing,dakota,dakota-determinate-successor,dakota-community-nix}.json \
-    flake.nix flake.lock scripts/dakota/provisioning-payload.nix lib/native-nix-backport.nix \
-    patches/nix/completed-resume-416.patch "$certificate" || {
+    flake.nix flake.lock scripts/dakota/provisioning-payload.nix lib/{native,community}-nix-backport.nix \
+    patches/nix/{,community-}completed-resume-416.patch "$certificate" || {
     echo 'Commit the image inputs before building a revision-labeled UKI root.' >&2
     exit 1
 }

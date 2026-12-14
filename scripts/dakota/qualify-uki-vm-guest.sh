@@ -122,6 +122,11 @@ if [[ -b $media ]]; then
         if [[ -n $provider ]]; then selection=(--provider "$provider"); fi
         bash "$kit/provision-nix.sh" "$kit" "${selection[@]}"
         [[ -e $control/ready ]]
+        if [[ -n $provider ]]; then
+            install -d -m 0700 /var/lib/finite-uki-qa
+            install -m 0400 "$kit/provision-nix.sh" /var/lib/finite-uki-qa/provision-nix.sh
+            install -m 0400 "$control/runtime.json" /var/lib/finite-uki-qa/runtime.json
+        fi
         if [[ -f $kit/qualify-uki-home.sh ]]; then
             bash "$kit/selinux-nix-access.sh"
             bash "$kit/qualify-uki-home.sh" "$kit"
@@ -142,7 +147,10 @@ if [[ -e $control/ready ]]; then
         [[ /nix -ef /var/home/nix && $(< /nix/.finite-provider) == "$provider" ]]
         [[ $(jq -er .provider "$control/runtime.json") == "$provider" ]]
         [[ $(< "$control/runtime") == "$(jq -er .runtime "$control/runtime.json")" ]]
+        cmp /var/lib/finite-uki-qa/runtime.json "$control/runtime.json"
+        source /var/lib/finite-uki-qa/provision-nix.sh
         pid=$(systemctl show --property=MainPID --value finite-nix-daemon.service)
+        check_provider_runtime "$pid" "$control/runtime.json"
         if [[ $provider == community ]]; then
             [[ ! -e $control/determinate-nixd ]]
             if systemctl is-active --quiet finite-nix-companion.socket; then exit 1; fi

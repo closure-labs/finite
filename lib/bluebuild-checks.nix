@@ -33,6 +33,7 @@
       ../modules/outputs.nix
       ../lib
       ../patches/nix/completed-resume-416.patch
+      ../patches/nix/community-completed-resume-416.patch
       ../sources
       ../cosign.pub
       ../VERSION

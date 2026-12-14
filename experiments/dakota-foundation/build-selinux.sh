@@ -7,12 +7,15 @@ context=$(mktemp -d)
 trap 'rm -r -- "$context"' EXIT
 cp "$here"/selinux/* "$context/"
 
-# Label only the two executables selected by the reviewed kit sources. Evaluate
-# the Determinate output path without building the patched runtime on this host.
-determinate=$(nix eval --impure --raw --no-write-lock-file --no-update-lock-file \
-    --file "$here/../../scripts/dakota/provisioning-payload.nix" runtime.outPath)
+# Evaluate the same patched outputs as the kit without realizing either
+# closure. The clean installer trial has a different, unmodified Nix executable.
 community_pin=$here/../../sources/dakota-community-nix.json
-community=$(jq -er '.runtime' "$community_pin")
+paths=$(nix eval --impure --json --no-write-lock-file --no-update-lock-file \
+    --file "$here/../../scripts/dakota/provisioning-payload.nix" \
+    --apply 'p: { determinate = p.runtime.outPath; community = p.communityRuntime.outPath; }')
+determinate=$(jq -er .determinate <<<"$paths")
+community=$(jq -er --slurpfile pin "$community_pin" \
+    '.community | select(. == $pin[0].runtime and . != $pin[0].installer.runtime)' <<<"$paths")
 [[ $determinate =~ ^/nix/store/[0-9a-z]{32}-determinate-nix-([0-9]+\.[0-9]+\.[0-9]+)$ ]]
 [[ ${BASH_REMATCH[1]} == "$(jq -er .version "$pin")" ]]
 [[ $community =~ ^/nix/store/[0-9a-z]{32}-nix-([0-9]+\.[0-9]+\.[0-9]+)$ ]]

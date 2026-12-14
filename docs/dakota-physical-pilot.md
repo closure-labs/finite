@@ -117,7 +117,7 @@ sudo bash nix-provisioning/provision-nix.sh nix-provisioning
 /var/lib/finite-nix/bin/nix store ping --store daemon
 ```
 
-To choose upstream community Nix on a fresh installation, use the following
+To choose community Nix on a fresh installation, use the following
 command **instead of** the default provisioning command. The other explicit
 choice is `--provider determinate`.
 
@@ -125,6 +125,11 @@ choice is `--provider determinate`.
 sudo bash nix-provisioning/provision-nix.sh nix-provisioning --provider community
 /var/lib/finite-nix/bin/nix store info --store daemon
 ```
+
+The community option builds the NixOS 2.36.1 source release with Finite's
+[completed-download fix](native-nix-resume-backport.md#community-nix-on-finite-gnome).
+The kit carries the patched CLI, daemon and store library for offline use.
+Qualification runs the original NixOS installer on its own fresh VM.
 
 Both providers use the [community](https://github.com/NixOS/nix-installer/blob/2.36.1/src/planner/ostree.rs)
 and [Determinate](https://github.com/DeterminateSystems/nix-installer/blob/v3.25.0/src/planner/ostree.rs)

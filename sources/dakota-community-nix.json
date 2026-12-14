@@ -2,15 +2,17 @@
   "schema": 1,
   "architecture": "x86_64-linux",
   "version": "2.36.1",
-  "runtime": "/nix/store/1rq6jpv6lpwrv641bfhxmj64w6mc546m-nix-2.36.1",
-  "binarySha256": "8fab603a26f91721d25570e2165647daa9db496aa9b33c7c5947539fc762ea73",
-  "tarball": {
-    "url": "https://releases.nixos.org/nix/nix-2.36.1/nix-2.36.1-x86_64-linux.tar.xz",
-    "sha256": "f2e2db957cdd61d1553e1080e984044413cf46c714ce06ba2e2cc9b84297e678"
-  },
+  "runtime": "/nix/store/qw14nyv7w9prpmisb30nk3g0n2r0sdi9-nix-2.36.1",
   "installer": {
     "url": "https://releases.nixos.org/nix/nix-2.36.1/nix-installer-x86_64-linux",
     "sha256": "99568fe6f04a056b016c8af986cd905a81d5cb1f810bf51908abea511bd7eb81",
     "runtime": "/nix/store/sq37bsl8ijznfm9b8g74573zq7q9ad70-nix-2.36.1"
+  },
+  "nativeBackport": {
+    "revision": "0b61cd2e80319adff5ff233b1dd0149424b5440c",
+    "sourceNarHash": "sha256-CjvipPJ0aDtROtG9A9M/hKnP13+ZJCgei31KsIwUMN4=",
+    "originalSourceSha256": "e34e77b1efcf0c8d8fac4c12b45a578b173b5e8d29f3dbfcc1040a12d33105a8",
+    "patchedSourceSha256": "27a16804d7f65269ead763842ed0d9f07d095e28aefcebfc3ccc75a337c725b9",
+    "patchSha256": "62a1bbde4c77dd0ae7e957047d9b40a023e468fdf900eda2a0558cee93dad173"
   }
 }

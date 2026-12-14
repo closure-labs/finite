@@ -14,34 +14,43 @@ let
   checked = assert inputs.native-nix.narHash == backport.sourceNarHash;
   assert native.originalSourceSha256 == backport.originalSourceSha256;
   assert native.patchedSourceSha256 == backport.patchedSourceSha256; native;
-  inherit (checked) runtime closure patch;
-  libraryPath = "${checked.library}/lib/libnixstore.so";
+  communityPin = ../../sources/dakota-community-nix.json;
+  community = import ../../lib/community-nix-backport.nix {inherit system;};
+  mkPayload = name: manifest: file: components: let
+    inherit (components) runtime closure patch;
+    libraryPath = "${components.library}/lib/libnixstore.so";
+    source = (builtins.fromJSON (builtins.readFile file)).nativeBackport;
+  in
+    pkgs.runCommand "finite-dakota-${name}-payload" {} ''
+      mkdir -p "$out/nix-runtime/store"
+      cp ${file} "$out/${manifest}.json"
+      cp ${closure}/registration "$out/nix-runtime/registration"
+      cp ${closure}/store-paths "$out/nix-runtime/store-paths"
+      while IFS= read -r path; do
+        cp -a "$path" "$out/nix-runtime/store/"
+      done < ${closure}/store-paths
+      ${pkgs.python3}/bin/python3 - "$out/nix-runtime/runtime.json" <<'PY'
+      import hashlib, json, pathlib, sys
+      digest = lambda p: hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
+      pathlib.Path(sys.argv[1]).write_text(json.dumps({
+        "schema": 1, "runtime": "${runtime}",
+        "binarySha256": digest("${runtime}/bin/nix"),
+        "library": "${libraryPath}",
+        "librarySha256": digest("${libraryPath}"),
+        "sourceRevision": "${source.revision}",
+        "patchedSourceSha256": "${source.patchedSourceSha256}",
+        "patchSha256": digest("${patch}")
+      }, indent=2) + "\n")
+      PY
+    '';
 in {
-  # The cache writer evaluates only the runtime and its required store library.
+  # Keep each patched pair independently evaluable by the cache workflow.
   inherit (checked) runtime library;
+  communityRuntime = community.runtime;
+  communityLibrary = community.library;
   filesystem-tools = pkgs.e2fsprogs.bin;
   iso-host-tools = pkgs.just;
 
-  payload = pkgs.runCommand "finite-dakota-nix-payload" {} ''
-    mkdir -p "$out/nix-runtime/store"
-    cp ${pinFile} "$out/determinate-nix.json"
-    cp ${closure}/registration "$out/nix-runtime/registration"
-    cp ${closure}/store-paths "$out/nix-runtime/store-paths"
-    while IFS= read -r path; do
-      cp -a "$path" "$out/nix-runtime/store/"
-    done < ${closure}/store-paths
-    ${pkgs.python3}/bin/python3 - "$out/nix-runtime/runtime.json" <<'PY'
-    import hashlib, json, pathlib, sys
-    digest = lambda p: hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
-    pathlib.Path(sys.argv[1]).write_text(json.dumps({
-      "schema": 1, "runtime": "${runtime}",
-      "binarySha256": digest("${runtime}/bin/nix"),
-      "library": "${libraryPath}",
-      "librarySha256": digest("${libraryPath}"),
-      "sourceRevision": "${backport.revision}",
-      "patchedSourceSha256": "${backport.patchedSourceSha256}",
-      "patchSha256": digest("${patch}")
-    }, indent=2) + "\n")
-    PY
-  '';
+  payload = mkPayload "nix" "determinate-nix" pinFile checked;
+  communityPayload = mkPayload "community-nix" "community-nix" communityPin community;
 }

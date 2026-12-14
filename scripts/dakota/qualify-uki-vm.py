@@ -232,6 +232,43 @@ def audit(work):
     return counts
 
 
+def download_evidence(records, kit, order):
+    """Bind each HTTP 416 proof to the tested executable and its daemon."""
+    payloads = kit / 'usr/lib/finite/dakota-nix'
+    runs = re.split(r'(?m)^FINITE_UKI_VM_DOWNLOADS ', records)[1:]
+    if len(runs) != len(order):
+        raise ValueError('Expected download tests on both providers')
+    results = {}
+    for provider, run_text in zip(order, runs):
+        runtime, output = run_text.split('\n', 1)
+        payload = 'payload-community' if provider == 'community' else 'payload'
+        expected = json.loads((payloads / payload / 'runtime.json').read_text())
+        if expected['provider'] != provider or runtime != expected['runtime']:
+            raise ValueError('Download test used a different Nix runtime')
+        # The isolated prefetch emits a pretty-printed JSON record. The
+        # daemon test emits one compact record. Keep the originals in the log.
+        decoder = json.JSONDecoder()
+        resume, end = decoder.raw_decode(output)
+        signed, _ = decoder.raw_decode(output[end:].lstrip())
+        if (not isinstance(resume, dict) or resume.get('binary') != runtime + '/bin/nix'
+                or resume.get('status') != 'pass'
+                or resume.get('delivered') is not True or resume.get('exitStatus') != 0
+                or resume.get('payloadBytes') != 262144 or resume.get('ranges') != [None, 'bytes=262144-']):
+            raise ValueError('Incomplete or mismatched completed-download proof')
+        signatures = [('signed', True, 1), ('unsigned', False, 0), ('wrong-key', False, 0),
+                      ('bad-hash', False, 1), ('signed-complete', True, 2)]
+        cases = signed.get('cases') if isinstance(signed, dict) else None
+        if (not isinstance(cases, list) or len(cases) != len(signatures)
+                or signed.get('status') != 'pass' or signed.get('target') != 'daemon'
+                or signed.get('requireSignatures') is not True or signed.get('persistentTrustChanged') is not False
+                or any(not isinstance(case, dict) or case.get('case') != name
+                       or case.get('accepted') is not accepted or case.get('narRequests') != requests
+                       for case, (name, accepted, requests) in zip(cases, signatures))):
+            raise ValueError('Missing signed download or rejection evidence')
+        results[provider] = {'runtime': runtime, 'ranges': resume['ranges'], 'cases': cases}
+    return results
+
+
 def round_trip(work, base, kit, provider):
     console = installed(work, 'roundtrip', 'roundtrip', media=kit, provider=provider)
     compare(console, base, provider)
@@ -330,6 +367,8 @@ def qualify(args):
         if args.provider_roundtrip:
             # Switch only on an overlay after the initial store survived rollback.
             result['roundTrip'] = round_trip(work, base, kit, args.provider)
+            result['downloads'] = download_evidence((work / 'roundtrip.records').read_text(errors='replace'),
+                                                     args.provisioning_kit, (provider, result['roundTrip']['via']))
             result['permissiveSandboxDenials'] = audit(work)
     (work / 'qualification.json').write_text(json.dumps(result, indent=2) + '\n')
     if kit:

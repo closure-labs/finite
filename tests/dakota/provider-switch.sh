@@ -3,6 +3,7 @@
 set -Eeuo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 source scripts/dakota/test-provider-switch.sh
+source scripts/dakota/provision-nix.sh
 
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
@@ -10,6 +11,19 @@ if bash scripts/dakota/test-provider-switch.sh "$scratch" determinate 2>"$scratc
     echo 'Provider switching must require the disposable UKI guest.' >&2
     exit 1
 fi
+
+# Private daemon paths can differ from the host bind mount. A copied
+# library or a read-only data mapping must not pass the executable check.
+touch "$scratch/library"
+ln -s library "$scratch/libnixstore.so"
+read -r major minor inode < <(stat -Lc '%Hd %Ld %i' "$scratch/libnixstore.so")
+printf '0000-1000 r-xp 00000000 %02x:%02x %s /nix/store/different/path\n' \
+    "$major" "$minor" "$inode" >"$scratch/maps"
+check_mapped_library "$scratch/libnixstore.so" "$scratch/maps"
+cp "$scratch/library" "$scratch/copy"
+if check_mapped_library "$scratch/copy" "$scratch/maps"; then exit 1; fi
+sed -i 's/r-xp/r--p/' "$scratch/maps"
+if check_mapped_library "$scratch/library" "$scratch/maps"; then exit 1; fi
 
 # The second daemon may add registrations and migrations. The reverse
 # transition must retain them, not merely restore a copy of the original DB.
@@ -83,6 +97,7 @@ signed $via
 $via to $from
 $from restored
 EXPECTED
+        diff -u <(printf '%s\n' "$from" "$via") <(awk '/^FINITE_UKI_VM_DOWNLOADS / {print $2}' "$scratch/log")
         grep '^FINITE_UKI_VM_ROUNDTRIP ' "$scratch/log" | cut -d' ' -f2- |
             jq -e --arg from "$from" --arg via "$via" --arg kind "$test" '
                 .from == $from and .via == $via and .restored == $from and
