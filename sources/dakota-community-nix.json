@@ -2,7 +2,7 @@
   "schema": 1,
   "architecture": "x86_64-linux",
   "version": "2.36.1",
-  "runtime": "/nix/store/jkqyp6wc1l6crw7nsc1h90qlg735j2c1-nix-2.36.1",
+  "runtime": "/nix/store/q8r3bgxmix8iv4737qn0fl8zsca03rvn-nix-2.36.1",
   "installer": {
     "url": "https://releases.nixos.org/nix/nix-2.36.1/nix-installer-x86_64-linux",
     "sha256": "99568fe6f04a056b016c8af986cd905a81d5cb1f810bf51908abea511bd7eb81",
