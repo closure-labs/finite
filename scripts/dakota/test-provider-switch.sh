@@ -61,6 +61,44 @@ check_provider() {
     fi
 }
 
+# Run outside the daemon service. Profile links alone cannot detect a GC
+# that lost sight of other processes, e.g. after a PID namespace change.
+check_live_gc_roots() {
+    as_user python3 -I - <<'PY'
+import mmap
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+
+def store(*args):
+    return subprocess.check_output(["nix-store", "--store", "daemon", *args], text=True)
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    sources = [Path(tmp) / f"finite-gc-{name}" for name in ("fd", "mapping", "dead")]
+    for path in sources:
+        path.write_text(path.name)
+    opened, mapped, dead = map(Path, store("--add", *sources).splitlines())
+    store("--check-validity", opened, mapped, dead)
+
+# Each reference is independent. Close the mapping's original descriptor
+# and don't let mmap duplicate it. The GC client inherits neither descriptor.
+with mapped.open("rb") as source:
+    mapping = mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ, trackfd=False)
+with mapping, opened.open("rb") as handle:
+    store("--gc")
+    assert not dead.exists(), "GC skipped the unreferenced control"
+    assert opened.exists() and os.path.samefile(opened, handle.fileno()), "GC removed an open file"
+    assert mapped.exists() and mapped.read_bytes() == mapping[:], "GC removed a mapped file"
+    store("--check-validity", opened, mapped)
+
+store("--gc")
+assert not opened.exists() and not mapped.exists(), "GC retained released references"
+PY
+}
+
 observe() {
     local provider=$1 phase=$2 output
     check_provider "$provider"
@@ -84,7 +122,8 @@ NIX
     [[ $output =~ ^/nix/store/[0-9a-z]{32}-finite-switch-$phase$ && $(< "$output") == built ]]
     # Only the snapshot is collected. Verify the Foundation activation and
     # the complete surviving store via the current daemon.
-    nix-store --gc
+    check_live_gc_roots
+    echo "FINITE_UKI_VM_LIVE_GC $provider $phase"
     nix-store --verify --check-contents
     [[ -L $home/.finite-qa && $(< "$home/.finite-qa") == foundation ]]
     [[ $(realpath -e "$home/.finite-qa") == /nix/store/* ]]

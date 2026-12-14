@@ -274,6 +274,9 @@ def round_trip(work, base, kit, provider):
     compare(console, base, provider)
     evidence = json.loads(field(console, 'ROUNDTRIP'))
     other = 'community' if provider == 'determinate' else 'determinate'
+    live_gc = re.findall(r'^FINITE_UKI_VM_LIVE_GC ([^\r\n]*)\r?$', console, re.MULTILINE)
+    if live_gc != [f'{provider} initial', f'{other} alternate', f'{provider} restored']:
+        raise ValueError('Missing or mismatched live GC roots on the disposable store')
     if (evidence.get('from') != provider or evidence.get('via') != other
             or evidence.get('restored') != provider or evidence.get('databaseSchema') != 10
             or any(evidence.get(check) is not True for check in
