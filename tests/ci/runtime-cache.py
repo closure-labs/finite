@@ -161,32 +161,57 @@ class RuntimeWriter(unittest.TestCase):
                     runtime.receipt(PAIR)
 
     def test_inventory_uses_public_metadata_and_rejects_conflicts(self):
-        records = {CLI: {**PATHS[CLI], 'downloadSize': 52}, LIB: None}
+        records = {CLI: {**PATHS[CLI], 'downloadSize': 52}}
         with patch.dict(os.environ, FINITE_CACHIX_TOKEN='fixture'), \
-                patch.object(cache.subprocess, 'check_output', return_value=json.dumps(records)) as query:
+                patch.object(cache.subprocess, 'check_output', side_effect=[LIB, json.dumps(records)]) as query:
             self.assertEqual(runtime.inventory(PAIR, CLOSURE), ({CLI: 52}, {}))
-            self.assertNotIn('FINITE_CACHIX_TOKEN', query.call_args.kwargs['env'])
-            self.assertIn(cache.CACHE, query.call_args.args[0])
+            probe, metadata = query.call_args_list
+            self.assertEqual(probe.args[0][:3], ['nix-store', '--check-validity', '--print-invalid'])
+            self.assertEqual(probe.args[0][-2:], [CLI, LIB])
+            self.assertIn(CLI, metadata.args[0])
+            self.assertNotIn(LIB, metadata.args[0])
+            for call in (probe, metadata):
+                self.assertNotIn('FINITE_CACHIX_TOKEN', call.kwargs['env'])
+                self.assertIn(cache.CACHE, call.args[0])
+                self.assertIn('/dev/null', call.args[0])
             for field, wrong in [('narSize', 101), ('narHash', 'wrong'), ('downloadSize', -1),
                                  ('references', [])]:
-                query.return_value = json.dumps({**records, CLI: {**records[CLI], field: wrong}})
+                query.side_effect = [LIB, json.dumps({CLI: {**records[CLI], field: wrong}})]
                 with self.assertRaises(ValueError):
+                    runtime.inventory(PAIR, CLOSURE)
+
+    def test_cold_cache_skips_path_info_and_errors_are_not_misses(self):
+        with patch.object(cache, 'query', return_value=CLI + '\n' + LIB) as read:
+            self.assertEqual(runtime.inventory(PAIR, CLOSURE), ({}, {}))
+            read.assert_called_once()
+            for invalid in (CLI + '\n' + CLI, CLI + '-other'):
+                read.return_value = invalid
+                with self.assertRaisesRegex(ValueError, 'miss list'):
+                    runtime.inventory(PAIR, CLOSURE)
+            for invalid in ({}, {CLI: None}, {LIB: None}):
+                read.side_effect = [LIB, json.dumps(invalid)]
+                with self.assertRaises(ValueError):
+                    runtime.inventory(PAIR, CLOSURE)
+            error = runtime.subprocess.CalledProcessError(1, ['nix-store'])
+            for calls in ([error], [LIB, error]):
+                read.side_effect = calls
+                with self.assertRaises(runtime.subprocess.CalledProcessError):
                     runtime.inventory(PAIR, CLOSURE)
 
     def test_upstream_cache_is_only_consulted_for_dependencies(self):
         dependency = CLI + '-dep'
         metadata = {'narHash': HASH, 'narSize': 64, 'references': []}
         closure = {'paths': {**PATHS, dependency: metadata}}
-        response = {CLI: None, LIB: None, dependency: None}
-        with patch.object(cache, 'query', side_effect=[json.dumps(response),
+        with patch.object(cache, 'query', side_effect=['\n'.join(closure['paths']), '',
                 json.dumps({dependency: {**metadata, 'downloadSize': 12}})]) as read:
             self.assertEqual(runtime.inventory(PAIR, closure), ({}, {dependency: 12}))
             self.assertIn(cache.CACHE, read.call_args_list[0].args[0])
-            command = read.call_args_list[1].args[0]
-            self.assertIn('https://cache.nixos.org', command)
-            self.assertIn(dependency, command)
-            self.assertNotIn(CLI, command)
-            self.assertNotIn(LIB, command)
+            for call in read.call_args_list[1:]:
+                command = call.args[0]
+                self.assertIn('https://cache.nixos.org', command)
+                self.assertIn(dependency, command)
+                self.assertNotIn(CLI, command)
+                self.assertNotIn(LIB, command)
 
     def test_both_outputs_must_have_a_finite_signature(self):
         key = 'finite-os.cachix.org-1:' + 'x' * 43 + '='

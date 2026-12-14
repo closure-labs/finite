@@ -103,19 +103,24 @@ def receipt(selected):
 
 
 def cached_paths(store, paths):
-    """Ask for each path explicitly so a missing .narinfo is a JSON null."""
+    """Separate ordinary misses from failures before requesting NAR metadata."""
     if not paths:
         return {}
-    records = cache.decode(cache.query(['nix', 'path-info', '--json', '--json-format', '1',
-        '--store', store, '--option', 'netrc-file', '/dev/null',
-        '--option', 'narinfo-cache-negative-ttl', '0', '--option', 'narinfo-cache-positive-ttl', '0',
-        *sorted(paths)]))
-    if not isinstance(records, dict) or records.keys() != paths.keys():
+    options = ['--store', store, '--option', 'netrc-file', '/dev/null',
+               '--option', 'narinfo-cache-negative-ttl', '0', '--option', 'narinfo-cache-positive-ttl', '0']
+    # Determinate Nix can reject a missing installable before path-info emits JSON.
+    lines = cache.query(['nix-store', '--check-validity', '--print-invalid', *options, *sorted(paths)]).splitlines()
+    missing = set(lines)
+    if len(missing) != len(lines) or not missing <= paths.keys():
+        raise ValueError('Invalid remote runtime miss list')
+    hits = paths.keys() - missing
+    if not hits:
+        return {}
+    records = cache.decode(cache.query(['nix', 'path-info', '--json', '--json-format', '1', *options, *sorted(hits)]))
+    if not isinstance(records, dict) or records.keys() != hits:
         raise ValueError('Invalid remote runtime inventory')
     present = {}
     for path, remote in records.items():
-        if remote is None:
-            continue
         local = paths[path]
         if (not isinstance(remote, dict) or remote.get('narHash') != local['narHash']
                 or type(remote.get('narSize')) is not int or remote['narSize'] != local['narSize']
