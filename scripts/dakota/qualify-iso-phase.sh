@@ -5,10 +5,13 @@ umask 077
 phase=${1:?expected installed Dakota qualification phase}
 provider=${2:?expected Nix provider}
 [[ $# == 2 && $provider =~ ^(community|determinate)$ && $phase =~ ^(begin|tpm|recovery|stage|updated|rolled-back)$ ]]
+trap 'printf "Dakota ISO boot phase %s failed at line %s\n" "$phase" "$LINENO" >&2' ERR
+# Firmware can leave the UART in the middle of a line. Start the first
+# fixed marker on a fresh line so the host can recognize it exactly.
+printf '\nFINITE_DAKOTA_BOOT_STAGE checking-vm\n' >&2
 [[ $(systemd-detect-virt --vm) =~ ^(qemu|kvm)$ ]]
 [[ $(< /sys/class/dmi/id/product_name) == 'Finite Dakota Qualification' ]]
 [[ $(< /sys/class/dmi/id/product_serial) == "finite-dakota-iso-$phase" ]]
-trap 'printf "Dakota ISO boot phase %s failed at line %s\n" "$phase" "$LINENO" >&2' ERR
 
 boot_stage() {
   printf 'FINITE_DAKOTA_BOOT_STAGE %s\n' "$1" >&2
