@@ -199,6 +199,12 @@ def compare(console, expected, provider=None):
     return result
 
 
+def verify_activation(console):
+    markers = re.findall(r'^FINITE_UKI_VM_(CONFINED_USER_MANAGER|FOUNDATION_ACTIVATED)\r?$', console, re.MULTILINE)
+    if markers != ['CONFINED_USER_MANAGER', 'FOUNDATION_ACTIVATED']:
+        raise ValueError('Missing or out-of-order confined Foundation activation evidence')
+
+
 def sandbox_denial(record):
     """Recognize the known permissive pilot limitations, never grant policy access."""
     denial = re.search(r'avc:\s+denied\s+\{([^}]+)\}', record)
@@ -384,6 +390,8 @@ def qualify(args):
         fresh_kit = kit if args.provision_at == 'fresh' else []
         provider = args.provider if fresh_kit else None
         console = installed(work, 'fresh', 'verify', media=fresh_kit, provider=provider)
+        if args.provider_roundtrip:
+            verify_activation(console)
         result = {'freshBoot': compare(console, base, provider), 'missingSigner': reject(work, base['root'])}
         if fresh_kit and not result['freshBoot'].get('firstProvisioning'):
             raise ValueError('Fresh guest did not attest first provisioning')

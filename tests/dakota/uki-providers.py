@@ -73,6 +73,16 @@ class ProviderChecks(unittest.TestCase):
             with self.assertRaises(ValueError):
                 VM['compare'](BOOT + missing, IMAGE, 'community')
 
+    def test_confined_user_manager_precedes_activation(self):
+        check = VM['verify_activation']
+        manager = 'FINITE_UKI_VM_CONFINED_USER_MANAGER\r\n'
+        activated = 'FINITE_UKI_VM_FOUNDATION_ACTIVATED\n'
+        check(manager + 'other output\n' + activated)
+        for invalid in ('', manager, activated, activated + manager, manager * 2 + activated,
+                        manager + activated * 2, 'prefix ' + manager + activated):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                check(invalid)
+
     def test_round_trip_requires_both_directions_and_all_controls(self):
         round_trip = VM['round_trip']
         for provider, other in (('community', 'determinate'), ('determinate', 'community')):
