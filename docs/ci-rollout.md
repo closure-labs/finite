@@ -133,24 +133,25 @@ predecessor to A; that does not demonstrate an A-to-B upgrade. Missing pristine
 bytes cannot be reconstructed by regenerating an ISO with another installation
 tag. Selected-channel releases fail closed if exact preserved evidence is absent.
 
-## Separate Cachix writer pilot
+## Separate Cachix check writer pilot
 
-Enable the writer after the source/ISO stages pass, using the existing token:
+The [patched runtime workflow](cachix-publication-policy.md#patched-nix-runtime)
+runs independently. Leave the general check writer disabled unless repeating
+the pilot. To enable the check writer for a pilot, run
 
 ```bash
 gh variable set FINITE_CACHIX_WRITER --repo closure-labs/finite --body true
 ```
 
-Publishing requires a successful trusted main `Build Finite` workflow-run event.
+Publishing check outputs requires a successful trusted main `Build Finite` workflow-run event.
 A manual cache-maintenance dispatch does not publish. Use the next already planned
 successful build. A `reconcile=true` Build Finite dispatch is suitable only when
 read-only reconciliation confirms no pending image profiles; otherwise it also
 builds and publishes the pending profiles. A failed overall originating build
 does not trigger this writer, even when its Nix checks passed.
 
-Require the independent checkout/source SHA check, strict evaluated tool/output
-associations, allowlisted roots and two-GiB tool bounds. Optional
-`--include-proofs` seeding also validates one-MiB proof bounds. Keys
+Require the independent checkout/source SHA check, strict evaluated check/output
+associations and a total of at most 128 paths and 1 MiB of NAR bytes. Keys
 are resolved only by devenv’s built-in SecretSpec integration for the final
 upload, after credential-free realization. The hosted upload step supplies
 `FINITE_CACHIX_TOKEN` to the `env` provider; local proof uploads use the system
@@ -174,7 +175,7 @@ Workflow environment values are snapshots, so existing jobs continue with their
 original settings. Disabling preservation stops new uploads, predecessor reuse
 and ISO pruning, and restores the explicit standalone ISO fallback when preserved
 evidence is missing. Already valid preserved artifacts remain preferred. Turning
-off the writer stops future pushes while configured public substituter reads
+off the check writer stops future check uploads while public substituter reads
 remain. Turning off optimized caches restores the bounded full-store baseline.
 
 Keep the pinned certificate, earlier eligibility checks and mandatory parallel

@@ -34,7 +34,7 @@ def decode(raw):
         result = {}
         for key, value in pairs:
             if key in result:
-                raise ValueError('Duplicate proof metadata key')
+                raise ValueError('Duplicate cache metadata key')
             result[key] = value
         return result
     return json.loads(raw, object_pairs_hook=unique)
@@ -80,23 +80,30 @@ def proof_closure(paths, identities=None):
     allowed = {identity['outputPath'] for identity in identities.values()}
     if not set(paths) <= allowed:
         raise ValueError('Only current check outputs may be published')
+    return bounded_closure(paths, max_paths=PROOF_PATHS, max_bytes=PROOF_BYTES, allowed=allowed)
+
+
+def bounded_closure(paths, *, max_paths, max_bytes, allowed=None):
+    """Measure only the recursive union reachable from already authorized roots."""
     records = decode(query(['nix', 'path-info', '--json', '--json-format', '1', '--recursive', *sorted(paths)]))
     if (not isinstance(records, dict) or not set(paths) <= records.keys()
-            or not set(records) <= allowed or not 0 < len(records) <= PROOF_PATHS):
-        raise ValueError('Unexpected or oversized proof closure path inventory')
+            or not 0 < len(records) <= max_paths
+            or any(not STORE.fullmatch(path) or path.endswith('.drv') for path in records)
+            or (allowed is not None and not set(records) <= allowed)):
+        raise ValueError('Unexpected or oversized closure path inventory')
     total, normalized = 0, {}
     for path, record in records.items():
         size = record.get('narSize') if isinstance(record, dict) else None
         refs = record.get('references') if isinstance(record, dict) else None
         nar_hash = record.get('narHash') if isinstance(record, dict) else None
-        if (type(size) is not int or not 0 < size <= PROOF_BYTES or not isinstance(refs, list)
+        if (type(size) is not int or not 0 < size <= max_bytes or not isinstance(refs, list)
                 or any(not isinstance(ref, str) or ref not in records for ref in refs)
                 or len(refs) != len(set(refs)) or not isinstance(nar_hash, str)
                 or not re.fullmatch(r'sha256-[A-Za-z0-9+/]{43}=', nar_hash)):
-            raise ValueError('Invalid proof closure size, hash or references')
+            raise ValueError('Invalid closure size, hash or references')
         total += size
-        if total > PROOF_BYTES:
-            raise ValueError('Proof union exceeds 1 MiB')
+        if total > max_bytes:
+            raise ValueError('Closure exceeds publication budget')
         normalized[path] = {'narHash': nar_hash, 'narSize': size, 'references': sorted(refs)}
     reachable, pending = set(), list(paths)
     while pending:
@@ -105,7 +112,7 @@ def proof_closure(paths, identities=None):
             reachable.add(path)
             pending.extend(normalized[path]['references'])
     if reachable != set(records):
-        raise ValueError('Unreachable entries in proof closure')
+        raise ValueError('Unreachable entries in closure')
     return {'bytes': total, 'pathCount': len(normalized), 'paths': normalized}
 
 
@@ -151,6 +158,24 @@ def publish(paths, *, provider='local'):
     if (not 0 < len(paths) <= 128 or any(not isinstance(path, str) or not STORE.fullmatch(path) or path.endswith('.drv') for path in paths)
             or provider not in ('local', 'env')):
         raise ValueError('Invalid native Cachix publication request')
+    expected = proof_closure(paths)
+    _upload(paths, provider)
+    # Some uploader failures are warnings and can still yield exit zero. Confirm
+    # the complete closure, with anonymous reads, before reporting success.
+    for attempt in range(3):
+        try:
+            observed = metadata(paths, remote=True)
+            break
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            if attempt == 2:
+                raise
+            time.sleep(2 ** (attempt + 1))
+    if observed != {path: record['narHash'] for path, record in expected['paths'].items()}:
+        raise ValueError('Cachix does not contain the complete matching closure')
+
+
+def _upload(paths, provider):
+    """Run the isolated transport after the caller verifies its publication policy."""
     env = clean_env()
     if provider == 'env':
         # Use a distinct backend key: CACHIX_AUTH_TOKEN would take devenv's
@@ -160,7 +185,6 @@ def publish(paths, *, provider='local'):
         env['FINITE_CACHIX_TOKEN'] = os.environ['FINITE_CACHIX_TOKEN']
     elif any(os.environ.get(key) for key in CREDENTIALS):
         raise ValueError('Local cache publication resolves its configured backend, not inherited credentials')
-    expected = proof_closure(paths)
     with tempfile.TemporaryDirectory(prefix='finite-devenv-cache-') as temporary:
         directory = Path(temporary)
         # Keep transient netrc credentials inside the owned directory even if
@@ -192,18 +216,6 @@ def publish(paths, *, provider='local'):
                                              + '\n'.join(definitions) + '\n}\n')
         run_devenv(['devenv', '--no-tui', '--no-eval-cache', 'build', *attributes],
                    cwd=directory, env=env)
-    # Some uploader failures are warnings and can still yield exit zero. Confirm
-    # the complete closure, with anonymous reads, before reporting success.
-    for attempt in range(3):
-        try:
-            observed = metadata(paths, remote=True)
-            break
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-            if attempt == 2:
-                raise
-            time.sleep(2 ** (attempt + 1))
-    if observed != {path: record['narHash'] for path, record in expected['paths'].items()}:
-        raise ValueError('Cachix does not contain the complete matching closure')
 
 
 def local_proofs(proof_file):

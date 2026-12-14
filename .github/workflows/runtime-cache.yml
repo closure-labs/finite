@@ -1,0 +1,79 @@
+name: Cache patched Nix runtime
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/runtime-cache.yml
+      - flake.nix
+      - flake.lock
+      - lib/native-nix-backport.nix
+      - lib/project-policy.nix
+      - patches/nix/completed-resume-416.patch
+      - scripts/ci/runtime-cache.py
+      - scripts/ci/devenv_cache.py
+      - scripts/dakota/provisioning-payload.nix
+      - sources/dakota-determinate-successor.json
+      - sources/determinate-nix.json
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: finite-runtime-cache
+  cancel-in-progress: false
+env:
+  FINITE_CI_VARS: ${{ toJSON(vars) }}
+
+jobs:
+  cache:
+    if: >-
+      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
+    outputs:
+      digest: ${{ steps.prepare.outputs.digest }}
+      build-seconds: ${{ steps.prepare.outputs.build-seconds }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: image
+          resource-mode: native-qualification
+          cache-mode: none
+      - name: Realize and measure the pinned runtime without credentials
+        id: prepare
+        run: python3 scripts/native-installer/watch-memory.py python3 scripts/ci/runtime-cache.py prepare
+      - name: Prepare the locked uploader without credentials
+        if: steps.prepare.outputs.miss == 'true'
+        # GITHUB_PATH receives only the checked store output of the locked CLI.
+        run: | # zizmor: ignore[github-env]
+          devenv=$(nix build --accept-flake-config .#devenv --no-update-lock-file --no-write-lock-file --no-link --print-out-paths)
+          [[ $devenv =~ ^/nix/store/[a-z0-9]{32}-devenv[^/[:space:]]*$ ]]
+          echo "$devenv/bin" >>"$GITHUB_PATH"
+      - name: Publish and verify the runtime closure
+        if: steps.prepare.outputs.miss == 'true'
+        env:
+          RUNTIME_DIGEST: ${{ steps.prepare.outputs.digest }}
+          FINITE_CACHIX_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        run: python3 scripts/ci/runtime-cache.py push
+
+  verify:
+    needs: cache
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: controller
+          cache-mode: none
+      - name: Substitute the matching runtime on a clean runner
+        env:
+          RUNTIME_DIGEST: ${{ needs.cache.outputs.digest }}
+          RUNTIME_BUILD_SECONDS: ${{ needs.cache.outputs.build-seconds }}
+        run: python3 scripts/ci/runtime-cache.py verify

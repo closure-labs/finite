@@ -165,15 +165,12 @@ public binary caches without an Actions restore; aggregate checks keep their
 store snapshot. Warmed source downloads did not improve these small-job timings,
 so `cache-mode: optimized` retains source restoration only for explicit
 experiments. Without the switch, jobs keep the baseline full-store restore.
-`FINITE_CACHIX_WRITER=true`
-enables a separate successful-main writer using devenv’s built-in SecretSpec
-Cachix authentication, limited to
-four declared image/scanner/audit/resolver tool closures. Preparation batches
-tool realization and closure validation before exposing that write credential.
-Explicit `cache-publish.py prepare --include-proofs MANIFEST` also seeds bounded
-check proofs. Automatic writing remains disabled pending net savings. The
-[v0.8 plan](v0.8-release-plan.md) and [CI optimization review](ci-optimization-review.md)
-record the experiments and adoption criteria.
+
+The [runtime cache workflow](cachix-publication-policy.md#patched-nix-runtime)
+seeds the shared patched Determinate runtime on relevant main pushes. Run it
+manually on main to retry. `FINITE_CACHIX_WRITER=true` independently enables
+the successful-main check writer for small, bounded check outputs. Keep this
+general writer disabled pending net savings.
 
 Nix uses its native 15-second connection timeout, 60-second stalled-download
 timeout and three download attempts. The stall timeout measures inactivity,
@@ -561,8 +558,8 @@ runtime switches are resolved and validated by SecretSpec before use.
 
 Production repository overrides enabled inventory and whole-qualification reuse
 on October 15, 2026 after the two active variants passed hosted measurements.
-Local/source defaults remain false; automatic Cachix writing and DB transport
-remain off. See the [measurements, activation receipt and rollback commands](new-os-reuse-results.md#production-activation).
+The general Cachix check writer and DB transport remain off. See the
+[measurements, activation receipt and rollback commands](new-os-reuse-results.md#production-activation).
 
 The pinned SecretSpec 0.19.1 CLI supports standalone profiles and scope filtering.
 Its checksum-pinned release package avoids compiling all of devenv just to resolve
@@ -598,11 +595,10 @@ See the [devenv Cachix setup](https://devenv.sh/binary-caching/).
 
 `ci:cache:check` realizes and validates bounded check proofs without credentials,
 then starts a separate minimal devenv environment containing only those roots.
-Devenv manages the uploader and token. The trusted main writer uses the same
-mechanism for its allowlisted tools. GitHub supplies the existing repository
-secret `CACHIX_AUTH_TOKEN` only to that upload step as `FINITE_CACHIX_TOKEN`;
-the temporary environment selects SecretSpec’s `env` provider and that custom
-secret name. It has no signing manifest or developer tasks. Public cache readers
+Devenv manages the uploader and token. The check and runtime writers share
+this transport. GitHub supplies the repository secret `CACHIX_AUTH_TOKEN` only
+to each upload step as `FINITE_CACHIX_TOKEN`. The temporary environment selects
+SecretSpec’s `env` provider and that custom secret name. It has no signing manifest or developer tasks. Public cache readers
 continue to use the Nix setup action without a write token or devenv bootstrap.
 Workflows use no Cachix actions or Cachix-hosted runner labels; devenv owns
 uploads. The GitHub Nix store snapshot action remains separate from Cachix.
