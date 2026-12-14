@@ -91,7 +91,8 @@ runs:
       # The canonical SecretSpec export runs after restoration and realization.
       run: python3 scripts/ci/ci-options.py --github-env
 
-    - name: Bound SQLite CLI waits for cache restore and post-job save
+    - name: Check Nix store schema and bound SQLite CLI waits
+      id: snapshot
       if: >-
         inputs.cache-mode != 'none' &&
         (inputs.cache-mode == 'baseline' ||
@@ -105,12 +106,7 @@ runs:
     # Keep source snapshots available for explicit measured experiments.
     - name: Restore Nix checks snapshot
       id: store-cache
-      if: >-
-        inputs.cache-mode != 'none' &&
-        (inputs.cache-mode == 'baseline' ||
-         (inputs.cache-mode == '' && env.FINITE_OPTIMIZED_CACHES != 'true') ||
-         inputs.cache-profile == 'checks' ||
-         (inputs.cache-profile == 'auto' && inputs.job-profile == 'checks'))
+      if: steps.snapshot.outputs.compatible == 'true'
       uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
       with:
         # Tool generations change with dependencies, rather than every source commit.
@@ -133,9 +129,10 @@ runs:
     - name: Restore Nix source downloads only
       id: source-cache
       if: >-
-        inputs.cache-mode == 'optimized' &&
-        inputs.cache-profile != 'checks' &&
-        !(inputs.cache-profile == 'auto' && inputs.job-profile == 'checks')
+        steps.snapshot.outputs.compatible == 'false' ||
+        (inputs.cache-mode == 'optimized' &&
+         inputs.cache-profile != 'checks' &&
+         !(inputs.cache-profile == 'auto' && inputs.job-profile == 'checks'))
       uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
       with:
         primary-key: nix-sources-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'devenv.lock', '.tack/pins.lock.json') }}

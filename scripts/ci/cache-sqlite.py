@@ -6,16 +6,29 @@ this setting through post-job save; the runner removes its home after the job.
 This affects the CLI only, and does not change Nix daemon/library settings.
 """
 import argparse
+from contextlib import closing
 import os
 from pathlib import Path
 import pwd
 import re
+import sqlite3
 import subprocess
 
 TIMEOUT_MS = 15000
 MAX_TIMEOUT_MS = 30000
 MAX_CONFIG_BYTES = 64 * 1024
 MARKER = '# Finite CI cache SQLite lock wait\n'
+
+
+def compatible_store(database):
+    # cache-nix-action v7 inserts SELECT * from the installed store into
+    # this fixed table. Determinate 3.25 adds a tenth column, provenance.
+    expected = ['id', 'path', 'hash', 'registrationTime', 'deriver', 'narSize', 'ultimate', 'sigs', 'ca']
+    try:
+        with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True, timeout=TIMEOUT_MS / 1000)) as db:
+            return [row[1] for row in db.execute('PRAGMA table_info(ValidPaths)')] == expected
+    except sqlite3.Error:
+        return False
 
 
 def configure(home, config_home=None, timeout_ms=TIMEOUT_MS):
@@ -60,6 +73,12 @@ def main():
     parser.parse_args()
     if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('RUNNER_OS') != 'Linux':
         raise ValueError('Configure cache SQLite only on an ephemeral Linux Actions runner')
+    compatible = compatible_store(Path('/nix/var/nix/db/db.sqlite'))
+    with Path(os.environ['GITHUB_OUTPUT']).open('a') as output:
+        print('compatible=' + str(compatible).lower(), file=output)
+    if not compatible:
+        print('Cannot confirm the Nix store schema matches cache-nix-action v7. Restoring source downloads only.')
+        return
     # SQLite prefers the passwd home over $HOME on Unix. Support both the legacy
     # startup file and the newer XDG location; never print existing configuration.
     home = Path(pwd.getpwuid(os.getuid()).pw_dir)

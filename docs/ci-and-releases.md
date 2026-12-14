@@ -127,6 +127,10 @@ for both flakes and lightweight CI tools. The checks store and downloaded source
 trees use platform/dependency-generation keys. Checks generations bind the Nix and Tack locks,
 the tool-shell definition and SecretSpec source identity, so ordinary source commits
 do not repack the store. Nix still evaluates every current check derivation.
+Before restoring a store snapshot, setup compares the installed `ValidPaths`
+columns with the nine columns supported by cache-nix-action v7. When the
+schema differs or cannot be read, setup caches only source downloads.
+This preserves the provenance column in Determinate Nix 3.25.0.
 Successful check aggregates retain a temporary GC root through post-job save.
 Before a new snapshot is saved, garbage collection targets a 1 GiB store; rooted
 paths can prevent reaching that target. Explicit baseline benchmarks retain the
