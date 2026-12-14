@@ -7,7 +7,17 @@ from the Finite GNOME prerelease linked in the hardware check PR. The ISO
 installs the exact signed Dakota image. Use the Nix kit after booting the
 installed OS.
 
-The qualification workflow retains a validation kit in Actions. A maintainer
+For publication, push a branch named `fix/dakota-qualification/<topic>` in
+this repository and open a draft PR against `main`. **Keep it out of the
+merge queue until Qualify Finite GNOME succeeds on the exact PR head.**
+Wait for both providers on stock Dakota and the Foundation UKI, the upstream
+installer trial and final packaging. Then obtain the required human
+`/decider approve <full PR head SHA>` review and use the merge queue.
+If the PR merges too early, a fresh qualification PR is required. Manual
+runs on `main` provide validation only.
+
+The qualification workflow retains the pilot kit and evidence for seven days.
+The packaging job summary lists the run and attempt to use. A maintainer
 can publish an approved revision by dispatching **Publish or withdraw Finite
 GNOME ISO** on `main` with `operation=publish` and the exact qualification run,
 attempt, and merged PR number. The publisher verifies the hosted receipts,
