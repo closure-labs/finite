@@ -12,7 +12,10 @@ Development version: `0.8.6-dev`. The next stable release is 0.8.6.
 - Use `/var/home/nix` for fresh Finite GNOME stores and provide an explicit
   migration for legacy storage. Test community and Determinate Nix separately
   on the stock ISO and Foundation UKI before publishing a combined kit.
-- Seed the patched Nix runtime in `finite-os` Cachix on trusted main updates.
+- Recover completed downloads after HTTP 416 in the community Nix 2.36.1
+  runtime. Keep the upstream installer unchanged for independent testing.
+- Seed both patched Nix runtimes in `finite-os` Cachix on trusted main updates.
+  Allow the pinned devenv uploader to evaluate validated paths in pure mode.
 - Update Foundation to `release-0.6` revision `8e8395e`. New profiles require
   schema 4. [Back up and regenerate older selections](docs/application-sources.md#keep-applications-current)
   before updating your home configuration. Existing profiles are left intact.

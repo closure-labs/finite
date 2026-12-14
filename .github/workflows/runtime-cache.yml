@@ -1,17 +1,26 @@
-name: Cache patched Nix runtime
+name: Cache patched Nix runtimes
 on:
   push:
     branches: [main]
     paths:
       - .github/workflows/runtime-cache.yml
+      - devenv.lock
+      - devenv.yaml
       - flake.nix
       - flake.lock
+      - lib/community-nix-backport.nix
       - lib/native-nix-backport.nix
       - lib/project-policy.nix
+      - patches/nix/community-completed-resume-416.patch
       - patches/nix/completed-resume-416.patch
       - scripts/ci/runtime-cache.py
       - scripts/ci/devenv_cache.py
       - scripts/dakota/provisioning-payload.nix
+      - scripts/dakota/check-community-runtime.sh
+      - scripts/bluebuild/check-native-nix-nars.py
+      - tests/nix/community-resume-416.py
+      - tests/nix/completed-resume-416.py
+      - sources/dakota-community-nix.json
       - sources/dakota-determinate-successor.json
       - sources/determinate-nix.json
   workflow_dispatch:
@@ -29,11 +38,20 @@ jobs:
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: [determinate, community]
+    env:
+      RUNTIME_PROVIDER: ${{ matrix.provider }}
     runs-on: ubuntu-24.04
     timeout-minutes: 200
+    # Matrix jobs merge their outputs. Each writer emits only its own keys.
     outputs:
-      digest: ${{ steps.prepare.outputs.digest }}
-      build-seconds: ${{ steps.prepare.outputs.build-seconds }}
+      determinate-digest: ${{ steps.prepare.outputs.determinate-digest }}
+      determinate-seconds: ${{ steps.prepare.outputs.determinate-seconds }}
+      community-digest: ${{ steps.prepare.outputs.community-digest }}
+      community-seconds: ${{ steps.prepare.outputs.community-seconds }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,34 +64,53 @@ jobs:
       - name: Realize and measure the pinned runtime without credentials
         id: prepare
         run: python3 scripts/native-installer/watch-memory.py python3 scripts/ci/runtime-cache.py prepare
+      - name: Check the community CLI against loopback range and signature fixtures
+        if: matrix.provider == 'community'
+        run: bash scripts/dakota/check-community-runtime.sh
       - name: Prepare the locked uploader without credentials
         if: steps.prepare.outputs.miss == 'true'
-        # GITHUB_PATH receives only the checked store output of the locked CLI.
+        # The locked devenv wrapper supplies its own compatible Cachix daemon.
         run: | # zizmor: ignore[github-env]
           devenv=$(nix build --accept-flake-config .#devenv --no-update-lock-file --no-write-lock-file --no-link --print-out-paths)
           [[ $devenv =~ ^/nix/store/[a-z0-9]{32}-devenv[^/[:space:]]*$ ]]
-          echo "$devenv/bin" >>"$GITHUB_PATH"
+          cachix=$(nix-store --query --requisites "$devenv" | grep -E '^/nix/store/[a-z0-9]{32}-cachix-[0-9.]+-bin$')
+          test -x "$devenv/bin/devenv"
+          test -x "$cachix/bin/cachix"
+          printf '%s\n' "$devenv/bin" >>"$GITHUB_PATH"
       - name: Publish and verify the runtime closure
         if: steps.prepare.outputs.miss == 'true'
         env:
-          RUNTIME_DIGEST: ${{ steps.prepare.outputs.digest }}
+          RUNTIME_DIGEST: ${{ steps.prepare.outputs[format('{0}-digest', matrix.provider)] }}
           FINITE_CACHIX_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
         run: python3 scripts/ci/runtime-cache.py push
 
   verify:
     needs: cache
+    # A failure for one provider must not suppress the other reader.
+    if: >-
+      !cancelled() && needs.cache.result != 'skipped' &&
+      (needs.cache.outputs.determinate-digest != '' || needs.cache.outputs.community-digest != '')
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: [determinate, community]
+    env:
+      RUNTIME_PROVIDER: ${{ matrix.provider }}
+      RUNTIME_DIGEST: ${{ needs.cache.outputs[format('{0}-digest', matrix.provider)] }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: env.RUNTIME_DIGEST != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: $/.github/actions/setup-nix
+      - if: env.RUNTIME_DIGEST != ''
+        uses: $/.github/actions/setup-nix
         with:
           job-profile: controller
           cache-mode: none
       - name: Substitute the matching runtime on a clean runner
+        if: env.RUNTIME_DIGEST != ''
         env:
-          RUNTIME_DIGEST: ${{ needs.cache.outputs.digest }}
-          RUNTIME_BUILD_SECONDS: ${{ needs.cache.outputs.build-seconds }}
+          RUNTIME_BUILD_SECONDS: ${{ needs.cache.outputs[format('{0}-seconds', matrix.provider)] }}
         run: python3 scripts/ci/runtime-cache.py verify

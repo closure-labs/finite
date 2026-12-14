@@ -210,8 +210,11 @@ def _upload(paths, provider):
         (directory / 'devenv.yaml').write_text(yaml)
         shutil.copyfile(ROOT / 'devenv.lock', directory / 'devenv.lock')
         attributes = ['outputs.root' + str(index) for index in range(len(paths))]
-        definitions = ['  ' + attr + ' = { outPath = builtins.storePath ' + json.dumps(path) + '; };'
-                       for attr, path in zip(attributes, paths)]
+        # devenv evaluates in pure mode. Give each realized store path the
+        # same opaque string context as builtins.storePath without impure I/O.
+        definitions = [
+            f'  {attr}.outPath = builtins.appendContext {quoted} {{ {quoted} = {{ path = true; }}; }};'
+            for attr, quoted in zip(attributes, map(json.dumps, paths))]
         (directory / 'devenv.nix').write_text('{ ... }: {\n  cachix.push = "finite-os";\n'
                                              + '\n'.join(definitions) + '\n}\n')
         run_devenv(['devenv', '--no-tui', '--no-eval-cache', 'build', *attributes],

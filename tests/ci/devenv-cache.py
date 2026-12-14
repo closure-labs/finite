@@ -32,7 +32,8 @@ class NativeCache(unittest.TestCase):
             captures.append(directory)
             self.assertEqual(command, ['devenv', '--no-tui', '--no-eval-cache', 'build', 'outputs.root0'])
             module = (directory / 'devenv.nix').read_text()
-            self.assertIn('outputs.root0 = { outPath = builtins.storePath "' + STORE + '"; };', module)
+            self.assertIn('outputs.root0.outPath = builtins.appendContext "' + STORE + '" { "'
+                          + STORE + '" = { path = true; }; };', module)
             self.assertIn('cachix.push = "finite-os";', module)
             self.assertNotIn('fixture-secret', module)
             self.assertNotIn('fixture-secret', (directory / 'devenv.yaml').read_text())

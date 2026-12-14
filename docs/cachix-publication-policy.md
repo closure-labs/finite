@@ -6,35 +6,42 @@ same upload credential with separate sets of allowed outputs.
 
 ## Patched Nix runtime
 
-[Cache patched Nix runtime](../.github/workflows/runtime-cache.yml) runs on
-canonical `main` pushes touching the runtime pins, patch, locked inputs,
+[Cache patched Nix runtimes](../.github/workflows/runtime-cache.yml) runs on
+canonical `main` pushes touching runtime pins, patches, locked inputs,
 build definitions or workflow. Use **Run workflow** on `main` to retry after
 a failure or eviction. No path or revision input is accepted. The runtime
 writer works independently of the default-off `FINITE_CACHIX_WRITER` switch.
 Disable this workflow in Actions to suspend runtime uploads.
 
-The expensive component is the Determinate Nix CLI with the completed-download
-fix in its linked `libnixstore`. The normal image and Dakota post-install kit
-use the same patched derivation. Each retains its own provisioning logic. The
-upstream installer release is unmodified. Only the CLI is a publication root.
-Its recursive closure must include the evaluated store library and fit within
-**512 paths and 1 GiB of uncompressed NAR bytes**. Neither the installer, the
-proprietary companion nor any deployment kit or disk image is a selected root.
+Separate matrix jobs seed the patched Determinate and community Nix CLIs.
+Each provider selects its own pinned build and matching `libnixstore` from
+`scripts/dakota/provisioning-payload.nix`. The normal image and Dakota kit
+share the Determinate derivation. The upstream installers remain unmodified.
+
+Only the selected CLI is a publication root. Its recursive closure must
+include its evaluated store library and fit within **512 paths and 1 GiB
+of uncompressed NAR bytes per provider**. The writer excludes installers,
+the proprietary companion, deployment kits and disk images as roots.
 
 1. The writer verifies the checkout SHA and builds both outputs without
    credentials. It checks the resulting derivations and paths and hashes a
-   receipt binding the revision, target cache and complete closure metadata.
-2. Anonymous NAR metadata checks count hits and reject conflicting hashes, sizes
-   or references. A complete match skips preparation of the uploader and the
-   credentialed step. A miss requires the repository secret
+   receipt binding the provider, revision, target cache and complete closure
+   metadata. Each matrix job emits its own digest and build time. The
+   community job runs the HTTP 416 and signed NAR checks before upload.
+2. Anonymous NAR metadata checks count hits and reject conflicting hashes,
+   sizes or references. Both patched outputs must be on `finite-os`. An exact
+   match on `cache.nixos.org` also counts for dependencies. A complete match
+   skips the upload. A miss first prepares the pinned devenv and Cachix CLIs
+   without credentials. Publishing requires the repository secret
    `CACHIX_AUTH_TOKEN` with write access to `finite-os`. Only the upload
    step maps it to `FINITE_CACHIX_TOKEN` for devenv's SecretSpec provider.
    The step rechecks identities, the receipt and anonymous cache inventory
    before upload. A missing token or incomplete post-upload inventory fails
    the job. No secret values are logged.
-3. A fresh runner with no store snapshot checks that both paths are absent
-   and requests the same outputs from the Finite cache with signature checks
-   enabled and all builds disabled. The resulting receipt must match.
+3. A fresh runner for each provider checks that both paths are absent
+   and requests the same outputs with signature checks enabled and all
+   builds disabled. The receipt must match. The reader runs `nix store verify`
+   on both outputs with only the pinned `finite-os` signing key trusted.
 
 The Actions summaries report hits, compressed NAR bytes for newly available
 paths, realization time and clean substitution time. The avoided build time

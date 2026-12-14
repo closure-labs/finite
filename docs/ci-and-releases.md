@@ -167,7 +167,7 @@ so `cache-mode: optimized` retains source restoration only for explicit
 experiments. Without the switch, jobs keep the baseline full-store restore.
 
 The [runtime cache workflow](cachix-publication-policy.md#patched-nix-runtime)
-seeds the shared patched Determinate runtime on relevant main pushes. Run it
+seeds the patched Determinate and community runtimes on relevant main pushes. Run it
 manually on main to retry. `FINITE_CACHIX_WRITER=true` independently enables
 the successful-main check writer for small, bounded check outputs. Keep this
 general writer disabled pending net savings.
@@ -569,7 +569,8 @@ generation. Secret values never enter Nix evaluation, cached paths or artifacts.
 The default developer profile contains public options only. The available devenv
 CLI resolves Cachix internally for private pulls and explicit uploads;
 `CACHIX_AUTH_TOKEN` has no declaration in `secretspec.toml` and is never exported
-into the developer shell. No separate Cachix client installation is required.
+into the developer shell. The runtime writer prepares the pinned Cachix client before passing the token
+to devenv. Local use relies on devenv's built-in client resolution.
 The recommended setup in `devenv.yaml` is:
 
 ```yaml
