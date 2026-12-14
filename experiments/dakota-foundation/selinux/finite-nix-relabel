@@ -19,7 +19,7 @@ fi
     "$state/rootfs/root/.cache/nix" /nix/var/nix/gcroots/auto /nix/var/log/nix/drvs
 config=$state/control/config
 "${restorecon[@]}" -i "$config" "$config"/{nix.conf,nix.custom.conf,finite-host.conf} \
-    /nix/var/nix /nix/var/nix/db /nix/var/nix/gcroots \
+    /nix/var/nix /nix/var/nix/db /nix/var/nix/gcroots /nix/var/nix/gc.lock \
     /nix/var/nix/daemon-socket
 
 # Nix publishes immutable objects by adding or replacing immediate children

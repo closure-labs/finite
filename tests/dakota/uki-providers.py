@@ -153,11 +153,24 @@ class ProviderChecks(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertFalse((work / 'selected').exists())
 
+    def test_denial_summary_retains_unparsed_and_enforcing_events_without_guest_paths(self):
+        event = ('FINITE_UKI_VM_AVC avc: denied { write read } for pid=1 path="/sensitive" '
+                 'scontext=system_u:system_r:finite_nix_build_t:s0 '
+                 'tcontext=system_u:object_r:finite_nix_cache_t:s0 tclass=file permissive=1')
+        report = VM['denial_summary']([event, event.replace('write read', 'read write'),
+                                       event.replace('permissive=1', 'permissive=0'),
+                                       'FINITE_UKI_VM_AVC malformed /sensitive', 'unrelated'])
+        self.assertEqual([row['count'] for row in report], [2, 1, 1])
+        self.assertEqual([row['permissive'] for row in report], ['1', '0', 'unknown'])
+        self.assertEqual(report[0]['permissions'], 'read write')
+        self.assertNotIn('sensitive', json.dumps(report))
+
     def test_permissive_audit_rejects_unexpected_permissions_or_missing_boot_records(self):
         denial = ('FINITE_UKI_VM_AVC avc:  denied  { add_name } for pid=1 '
                   'scontext=system_u:system_r:finite_nix_build_t:s0 '
                   'tcontext=system_u:object_r:finite_nix_store_t:s0 tclass=dir permissive=1\n')
         collected = 'FINITE_UKI_VM_AUDIT_COLLECTED\n'
+        self.assertEqual(VM['denial_summary']([denial]), [])
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             for phase in ('fresh', 'stage', 'updated', 'rolled-back'):

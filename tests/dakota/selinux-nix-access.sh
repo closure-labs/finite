@@ -161,6 +161,9 @@ if [[ -f $receipt ]]; then
   for prefix in /nix /var/home/nix; do
     check_label "$prefix/${runtime#/nix/}/bin/nix" "$runtime_type"
     check_label "$prefix/var/nix/db" finite_nix_state_t
+    if [[ -e $prefix/var/nix/gc.lock ]]; then
+      check_label "$prefix/var/nix/gc.lock" finite_nix_state_t
+    fi
     check_label "$prefix/var/nix/daemon-socket/socket" finite_nix_socket_t
   done
 fi
