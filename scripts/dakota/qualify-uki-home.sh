@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The extra media is built on the same runner for a single disposable VM.
 set -Eeuo pipefail
+trap 'printf "Foundation activation failed at line %s\n" "$LINENO" >&2' ERR
 kit=${1:?expected read-only kit}
 [[ $(< /sys/class/dmi/id/product_name) == 'Finite Dakota UKI Test' ]]
 [[ $kit == /run/finite-qa-kit && -s $kit/home.export ]]
@@ -46,18 +47,23 @@ UNIT
 systemctl daemon-reload
 systemctl start "$manager"
 manager_pid=$(systemctl show --property=MainPID --value "$manager")
-[[ $manager_pid =~ ^[1-9][0-9]+$ && /proc/$manager_pid/exe -ef /usr/lib/systemd/systemd ]]
+[[ $manager_pid =~ ^[1-9][0-9]+$ ]]
+[[ /proc/$manager_pid/exe -ef /usr/lib/systemd/systemd ]]
 [[ $(tr -d '\000' < "/proc/$manager_pid/attr/current") == user_u:user_r:user_t:s0 ]]
 verify_user_status() {
-    local status field
+    local subject=$1 status field
+    [[ $subject == manager || $subject == child ]]
     status=$(cat)
     grep -qxE "Uid:[[:space:]]+$uid([[:space:]]+$uid){3}" <<< "$status"
     grep -qxE 'NoNewPrivs:[[:space:]]+1' <<< "$status"
     for field in CapInh CapPrm CapEff CapAmb; do
-        grep -qxE "$field:[[:space:]]+0+" <<< "$status"
+        if ! grep -qxE "$field:[[:space:]]+0+" <<< "$status"; then
+            printf 'Foundation %s failed the %s check\n' "$subject" "$field" >&2
+            return 1
+        fi
     done
 }
-verify_user_status < "/proc/$manager_pid/status"
+verify_user_status manager < "/proc/$manager_pid/status"
 session() {
     setpriv --reuid="$uid" --regid="$(id -g finite-qa)" --init-groups \
         env -i USER=finite-qa HOME=/var/home/finite-qa PATH=/usr/bin:/bin \
@@ -80,7 +86,7 @@ as_user() {
 # Check a real child of the user manager before running Nix or Home Manager.
 [[ $(as_user /usr/bin/id -u) == "$uid" ]]
 [[ $(as_user /usr/bin/cat /proc/self/attr/current | tr -d '\000') == user_u:user_r:user_t:s0 ]]
-as_user /usr/bin/cat /proc/self/status | verify_user_status
+as_user /usr/bin/cat /proc/self/status | verify_user_status child
 echo FINITE_UKI_VM_CONFINED_USER_MANAGER
 as_user /usr/bin/nix store info --store daemon --json | jq -e '.trusted == false'
 as_user "$home/activate"

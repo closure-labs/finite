@@ -110,7 +110,11 @@ Changing the login UID alone leaves the systemd user manager in `init_t`.
 The UKI includes an opt-in launcher for the confined Fedora `user_t` domain.
 Only the disposable activation account selects it through a per-UID drop-in
 under `/run`. The launcher checks all four user IDs, enters the confined user
-domain and runs `setpriv --no-new-privs` before starting `systemd --user`.
+domain and uses `setpriv` to clear both inheritable and ambient capabilities
+and set `NoNewPrivileges` before starting `systemd --user`. The pinned
+[PAM module](https://github.com/systemd/systemd/blob/v262.2/src/login/pam_systemd.c#L800-L813)
+normally supplies `CAP_WAKE_ALARM` to regular user managers. Setting
+`NoNewPrivileges` alone leaves that capability in the inherited set.
 The test verifies the manager executable, UID, context and privilege flag
 before activating Home Manager. It also checks that both the manager and a
 child have empty permitted, effective, inheritable and ambient capability

@@ -83,20 +83,37 @@ class ProviderChecks(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 check(invalid)
 
-    def test_activation_rejects_privileged_or_incomplete_manager_and_child_status(self):
+    @staticmethod
+    def activation_status(subject, status):
         source = (ROOT / 'scripts/dakota/qualify-uki-home.sh').read_text()
-        verify = source[source.index('verify_user_status() {'):source.index('verify_user_status <')]
-        command = ['bash', '-euc', 'uid=1001\n' + verify + 'verify_user_status']
+        verify = source[source.index('verify_user_status() {'):source.index('verify_user_status manager <')]
+        command = ['bash', '-euc', 'uid=1001\n' + verify + 'verify_user_status "$1"', 'check', subject]
+        return subprocess.run(command, input=status, text=True, capture_output=True)
+
+    def test_activation_rejects_privileged_or_incomplete_manager_and_child_status(self):
         fields = ['Uid:\t1001\t1001\t1001\t1001', 'NoNewPrivs:\t1']
         fields.extend(f'Cap{field}:\t0000000000000000' for field in ('Inh', 'Prm', 'Eff', 'Amb'))
         status = '\n'.join(fields)
-        subprocess.run(command, input=status, text=True, check=True)
-        for field in fields:
-            bad = field.replace('1001', '0', 1) if field.startswith('Uid:') else field[:-1] + str(1 - int(field[-1]))
-            for replacement in ('', bad):
-                with self.subTest(field=field, replacement=replacement):
-                    result = subprocess.run(command, input=status.replace(field, replacement), text=True)
-                    self.assertNotEqual(result.returncode, 0)
+        for subject in ('manager', 'child'):
+            self.activation_status(subject, status).check_returncode()
+            for field in fields:
+                bad = field.replace('1001', '0', 1) if field.startswith('Uid:') else field[:-1] + str(1 - int(field[-1]))
+                for replacement in ('', bad):
+                    with self.subTest(subject=subject, field=field, replacement=replacement):
+                        result = self.activation_status(subject, status.replace(field, replacement))
+                        self.assertNotEqual(result.returncode, 0)
+
+    def test_activation_rejects_pam_wake_alarm_and_reports_only_the_subject_and_field(self):
+        # The pinned PAM stack defaults to CAP_WAKE_ALARM (bit 35) for user@.
+        status = ('Name:\tprivate-value\nUid:\t1001\t1001\t1001\t1001\nNoNewPrivs:\t1\n'
+                  'CapInh:\t0000000800000000\nCapPrm:\t0000000800000000\n'
+                  'CapEff:\t0000000800000000\nCapAmb:\t0000000000000000\n')
+        for subject in ('manager', 'child'):
+            with self.subTest(subject=subject):
+                result = self.activation_status(subject, status)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, '')
+                self.assertEqual(result.stderr, f'Foundation {subject} failed the CapInh check\n')
 
     def test_round_trip_requires_both_directions_and_all_controls(self):
         round_trip = VM['round_trip']
