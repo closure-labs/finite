@@ -149,6 +149,7 @@ DAKOTA_PILOT_ONLY = {
     '.github/workflows/dakota-pilot.yml', '.github/workflows/dakota-community-nix.yml',
     'sources/dakota-community-nix.json',
     'lib/community-nix-backport.nix', 'patches/nix/community-completed-resume-416.patch',
+    'patches/nix/community-required-userns.patch',
     'scripts/dakota/community-payload.sh', 'scripts/dakota/check-community-runtime.sh',
     'scripts/dakota/community-installer-trial.sh',
     'scripts/dakota/prepare-kit.sh',

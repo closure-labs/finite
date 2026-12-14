@@ -10,6 +10,22 @@ trap 'chmod -R u+w "$work"; rm -rf -- "$work"' EXIT
 features=$(NIX_CONFIG="" NIX_CONF_DIR="$work" NIX_USER_CONF_FILES=/dev/null FINITE_DAKOTA_NO_KVM=1 \
     "$runtime/bin/nix" --extra-experimental-features nix-command config show system-features)
 [[ -n $features && " $features " != *" kvm "* ]]
+# Exercise the UKI-only rejection path without a daemon or a real builder.
+# A broken sandbox must never fall back to a build outside the namespace.
+for unsafe in "false false" "relaxed false" "true true"; do
+    read -r mode fallback <<<"$unsafe"
+    if FINITE_DAKOTA_REQUIRE_USERNS=1 FINITE_DAKOTA_NO_KVM=1 NIX_CONF_DIR="$work" NIX_CONFIG="" NIX_USER_CONF_FILES=/dev/null \
+        "$runtime/bin/nix" --extra-experimental-features nix-command build --store "local?root=$work/isolated" \
+        --no-link --offline --option build-users-group "" --option sandbox "$mode" --option sandbox-fallback "$fallback" \
+        --expr 'derivation { name = "finite-unsafe"; system = "x86_64-linux"; builder = "/no-builder"; }' 2>"$work/error"; then
+        echo 'Community Nix accepted unsafe UKI sandbox settings.' >&2
+        exit 1
+    fi
+    grep -Fq 'the Dakota service requires sandbox = true and sandbox-fallback = false' "$work/error" || {
+        cat "$work/error" >&2
+        exit 1
+    }
+done
 # A correct digest alone cannot tell us whether the probing allocator is back.
 nix-store --query --requisites "$runtime" >"$work/closure"
 grep -Fxq "$runtime" "$work/closure"

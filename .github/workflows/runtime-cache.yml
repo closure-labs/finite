@@ -12,6 +12,7 @@ on:
       - lib/native-nix-backport.nix
       - lib/project-policy.nix
       - patches/nix/community-completed-resume-416.patch
+      - patches/nix/community-required-userns.patch
       - patches/nix/completed-resume-416.patch
       - scripts/ci/runtime-cache.py
       - scripts/ci/devenv_cache.py

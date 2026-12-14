@@ -52,7 +52,7 @@ class RuntimeWriter(unittest.TestCase):
         self.assertTrue({'lib/native-nix-backport.nix', 'scripts/dakota/provisioning-payload.nix',
                          'sources/dakota-determinate-successor.json', 'sources/dakota-community-nix.json',
                          'lib/community-nix-backport.nix', 'patches/nix/community-completed-resume-416.patch',
-                         'patches/nix/completed-resume-416.patch',
+                         'patches/nix/community-required-userns.patch', 'patches/nix/completed-resume-416.patch',
                          'flake.lock'} <= set(triggers['push']['paths']))
         self.assertEqual(workflow['permissions'], {'contents': 'read'})
         job = workflow['jobs']['cache']
