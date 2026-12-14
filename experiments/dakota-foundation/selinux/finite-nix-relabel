@@ -23,6 +23,10 @@ label_device() {
 }
 label_device /dev/null 1:3 null_device_t
 label_device /dev/full 1:7 null_device_t
+label_device /dev/zero 1:5 zero_device_t
+# Nix binds this alias even though the builder has no controlling terminal.
+# Never relabel numbered TTYs, the console or individual devpts nodes.
+label_device /dev/tty 5:0 devtty_t
 label_device /dev/random 1:8 random_device_t
 label_device /dev/urandom 1:9 urandom_device_t
 # Only the devtmpfs master has a static context. Never relabel a devpts
