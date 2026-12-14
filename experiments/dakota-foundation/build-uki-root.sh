@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Build the unsigned root for the Dakota UKI signer.
 set -euo pipefail
-if ! { [[ $# == 1 ]] || [[ $# == 4 && $2 == --xps9350-webcam ]]; }; then
-    echo 'Usage: build-uki-root.sh OUTPUT.oci.tar [--xps9350-webcam SIGNED_INTEL_CVS.ko PATCHED_LIBCAMERA.so.0.8]' >&2
+if ! { [[ $# == 1 ]] || [[ $# == 2 && $2 == --community-installer ]] ||
+    [[ $# == 4 && $2 == --xps9350-webcam ]]; }; then
+    echo 'Usage: build-uki-root.sh OUTPUT.oci.tar [--community-installer | --xps9350-webcam SIGNED_INTEL_CVS.ko PATCHED_LIBCAMERA.so.0.8]' >&2
     exit 2
 fi
 output=$(realpath -m -- "$1")
@@ -24,7 +25,9 @@ if [[ $# == 4 ]]; then
     camera_inputs+=(scripts/dakota/xps9350-webcam/softisp/ov02c10.yaml)
 fi
 git -C "$repo" diff --quiet HEAD -- experiments/dakota-foundation "${camera_inputs[@]}" \
-    sources/{boot-signing,dakota,dakota-determinate-successor}.json "$certificate" || {
+    sources/{boot-signing,dakota,dakota-determinate-successor,dakota-community-nix}.json \
+    flake.nix flake.lock scripts/dakota/provisioning-payload.nix lib/native-nix-backport.nix \
+    patches/nix/completed-resume-416.patch "$certificate" || {
     echo 'Commit the image inputs before building a revision-labeled UKI root.' >&2
     exit 1
 }
@@ -32,11 +35,20 @@ cp "$repo/$certificate" "$context/finite-boot.pem"
 actual=$(openssl x509 -in "$context/finite-boot.pem" -outform DER | sha256sum)
 [[ ${actual%% *} == "$(jq -er .certificateDerSha256 "$identity")" ]]
 
-podman build --tag localhost/finite-dakota-foundation:20261210 "$here/native"
-"$here/build-selinux.sh"
 tag=localhost/finite-dakota-foundation-uki-root:$revision
+variant=()
+if [[ ${2:-} == --community-installer ]]; then
+    # The upstream installer must own its mount and all Nix units on a clean
+    # Dakota root. Keep this disposable validation image out of the kit path.
+    podman pull "$upstream@$digest"
+    variant=(--build-arg "ROOT_IMAGE=$upstream@$digest" --build-arg NIX_MODE=community-installer)
+    tag=localhost/finite-dakota-foundation-uki-root:community-installer-$revision
+else
+    podman build --tag localhost/finite-dakota-foundation:20261210 "$here/native"
+    "$here/build-selinux.sh"
+fi
 podman build --pull=never --network=none --build-arg "REVISION=$revision" \
-    --build-arg "DAKOTA_DIGEST=$digest" --tag "$tag" "$context"
+    --build-arg "DAKOTA_DIGEST=$digest" "${variant[@]}" --tag "$tag" "$context"
 if [[ $# == 4 ]]; then
     camera_tag=localhost/finite-dakota-foundation-uki-root:xps9350-$revision
     "$here/build-xps9350-webcam-layer.sh" "$tag" "$camera_tag" "$3" "$4"

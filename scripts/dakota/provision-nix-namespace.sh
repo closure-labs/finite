@@ -3,17 +3,24 @@
 set -euo pipefail
 state=/var/lib/finite-nix
 control=$state/control
+data=/var/home/nix
 read -r bwrap < "$control/bwrap"
 read -r runtime < "$control/runtime"
 [[ $bwrap == /usr/bin/bwrap || $bwrap == /usr/libexec/flatpak-bwrap ]]
-[[ $runtime =~ ^/nix/store/[0-9a-z]{32}-determinate-nix-[0-9]+\.[0-9]+\.[0-9]+$ ]]
+read -r provider < "$data/.finite-provider"
+case $provider in
+  determinate) name=determinate-nix ;;
+  community) name=nix ;;
+  *) exit 1 ;;
+esac
+[[ $runtime =~ ^/nix/store/[0-9a-z]{32}-$name-[0-9]+\.[0-9]+\.[0-9]+$ ]]
 
 mounts=(
   --die-with-parent
   --ro-bind /usr /usr --ro-bind /etc /etc
   --ro-bind /sys /sys --ro-bind /proc /proc --dev-bind /dev /dev
   --bind /var /var --bind /run /run --bind /tmp /tmp
-  --bind "$state/data" /nix --ro-bind "$control/config" /.finite-nix-config
+  --bind "$data" /nix --ro-bind "$control/config" /.finite-nix-config
   --setenv NIX_CONF_DIR /.finite-nix-config
 )
 for path in /bin /sbin /lib /lib64 /home /media /mnt /opt /srv; do

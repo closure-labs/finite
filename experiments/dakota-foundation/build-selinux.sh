@@ -7,6 +7,19 @@ context=$(mktemp -d)
 trap 'rm -r -- "$context"' EXIT
 cp "$here"/selinux/* "$context/"
 
+# Label only the two executables selected by the reviewed kit sources. Evaluate
+# the Determinate output path without building the patched runtime on this host.
+determinate=$(nix eval --impure --raw --no-write-lock-file --no-update-lock-file \
+    --file "$here/../../scripts/dakota/provisioning-payload.nix" runtime.outPath)
+community_pin=$here/../../sources/dakota-community-nix.json
+community=$(jq -er '.runtime' "$community_pin")
+[[ $determinate =~ ^/nix/store/[0-9a-z]{32}-determinate-nix-([0-9]+\.[0-9]+\.[0-9]+)$ ]]
+[[ ${BASH_REMATCH[1]} == "$(jq -er .version "$pin")" ]]
+[[ $community =~ ^/nix/store/[0-9a-z]{32}-nix-([0-9]+\.[0-9]+\.[0-9]+)$ ]]
+[[ ${BASH_REMATCH[1]} == "$(jq -er .version "$community_pin")" ]]
+printf '%s %s\n' "$determinate" finite_nix_runtime_exec_t \
+    "$community" finite_nix_community_exec_t > "$context/runtimes"
+
 for input in 'selinuxPolicy determinate-nix.pp' 'selinuxFileContexts nix.fc'; do
     read -r field name <<< "$input"
     url=$(jq -er --arg field "$field" '.[$field].url' "$pin")

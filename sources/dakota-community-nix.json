@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "architecture": "x86_64-linux",
+  "version": "2.36.1",
+  "runtime": "/nix/store/1rq6jpv6lpwrv641bfhxmj64w6mc546m-nix-2.36.1",
+  "binarySha256": "8fab603a26f91721d25570e2165647daa9db496aa9b33c7c5947539fc762ea73",
+  "tarball": {
+    "url": "https://releases.nixos.org/nix/nix-2.36.1/nix-2.36.1-x86_64-linux.tar.xz",
+    "sha256": "f2e2db957cdd61d1553e1080e984044413cf46c714ce06ba2e2cc9b84297e678"
+  },
+  "installer": {
+    "url": "https://releases.nixos.org/nix/nix-2.36.1/nix-installer-x86_64-linux",
+    "sha256": "99568fe6f04a056b016c8af986cd905a81d5cb1f810bf51908abea511bd7eb81",
+    "runtime": "/nix/store/sq37bsl8ijznfm9b8g74573zq7q9ad70-nix-2.36.1"
+  }
+}

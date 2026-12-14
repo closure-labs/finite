@@ -19,22 +19,69 @@ verify_seed_ownership() {
     die 'the installed Nix runtime closure contains non-root-owned files; rebuild or restore the private store from a trusted source'
 }
 
+# Never adopt a home directory, an unknown store, or another provider's tree.
+validate_data() {
+  local data=$1 control=$2 provider=$3 receipt=$4
+  [[ ! -L $data && ! -L $control && ! -L $control/runtime.json ]] ||
+    die 'unexpected symbolic link in Nix state'
+  if [[ -e $data ]]; then
+    [[ -d $data && -f $data/.finite-provider && ! -L $data/.finite-provider &&
+       $(< "$data/.finite-provider") == "$provider" && -f $control/runtime.json ]] ||
+      die 'refusing an unmanaged or different provider store'
+  elif [[ -e $control/ready ]]; then
+    die 'the installed Nix store is missing'
+  fi
+  if [[ -e $control/runtime.json ]]; then
+    cmp -s "$receipt" "$control/runtime.json" ||
+      die 'the installed Nix runtime differs; a runtime migration must be qualified separately'
+  fi
+}
+
+check_directory() {
+  local path=$1
+  [[ ! -L $path && -d $path && $(stat -c %u -- "$path") == 0 &&
+     $((8#$(stat -c %a -- "$path") & 022)) == 0 ]] ||
+    die "unsafe directory: $path"
+}
+
+select_provider() {
+  provider=determinate
+  migrate=false
+  case $# in
+    1) ;;
+    2) [[ $2 == --migrate-storage ]] || die 'expected --migrate-storage'
+       migrate=true ;;
+    3) [[ $2 == --provider && ( $3 == determinate || $3 == community ) ]] ||
+         die 'expected --provider determinate or --provider community'
+       provider=$3 ;;
+    *) die 'usage: provision-nix.sh KIT [--provider determinate|community | --migrate-storage]' ;;
+  esac
+}
+
 if [[ ${BASH_SOURCE[0]} != "$0" ]]; then
   return
 fi
 
 set -Eeuo pipefail
 umask 022
-[[ $EUID == 0 && $(id -g) == 0 && $# == 1 ]] ||
+select_provider "$@"
+[[ $EUID == 0 && $(id -g) == 0 ]] ||
   die 'run as root:root with the verified staged payload directory'
 kit=$(realpath -e -- "$1")
-namespace=$(dirname -- "$(realpath -e -- "$0")")/provision-nix-namespace.sh
+namespace=$kit/provision-nix-namespace.sh
 payload=$kit/usr/lib/finite/dakota-nix/payload
 pin=$kit/determinate-nix.json
 companion=$kit/usr/bin/determinate-nixd
+sockets=(finite-nix-daemon.socket)
+if [[ $provider == community ]]; then
+  payload+=-community
+  pin=$kit/community-nix.json
+else
+  sockets+=(finite-nix-companion.socket)
+fi
 receipt=$payload/runtime.json
 state=/var/lib/finite-nix
-data=$state/data
+data=/var/home/nix
 control=$state/control
 rootfs=$state/rootfs
 units=/etc/systemd/system
@@ -49,47 +96,81 @@ for candidate in /usr/bin/bwrap /usr/libexec/flatpak-bwrap; do
   fi
 done
 [[ -n $bwrap ]] || die 'Dakota needs the vendor Bubblewrap executable (/usr/bin/bwrap or /usr/libexec/flatpak-bwrap)'
-[[ $(< "$payload/provider") == determinate && -s $payload/registration && -d $payload/store ]]
+[[ $(< "$payload/provider") == "$provider" && -s $payload/registration && -d $payload/store ]]
 [[ -f $namespace && -s $kit/nix-seed.sh && -s $kit/nix-sysusers.conf && -s $kit/host.conf ]]
 read -r runtime < "$payload/runtime"
-[[ $runtime =~ ^/nix/store/[0-9a-z]{32}-determinate-nix-([0-9]+\.[0-9]+\.[0-9]+)$ ]]
-version=${BASH_REMATCH[1]}
-library=$(jq -er '.library | strings' "$receipt")
-[[ $library =~ ^/nix/store/[0-9a-z]{32}-determinate-nix-store-[0-9.]+/lib/libnixstore.so$ ]]
-[[ $library == *"-determinate-nix-store-$version/lib/libnixstore.so" ]]
-jq -e --slurpfile pin "$pin" --arg runtime "$runtime" --arg version "$version" '
-  .schema == 1 and .runtime == $runtime and .version == $version and
-  .version == $pin[0].version and .version == $pin[0].determinateNixd.version and
-  .sourceRevision == $pin[0].nativeBackport.revision and .patchSha256 == $pin[0].nativeBackport.patchSha256 and
-  .patchedSourceSha256 == $pin[0].nativeBackport.patchedSourceSha256 and
-  .companionSha256 == $pin[0].determinateNixd.sha256 and
-  ([.binarySha256, .librarySha256, .companionSha256] |
-   all(.[]; type == "string" and test("^[0-9a-f]{64}$")))
-' "$receipt" >/dev/null || die 'the Nix payload differs from the reviewed source and companion pins'
-printf '%s  %s\n' \
-  "$(jq -er .binarySha256 "$receipt")" "$payload/store/${runtime##*/}/bin/nix" \
-  "$(jq -er .librarySha256 "$receipt")" "$payload/store/${library#/nix/store/}" \
-  "$(jq -er .companionSha256 "$receipt")" "$companion" |
-  sha256sum --check --status || die 'the staged Nix executable, library, or companion does not match the receipt'
+jq -e --arg provider "$provider" --arg runtime "$runtime" '
+  .schema == 1 and .provider == $provider and .runtime == $runtime and
+  (.binarySha256 | strings | test("^[0-9a-f]{64}$"))
+' "$receipt" >/dev/null || die 'invalid provider or runtime receipt'
+if [[ $provider == community ]]; then
+  [[ $runtime =~ ^/nix/store/[0-9a-z]{32}-nix-([0-9]+\.[0-9]+\.[0-9]+)$ ]]
+  jq -e --slurpfile pin "$pin" --arg version "${BASH_REMATCH[1]}" '
+    .version == $version and .version == $pin[0].version and
+    .runtime == $pin[0].runtime and .binarySha256 == $pin[0].binarySha256 and
+    .tarballSha256 == $pin[0].tarball.sha256
+  ' "$receipt" >/dev/null || die 'the community payload differs from the official Nix release pin'
+  [[ ! -e $units/finite-nix-companion.socket && ! -L $units/finite-nix-companion.socket && ! -e $control/determinate-nixd ]] ||
+    die 'refusing to replace an existing Determinate installation'
+  daemon=$runtime/bin/nix-daemon
+else
+  [[ $runtime =~ ^/nix/store/[0-9a-z]{32}-determinate-nix-([0-9]+\.[0-9]+\.[0-9]+)$ ]]
+  version=${BASH_REMATCH[1]}
+  library=$(jq -er '.library | strings' "$receipt")
+  [[ $library =~ ^/nix/store/[0-9a-z]{32}-determinate-nix-store-[0-9.]+/lib/libnixstore.so$ ]]
+  [[ $library == *"-determinate-nix-store-$version/lib/libnixstore.so" ]]
+  jq -e --slurpfile pin "$pin" --arg runtime "$runtime" --arg version "$version" '
+    .schema == 1 and .runtime == $runtime and .version == $version and
+    .version == $pin[0].version and .version == $pin[0].determinateNixd.version and
+    .sourceRevision == $pin[0].nativeBackport.revision and .patchSha256 == $pin[0].nativeBackport.patchSha256 and
+    .patchedSourceSha256 == $pin[0].nativeBackport.patchedSourceSha256 and
+    .companionSha256 == $pin[0].determinateNixd.sha256 and
+    ([.binarySha256, .librarySha256, .companionSha256] |
+     all(.[]; type == "string" and test("^[0-9a-f]{64}$")))
+  ' "$receipt" >/dev/null || die 'the Nix payload differs from the reviewed source and companion pins'
+  printf '%s  %s\n' \
+    "$(jq -er .librarySha256 "$receipt")" "$payload/store/${library#/nix/store/}" \
+    "$(jq -er .companionSha256 "$receipt")" "$companion" |
+    sha256sum --check --status || die 'the staged library or companion does not match the receipt'
+  daemon="/.finite-nix/determinate-nixd --nix-bin $runtime/bin daemon"
+fi
+printf '%s  %s\n' "$(jq -er .binarySha256 "$receipt")" "$payload/store/${runtime##*/}/bin/nix" |
+  sha256sum --check --status || die 'the staged Nix executable does not match the receipt'
 
-[[ ! -L $state ]] || die 'the persistent state path is a symbolic link'
-install -d -o root -g root -m 0755 "$state"
+for path in "$state" /var/home; do
+  if [[ ! -e $path && ! -L $path ]]; then install -d -m 0755 "$path"; fi
+  check_directory "$path"
+done
+# The installer convention must never displace an existing home directory.
+homes=$(getent passwd)
+while IFS=: read -r _ _ _ _ _ home _; do
+  [[ ${home%/} != /home/nix && ${home%/} != "$data" ]] || die 'the Nix directory belongs to a user'
+done <<< "$homes"
+native=false
+if [[ -f /usr/lib/systemd/system/nix.mount ]]; then
+  [[ -d /nix && ! -L /nix && $(systemctl show -p What --value nix.mount) == "$data" ]] ||
+    die 'use a matching Foundation UKI with the standard Nix mount'
+  native=true
+elif [[ -e /nix || -L /nix ]]; then
+  die 'unexpected existing host /nix'
+fi
+[[ ! -L $state/.provision.lock ]] || die 'invalid lock file'
 exec 9>"$state/.provision.lock"
 flock -n 9 || die 'another provisioning operation is running'
-if [[ -e $control/runtime.json ]]; then
-  cmp -s "$receipt" "$control/runtime.json" ||
-    die 'the installed Nix runtime differs; a runtime migration must be qualified separately'
+if $migrate; then
+  source "$kit/provision-nix-migrate.sh"
+  migrate_storage "$state" "$data" "$units" "$receipt" "$runtime"
+elif [[ -e $state/data || -L $state/data ]]; then
+  die 'legacy Nix data found; run the verified kit with --migrate-storage offline'
+fi
+for path in "$data" "$control" "$rootfs" "$state/bin"; do
+  if [[ -e $path || -L $path ]]; then check_directory "$path"; fi
+done
+validate_data "$data" "$control" "$provider" "$receipt"
+if mountpoint -q /nix; then
+  [[ /nix -ef $data ]] || die 'another store is mounted on /nix'
 fi
 verify_seed_ownership "$payload" "$data"
-if [[ -e $control/ready ]]; then
-  systemctl start finite-nix-daemon.socket finite-nix-companion.socket
-  timeout 60 "$state/bin/nix" store ping --store daemon
-  exit 0
-fi
-
-if [[ -e $control/runtime.json && -f $units/finite-nix-daemon.service ]]; then
-  systemctl stop finite-nix-daemon.service finite-nix-daemon.socket finite-nix-companion.socket
-fi
 
 systemd-sysusers "$kit/nix-sysusers.conf"
 expected_gid=$(awk '$1 == "g" && $2 == "nixbld" {print $3}' "$kit/nix-sysusers.conf")
@@ -109,13 +190,37 @@ for specification in "${accounts[@]}"; do
   [[ $(cut -d: -f3-4 <<< "$account") == "$ids" && ,${group##*:}, == *",$name,"* ]] ||
     die "the $name build account differs from the reviewed allocation"
 done
-install -d -m 0755 "$data" "$control" "$control/config" "$rootfs" "$state/bin"
+if [[ -e $data/store/${runtime##*/} ]]; then
+  printf '%s  %s\n' "$(jq -er .binarySha256 "$receipt")" "$data/${runtime#/nix/}/bin/nix" |
+    sha256sum --check --status || die 'the existing runtime differs from the verified kit'
+fi
+if [[ -f $control/ready ]]; then
+  [[ -s $data/var/nix/db/db.sqlite && -x $data/${runtime#/nix/}/bin/nix ]] ||
+    die 'the installed Nix store is incomplete'
+  if $native; then systemctl start nix.mount; fi
+  # /etc is deployment-specific. A rollback can lack the other deployment's units.
+  if [[ -f $units/finite-nix-daemon.service && -f $units/finite-nix-daemon.socket &&
+        ( $provider == community || -f $units/finite-nix-companion.socket ) ]]; then
+    systemctl enable --now "${sockets[@]}"
+    timeout 60 "$state/bin/nix" store ping --store daemon
+    exit 0
+  fi
+fi
+if [[ -f $units/finite-nix-daemon.service ]]; then
+  systemctl stop finite-nix-daemon.service "${sockets[@]}"
+fi
+install -d -m 0755 "$control" "$control/config" "$rootfs" "$state/bin"
 install -d -m 0755 "$rootfs"/{dev,etc,proc,run,sys,tmp,usr,nix,.finite-nix}
-printf '%s\n' determinate > "$data/.finite-provider"
+install -m 0444 "$receipt" "$control/runtime.json"
+if [[ ! -e $data ]]; then
+  mkdir -m 0755 "$data"
+  printf '%s\n' "$provider" > "$data/.finite-provider"
+fi
 printf '%s\n' "$runtime" > "$control/runtime"
 printf '%s\n' "$bwrap" > "$control/bwrap"
-install -m 0444 "$receipt" "$control/runtime.json"
-install -m 0555 "$companion" "$control/determinate-nixd"
+if [[ $provider == determinate ]]; then
+  install -m 0555 "$companion" "$control/determinate-nixd"
+fi
 install -m 0555 "$namespace" "$control/provision-nix-namespace.sh"
 install -m 0444 "$kit/nix-seed.sh" "$control/nix-seed.sh"
 install -m 0444 "$kit/host.conf" "$control/config/finite-host.conf"
@@ -154,6 +259,7 @@ RemoveOnStop=true
 [Install]
 WantedBy=sockets.target
 UNIT
+if [[ $provider == determinate ]]; then
 cat > "$units/finite-nix-companion.socket" <<UNIT
 [Unit]
 Description=Finite Determinate Nix companion socket
@@ -168,11 +274,12 @@ RemoveOnStop=true
 [Install]
 WantedBy=sockets.target
 UNIT
+fi
 cat > "$units/finite-nix-daemon.service" <<UNIT
 [Unit]
-Description=Finite shared Determinate Nix daemon
-Requires=finite-nix-daemon.socket finite-nix-companion.socket
-After=finite-nix-daemon.socket finite-nix-companion.socket
+Description=Finite shared $provider Nix daemon
+Requires=${sockets[*]}
+After=${sockets[*]}
 
 [Service]
 RootDirectory=$rootfs
@@ -183,12 +290,19 @@ BindReadOnlyPaths=/run /var -/home
 BindReadOnlyPaths=$control:/.finite-nix
 BindPaths=$data:/nix $control/config:/etc/nix
 TemporaryFileSystem=/tmp:mode=1777
-ExecStart=/.finite-nix/determinate-nixd --nix-bin $runtime/bin daemon
+ExecStart=$daemon
 LimitNOFILE=1048576
 LimitSTACK=64M
 TasksMax=1048576
 UNIT
 systemctl daemon-reload
-systemctl enable --now finite-nix-daemon.socket finite-nix-companion.socket
+if $native; then
+  systemctl start nix.mount
+  [[ /nix -ef $data ]] || die 'wrong native Nix mount'
+fi
+if $migrate; then
+  "$state/bin/finite-nix" namespace /usr/bin/env NIX_REMOTE=local "$runtime/bin/nix-store" --verify --check-contents
+fi
+systemctl enable --now "${sockets[@]}"
 timeout 60 "$state/bin/nix" store ping --store daemon
 touch "$control/ready"

@@ -62,6 +62,36 @@ before starting the daemon sockets. Allow this initialization to complete.
 If the seed service stops on malformed persistent state, preserve `/var/home/nix`
 for diagnosis. Restore or repair it before retrying.
 
+## Finite GNOME Nix recovery
+
+On Dakota, check the selected provider, the active receipt, and the daemon.
+
+```bash
+cat /var/home/nix/.finite-provider
+jq '{provider,version,runtime}' /var/lib/finite-nix/control/runtime.json
+systemctl status finite-nix-daemon.socket finite-nix-daemon.service
+journalctl -b -u finite-nix-daemon -u finite-nix-relabel
+/var/lib/finite-nix/bin/finite-nix namespace /usr/bin/findmnt --mountpoint /nix
+```
+
+The stock ISO has no host mount. On the Foundation UKI also check
+`findmnt --mountpoint /nix` and `test /nix -ef /var/home/nix`. Only a
+Determinate installation has `finite-nix-companion.socket`. If rollback
+restored an older deployment's `/etc`, rerun the matching verified kit on
+a compatible deployment to recreate missing units and accounts.
+
+If a [storage migration](dakota-physical-pilot.md#existing-installations)
+stops, keep users logged out. Stop both legacy sockets and the daemon.
+Preserve both trees and any `/var/home/.nix-migration.*` staging directory.
+Use rescue media to recover the original deployment from your offline backup.
+If the migration reached the backup step, `/var/lib/finite-nix/legacy-storage`
+contains the original `data` and `control` directories and three unit files.
+Restore those directories under `/var/lib/finite-nix` and the unit files
+under `/etc/systemd/system` on the matching previous deployment, preserving
+ownership, xattrs and links. Set the new tree aside first. Never merge two
+databases or edit the provider marker. Verify the daemon and profiles after
+booting the previous deployment before resuming work.
+
 ## Login screen is slow after unlocking LUKS
 
 Run `systemd-analyze critical-chain gdm.service` to identify the delay. GDM

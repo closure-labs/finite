@@ -1,7 +1,8 @@
 # Finite GNOME physical pilot
 
 Use a spare x86-64-v3 UEFI machine with TPM 2.0, a blank test disk, and trusted
-rescue media. Download the ISO parts, `SHA256SUMS`, and `nix-provisioning.tar.gz`
+rescue media. Download the ISO parts, `SHA256SUMS`,
+`dakota-iso-qualification.json` and `nix-provisioning.tar.gz`
 from the Finite GNOME prerelease linked in the hardware check PR. The ISO
 installs the exact signed Dakota image. Use the Nix kit after booting the
 installed OS.
@@ -42,7 +43,7 @@ files.
 set -euo pipefail
 export LC_ALL=C
 cat finite-gnome-dakota.iso.part[0-9][0-9] > finite-gnome-dakota.iso
-awk '$2 ~ /^finite-gnome-dakota[.]iso([.]part[0-9][0-9])?$/ || $2 == "nix-provisioning.tar.gz"' SHA256SUMS |
+awk '$2 ~ /^finite-gnome-dakota[.]iso([.]part[0-9][0-9])?$/ || $2 == "nix-provisioning.tar.gz" || $2 == "dakota-iso-qualification.json"' SHA256SUMS |
   sha256sum --check
 ```
 
@@ -79,7 +80,7 @@ the `dakota:stable` update origin, and its bootloader refresh service.
 - [Dakota live installer and media documentation](https://github.com/projectbluefin/dakota/blob/4e72c01c2fa12198221a2f5e501c7e6545efec84/docs/live-iso.md)
 - [Dakota Secure Boot commands](https://github.com/projectbluefin/dakota/blob/4e72c01c2fa12198221a2f5e501c7e6545efec84/README.md#secure-boot)
 
-## Provision Determinate Nix after installation
+## Choose Nix after installation
 
 Boot the installed system and extract the verified kit from a user-owned
 working directory. Run the standalone hash check below for an Actions
@@ -90,22 +91,83 @@ covers the same archive.
 sha256sum --check nix-provisioning.sha256
 ```
 
-Then provision Nix from the verified archive.
+A dual-provider release has a schema-2 qualification receipt with successful
+stock and Foundation UKI trials for each provider. Earlier kits only contain
+Determinate Nix. The command below checks for a dual-provider receipt and
+binds it to the downloaded kit. Keep the archive and the verified receipt
+together.
+
+```bash
+kit_sha=$(sha256sum < nix-provisioning.tar.gz | cut -d' ' -f1)
+jq -e --arg kit "$kit_sha" '
+  .schema == 2 and .kitSha256 == $kit and
+  (.providers | keys == ["community", "determinate"])' dakota-iso-qualification.json
+```
+
+Extract the verified kit and choose **one** provisioning command.
 
 ```bash
 tar -xzf nix-provisioning.tar.gz
+```
+
+For Determinate Nix, use the default command.
+
+```bash
 sudo bash nix-provisioning/provision-nix.sh nix-provisioning
 /var/lib/finite-nix/bin/nix store ping --store daemon
 ```
 
-The daemon and its client commands see a private `/nix` backed by persistent
-`/var/lib/finite-nix` data. Run store binaries inside that namespace. This
-pilot provides shared CLI access. Desktop launchers and host Home Manager
-links need their own integration to resolve private store paths.
+To choose upstream community Nix on a fresh installation, use the following
+command **instead of** the default provisioning command. The other explicit
+choice is `--provider determinate`.
+
+```bash
+sudo bash nix-provisioning/provision-nix.sh nix-provisioning --provider community
+/var/lib/finite-nix/bin/nix store info --store daemon
+```
+
+Both providers use the [community](https://github.com/NixOS/nix-installer/blob/2.36.1/src/planner/ostree.rs)
+and [Determinate](https://github.com/DeterminateSystems/nix-installer/blob/v3.25.0/src/planner/ostree.rs)
+OSTree default of `/var/home/nix` for the store, database, profiles and GC
+roots. Reserve this path before provisioning. Finite keeps the client wrappers,
+service root and receipts under `/var/lib/finite-nix`. Back up both trees.
+
+The stock Dakota ISO leaves the signed root untouched. Client commands and
+the daemon see a private bind mount at `/nix`. Run store binaries inside that
+namespace. For desktop launchers and Home Manager use the matching
+[Foundation UKI](../experiments/dakota-foundation/README.md), which supplies a
+system-wide mount and currently uses permissive SELinux.
 
 ```bash
 /var/lib/finite-nix/bin/finite-nix namespace /usr/bin/findmnt --mountpoint /nix
 ```
+
+## Existing installations
+
+Re-run the same verified kit and provider to restore missing deployment units.
+Changing the provider of an existing installation is blocked. Switching is
+tested only on disposable VM disk snapshots. An unsuccessful upstream trial,
+including the [completed-download regression](native-nix-resume-backport.md),
+blocks publication of the combined kit. A validation artifact alone does not
+qualify a release.
+
+For a legacy Determinate deployment with `/var/lib/finite-nix/data`, use the
+stock image or the matching new Foundation UKI. The migration accepts the
+reviewed Dakota 3.24.5 runtime and the matching current runtime. Make an
+offline backup, log out desktop users and stop all Nix clients and builds.
+Check available space for a full copy. Leave `/var/home/nix` absent.
+
+```bash
+sudo bash nix-provisioning/provision-nix.sh nix-provisioning --migrate-storage
+/var/lib/finite-nix/bin/nix store info --store daemon
+```
+
+The migration stops socket activation, copies the original store with its
+metadata, seeds the verified runtime, and checks store contents before
+enabling the daemon. It retains the old store, configuration and units in
+`/var/lib/finite-nix/legacy-storage`. Review any local configuration changes
+against the new kit defaults before resuming work. See
+[recovery guidance](troubleshooting.md#finite-gnome-nix-recovery).
 
 ## Enable the webcam on a Dell XPS 13 9350 (2024)
 

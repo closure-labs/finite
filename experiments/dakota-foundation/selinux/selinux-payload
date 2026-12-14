@@ -3,7 +3,7 @@ set -euo pipefail
 
 rpm -q selinux-policy-targeted policycoreutils
 semodule -n -i /tmp/determinate-nix.pp -i /tmp/finite-nix-policy.cil
-printf "%s\n" "/var/lib/finite-nix/data /nix" >> /etc/selinux/targeted/contexts/files/file_contexts.subs
+printf "%s\n" "/var/home/nix /nix" >> /etc/selinux/targeted/contexts/files/file_contexts.subs
 contexts=/etc/selinux/targeted/contexts/files
 cat >> "$contexts/file_contexts" <<'CONTEXTS'
 /nix(/.*)? system_u:object_r:usr_t:s0
@@ -11,8 +11,13 @@ cat >> "$contexts/file_contexts" <<'CONTEXTS'
 /nix/var/determinate(/.*)? system_u:object_r:var_lib_t:s0
 CONTEXTS
 cat /tmp/nix.fc >> "$contexts/file_contexts"
-awk '/systemd_unit_file_t/ { print }' /tmp/nix.fc >> "$contexts/file_contexts.local"
-cat /tmp/finite-nix-policy.fc >> "$contexts/file_contexts.local"
+{
+    awk '/systemd_unit_file_t/ { print }' /tmp/nix.fc
+    cat /tmp/finite-nix-policy.fc
+    while read -r runtime type; do
+        printf '%s/bin/nix -- system_u:object_r:%s:s0\n' "${runtime//./\\.}" "$type"
+    done < /tmp/runtimes
+} >> "$contexts/file_contexts.local"
 rm -f "$contexts/file_contexts.bin" "$contexts/file_contexts.local.bin"
 
 expect_type() {
@@ -27,10 +32,13 @@ expect_type() {
 expect_type /var/lib/finite-nix/control/determinate-nixd finite_nix_daemon_exec_t
 expect_type /var/lib/finite-nix/control/build-hook/nix finite_nix_hook_exec_t
 expect_type /var/lib/finite-nix/rootfs/root/.cache/nix/binary-cache.sqlite finite_nix_cache_t
-for prefix in /nix /var/lib/finite-nix/data; do
+for prefix in /nix /var/home/nix; do
     expect_type "$prefix/store" finite_nix_store_t
     expect_type "$prefix/store/test/bin/nix" bin_t
-    expect_type "$prefix/store/xlzb95npcsv33fav24xl5pgkrwd2l968-determinate-nix-3.24.5/bin/nix" finite_nix_runtime_exec_t
+    while read -r runtime type; do
+        expect_type "$prefix/${runtime#/nix/}/bin/nix" "$type"
+        expect_type "$prefix/${runtime#/nix/}-other/bin/nix" bin_t
+    done < /tmp/runtimes
     expect_type "$prefix/store/test/lib/systemd/system/nix.service" systemd_unit_file_t
     expect_type "$prefix/var/nix/db/db.sqlite-wal" finite_nix_state_t
     expect_type "$prefix/var/nix/gcroots/auto/test-root" finite_nix_auto_gcroot_t

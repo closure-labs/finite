@@ -6,18 +6,21 @@ state=/var/lib/finite-nix
 store=/nix/store
 bundle=/usr/libexec/finite-selinux
 restorecon=("$bundle/lib/ld-linux-x86-64.so.2" --library-path "$bundle/lib" "$bundle/bin/restorecon")
-[[ $store -ef "$state/data/store" ]]
+[[ $store -ef /var/home/nix/store ]]
 runtime=$(jq -er '.runtime' "$state/control/runtime.json")
 
 # Check the entry points and directories prepared for socket activation.
 # The hook may have a fresh inode even on an otherwise unchanged boot.
-"${restorecon[@]}" /var /var/lib "$state" "$store" "$runtime/bin/nix" \
-    "$state/control/determinate-nixd" "$state/control/build-hook" "$state/control/build-hook/nix" \
+if [[ $(< /nix/.finite-provider) == determinate ]]; then
+    "${restorecon[@]}" "$state/control/determinate-nixd" /nix/var/determinate
+fi
+"${restorecon[@]}" /var /var/lib "$state" /nix "$store" "$runtime/bin/nix" \
+    "$state/control/build-hook" "$state/control/build-hook/nix" \
     "$state/rootfs/root/.cache/nix" /nix/var/nix/gcroots/auto /nix/var/log/nix/drvs
 config=$state/control/config
 "${restorecon[@]}" -i "$config" "$config"/{nix.conf,nix.custom.conf,finite-host.conf} \
     /nix/var/nix /nix/var/nix/db /nix/var/nix/gcroots \
-    /nix/var/nix/daemon-socket /nix/var/determinate
+    /nix/var/nix/daemon-socket
 
 # Nix publishes immutable objects by adding or replacing immediate children
 # of the store. The directory mtime changes on publication and garbage collection.
@@ -38,7 +41,9 @@ fi
 # An interrupted migration must retry even if the next boot rolls back.
 setfattr -n "$attr" -v pending "$store"
 if [[ $mode == -I ]]; then
-    "${restorecon[@]}" -Rx -e "$state/data/store" "$state"
+    # A storage migration can leave an offline recovery copy beside control.
+    # Preserve its labels and only walk the active state.
+    "${restorecon[@]}" -Rx -e "$store" "$state/control" "$state/rootfs" "$state/bin" /nix
 fi
 # restorecon expands this pattern itself. Each output gets an independent
 # digest, so an existing directory cannot hide a newly published sibling.

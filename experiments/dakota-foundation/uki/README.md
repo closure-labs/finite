@@ -19,6 +19,22 @@ base and the Foundation and permissive SELinux layers.
 experiments/dakota-foundation/build-uki-root.sh "$PWD/dakota-uki-root.oci.tar"
 ```
 
+### Disposable community installer test
+
+The standalone NixOS installer test needs its own fresh VM disk. Build its
+root separately and seal it with the disposable validation key.
+
+```sh
+experiments/dakota-foundation/build-uki-root.sh "$PWD/installer-root.oci.tar" --community-installer
+```
+
+This variant creates an empty `/nix` mountpoint on the pinned Dakota image.
+It leaves mount creation, users, clients, configuration and service units to
+the upstream OSTree installer. It retains Dakota's stock SELinux setup.
+Use the normal Foundation root above for the two Finite kit providers and
+their permissive SELinux validation. Keep the standalone trial disk separate
+from the kit and provider-switch tests.
+
 ### Dell XPS 13 9350 with the Intel IPU7 webcam
 
 For the Lunar Lake XPS 9350, add the signed `intel_cvs.ko` and the patched
@@ -144,10 +160,12 @@ on the successor and rolling back to its unprovisioned predecessor restored
 the original signed OS successfully. On that predecessor the client could
 no longer connect to the daemon socket. If this applies, select the verified
 provisioned version in systemd-boot, then check `findmnt --mountpoint /nix`
-and run `nix store info --store daemon` as the desktop user. The current
-kit takes its fast path when it sees the shared readiness marker. Returning
+and run `nix store info --store daemon` as the desktop user. Returning
 to the provisioned successor in the VM restored daemon access with
-`trusted=false` without rerunning the kit.
+`trusted=false` without rerunning the kit. The dual-provider kit also checks
+the deployment accounts and units before reusing the shared readiness
+marker. Rerun the same kit with the installed provider to restore missing
+units on a compatible deployment.
 [Provisioning script](../../../scripts/dakota/provision-nix.sh)
 
 Before using an internal daily-driver disk, test the **production-signed**

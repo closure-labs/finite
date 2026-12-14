@@ -45,6 +45,6 @@ cp -a -- "$seed/store" "$target/store"
 install -m 0444 -- "$seed/registration" "$target/registration"
 install -D -m 0555 -- "$work/determinate-nixd" "$stage/usr/bin/determinate-nixd"
 jq --arg version "$version" --arg companionHash "$companion_sha" \
-  '. + {version: $version, companionSha256: $companionHash}' "$seed/runtime.json" >"$target/runtime.json"
+  '. + {provider: "determinate", version: $version, companionSha256: $companionHash}' "$seed/runtime.json" >"$target/runtime.json"
 printf 'determinate\n' > "$target/provider"
 printf '%s\n' "$runtime" > "$target/runtime"

@@ -1,13 +1,15 @@
 [Unit]
-Description=Native mount for the Finite Determinate Nix store
-# The provisioning kit seeds the database before starting the sockets. It
-# records daemon readiness only after the first successful socket connection.
-ConditionPathExists=/var/lib/finite-nix/data/var/nix/db/db.sqlite
-RequiresMountsFor=/var/lib/finite-nix/data
+Description=Native mount for the provisioned Dakota Nix store
+# A fresh image may boot without a kit. Provisioning claims the directory
+# before first socket activation, independently of the readiness receipt.
+ConditionPathExists=/var/lib/finite-nix/control/runtime.json
+ConditionPathExists=/var/home/nix/.finite-provider
+ConditionPathIsSymbolicLink=!/var/home/nix
+RequiresMountsFor=/var/home/nix /var/lib/finite-nix
 Before=finite-nix-daemon.socket finite-nix-companion.socket
 
 [Mount]
-What=/var/lib/finite-nix/data
+What=/var/home/nix
 Where=/nix
 Type=none
 Options=bind,nosuid,nodev

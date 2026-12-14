@@ -2,11 +2,19 @@
 set -euo pipefail
 
 control=/var/lib/finite-nix/control
-if ! mountpoint -q /nix || ! read -r runtime < "$control/runtime"; then
-    printf '%s\n' 'The Finite Nix store is not mounted at /nix.' >&2
+if ! mountpoint -q /nix || [[ ! /nix -ef /var/home/nix || -L /var/home/nix ]] ||
+    ! read -r provider < /nix/.finite-provider || ! read -r runtime < "$control/runtime"; then
+    printf '%s\n' 'Expected the provisioned /var/home/nix store at /nix. Check the matching Dakota kit.' >&2
     exit 1
 fi
-[[ $runtime =~ ^/nix/store/[0-9a-z]{32}-determinate-nix-[0-9]+\.[0-9]+\.[0-9]+$ ]]
+case "$provider" in
+    determinate) package=determinate-nix ;;
+    community) package=nix ;;
+    *) exit 1 ;;
+esac
+[[ $runtime =~ ^/nix/store/[0-9a-z]{32}-$package-[0-9]+\.[0-9]+\.[0-9]+$ ]]
+jq -e --arg provider "$provider" --arg runtime "$runtime" \
+    '.provider == $provider and .runtime == $runtime' "$control/runtime.json" >/dev/null
 case "${0##*/}" in
     nix|nix-store|nix-build|nix-env|nix-shell|nix-instantiate|nix-collect-garbage)
         ;;

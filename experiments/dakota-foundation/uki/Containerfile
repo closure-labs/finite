@@ -1,11 +1,20 @@
-FROM localhost/finite-dakota-foundation-selinux:permissive
+ARG ROOT_IMAGE=localhost/finite-dakota-foundation-selinux:permissive
+FROM ${ROOT_IMAGE}
 ARG REVISION
 ARG DAKOTA_DIGEST
+ARG NIX_MODE=kit
 LABEL org.opencontainers.image.source="https://github.com/closure-labs/finite" \
       org.opencontainers.image.title="Finite Dakota Foundation UKI candidate" \
       org.opencontainers.image.revision="$REVISION" \
       io.finite.profile="finite-dakota-foundation" \
+      io.finite.nix-mode="$NIX_MODE" \
       io.finite.boot-architecture="native-composefs" \
       io.finite.dakota.base-digest="$DAKOTA_DIGEST"
 COPY finite-boot.pem /usr/share/finite/secure-boot/finite-boot.pem
 COPY 10-dakota-uki.toml /usr/lib/bootc/kargs.d/10-dakota-uki.toml
+RUN if test "$NIX_MODE" = community-installer; then \
+        install -d -m 0755 /nix && test ! -e /etc/nix/nix.conf \
+        && test ! -e /usr/lib/systemd/system/nix.mount && test ! -e /usr/bin/nix \
+        && for tool in useradd userdel groupadd groupdel usermod; do command -v "$tool" || exit 1; done \
+        && (command -v gpasswd || (command -v addgroup && command -v delgroup)); \
+    fi
