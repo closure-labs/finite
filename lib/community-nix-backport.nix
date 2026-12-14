@@ -1,5 +1,6 @@
 # Build the upstream release with its own pinned dependencies and the local
-# file transfer fix. The independent installer trial uses the original binary.
+# file transfer fix and an opt-out for the UKI's KVM probe. The independent
+# installer trial uses the original binary.
 {system}: let
   pin = builtins.fromJSON (builtins.readFile ../sources/dakota-community-nix.json);
   backport = pin.nativeBackport;
@@ -30,6 +31,13 @@
             echo '${backport.originalSourceSha256}  filetransfer.cc' | sha256sum -c -
             patch -p3 --fuzz=0 < ${patch}
             echo '${backport.patchedSourceSha256}  filetransfer.cc' | sha256sum -c -
+            # Nix probes KVM before loading nix.conf. Do not advertise a
+            # device that is forbidden to the UKI service and its builders.
+            echo '${pin.ukiKvmProbe.originalSha256}  globals.cc' | sha256sum -c -
+            substituteInPlace globals.cc --replace-fail \
+              'if (access("/dev/kvm", R_OK | W_OK) == 0)' \
+              'if (getEnv("FINITE_DAKOTA_NO_KVM") != "1" && access("/dev/kvm", R_OK | W_OK) == 0)'
+            echo '${pin.ukiKvmProbe.patchedSha256}  globals.cc' | sha256sum -c -
           '';
       });
     }
