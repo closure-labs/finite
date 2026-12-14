@@ -245,10 +245,30 @@ class RuntimeWriter(unittest.TestCase):
             runtime.push(PAIR, CLOSURE)
             send.assert_called_once_with([CLI], 'env')
             self.assertIn('42 compressed bytes', self.summary.read_text())
+            send.reset_mock()
             read.side_effect = None
             read.return_value = ({LIB: 84}, {})
             with self.assertRaisesRegex(ValueError, 'complete matching'):
                 runtime.push(PAIR, CLOSURE)
+            self.assertEqual(send.call_count, 2)
+
+    def test_retry_only_for_confirmed_incomplete_publication(self):
+        partial, complete = ({LIB: 84}, {}), ({LIB: 84, CLI: 42}, {})
+        error = runtime.subprocess.CalledProcessError(1, ['nix-store'])
+        for observations, attempts in (([partial, complete], 1), ([partial, partial, complete], 2),
+                                       ([partial, error, complete], 1), ([error, partial, complete], 1)):
+            with self.subTest(observations=observations), patch.object(cache, '_upload') as send, \
+                    patch.object(runtime.time, 'sleep'), \
+                    patch.object(runtime, 'inventory', side_effect=[partial, *observations]):
+                runtime.push(PAIR, CLOSURE)
+                self.assertEqual(send.call_count, attempts)
+                for call in send.call_args_list:
+                    self.assertEqual(call.args, ([CLI], 'env'))
+        with patch.object(cache, '_upload') as send, patch.object(runtime.time, 'sleep'), \
+                patch.object(runtime, 'inventory', side_effect=[partial, partial, ValueError('conflict')]):
+            with self.assertRaisesRegex(ValueError, 'conflict'):
+                runtime.push(PAIR, CLOSURE)
+            send.assert_called_once_with([CLI], 'env')
 
     def test_clean_reader_measures_only_a_matching_substitution(self):
         with patch.object(cache, 'query', return_value=ENV['GITHUB_SHA']), \
