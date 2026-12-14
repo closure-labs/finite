@@ -143,6 +143,26 @@ check_directory() {
     die "unsafe directory: $path"
 }
 
+check_native_mount() {
+  local target=$1 source=$2
+  [[ -d $target && ! -L $target && ! -L $source ]] || die 'unsafe native Nix mount'
+  if mountpoint -q "$target"; then
+    # For an active bind mount systemd can report the backing device in What.
+    # Verify the actual directory, not just the device shared by all of /var.
+    [[ $target -ef $source ]] || die 'another store is mounted on /nix'
+    systemctl is-active --quiet nix.mount || die 'inactive native Nix mount'
+  else
+    [[ $(systemctl show -p What --value nix.mount) == "$source" ]] ||
+      die 'use a matching Foundation UKI with the standard Nix mount'
+  fi
+}
+
+start_native_mount() {
+  systemctl start nix.mount
+  mountpoint -q /nix || die 'nix.mount did not mount /nix'
+  [[ /nix -ef $1 && ! -L /nix && ! -L $1 ]] || die 'wrong native Nix mount'
+}
+
 select_provider() {
   provider=determinate
   migrate=false
@@ -221,8 +241,7 @@ while IFS=: read -r _ _ _ _ _ home _; do
 done <<< "$homes"
 native=false
 if [[ -f /usr/lib/systemd/system/nix.mount ]]; then
-  [[ -d /nix && ! -L /nix && $(systemctl show -p What --value nix.mount) == "$data" ]] ||
-    die 'use a matching Foundation UKI with the standard Nix mount'
+  check_native_mount /nix "$data"
   native=true
 elif [[ -e /nix || -L /nix ]]; then
   die 'unexpected existing host /nix'
@@ -273,7 +292,7 @@ done
 if [[ -f $control/ready ]]; then
   [[ -s $data/var/nix/db/db.sqlite && -x $data/${runtime#/nix/}/bin/nix ]] ||
     die 'the installed Nix store is incomplete'
-  if $native; then systemctl start nix.mount; fi
+  if $native; then start_native_mount "$data"; fi
   # /etc is deployment-specific. A rollback can lack the other deployment's units.
   if [[ -f $units/finite-nix-daemon.service && -f $units/finite-nix-daemon.socket &&
         ( $provider == community || -f $units/finite-nix-companion.socket ) ]]; then
@@ -373,10 +392,7 @@ LimitSTACK=64M
 TasksMax=1048576
 UNIT
 systemctl daemon-reload
-if $native; then
-  systemctl start nix.mount
-  [[ /nix -ef $data ]] || die 'wrong native Nix mount'
-fi
+if $native; then start_native_mount "$data"; fi
 if $migrate; then
   "$state/bin/finite-nix" namespace /usr/bin/env NIX_REMOTE=local "$runtime/bin/nix-store" --verify --check-contents
 fi
