@@ -93,11 +93,15 @@ collection across the same label boundary used by store verification.
 Ordinary profiles, store contents and database checks still run after
 collection. Never run this collection test on an installed store.
 
-## Community startup probes
+## Startup probes
 
-Nix 2.36.1 checks `/dev/kvm` before parsing its configuration. The UKI
-opts out of automatic KVM discovery and checks both the advertised
-features and the sandbox's devices. A separate startup trace identified
+Both pinned Nix runtimes check `/dev/kvm` before parsing configuration.
+The Foundation UKI sets `FINITE_DAKOTA_NO_KVM=1` for the daemon and native
+clients. The copied-store trial checks that neither provider advertises
+KVM or exposes the device to a sandboxed build. The stock ISO and other
+images retain automatic detection with this variable unset.
+
+A separate community Nix startup trace identified
 `libtbbmalloc.so.2.17` in oneTBB 2022.3.0 opening
 `/proc/sys/vm/nr_hugepages` during allocator initialization. Setting
 `TBB_MALLOC_USE_HUGE_PAGES=0` still produced this open. The community build
@@ -105,6 +109,12 @@ therefore uses the same pinned BLAKE3 library with its optional oneTBB
 backend off. This affects both community environments. Large BLAKE3 hashes
 may take longer. No changes to Nix build concurrency or GC are required.
 
-Nix also checks
-`/proc/sys/user/max_user_namespaces` when setting up the build sandbox.
-These probes do not justify access to arbitrary sysctls or process data.
+Nix normally reads `/proc/sys/user/max_user_namespaces` to decide whether
+it can use a user namespace. The UKI community service sets
+`FINITE_DAKOTA_REQUIRE_USERNS=1` to require one on the actual sandbox clone.
+The builder rejects disabled or relaxed sandboxing and enabled fallback.
+A failed clone or UID map aborts the build. The copied-store trial checks
+for the mapped build account in the generated sandbox password file.
+The stock CLI and standalone installer use their original namespace logic.
+This change leaves the separate privileged store remount, builder namespace
+setup and live GC reference checks subject to SELinux review.

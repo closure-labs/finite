@@ -61,7 +61,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_args): pass
 
 
-def validate(runtime, target):
+def validate(runtime, target, *, uki_http=False):
     nix, store = str(runtime/'bin/nix'), str(runtime/'bin/nix-store')
     rows = []
     # Private fixture signing material remains in this disposable directory.
@@ -91,7 +91,10 @@ def validate(runtime, target):
             if case == 'unsigned': lines = [line for line in lines if not line.startswith('Sig:')]
             if case == 'wrong-key': lines = [line.replace('Sig: finite-test:', 'Sig: unknown-fixture:') for line in lines]
             info.write_text('\n'.join(lines)+'\n')
-        httpd = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        # The Dakota daemon uses http_port_t for substitution. Keep this
+        # fixture on loopback and fail on a collision before passing the URL
+        # to the daemon. Other environments can use ephemeral ports.
+        httpd = http.server.ThreadingHTTPServer(('127.0.0.1', 8008 if uki_http else 0), Handler)
         httpd.daemon_threads = True; httpd.root = cache.resolve()
         thread = threading.Thread(target=httpd.serve_forever, daemon=True); thread.start()
         try:
@@ -129,7 +132,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--runtime', type=Path, required=True)
     parser.add_argument('--isolated-selftest', type=Path)
+    parser.add_argument('--uki-http', action='store_true', help='Bind loopback port 8008 for the Dakota UKI test')
     args = parser.parse_args()
     target = 'daemon' if args.isolated_selftest is None else 'local?root='+str(args.isolated_selftest.resolve())
     assert os.geteuid() == 0 or args.isolated_selftest is not None
-    print(json.dumps(validate(args.runtime, target)))
+    print(json.dumps(validate(args.runtime, target, uki_http=args.uki_http)))

@@ -35,9 +35,17 @@ expect_type /var/lib/finite-nix/control/build-hook/nix-daemon finite_nix_worker_
 expect_type /var/lib/finite-nix/rootfs/root/.cache/nix/binary-cache.sqlite finite_nix_cache_t
 expect_type /run/systemd/resolve/stub-resolv.conf net_conf_t
 expect_type /usr/lib/systemd/system/nix-test.service systemd_unit_file_t
+expect_type /usr/bin/setpriv bin_t
+expect_type /usr/lib/systemd/finite-user-manager init_exec_t
+expect_type /usr/lib/systemd/systemd init_exec_t
 for prefix in /nix /var/home/nix; do
     expect_type "$prefix/store" finite_nix_store_t
     expect_type "$prefix/store/test/bin/nix" bin_t
+    output=$prefix/store/0123456789abcdfghijklmnpqrsvwxyz-signed.txt
+    expect_type "$output" finite_nix_store_file_t
+    expect_type "$output.lock" usr_t
+    expect_type "$output/nested" usr_t
+    expect_type "$prefix/store/0123456789abcdfghijklmnpqrsvwxyu-signed.txt" usr_t
     while read -r runtime type; do
         expect_type "$prefix/${runtime#/nix/}/bin/nix" "$type"
         expect_type "$prefix/${runtime#/nix/}/lib/systemd/system" finite_nix_store_unit_t
@@ -47,7 +55,12 @@ for prefix in /nix /var/home/nix; do
     done < /tmp/runtimes
     expect_type "$prefix/store/test/lib/systemd/system/nix.service" systemd_unit_file_t
     expect_type "$prefix/var/nix/db/db.sqlite-wal" finite_nix_state_t
+    expect_type "$prefix/var/nix/active-builds/123-1" finite_nix_state_t
     expect_type "$prefix/var/nix/gc.lock" finite_nix_state_t
+    expect_type "$prefix/var/nix/gc-socket" finite_nix_gc_socket_dir_t
+    expect_type "$prefix/var/nix/gc-socket/socket" finite_nix_gc_socket_t
+    expect_type "$prefix/var/nix/gc-socket/other" var_t
+    expect_type "$prefix/var/nix/gc-socket-other/socket" var_t
     expect_type "$prefix/var/nix/gcroots/auto/test-root" finite_nix_auto_gcroot_t
     expect_type "$prefix/var/log/nix/drvs/ab/test.drv.bz2" finite_nix_build_log_t
     expect_type "$prefix/var/nix/builds/test" finite_nix_build_tmp_t

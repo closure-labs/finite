@@ -26,7 +26,10 @@
 (type finite_nix_companion_state_t)
 (type finite_nix_socket_t)
 (type finite_nix_logger_socket_t)
+(type finite_nix_gc_socket_dir_t)
+(type finite_nix_gc_socket_t)
 (type finite_nix_store_t)
+(type finite_nix_store_file_t)
 (type finite_nix_store_unit_t)
 (type finite_nix_pty_t)
 (type finite_nix_build_tmp_t)
@@ -36,7 +39,8 @@
      finite_nix_worker_exec_t finite_nix_hook_exec_t finite_nix_hook_dir_t
      finite_nix_state_t finite_nix_state_root_t
      finite_nix_cache_t finite_nix_config_t finite_nix_companion_state_t finite_nix_socket_t finite_nix_logger_socket_t
-     finite_nix_store_t finite_nix_build_tmp_t finite_nix_rootfs_t
+     finite_nix_gc_socket_dir_t finite_nix_gc_socket_t
+     finite_nix_store_t finite_nix_store_file_t finite_nix_build_tmp_t finite_nix_rootfs_t
      finite_nix_gcroot_t finite_nix_auto_gcroot_t finite_nix_build_log_t
      finite_nix_store_unit_t finite_nix_pty_t))
 (typeattributeset exec_type (finite_nix_daemon_exec_t finite_nix_runtime_exec_t finite_nix_community_exec_t finite_nix_worker_exec_t))
@@ -69,7 +73,7 @@
 ; A worker executing a derivation builder enters its own domain. This
 ; applies even if the derivation selects the public Nix executable.
 (typeattribute finite_nix_builder_entry)
-(typeattributeset finite_nix_builder_entry (bin_t shell_exec_t usr_t lib_t ld_so_t finite_nix_store_t finite_nix_runtime_exec_t finite_nix_community_exec_t finite_nix_build_tmp_t))
+(typeattributeset finite_nix_builder_entry (bin_t shell_exec_t usr_t lib_t ld_so_t finite_nix_store_t finite_nix_store_file_t finite_nix_runtime_exec_t finite_nix_community_exec_t finite_nix_build_tmp_t))
 (call finite_nix_auto_transition (finite_nix_daemon_t finite_nix_builder_entry finite_nix_build_t))
 (allow finite_nix_daemon_t finite_nix_build_t (process2 (nnp_transition)))
 (allow finite_nix_build_t finite_nix_builder_entry (file (getattr open read execute execute_no_trans map)))
@@ -99,7 +103,7 @@
 (typeattribute finite_nix_read_file)
 (typeattributeset finite_nix_read_file
     (bin_t lib_t usr_t ld_so_t ld_so_cache_t etc_t passwd_file_t net_conf_t
-     cert_t locale_t proc_t finite_nix_store_t))
+     cert_t locale_t proc_t finite_nix_store_t finite_nix_store_file_t))
 (allow finite_nix_process finite_nix_read_file (file (getattr open read map)))
 (allow finite_nix_process lib_t (file (execute)))
 (allow finite_nix_process ld_so_t (file (execute)))
@@ -170,6 +174,12 @@
 (allow init_t finite_nix_rootfs_t (file (mounton)))
 (allow finite_nix_daemon_t finite_nix_rootfs_t (dir (open read)))
 
+; At relabel time, a single regular output would otherwise fall back to
+; usr_t. Keep ordinary client execution and the builder transition. GC
+; can remove the name from /nix/store without modifying file contents.
+(allow userdomain finite_nix_store_file_t (file (getattr open read map execute execute_no_trans)))
+(allow finite_nix_daemon_t finite_nix_store_file_t (file (unlink)))
+
 ; Hash verification traverses the units shipped in immutable Nix outputs.
 ; Distinguish these from host units and from daemon-writable store objects.
 (typeattribute finite_nix_unit_reader)
@@ -188,6 +198,17 @@
 (typetransition finite_nix_daemon_t finite_nix_state_root_t dir "userpool" finite_nix_state_t)
 (typetransition finite_nix_daemon_t finite_nix_state_root_t dir "builds" finite_nix_build_tmp_t)
 (typetransition finite_nix_daemon_t finite_nix_state_root_t file "gc.lock" finite_nix_state_t)
+; During collection, other local store workers register new temporary roots
+; over gc-socket/socket. Only the daemon creates and replaces that socket.
+; Keep it separate from the public daemon socket and the companion logger.
+(typetransition finite_nix_daemon_t finite_nix_state_root_t dir "gc-socket" finite_nix_gc_socket_dir_t)
+(typetransition finite_nix_daemon_t finite_nix_gc_socket_dir_t sock_file "socket" finite_nix_gc_socket_t)
+(allow finite_nix_daemon_t finite_nix_gc_socket_dir_t (dir (create getattr search add_name remove_name write)))
+(allow finite_nix_daemon_t finite_nix_gc_socket_t (sock_file (create getattr setattr unlink write)))
+(allow finite_nix_daemon_t self (unix_stream_socket (bind listen accept connectto)))
+; The collector uses a nonblocking lock to skip tmp-* directories that are
+; still in use by an import. Only the daemon manages the store.
+(allow finite_nix_daemon_t finite_nix_store_t (dir (lock)))
 (typetransition finite_nix_daemon_t finite_nix_state_root_t dir "gcroots" finite_nix_gcroot_t)
 (allow finite_nix_daemon_t finite_nix_gcroot_t (dir (add_name create getattr open read search write)))
 (allow userdomain finite_nix_gcroot_t (dir (getattr open read search)))
