@@ -31,6 +31,13 @@ pins the release commit, source tree, patch, original and patched
 rebuilds the CLI against the patched store library. A separate unmodified
 installer runs on a clean VM to test upstream OSTree integration.
 
+The community runtime uses the pinned BLAKE3 library without its optional
+oneTBB backend. During startup, oneTBB 2022.3.0 opens
+`/proc/sys/vm/nr_hugepages` even with `TBB_MALLOC_USE_HUGE_PAGES=0`.
+Omitting this backend avoids the probe in both community environments.
+Large BLAKE3 hashes may take longer. Build concurrency and garbage
+collection are unchanged.
+
 The same pin records the before and after hashes for `globals.cc`.
 The Foundation UKI sets `FINITE_DAKOTA_NO_KVM=1` for the community daemon
 and its clients. This skips the early device probe that would advertise
@@ -45,7 +52,9 @@ nix build --impure --no-link --file scripts/dakota/provisioning-payload.nix 'com
 bash scripts/dakota/check-community-runtime.sh
 ```
 
-The checks use disposable local stores. They cover range parsing, interrupted
+The checks reject a runtime closure containing oneTBB, verify a 1 MiB
+BLAKE3 test vector and exercise the KVM opt-out. The transfer fixtures
+use disposable local stores and cover range parsing, interrupted
 downloads, signatures and hash rejection. The UKI tests also check the active
 daemon's mapped library. When changing the pin, verify a newer release with
 these checks before retiring the patch. The Determinate retirement switch

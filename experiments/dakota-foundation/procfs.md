@@ -46,7 +46,12 @@ system.refresh_memory_specifics(sysinfo::MemoryRefreshKind::nothing().with_ram()
 ```
 
 The public client visited the same ten paths twice in a two-event test.
-Finite pins a prebuilt companion. Its exact call site is unconfirmed.
+A subsequent debugger trace on the pinned 3.25.0 companion confirmed
+the first two startup sweeps in both the original vendor setup and the
+Finite setup with automatic GC disabled. The session property handler
+and the event handler each called `SystemSnapshot::default`, followed by
+`System::new_all` and the Linux `refresh_procs` function. The exact
+embedded source revision remains unknown.
 Changing the Nix store library cannot apply this Rust change to the companion.
 Repeat the idle trace and full UKI audit on any proposed replacement.
 
@@ -95,6 +100,11 @@ opts out of automatic KVM discovery and checks both the advertised
 features and the sandbox's devices. A separate startup trace identified
 `libtbbmalloc.so.2.17` in oneTBB 2022.3.0 opening
 `/proc/sys/vm/nr_hugepages` during allocator initialization. Setting
-`TBB_MALLOC_USE_HUGE_PAGES=0` still produced this open. Nix also checks
+`TBB_MALLOC_USE_HUGE_PAGES=0` still produced this open. The community build
+therefore uses the same pinned BLAKE3 library with its optional oneTBB
+backend off. This affects both community environments. Large BLAKE3 hashes
+may take longer. No changes to Nix build concurrency or GC are required.
+
+Nix also checks
 `/proc/sys/user/max_user_namespaces` when setting up the build sandbox.
 These probes do not justify access to arbitrary sysctls or process data.

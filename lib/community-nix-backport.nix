@@ -24,6 +24,11 @@
   };
   components = (scopes.packageSetsFor {inherit pkgs;}).nixComponents.overrideScope (
     _: previous: {
+      # The optional BLAKE3 parallel backend initializes oneTBB even on
+      # daemon startup, probing /proc/sys/vm/nr_hugepages before main().
+      nix-util = previous.nix-util.override {
+        libblake3 = pkgs.libblake3.override {useTBB = false;};
+      };
       nix-store = previous.nix-store.overrideAttrs (old: {
         postPatch =
           (old.postPatch or "")
