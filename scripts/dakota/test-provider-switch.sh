@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+# Test-only. The harness boots the *whole disk* with QEMU snapshot=on for this
+# phase. No transition code or test credentials belong in the provisioning kit.
+set -Eeuo pipefail
+
+# Preserve each prior live NAR and migration, including those added by the
+# intervening provider. A schema number alone doesn't describe a compatible DB.
+check_database() {
+    python3 -I - "$1" "$2" <<'PY'
+import json
+from pathlib import Path
+import sqlite3
+import sys
+
+directory, witness = map(Path, sys.argv[1:])
+db = directory / "db.sqlite"
+assert (directory / "schema").read_text().strip() == "10"
+with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as store:
+    assert store.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+    assert not store.execute("PRAGMA foreign_key_check").fetchall()
+    paths = dict(store.execute("SELECT path, hash FROM ValidPaths"))
+    assert paths and all(paths.values())
+    migrations = []
+    if store.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='SchemaMigrations'").fetchone():
+        migrations = sorted(row[0] for row in store.execute("SELECT migration FROM SchemaMigrations"))
+if witness.exists():
+    old = json.loads(witness.read_text())
+    assert db.stat().st_ino == old["inode"], "Provider replaced the shared database"
+    assert old["paths"].items() <= paths.items(), "Live NARs changed or disappeared"
+    assert set(old["migrations"]) <= set(migrations), "A database migration disappeared"
+witness.write_text(json.dumps(dict(inode=db.stat().st_ino, paths=paths, migrations=migrations)))
+print("Checked", len(paths), "live NARs and migrations", migrations)
+PY
+}
+
+as_user() {
+    setpriv --reuid=finite-qa --regid="$(id -g finite-qa)" --init-groups \
+        env -i HOME="$home" USER=finite-qa PATH=/usr/bin:/bin "$@"
+}
+
+check_provider() {
+    local expected=$1 pid payload=$kit/usr/lib/finite/dakota-nix/payload
+    [[ /nix -ef /var/home/nix && $(< /nix/.finite-provider) == "$expected" ]]
+    if [[ $expected == community ]]; then payload+=-community; fi
+    cmp "$payload/runtime.json" "$state/control/runtime.json"
+    runtime=$(< "$state/control/runtime")
+    jq -e --arg name "$expected" --arg path "$runtime" \
+        '.provider == $name and .runtime == $path' "$state/control/runtime.json" >/dev/null
+    as_user nix store info --store daemon --json | jq -e '.url == "daemon" and .trusted == false' >/dev/null
+    pid=$(systemctl show --value --property=MainPID finite-nix-daemon.service)
+    [[ $pid =~ ^[1-9][0-9]*$ ]]
+    if [[ $expected == determinate ]]; then
+        [[ /proc/$pid/exe -ef "$state/control/determinate-nixd" ]]
+        grep -q ':finite_nix_supervisor_t:' "/proc/$pid/attr/current"
+        systemctl is-active --quiet finite-nix-companion.socket
+    else
+        [[ /proc/$pid/exe -ef "$runtime/bin/nix-daemon" ]]
+        grep -q ':finite_nix_daemon_t:' "/proc/$pid/attr/current"
+        [[ ! -e $state/control/determinate-nixd && ! -S /nix/var/determinate/determinate-nixd.socket ]]
+    fi
+}
+
+observe() {
+    local provider=$1 phase=$2 output
+    check_provider "$provider"
+    # Distinct derivations force a real sandbox build by each daemon. These
+    # paths are visible to the daemon but must be absent inside the sandbox.
+    output=$(as_user nix-build --out-link "$home/$phase" --option substitute false \
+        --argstr phase "$phase" --expr "$(cat <<'NIX'
+{ phase }: derivation {
+  name = "finite-switch-" + phase;
+  system = builtins.currentSystem;
+  builder = "/bin/sh";
+  args = [ "-ec" ''
+    test ! -e /.finite-nix
+    test ! -e /var/home/nix
+    test ! -e /nix/var/nix/db
+    echo built > "$out"
+  '' ];
+}
+NIX
+)")
+    [[ $output =~ ^/nix/store/[0-9a-z]{32}-finite-switch-$phase$ && $(< "$output") == built ]]
+    # Only the snapshot is collected. Verify the Foundation activation and
+    # the complete surviving store via the current daemon.
+    nix-store --gc
+    nix-store --verify --check-contents
+    [[ -L $home/.finite-qa && $(< "$home/.finite-qa") == foundation ]]
+    [[ $(realpath -e "$home/.finite-qa") == /nix/store/* ]]
+    [[ -L $profile && $(realpath -e "$profile") == "$generation" && $(readlink "$profile") == "$link" ]]
+    as_user nix-store --check-validity "$generation" "$output"
+    check_database /nix/var/nix/db "$scratch/store.json"
+}
+
+check_downloads() {
+    echo "Checking HTTP 416 and signed substitutions for $runtime"
+    # Collect both failures and still run the reverse transition. A failed or
+    # inconclusive control prevents qualification, even if rollback succeeds.
+    as_user timeout 180 python3 -I "$kit/completed-resume-416.py" "$runtime/bin" || resumed=false
+    timeout 200 python3 -I "$kit/check-native-nix-nars.py" --runtime "$runtime" || signed=false
+}
+
+change_provider() {
+    local from=$1 to=$2 payload=$kit/usr/lib/finite/dakota-nix/payload
+    local sockets=(finite-nix-daemon.socket)
+    if [[ $from == determinate ]]; then
+        sockets+=(finite-nix-companion.socket)
+        payload+=-community
+    fi
+    [[ $(< "$payload/provider") == "$to" ]]
+    # The public interface must reject a mismatching installed provider.
+    if bash "$kit/provision-nix.sh" "$kit" --provider "$to"; then
+        echo 'A regular provision unexpectedly replaced the installed provider.' >&2
+        return 1
+    fi
+    check_provider "$from"
+    systemctl stop "${sockets[@]}" finite-nix-daemon.service finite-nix-relabel.service
+    systemctl disable "${sockets[@]}"
+    # Save control metadata, never copy, format or recreate the database.
+    mv -T "$state" "$scratch/$from"
+    for unit in "${sockets[@]}" finite-nix-daemon.service; do
+        mv "/etc/systemd/system/$unit" "$scratch/$from/"
+    done
+    systemctl daemon-reload
+
+    # Simulate the interrupted installation state only in this guest. Reuse
+    # the verified kit's normal resume, seeding, relabel and activation paths.
+    install -d -m 0755 "$state/control"
+    install -m 0444 "$payload/runtime.json" "$state/control/runtime.json"
+    printf '%s\n' "$to" >/var/home/nix/.finite-provider
+    bash "$kit/provision-nix.sh" "$kit" --provider "$to"
+}
+
+round_trip() {
+    local original=$1 other signed=true resumed=true
+    case $original in
+        determinate) other=community ;;
+        community) other=determinate ;;
+        *) return 1 ;;
+    esac
+    observe "$original" initial
+    check_downloads
+    change_provider "$original" "$other"
+    observe "$other" alternate
+    check_downloads
+    change_provider "$other" "$original"
+    observe "$original" restored
+    echo "FINITE_UKI_VM_ROUNDTRIP $(jq -cn --arg from "$original" --arg via "$other" \
+        --argjson signed "$signed" --argjson resumed "$resumed" \
+        '{from:$from,via:$via,restored:$from,databaseSchema:10,signedNars:$signed,
+          completedResume:$resumed,profiles:true,sandbox:true}')"
+    [[ $signed == true && $resumed == true ]]
+}
+
+if [[ ${BASH_SOURCE[0]} != "$0" ]]; then return; fi
+trap 'echo "Provider round trip failed at line $LINENO" >&2' ERR
+[[ $# == 2 && $EUID == 0 && $1 == /run/finite-qa-kit && $2 =~ ^(community|determinate)$ ]]
+[[ $(systemd-detect-virt --vm) =~ ^(kvm|qemu)$ ]]
+[[ $(< /sys/class/dmi/id/product_name) == 'Finite Dakota UKI Test' ]]
+[[ $(< /sys/class/block/vda/serial) == finite-uki-target ]]
+[[ $(< "${CREDENTIALS_DIRECTORY:?}/finite-provider-roundtrip") == "$2" ]]
+kit=$1
+media=/dev/disk/by-id/virtio-finite-dakota-nix
+[[ -b $media && $(blockdev --getro "$media") == 1 && $media -ef $(findmnt -nro SOURCE --mountpoint "$kit") ]]
+[[ /nix -ef /var/home/nix && $(< /nix/.finite-provider) == "$2" ]]
+state=/var/lib/finite-nix
+scratch=$(mktemp -d /var/lib/finite-roundtrip.XXXXXXXX)
+home=/var/home/finite-qa
+[[ $(getent passwd finite-qa | cut -d: -f6) == "$home" ]]
+profile=$home/.local/state/nix/profiles/home-manager
+if [[ ! -L $profile ]]; then profile=/nix/var/nix/profiles/per-user/finite-qa/home-manager; fi
+link=$(readlink "$profile")
+generation=$(realpath -e "$profile")
+[[ $generation == /nix/store/* && $generation == "$(< /var/lib/finite-uki-qa/home)" ]]
+round_trip "$2"

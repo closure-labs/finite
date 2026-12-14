@@ -5,6 +5,18 @@ trap 'echo "Finite UKI VM check failed at line $LINENO" >&2' ERR
 [[ $(cat /sys/class/dmi/id/product_name) == 'Finite Dakota UKI Test' ]]
 finish() {
     local rc=$?
+    if [[ -n ${provider:-} ]]; then
+        # Include audit-transport events alongside messages emitted by the kernel.
+        # Preserve the raw records even when a later regression check fails.
+        if journalctl --boot --no-pager --output=cat _TRANSPORT=kernel + _TRANSPORT=audit |
+            awk '/avc:[[:space:]]+denied/ && /finite_nix_|comm="(nix|determinate-nix)/ {
+                   print "FINITE_UKI_VM_AVC " $0
+                 }'; then
+            echo FINITE_UKI_VM_AUDIT_COLLECTED
+        else
+            rc=1
+        fi
+    fi
     echo "FINITE_UKI_VM_EXIT $rc"
     sync
     systemctl --no-block poweroff || true
@@ -41,7 +53,7 @@ if [[ $1 == install ]]; then
     exit
 fi
 
-[[ $1 =~ ^(verify|stage|rollback)$ ]]
+[[ $1 =~ ^(verify|stage|rollback|roundtrip|installer-install|installer-verify)$ ]]
 # Login's serial getty can hang up ttyS0 while a long upgrade is running.
 udevadm settle
 [[ -c /dev/virtio-ports/org.finite.qualification ]]
@@ -89,17 +101,36 @@ cmp /boot/EFI/BOOT/BOOTX64.EFI /usr/lib/dakota/secure-boot/shimx64.efi
 cmp /boot/EFI/BOOT/grubx64.efi /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed
 bootctl --esp-path=/boot --no-pager list
 
-kit=/dev/disk/by-id/virtio-finite-dakota-nix
-if [[ -b $kit ]]; then
-    [[ $(blockdev --getro "$kit") == 1 && $kit -ef /dev/disk/by-label/DAKOTANIX ]]
-    [[ ! -e /var/lib/finite-nix/control/ready ]]
-    mount --mkdir -o ro,noload,nodev,nosuid,noexec "$kit" /run/finite-qa-kit
-    bash /run/finite-qa-kit/provision-nix.sh /run/finite-qa-kit
-    umount /run/finite-qa-kit
-    [[ -e /var/lib/finite-nix/control/ready ]]
-    echo FINITE_UKI_VM_NIX_PROVISIONED
+media=/dev/disk/by-id/virtio-finite-dakota-nix
+kit=/run/finite-qa-kit
+control=/var/lib/finite-nix/control
+provider=
+if [[ -e ${CREDENTIALS_DIRECTORY:?}/finite-nix-provider ]]; then
+    provider=$(cat "$CREDENTIALS_DIRECTORY/finite-nix-provider")
+    [[ $provider == determinate || $provider == community ]]
 fi
-if [[ -e /var/lib/finite-nix/control/ready ]]; then
+if [[ -b $media ]]; then
+    [[ $(blockdev --getro "$media") == 1 && $media -ef /dev/disk/by-label/DAKOTANIX ]]
+    mount --mkdir -o ro,noload,nodev,nosuid,noexec "$media" "$kit"
+    if [[ $1 == installer-* ]]; then
+        bash "$kit/community-installer-trial.sh" "$kit" "${1#installer-}"
+        umount "$kit"
+        exit 0
+    elif [[ $1 != roundtrip ]]; then
+        [[ ! -e $control/ready ]]
+        selection=()
+        if [[ -n $provider ]]; then selection=(--provider "$provider"); fi
+        bash "$kit/provision-nix.sh" "$kit" "${selection[@]}"
+        [[ -e $control/ready ]]
+        if [[ -f $kit/qualify-uki-home.sh ]]; then
+            bash "$kit/selinux-nix-access.sh"
+            bash "$kit/qualify-uki-home.sh" "$kit"
+        fi
+        umount "$kit"
+        echo FINITE_UKI_VM_NIX_PROVISIONED
+    fi
+fi
+if [[ -e $control/ready ]]; then
     systemctl is-active --quiet nix.mount
     # Unprivileged daemon access and host-visible Nix are Foundation prerequisites.
     info=$(setpriv --reuid=nobody --regid="$(id -g nobody)" --clear-groups \
@@ -107,6 +138,30 @@ if [[ -e /var/lib/finite-nix/control/ready ]]; then
     printf '%s\n' "$info"
     jq -e '.url == "daemon" and .trusted == false' <<< "$info" >/dev/null
     echo FINITE_UKI_VM_NIX_UNPRIVILEGED
+    if [[ -n $provider ]]; then
+        [[ /nix -ef /var/home/nix && $(< /nix/.finite-provider) == "$provider" ]]
+        [[ $(jq -er .provider "$control/runtime.json") == "$provider" ]]
+        [[ $(< "$control/runtime") == "$(jq -er .runtime "$control/runtime.json")" ]]
+        pid=$(systemctl show --property=MainPID --value finite-nix-daemon.service)
+        if [[ $provider == community ]]; then
+            [[ ! -e $control/determinate-nixd ]]
+            if systemctl is-active --quiet finite-nix-companion.socket; then exit 1; fi
+            grep -q ':finite_nix_daemon_t:' "/proc/$pid/attr/current"
+        else
+            systemctl is-active --quiet finite-nix-companion.socket
+            grep -q ':finite_nix_supervisor_t:' "/proc/$pid/attr/current"
+        fi
+        if [[ -f /var/lib/finite-uki-qa/home ]]; then
+            [[ $(< /var/home/finite-qa/.finite-qa) == foundation ]]
+            nix-store --check-validity "$(cat /var/lib/finite-uki-qa/home)"
+        fi
+        echo "FINITE_UKI_VM_PROVIDER $provider"
+    fi
+fi
+if [[ $1 == roundtrip ]]; then
+    [[ -n $provider && -b $media && -f /var/lib/finite-uki-qa/home ]]
+    bash "$kit/test-provider-switch.sh" "$kit" "$provider"
+    umount "$kit"
 fi
 case $1 in
   stage)

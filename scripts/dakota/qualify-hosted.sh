@@ -7,10 +7,10 @@ case "${GITHUB_REF:-}:${GITHUB_EVENT_NAME:-}" in
 refs/heads/fix/dakota-qualification/*:push | refs/heads/main:workflow_dispatch) ;;
 *) printf 'Finite GNOME qualification requires its same-repository hosted workflow.\n' >&2; exit 2 ;;
 esac
-if [[ $# != 1 || ( $1 != prepare && $1 != qualify ) ]]; then
-	printf 'Usage: qualify-hosted.sh {prepare|qualify}\n' >&2
-	exit 2
-fi
+case "${1:-}:${2:-}:$#" in
+prepare::1 | package::1 | qualify:determinate:2 | qualify:community:2) ;;
+*) printf 'Usage: qualify-hosted.sh {prepare|qualify {determinate|community}|package}\n' >&2; exit 2 ;;
+esac
 
 umask 077
 work=$(mktemp -d "$RUNNER_TEMP/finite-dakota.XXXXXXXX")
@@ -25,26 +25,36 @@ prepared="$RUNNER_TEMP/finite-dakota-prepared"
 physical="$RUNNER_TEMP/finite-dakota-pilot"
 nix_args=(--no-link --print-out-paths --max-jobs 1 --cores 2)
 
-if [[ $1 == qualify ]]; then
+if [[ $1 != prepare ]]; then
 	[[ ! -e $physical && ! -L $physical ]]
 	python3 scripts/dakota/prepared-inputs.py verify "$prepared"
 	mkdir -- "$evidence"
-	cp -- "$prepared/iso-update-integrity.json" "$prepared/pilot/inputs.json" "$prepared/prepared-inputs.json" "$evidence/"
+	pilot="$prepared/pilot"
+	if [[ $1 == package ]]; then
+		cp -- "$prepared/iso-update-integrity.json" "$pilot/inputs.json" "$prepared/prepared-inputs.json" "$evidence/"
+		python3 scripts/ci/dakota_provider_evidence.py "$prepared" "$RUNNER_TEMP/finite-dakota-receipts" \
+			"$evidence/dakota-iso-qualification.json"
+		cp -- "$evidence/dakota-iso-qualification.json" "$pilot/"
+		cp -- docs/dakota-physical-pilot.md "$pilot/README.md"
+		mv -nT -- "$pilot" "$physical"
+		[[ ! -e $pilot ]]
+		exit 0
+	fi
 	# The verified archive was made by this workflow run's preparation job.
 	tar --extract --gzip --same-permissions --no-same-owner \
 		--file "$prepared/pilot/nix-provisioning.tar.gz" --directory "$work"
 	filesystem_tools=$(nix build "${nix_args[@]}" --file scripts/dakota/provisioning-payload.nix filesystem-tools)
 	export PATH="$filesystem_tools/bin:$PATH"
-	pilot="$prepared/pilot"
-	python3 scripts/dakota/qualify-dakota-iso.py --iso "$pilot/iso/dakota-live.iso" \
+	python3 scripts/dakota/qualify-dakota-iso.py --provider "$2" --iso "$pilot/iso/dakota-live.iso" \
 		--iso-integrity "$pilot/iso/iso-integrity.json" \
 		--integrity "$pilot/integrity.json" --update "$prepared/update.oci.tar" \
 		--update-integrity "$prepared/iso-update-integrity.json" --provisioning-kit "$work/nix-provisioning" \
-		--scratch "$work" --output "$evidence/dakota-iso-qualification.json"
-	cp -- "$evidence/dakota-iso-qualification.json" "$pilot/"
-	cp -- docs/dakota-physical-pilot.md "$pilot/README.md"
-	mv -nT -- "$pilot" "$physical"
-	[[ ! -e $pilot ]]
+		--scratch "$work" --output "$work/stock.json"
+	jq -n --arg provider "$2" --arg revision "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+		--slurpfile checkpoint "$prepared/prepared-inputs.json" --slurpfile result "$work/stock.json" \
+		'{schema:1, provider:$provider, sourceRevision:$revision, runId:$run, runAttempt:$attempt,
+		  kitSha256:$checkpoint[0].files["pilot/nix-provisioning.tar.gz"].sha256, result:$result[0]}' \
+		>"$evidence/stock-qualification.json"
 	exit 0
 fi
 
@@ -55,9 +65,6 @@ mkdir -- "$evidence"
 tools=$(nix build "${nix_args[@]}" --file lib/ci-tools.nix native-boot-tools)
 importer=$(nix build "${nix_args[@]}" --file lib/ci-tools.nix native-bootc)
 export PATH="$importer/bin:$tools/bin:$PATH"
-payload=$(nix build "${nix_args[@]}" --impure --no-update-lock-file --no-write-lock-file \
-	--file scripts/dakota/provisioning-payload.nix payload)
-
 bundle="$work/prepared"
 pilot="$bundle/pilot"
 mkdir -p -- "$pilot"
@@ -75,19 +82,7 @@ bash scripts/dakota/build-dakota-iso.sh --archive "$work/base.oci.tar" \
 rm -- "$work/base.oci.tar"
 
 kit="$work/nix-provisioning"
-mkdir "$kit"
-chmod 0755 "$kit"
-bash scripts/dakota/runtime-payload.sh "$kit" "$payload"
-for file in scripts/dakota/provision-nix*.sh; do
-	install -m 0644 "$file" "$kit/${file##*/}"
-done
-install -m 0644 files/dakota/common/usr/lib/sysusers.d/finite-dakota-nix.conf "$kit/nix-sysusers.conf"
-install -m 0644 files/dakota/common/usr/lib/finite/dakota-nix/host.conf "$kit/host.conf"
-install -m 0644 files/dakota/common/usr/libexec/finite/dakota-nix-runtime "$kit/nix-seed.sh"
-install -m 0644 sources/dakota-determinate-successor.json "$kit/determinate-nix.json"
-# Ship the optional webcam installer from the same reviewed revision as the kit.
-git -c tar.umask=0022 archive "$GITHUB_SHA" scripts/dakota/xps9350-webcam |
-	tar --extract --strip-components=2 --same-permissions --no-same-owner --directory "$kit"
+bash scripts/dakota/prepare-kit.sh "$kit"
 
 jq -n --arg revision "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
 	--slurpfile base "$pilot/integrity.json" --slurpfile update "$evidence/iso-update-integrity.json" \

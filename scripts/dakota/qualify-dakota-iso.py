@@ -423,7 +423,7 @@ def qualify(args, work):
         command = qemu("Finite Dakota Qualification", f"finite-dakota-iso-{phase}")
         command.extend(credentials(
             (HERE / "qualify-iso-phase.sh").read_text(),
-            f"/usr/bin/bash %d/finite-dakota-qa {phase}",
+            f"/usr/bin/bash %d/finite-dakota-qa {phase} {args.provider}",
             {"finite-dakota-observer": (HERE / "qualify-dakota-iso-guest.sh").read_text()},
         ))
         monitor = phase_work / "qmp.sock"
@@ -444,11 +444,12 @@ def qualify(args, work):
                         or observed.get("tpmTokenVerified") is not (phase != "recovery")):
                     raise ValueError("Unexpected installed Dakota boot phase or TPM evidence")
                 nix = observed.get("nix", {})
-                if (nix.get("daemonActive") is not True or nix.get("ordinaryUsers") != 2
+                if (nix.get("provider") != args.provider
+                        or nix.get("daemonActive") is not True or nix.get("ordinaryUsers") != 2
                         or any(nix.get(field) is not True for field in
                                ("hostNixAbsent", "rootReadOnly", "privateNixMount"))
                         or not re.fullmatch(r"/nix/store/[0-9a-z]{32}-witness", nix.get("witness", ""))):
-                    raise ValueError("Missing evidence for the post-install multi-user Determinate store")
+                    raise ValueError("Missing evidence for the requested multi-user Nix provider")
                 if receipts and nix["witness"] != receipts["begin"]["nix"]["witness"]:
                     raise ValueError("The Nix witness changed across an OS boot")
                 if phase == "stage" and (observed.get("stagedManifestDigest") != update["manifestDigest"]
@@ -477,6 +478,7 @@ def main():
     for flag in ("iso", "iso-integrity", "integrity", "update", "update-integrity",
                  "provisioning-kit", "scratch", "output"):
         parser.add_argument(f"--{flag}", required=True, type=Path)
+    parser.add_argument("--provider", choices=("determinate", "community"), default="determinate")
     args = parser.parse_args()
     for name in ("iso", "iso_integrity", "integrity", "update", "update_integrity",
                  "provisioning_kit", "scratch"):

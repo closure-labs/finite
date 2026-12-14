@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
+import json
 from pathlib import Path
 import re
 import shutil
@@ -11,6 +12,7 @@ import subprocess
 import zipfile
 
 import archive_read
+import dakota_provider_evidence as providers
 from decision_packets import decode_json
 
 REPOSITORY = 'closure-labs/finite'
@@ -28,10 +30,14 @@ COMMIT = r'[0-9a-f]{40}'
 DIGEST = 'sha256:' + SHA
 VERITY = r'[0-9a-f]{128}'
 UUID = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
-PHASES = ('begin', 'tpm', 'recovery', 'stage', 'updated', 'rolled-back')
-INPUT_ROOTS = ('.github/actions/', '.tack/', 'files/dakota/', 'lib/', 'patches/nix/',
+PHASES = providers.PHASES
+INPUT_ROOTS = ('.github/actions/', '.tack/', 'experiments/dakota-foundation/', 'files/dakota/', 'lib/', 'patches/nix/',
                'scripts/dakota/', 'scripts/native-installer/', 'sources/', 'tests/dakota/')
-INPUTS = {WORKFLOW, 'flake.lock', 'devenv.lock', 'secretspec.toml', 'scripts/bluebuild/native_oci.py',
+INPUTS = {WORKFLOW, '.github/workflows/dakota-community-nix.yml', 'scripts/ci/dakota_provider_evidence.py',
+          'tests/nix/completed-resume-416.py', 'files/system/usr/share/finite/secure-boot/finite-boot.pem',
+          'flake.lock', 'devenv.lock', 'secretspec.toml',
+          *('scripts/bluebuild/' + name for name in ('seal-native.py', 'dakota_uki.py', 'native_oci.py',
+                                                     'verify-native-oci.py', 'check-native-nix-nars.py')),
           *('scripts/ci/' + name for name in ('cache-sqlite.py', 'ci-options.py', 'github_retry.py',
                                               'nix-cache.py', 'nix-resources.py', 'nix_observation.py', 'vm_tools.py'))}
 NON_PRODUCER_LIB = {'lib/bluebuild-checks.nix', 'lib/check-sources.nix'}
@@ -242,21 +248,60 @@ def verify_producer(client, run_id, attempt, pull_request, main_sha):
     pins, merged = verify_merge(client, origin, pull, main_sha)
     require(stamp(run.get('updated_at')) <= merged, 'Dakota qualification completed after the reviewed merge')
     jobs = inventory(client, path + '/jobs', 'jobs')
-    prep = native_job(jobs, 'Prepare the Determinate validation inputs', run_id, attempt, revision)
-    vm = native_job(jobs, 'Boot and qualify the Determinate candidate', run_id, attempt, revision)
-    prepared = step_window(prep, 'Retain prepared Dakota validation inputs')
-    restored = step_window(vm, "Download the current workflow run's prepared inputs")
-    qualified = step_window(vm, 'Qualify stock Dakota and post-install Nix')
-    evidence = step_window(vm, 'Retain qualification evidence')
-    pilot = step_window(vm, 'Retain the Dakota-signed Type #1 physical pilot kit')
-    require(stamp(run.get('created_at')) <= stamp(prep['started_at']) <= prepared[1]
-            <= stamp(vm['started_at']) <= restored[0] <= restored[1] <= qualified[0] <= qualified[1]
-            <= evidence[0] <= evidence[1] <= pilot[0] <= pilot[1] <= stamp(run.get('updated_at')),
+    package = native_job(jobs, 'Package the qualified Nix providers', run_id, attempt, revision)
+    restored = step_window(package, "Download the current workflow run's prepared inputs")
+    receipts = step_window(package, 'Download provider receipts from this run')
+    qualified = step_window(package, 'Bind the four provider receipts to the prepared kit')
+    evidence = step_window(package, 'Retain qualification evidence')
+    pilot = step_window(package, 'Retain the Dakota-signed Type #1 physical pilot kit')
+    window = stamp(run.get('created_at')), stamp(package['started_at'])
+    require(window[0] <= window[1] <= restored[0] <= restored[1] <= receipts[0] <= receipts[1]
+            <= qualified[0] <= qualified[1] <= evidence[0] <= evidence[1] <= pilot[0] <= pilot[1] <= stamp(run.get('updated_at')),
             'Dakota upload and successful qualification order differs')
     artifacts = inventory(client, f'actions/runs/{run_id}/artifacts', 'artifacts')
-    return (origin, pins, prepared,
+    return (origin, pins, (window, artifacts),
             native_artifact(artifacts, origin, f'finite-gnome-physical-pilot-{run_id}-{attempt}', pilot, MAX_PILOT),
             native_artifact(artifacts, origin, f'finite-gnome-qualification-{run_id}-{attempt}', evidence, MAX_EVIDENCE))
+
+
+def verify_qualifiers(client, origin, context, prep_attempt, qualification):
+    """Recheck every successful producer independently of the packaging job."""
+    window, artifacts = context
+    attempts = {}
+
+    def job(name, attempt):
+        if attempt not in attempts:
+            path = f'actions/runs/{origin.run}/attempts/{attempt}/jobs'
+            attempts[attempt] = inventory(client, path, 'jobs')
+        return native_job(attempts[attempt], name, origin.run, attempt, origin.revision)
+
+    prep = job('Prepare shared Nix validation inputs', prep_attempt)
+    prepared = step_window(prep, 'Retain prepared Dakota validation inputs')
+    require(window[0] <= stamp(prep['started_at']) <= prepared[0], 'Dakota preparation timing differs')
+    for provider, targets in qualification['providers'].items():
+        for target, receipt in targets.items():
+            attempt = int(receipt['runAttempt'])
+            if target == 'stock':
+                vm = job(f'Qualify stock Dakota with {provider} Nix', attempt)
+                qualified = step_window(vm, 'Qualify stock Dakota and post-install Nix')
+                upload = step_window(vm, 'Retain stock qualification evidence')
+            else:
+                vm = job(f'Qualify the Foundation UKI / Test {provider} Nix', attempt)
+                qualified = step_window(vm, 'Boot and qualify the selected UKI provider')
+                upload = step_window(vm, 'Retain UKI qualification evidence')
+            restored = step_window(vm, "Download the current workflow run's prepared inputs")
+            require(prepared[1] <= stamp(vm['started_at']) <= restored[0] <= restored[1] <= qualified[0]
+                    <= qualified[1] <= upload[0] <= upload[1] <= window[1], 'Dakota provider evidence timing differs')
+            if target == 'uki' and provider == 'community':
+                installer = step_window(vm, 'Exercise the upstream installer on a clean Dakota UKI')
+                require(restored[1] <= installer[0] <= installer[1] <= qualified[0], 'Upstream installer trial timing differs')
+            name = f'finite-gnome-{target}-{provider}-{origin.run}-{attempt}'
+            artifact = native_artifact(artifacts, origin, name, upload, MAX_EVIDENCE)
+            filename = f'{target}-qualification.json'
+            with archive(artifact, MAX_EVIDENCE, 120, {filename}) as bundle:
+                original = object_json(small(bundle, filename))
+            require(json.dumps(original, sort_keys=True, allow_nan=False) == json.dumps(receipt, sort_keys=True, allow_nan=False),
+                    'Dakota provider receipt differs from the successful native upload')
 
 
 def object_json(raw):
@@ -337,7 +382,7 @@ def exact_type1(receipt, pin, importer, variant):
             'certificateDerSha256': pin['bootCertificateDerSha256']}
 
 
-def exact_boots(qualification, iso_sha, base, update, expected_file_hashes):
+def exact_boots(qualification, iso_sha, base, update, expected_file_hashes, provider):
     tests = qualification.get('bootTests')
     require(set(qualification) == {'schema', 'isoSha256', 'bootTests', 'updateTransport'}
             and qualification.get('schema') == 1 and qualification.get('isoSha256') == iso_sha
@@ -378,8 +423,8 @@ def exact_boots(qualification, iso_sha, base, update, expected_file_hashes):
                      ('/EFI/dakota/shimx64.efi', '/EFI/dakota/grubx64.efi')}
                 and matches(r'bootc_[A-Za-z0-9_.+-]+\.conf', files['entry']), 'Dakota boot file identity differs: ' + phase)
         require(isinstance(nix, dict) and nix.keys() == {'ordinaryUsers', 'witness', 'daemonActive', 'hostNixAbsent',
-                                                        'rootReadOnly', 'privateNixMount'}
-                and type(nix['ordinaryUsers']) is int and nix['ordinaryUsers'] == 2
+                                                        'rootReadOnly', 'privateNixMount', 'provider'}
+                and nix['provider'] == provider and type(nix['ordinaryUsers']) is int and nix['ordinaryUsers'] == 2
                 and all(nix[key] is True for key in ('daemonActive', 'hostNixAbsent', 'rootReadOnly', 'privateNixMount'))
                 and matches(r'/nix/store/[0-9a-z]{32}-witness', nix['witness'])
                 and (witness is None or nix['witness'] == witness), 'Dakota private Nix witness differs: ' + phase)
@@ -425,7 +470,9 @@ def exact_media(metadata, evidence, checkpoint, pins):
                         upstream.get('buildStreamImage'))
             and data.get('manifest_digest') == pin['digest'] and data.get('image_reference') == iso['imageOrigin']
             and data.get('image_id') == base['bootableRootDigest'], 'Stock Dakota ISO differs from the prepared byte and pin receipts')
-    exact_boots(object_json(evidence['dakota-iso-qualification.json']), iso_file['sha256'], base, update, want)
+    qualification = object_json(evidence['dakota-iso-qualification.json'])
+    for provider in providers.PROVIDERS:
+        exact_boots(qualification['providers'][provider]['stock']['result'], iso_file['sha256'], base, update, want, provider)
     return iso_file
 
 
@@ -488,17 +535,14 @@ def stage(client, run_id, attempt, pull_request, main_sha, output: Path) -> dict
     output = output.absolute()
     require(not output.exists() and not any(path.is_symlink() for path in (output, *output.parents))
             and output.parent.is_dir(), 'Dakota staging requires a new directory below an existing regular parent')
-    origin, pins, prepared, pilot, qualification = verify_producer(client, run_id, attempt, pull_request, main_sha)
+    origin, pins, context, pilot, qualification = verify_producer(client, run_id, attempt, pull_request, main_sha)
     pin = pins['dakota.json']
     with archive(qualification, MAX_EVIDENCE, 120, EVIDENCE_FILES) as bundle:
         evidence = {name: small(bundle, name) for name in EVIDENCE_FILES}
     checkpoint, prep_attempt = exact_checkpoint(evidence, pin, origin)
-    if prep_attempt != attempt:
-        path = f'actions/runs/{run_id}/attempts/{prep_attempt}/jobs'
-        original = native_job(inventory(client, path, 'jobs'), 'Prepare the Determinate validation inputs',
-                              run_id, prep_attempt, origin.revision)
-        require(step_window(original, 'Retain prepared Dakota validation inputs') == prepared,
-                'Dakota retry lacks the exact original preparation step')
+    combined = object_json(evidence['dakota-iso-qualification.json'])
+    providers.validate(combined, object_json(evidence['prepared-inputs.json']), attempt)
+    verify_qualifiers(client, origin, context, prep_attempt, combined)
     output.mkdir(mode=0o700)
     try:
         with archive(pilot, MAX_PILOT, 1800, PILOT_FILES) as bundle:

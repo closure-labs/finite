@@ -3,7 +3,8 @@
 set -Eeuo pipefail
 umask 077
 phase=${1:?expected installed Dakota qualification phase}
-[[ $# == 1 && $phase =~ ^(begin|tpm|recovery|stage|updated|rolled-back)$ ]]
+provider=${2:?expected Nix provider}
+[[ $# == 2 && $provider =~ ^(community|determinate)$ && $phase =~ ^(begin|tpm|recovery|stage|updated|rolled-back)$ ]]
 [[ $(systemd-detect-virt --vm) =~ ^(qemu|kvm)$ ]]
 [[ $(< /sys/class/dmi/id/product_name) == 'Finite Dakota Qualification' ]]
 [[ $(< /sys/class/dmi/id/product_serial) == "finite-dakota-iso-$phase" ]]
@@ -29,7 +30,7 @@ if [[ $phase == begin ]]; then
   mount -t ext4 -o ro,noload,nodev,nosuid,noexec "$media" "$kit"
   trap 'umount "$kit"; rmdir "$kit"' EXIT
   boot_stage nix-kit-mounted
-  bash "$kit/provision-nix.sh" "$kit" >&2
+  bash "$kit/provision-nix.sh" "$kit" --provider "$provider" >&2
   boot_stage nix-kit-provisioned
   umount "$kit"
   rmdir "$kit"
@@ -73,6 +74,13 @@ for account in "${accounts[@]}"; do
   nix_as "$account" nix-store --check-validity "$witness" >&2
   [[ $(nix_as "$account" finite-nix namespace /usr/bin/cat "$witness") == "$(< "$state/witness")" ]]
 done
+[[ $(< /var/home/nix/.finite-provider) == "$provider" ]]
+jq -e --arg provider "$provider" '.provider == $provider' /var/lib/finite-nix/control/runtime.json >/dev/null
+if [[ $provider == community ]]; then
+  [[ ! -e /etc/systemd/system/finite-nix-companion.socket && ! -e /var/lib/finite-nix/control/determinate-nixd ]]
+else
+  systemctl is-active --quiet finite-nix-companion.socket
+fi
 systemctl is-active --quiet finite-nix-daemon.service
 [[ ! -e /nix && ! -L /nix ]]
 boot_stage nix-daemon-verified
@@ -124,11 +132,11 @@ fi
 boot_stage receipt-ready
 jq -cn --arg phase "$phase" --arg staged "$staged_manifest" --arg verity "$staged_verity" \
   --arg rollback "$rollback_verity" --argjson queued "$rollback_queued" --argjson boot "$observed" \
-  --arg witness "$witness" '
+  --arg witness "$witness" --arg provider "$provider" '
   {marker:"FINITE_DAKOTA_ISO_BOOT",value:($boot + {
     phase:$phase, stagedManifestDigest:$staged,stagedRootVerity:$verity,
     rollbackRootVerity:$rollback,rollbackQueued:$queued,
-    nix:{daemonActive:true,ordinaryUsers:2,hostNixAbsent:true,rootReadOnly:true,
+    nix:{provider:$provider,daemonActive:true,ordinaryUsers:2,hostNixAbsent:true,rootReadOnly:true,
          privateNixMount:true,witness:$witness}
   })}' > /dev/virtio-ports/org.finite.qualification
 sync

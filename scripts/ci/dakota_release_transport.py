@@ -29,7 +29,7 @@ PUBLISHER_KEYS = {'publisherRun', 'publisherAttempt', 'publisherRevision'}
 RESERVATION = re.compile(
     r'(?m)^<!-- finite-dakota-pilot:([0-9a-f]{64}):([1-9][0-9]*):([1-9][0-9]*):([0-9a-f]{40}) -->$'
 )
-NOTES = '''This physical pilot installs the exact signed Dakota image and offers Determinate Nix as a separate post-install kit.
+NOTES = '''This physical pilot installs the exact signed Dakota image and includes one post-install kit for Determinate Nix (default) and upstream community Nix. Choose the provider when you first provision the store.
 
 Download the numbered ISO parts, Nix kit, qualification and ISO integrity JSON files, and `SHA256SUMS` into one directory. Reassemble and verify them before writing the ISO to test media.
 

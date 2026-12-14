@@ -14,6 +14,7 @@
       ../.tack
       ../automation
       ../experiments/containerfile
+      ../experiments/dakota-foundation
       ../experiments/native-nix
       ../recipes
       ../files/dakota
@@ -87,7 +88,7 @@ in {
     bash tests/nix/nix-selinux.sh
     bash tests/bluebuild/vm-predecessor-home.sh
   '';
-  bluebuild = check "bluebuild-contracts" [pkgs.age pkgs.gawk pkgs.git pkgs.glib pkgs.jq pkgs.openssl pkgs.sqlite applications.ciSecretsRun (import ./secretspec.nix {inherit pkgs;}) pkgs.yq-go (pkgs.python3.withPackages (p: [p.pyyaml]))] ''
+  bluebuild = check "bluebuild-contracts" [pkgs.age pkgs.diffutils pkgs.gawk pkgs.git pkgs.glib pkgs.gnugrep pkgs.gnutar pkgs.xz pkgs.jq pkgs.openssl pkgs.sqlite applications.ciSecretsRun (import ./secretspec.nix {inherit pkgs;}) pkgs.yq-go (pkgs.python3.withPackages (p: [p.pyyaml]))] ''
     export PYTHONDONTWRITEBYTECODE=1
     python3 tests/automation/bluefin-upstream.py
     python3 tests/ci/containerfile-experiment.py
@@ -125,6 +126,11 @@ in {
     python3 tests/ci/dakota-release-transport.py
     python3 tests/ci/dakota-release-attestation.py
     python3 tests/ci/dakota-uki-candidate.py
+    python3 tests/dakota/package-qualification.py
+    python3 tests/dakota/uki-providers.py
+    bash tests/dakota/provider-switch.sh
+    bash tests/dakota/provider-storage.sh
+    bash tests/dakota/community-payload.sh
     python3 tests/ci/dakota-iso-reconciliation.py
     python3 tests/ci/validation-preflight.py
     python3 tests/ci/foundation-diagnostics.py
@@ -172,6 +178,7 @@ in {
     python3 tests/ci/secretspec.py
     python3 tests/ci/devenv-cache.py
     python3 tests/ci/cache-publish.py
+    python3 tests/ci/runtime-cache.py
     python3 tests/ci/prune-ci-caches.py
     python3 tests/ci/delivery-policy.py
     python3 tests/ci/remediation-preflight.py

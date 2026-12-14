@@ -9,7 +9,9 @@ import subprocess
 import tempfile
 import threading
 
-CASES = ('signed', 'signed-complete', 'unsigned', 'wrong-key', 'bad-hash')
+# Upstream releases may fail the completed-download case. Exercise all trust
+# and corruption controls before testing that regression.
+CASES = ('signed', 'unsigned', 'wrong-key', 'bad-hash', 'signed-complete')
 
 
 def command(args, **kwargs):
