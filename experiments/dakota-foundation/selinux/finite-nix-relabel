@@ -78,7 +78,7 @@ config=$state/control/config
     /nix/var/nix/daemon-socket
 # An offline import can instantiate these directories outside the daemon's
 # named transitions. Refresh only the direct state entries on a cache hit.
-for directory in /nix/var/nix/{active-builds,temproots,userpool,gc-socket}; do
+for directory in /nix/var/nix/{active-builds,temproots,userpool,gc-socket,gcroots/finite-dakota-runtimes}; do
     [[ ! -L $directory ]]
     if [[ -e $directory ]]; then
         [[ -d $directory && $(stat -c %u "$directory") == 0 ]]
