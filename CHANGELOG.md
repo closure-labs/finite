@@ -9,6 +9,13 @@ All notable changes to Finite are documented here. The format follows
 Development version: `0.8.6-dev`. The next stable release is 0.8.6.
 
 - Update Determinate Nix to 3.25.0 for images, Dakota and CI. Both image paths share the completed-download recovery patch.
+- Use `/var/home/nix` for fresh Finite GNOME stores and provide an explicit
+  migration for legacy storage. Test community and Determinate Nix separately
+  on the stock ISO and Foundation UKI before publishing a combined kit.
+- Seed the patched Nix runtime in `finite-os` Cachix on trusted main updates.
+- Update Foundation to `release-0.6` revision `8e8395e`. New profiles require
+  schema 4. [Back up and regenerate older selections](docs/application-sources.md#keep-applications-current)
+  before updating your home configuration. Existing profiles are left intact.
 
 ## [0.8.6-dev]
 

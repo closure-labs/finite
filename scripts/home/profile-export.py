@@ -1,4 +1,4 @@
-"""Export a validated schema-3 profile without cloud-init media."""
+"""Export a validated schema-4 profile without cloud-init media."""
 from pathlib import Path
 import sys
 

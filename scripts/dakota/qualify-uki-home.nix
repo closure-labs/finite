@@ -4,7 +4,7 @@ let
   inherit (import ../../.tack) foundation;
   home = foundation.lib.mkHomeConfiguration {
     profile = {
-      schema = 3;
+      schema = 4;
       foundation = "bluefin-gnomeos";
       hardware = "generic-x86_64";
       roles = [];

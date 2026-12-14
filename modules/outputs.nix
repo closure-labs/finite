@@ -82,7 +82,7 @@
         homeFlakeModule
         {
           finite.homeProfile = {
-            schema = 3;
+            schema = 4;
             inherit foundation hardware packages roles;
             capabilities = [];
             identity = {

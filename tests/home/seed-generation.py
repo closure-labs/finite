@@ -1,4 +1,4 @@
-"""Exercise packaged seed writers and the fixed schema-3 pure validation boundary."""
+"""Exercise packaged seed writers and the fixed schema-4 pure validation boundary."""
 import hashlib
 import importlib.util
 import json
@@ -38,11 +38,11 @@ class SeedFixture(unittest.TestCase):
 
 class SeedGeneration(SeedFixture):
     def test_default_profile_uses_the_catalog_writer_and_target_identity(self):
-        result = self.invoke("--hardware", "generic-x86_64", "--roles", "it,developer", "--packages", "uv,jj")
+        result = self.invoke("--hardware", "generic-x86_64", "--roles", "support,developer", "--packages", "uv,jj")
         self.assertEqual(result.returncode, 0, result.stderr)
         profile = yaml_json((self.output / "profile.yaml").read_text())
-        self.assertEqual(profile["schema"], 3)
-        self.assertEqual(profile["roles"], ["developer", "it"])
+        self.assertEqual(profile["schema"], 4)
+        self.assertEqual(profile["roles"], ["developer", "support"])
         self.assertEqual(profile["packages"], ["jj", "uv"])
         self.assertEqual(profile["identity"], {"username": "seed-target", "homeDirectory": "/var/home/seed-target"})
         self.assertEqual(profile["capabilities"], [])
@@ -95,11 +95,11 @@ class SeedGeneration(SeedFixture):
 
 class CurrentSeedGeneration(SeedFixture):
     def test_mixed_roles_host_and_capabilities_match_actual_foundation_normalization(self):
-        result = self.invoke("--roles", "creative,family,developer", "--capabilities", "recording,office",
+        result = self.invoke("--roles", "support,productivity,developer", "--capabilities", "recording,office",
                              "--form-factor", "desktop", "--cpu", "intel", "--gpus", "amd-discrete,intel-integrated")
         self.assertEqual(result.returncode, 0, result.stderr)
         actual = yaml_json((self.output / "profile.yaml").read_text())
-        submitted = {"schema": 3, "foundation": "bluefin", "roles": ["creative", "family", "developer"],
+        submitted = {"schema": 4, "foundation": "bluefin", "roles": ["support", "productivity", "developer"],
                      "capabilities": ["recording", "office"], "packages": [],
                      "identity": {"username": "seed-target", "homeDirectory": "/var/home/seed-target"}}
         host = {"formFactor": "desktop", "cpu": "intel", "gpus": ["amd-discrete", "intel-integrated"]}
@@ -110,7 +110,7 @@ class CurrentSeedGeneration(SeedFixture):
                     str(SOURCE / "lib/generate-profile.nix"), "--argstr", "profileFile", str(profile_file),
                     "--argstr", "hostFile", str(host_file)], check=True, text=True, capture_output=True).stdout)["profile"]
         self.assertEqual(actual, expected)
-        self.assertEqual(actual["roles"], ["developer", "family", "creative"])
+        self.assertEqual(actual["roles"], ["developer", "productivity", "support"])
         self.assertEqual(actual["capabilities"], ["office", "recording"])
         self.assertEqual(actual["host"]["gpus"], ["intel-integrated", "amd-discrete"])
 
@@ -121,7 +121,7 @@ class CurrentSeedGeneration(SeedFixture):
         self.assertFalse(value["host"]["camera"])
         self.assertTrue(value["host"]["fingerprint"])
         for extra in (("--cpu", "amd"), ("--gpus", "intel-integrated,intel-integrated"),
-                      ("--capabilities", "unknown"), ("--roles", "family,"),
+                      ("--capabilities", "unknown"), ("--roles", "support,"),
                       ("--roles", '${builtins.abort "SEED_DATA_EXECUTED"}')):
             self.output = self.root / ("invalid-" + str(len(list(self.root.iterdir()))))
             result = self.invoke("--hardware", "dell-xps-9350-intel", *extra)
@@ -132,7 +132,7 @@ class CurrentSeedGeneration(SeedFixture):
     def test_bad_catalog_or_missing_generator_never_downgrades(self):
         baseline = json.loads(CATALOG.read_text())
         selected = self.root / "catalog.json"
-        for changes in ({"profileSchema": 2}, {"profileCapabilities": {"writeSchema": 4}}, {"profileCapabilities": None}):
+        for changes in ({"profileSchema": 3}, {"schema": 3}, {"profileCapabilities": {"writeSchema": 3}}, {"profileCapabilities": None}):
             selected.write_text(json.dumps({**baseline, **changes}))
             result = subprocess.run([sys.executable, str(ROOT / "scripts/home/seed.py"), str(SOURCE / "lib/generate-profile.nix"),
                                      str(selected), *self.arguments()], text=True, capture_output=True)
@@ -143,13 +143,16 @@ class CurrentSeedGeneration(SeedFixture):
         self.assertEqual(result.returncode, 2)
         self.assertIn("no bundled profile generator", result.stderr)
         self.assertFalse(self.output.exists())
-        baseline["foundations"]["bluefin"]["hardware"] = ["generic-x86_64"]
-        selected.write_text(json.dumps(baseline))
-        result = subprocess.run([sys.executable, str(ROOT / "scripts/home/seed.py"), str(SOURCE / "lib/generate-profile.nix"),
-                                 str(selected), *self.arguments("--hardware", "dell-xps-9350-intel")], text=True, capture_output=True)
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("incompatible", result.stderr)
-        self.assertFalse(self.output.exists())
+        for field, name in (("foundations", "bluefin"), ("hardware", "dell-xps-9350-intel")):
+            narrowed = json.loads(CATALOG.read_text())
+            del narrowed[field][name]
+            selected.write_text(json.dumps(narrowed))
+            result = subprocess.run([sys.executable, str(ROOT / "scripts/home/seed.py"), str(SOURCE / "lib/generate-profile.nix"),
+                                     str(selected), *self.arguments("--hardware", "dell-xps-9350-intel")],
+                                    text=True, capture_output=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("incompatible", result.stderr)
+            self.assertFalse(self.output.exists())
         for field, name in (("roles", "developer"), ("packages", "jj"), ("capabilities", "office")):
             narrowed = json.loads(CATALOG.read_text())
             del narrowed[field][name]
@@ -244,14 +247,14 @@ class ProfileExport(SeedFixture):
 
     def test_profile_export_rejects_mismatched_catalog_without_fallback(self):
         catalog = json.loads(CATALOG.read_text())
-        catalog["profileSchema"] = 2
+        catalog["profileSchema"] = 3
         invalid = self.root / "invalid-catalog.json"
         invalid.write_text(json.dumps(catalog))
         result = subprocess.run([sys.executable, str(ROOT / "scripts/home/profile-export.py"),
                                  str(SOURCE / "lib/generate-profile.nix"), str(invalid),
                                  *self.arguments()], text=True, capture_output=True)
         self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn("schema-3", result.stderr)
+        self.assertIn("schema-4", result.stderr)
         self.assertFalse(self.output.exists())
 
     def test_failed_copy_and_dangling_output_are_safe(self):

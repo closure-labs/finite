@@ -102,8 +102,13 @@ stat -c '%u:%g %a %n' /home/linuxbrew/.linuxbrew /home/linuxbrew/.linuxbrew/Home
 [[ -w /home/linuxbrew/.linuxbrew/Homebrew && -w /home/linuxbrew/.linuxbrew/Cellar ]]
 guest_begin predecessor-preparation
 if [[ $2 == upgrade ]]; then
-  jq -n --arg foundation "$(jq -er .foundation /usr/share/finite/profile.json)" \
-    '{schema:3,foundation:$foundation,hardware:"generic-x86_64",packages:[],roles:[],capabilities:[],identity:{}}' >"$HOME/profile.json"
+  # Generate the fixture with the predecessor's own writer contract. Its
+  # saved profile and lock must survive the upgrade and rollback unchanged.
+  schema=$(/usr/libexec/finite/home-init --capabilities | jq -er '
+    .writeSchema as $s | select(($s == 3 or $s == 4) and
+      (.initializeSchemas | index($s) != null)) | $s')
+  jq -n --arg foundation "$(jq -er .foundation /usr/share/finite/profile.json)" --argjson schema "$schema" \
+    '{schema:$schema,foundation:$foundation,hardware:"generic-x86_64",packages:[],roles:[],capabilities:[],identity:{}}' >"$HOME/profile.json"
   bash /var/lib/finite-vm/prepare-predecessor-home
 fi
 guest_begin home-init

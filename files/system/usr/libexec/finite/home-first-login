@@ -71,15 +71,15 @@ capability_filter='def valid_capabilities:
 if capabilities=$(FINITE_NIX_COMMAND="$nix" "$home_init" --capabilities); then
 	jq -e "$capability_filter valid_capabilities" <<<"$capabilities" >/dev/null || { echo "Invalid Home Manager helper capabilities" >&2; false; }
 else
-	echo "Home Manager helper must advertise schema-3 support" >&2
+	echo "Home Manager helper must advertise schema-4 support" >&2
 	false
 fi
 
 initialize_profile() {
 	local candidate="$1" schema
 	# Reject unsupported selections without changing or replacing user data.
-	schema=$(yq -o=json '.' "$candidate" | jq -er '.schema | select(type == "number" and . == 3)') || {
-		echo "Home Manager selection must use schema 3; preserve and convert the profile explicitly: $candidate" >&2
+	schema=$(yq -o=json '.' "$candidate" | jq -er '.schema | select(type == "number" and . == 4)') || {
+		echo "Home Manager selection must use schema 4. Back up $candidate and recreate it with foundation home profile." >&2
 		return 2
 	}
 	jq -e --argjson schema "$schema" '.initializeSchemas | index($schema) != null' <<<"$capabilities" >/dev/null || {
@@ -125,22 +125,23 @@ case "${image_hardware}" in
 	*) echo "Unsupported Finite image hardware: ${image_hardware}" >&2; false ;;
 esac
 
-# Fresh selections require a schema-3 catalog and helper.
-jq -e --argjson helper "$capabilities" --arg foundation "$foundation" --arg hardware "$hardware" "$capability_filter"'
+# Foundation normalizes the selected hardware adapter into a schema-4 host.
+jq -e --argjson helper "$capabilities" --arg foundation "$foundation" --arg hardware "$hardware" \
+	--arg imageHardware "$image_hardware" "$capability_filter"'
   . as $catalog |
-  3 as $writer |
+  4 as $writer |
+  .schema == $writer and
   .profileCapabilities.writeSchema == $writer and
   .profileSchema == $writer and
   ($helper.catalogSchemas | index($catalog.schema) != null) and
   ($helper.initializeSchemas | index($writer) != null) and
   ($helper.normalizeSchemas | index($writer) != null) and
-  (.foundations[$foundation].hardware | index($hardware) != null) and
+  (.foundations[$foundation] | type == "object") and
+  (.hardware[$hardware].imageHardware | type == "array" and index($imageHardware) != null) and
   (.roles | type == "object") and
   all(.roles | to_entries[];
     (.key | test("^[a-z][a-z0-9-]*$")) and
-    (.value.label | type == "string") and (.value.order | type == "number") and
-    (.value.classification == null or
-      (.value.classification as $id | $catalog.classifications[$id].label | type == "string"))) and
+    (.value.label | type == "string") and (.value.order | type == "number")) and
   (.profileCapabilities | valid_capabilities) and
   (.profileCapabilities.catalogSchemas | index($catalog.schema) != null) and
   (.profileCapabilities.normalizeSchemas | index($writer) != null) and
@@ -148,14 +149,13 @@ jq -e --argjson helper "$capabilities" --arg foundation "$foundation" --arg hard
 ' "$catalog" >/dev/null || { echo "Incompatible Home Manager profile catalog or helper" >&2; false; }
 role_rows=()
 mapfile -d '' -t role_rows < <(jq -j '
-  . as $catalog | .roles | to_entries | sort_by(.value.order, .key)[] |
-  "FALSE", "\u0000", (if .value.classification == null then "" else $catalog.classifications[.value.classification].label end), "\u0000",
-  .value.label, "\u0000", .key, "\u0000"
+  .roles | to_entries | sort_by(.value.order, .key)[] |
+  "FALSE", "\u0000", .value.label, "\u0000", .key, "\u0000"
 ' "$catalog")
 if ! roles=$(zenity --list --checklist \
 	--title='Configure Finite' \
 	--text='Select any roles for your Home Manager environment. Leaving every role unchecked installs the base environment.' \
-	--column='Use' --column='Classification' --column='Role' --column='id' --hide-column=4 --print-column=4 --separator=, \
+	--column='Use' --column='Role' --column='id' --hide-column=3 --print-column=3 --separator=, \
 	"${role_rows[@]}"); then
 	trap - ERR
 	exit 0
@@ -167,7 +167,7 @@ jq -n \
 	--arg foundation "$foundation" \
 	--arg hardware "$hardware" \
 	--arg roles "$roles" \
-	'{schema: 3, foundation: $foundation, hardware: $hardware, packages: [], capabilities: [],
+	'{schema: 4, foundation: $foundation, hardware: $hardware, packages: [], capabilities: [],
     roles: (if $roles == "" then [] else ($roles | split(",")) end), identity: {}}' \
 	>"$generated"
 initialize_profile "$generated"

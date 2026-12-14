@@ -53,16 +53,20 @@ the image's command precedence and your personal settings.
 
 First login uses the image's Foundation catalog for role labels and ordering.
 Saved selections take precedence over provisioning seeds. Invalid or unsupported
-profiles stop setup before the selector opens. Convert legacy profiles to schema
-3 before retrying. The installed helper must advertise schema 3 initialization
-support before the selector can open.
+profiles stop setup before the selector opens. The initializer and catalog
+must both support schema 4. Back up older profiles and personal modules before
+updating your home configuration. Regenerate the profile and review the role
+and capability choices using [Foundation's schema 3 migration guide](https://github.com/closure-labs/foundation/blob/8e8395e05a7ac69cb735f34c5f21f2d7a5e776d1/docs/MIGRATION.md#moving-from-schema-3).
+Changing the schema number alone leaves retired roles and old defaults in place.
 
-Profile export supports Professional/Personal roles, optional capabilities and
-independent host declarations. Export a schema-3 profile from a Finite checkout.
+Choose Developer (`developer`), Office and mail (`productivity`) or Support
+(`support`), then add optional capabilities and host settings. This example
+exports a schema-4 profile with office, mail and media playback.
 
 ```bash
 nix run .#profile-export -- --foundation bluefin --user family-member \
-  --roles family,media --form-factor laptop --cpu amd --gpus amd-integrated \
+  --roles productivity --capabilities playback \
+  --form-factor laptop --cpu amd --gpus amd-integrated \
   --output ./family-profile
 ```
 
@@ -73,7 +77,7 @@ import it from the account named in the profile.
 foundation home init --profile ./family-profile/profile.yaml
 ```
 
-`--hardware` is shorthand. Schema 3 also accepts `--system`,
+`--hardware` is shorthand. Schema 4 also accepts `--system`,
 `--form-factor`, `--cpu`, `--gpus`, `--model`, `--camera`/`--no-camera`,
 `--fingerprint`/`--no-fingerprint` and `--capabilities`. Pass the target username
 with `--user`. Export validates the profile before creating its output directory
