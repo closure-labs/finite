@@ -15,6 +15,13 @@ NIX_REMOTE=local "$runtime/bin/nix-store" --import < "$kit/home.export" > "$stat
 grep -Fxq "$home" "$state/imported"
 "$runtime/bin/nix-store" --verify-path "$home"
 useradd --create-home --home-dir /var/home/finite-qa --user-group --shell /usr/bin/bash finite-qa
+# Dakota's useradd can leave the replacement passwd inode labeled shadow_t.
+# Restore only the public account file before the next daemon bind mount.
+bundle=/usr/libexec/finite-selinux
+[[ -f /etc/passwd && ! -L /etc/passwd && $(stat -c '%u:%h' /etc/passwd) == 0:1 ]]
+[[ $(matchpathcon -n /etc/passwd) == system_u:object_r:passwd_file_t:s0 ]]
+"$bundle/lib/ld-linux-x86-64.so.2" --library-path "$bundle/lib" "$bundle/bin/restorecon" /etc/passwd
+matchpathcon -V /etc/passwd
 uid=$(id -u finite-qa)
 [[ $uid -gt 0 && $(stat -c %u /var/home/finite-qa) == "$uid" ]]
 systemctl start "user@$uid.service"

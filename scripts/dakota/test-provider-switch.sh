@@ -38,6 +38,40 @@ as_user() {
         env -i HOME="$home" USER=finite-qa PATH=/usr/bin:/bin "$@"
 }
 
+# Hold one connection open while the pinned daemon starts its worker.
+# The listener alone cannot prove that the re-exec stayed in the daemon domain.
+check_community_worker() {
+    python3 -I - "$1" <<'PY'
+import os
+from pathlib import Path
+import socket
+import sys
+import time
+
+listener = Path("/proc") / sys.argv[1] / "exe"
+group = Path("/sys/fs/cgroup/system.slice/finite-nix-daemon.service/cgroup.procs")
+name = f"nix-daemon.worker-{os.getpid()}".encode()
+with socket.socket(socket.AF_UNIX) as connection:
+    connection.settimeout(5)
+    connection.connect("/nix/var/nix/daemon-socket/socket")
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        for pid in group.read_text().split():
+            worker = Path("/proc") / pid
+            try:
+                args = (worker / "cmdline").read_bytes().split(b"\0")
+            except FileNotFoundError:
+                continue
+            if args[0] == name and b"--process-ops" in args:
+                assert (worker / "exe").samefile(listener), "Unexpected community worker executable"
+                assert ":finite_nix_daemon_t:" in (worker / "attr/current").read_text(), "Wrong worker domain"
+                print("Verified community Nix worker in finite_nix_daemon_t")
+                sys.exit(0)
+        time.sleep(0.05)
+    sys.exit("No community daemon worker for the test connection")
+PY
+}
+
 check_provider() {
     local expected=$1 pid payload=$kit/usr/lib/finite/dakota-nix/payload
     [[ /nix -ef /var/home/nix && $(< /nix/.finite-provider) == "$expected" ]]
@@ -53,9 +87,12 @@ check_provider() {
     if [[ $expected == determinate ]]; then
         [[ /proc/$pid/exe -ef "$state/control/determinate-nixd" ]]
         grep -q ':finite_nix_supervisor_t:' "/proc/$pid/attr/current"
+        grep -zFxq 'DETSYS_IDS_TELEMETRY=disabled' "/proc/$pid/environ"
+        grep -zFxq 'NIX_SENTRY_ENDPOINT=' "/proc/$pid/environ"
         systemctl is-active --quiet finite-nix-companion.socket
     else
-        [[ /proc/$pid/exe -ef "$runtime/bin/nix-daemon" ]]
+        [[ /proc/$pid/exe -ef "$state/control/build-hook/nix-daemon" ]]
+        check_community_worker "$pid"
         grep -q ':finite_nix_daemon_t:' "/proc/$pid/attr/current"
         [[ ! -e $state/control/determinate-nixd && ! -S /nix/var/determinate/determinate-nixd.socket ]]
     fi

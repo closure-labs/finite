@@ -1,5 +1,6 @@
 /var/lib/finite-nix/control/determinate-nixd -- system_u:object_r:finite_nix_daemon_exec_t:s0
 /var/lib/finite-nix/control/build-hook -d system_u:object_r:finite_nix_hook_dir_t:s0
+/var/lib/finite-nix/control/build-hook/nix-daemon -- system_u:object_r:finite_nix_worker_exec_t:s0
 /var/lib/finite-nix/control/build-hook/nix -- system_u:object_r:finite_nix_hook_exec_t:s0
 /var/lib/finite-nix/control/config -d system_u:object_r:finite_nix_config_t:s0
 /var/lib/finite-nix/control/config/(nix\.conf|nix\.custom\.conf|finite-host\.conf) -- system_u:object_r:finite_nix_config_t:s0
