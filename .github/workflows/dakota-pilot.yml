@@ -35,11 +35,12 @@ jobs:
         with:
           job-profile: image
           resource-mode: native-qualification
-          installer-tag: v3.24.5
+          installer-tag: v3.25.0
       - uses: $/.github/actions/setup-cosign
       - name: Prepare the disposable Dakota ISO builder
         run: |
-          nix --version | grep -Eq 'Determinate Nix 3\.24\.5([ )]|$)'
+          version=$(jq -er .version sources/dakota-determinate-successor.json)
+          nix --version | grep -F "Determinate Nix $version)"
           sudo apt-get update
           sudo apt-get install -y podman fuse-overlayfs uidmap
           sudo modprobe fuse
@@ -109,11 +110,12 @@ jobs:
         with:
           job-profile: image
           resource-mode: native-qualification
-          installer-tag: v3.24.5
+          installer-tag: v3.25.0
       - uses: $/.github/actions/setup-vm-tools
       - name: Prepare the disposable VM host
         run: |
-          nix --version | grep -Eq 'Determinate Nix 3\.24\.5([ )]|$)'
+          version=$(jq -er .version sources/dakota-determinate-successor.json)
+          nix --version | grep -F "Determinate Nix $version)"
           sudo apt-get update
           sudo apt-get install -y swtpm tesseract-ocr tesseract-ocr-eng
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm

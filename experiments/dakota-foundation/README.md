@@ -39,7 +39,7 @@ Determinate's installer policy supplies store and socket labels. Its type
 enforcement module lets systemd read a symlink. The pilot adds domains for
 the supervisor, daemon, and derivation executables, plus labels for the
 private daemon root, persistent state, build logs, and sockets.
-[Determinate v3.24.5 policy sources](https://github.com/DeterminateSystems/nix-installer/tree/v3.24.5/src/action/linux/selinux)
+[Determinate v3.25.0 policy sources](https://github.com/DeterminateSystems/nix-installer/tree/v3.25.0/src/action/linux/selinux)
 
 The Nix socket units require `finite-nix-relabel.service`. Its first run
 labels the existing persistent tree before systemd opens the sockets.

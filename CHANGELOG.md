@@ -8,6 +8,8 @@ All notable changes to Finite are documented here. The format follows
 
 Development version: `0.8.6-dev`. The next stable release is 0.8.6.
 
+- Update Determinate Nix to 3.25.0 for images, Dakota and CI. Both image paths share the completed-download recovery patch.
+
 ## [0.8.6-dev]
 
 ### Changed

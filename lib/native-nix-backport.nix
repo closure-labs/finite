@@ -21,9 +21,9 @@
         postPatch =
           (old.postPatch or "")
           + ''
-            echo '92865d00ce339532f7e15ed952479e1985500e02446c1497dd0523699aa0753d  filetransfer.cc' | sha256sum -c -
-            patch -p3 < ${patch}
-            echo '0f7106c425f195a69f31a602670231b14fc0fa2c0b31bc89506004764e276432  filetransfer.cc' | sha256sum -c -
+            echo '1e788850ec16d1427675246080a2201f71e7886b02efb5ff67716d207f8972e1  filetransfer.cc' | sha256sum -c -
+            patch -p3 --fuzz=0 < ${patch}
+            echo '5db950d3c17467d0ea9c8420be3dadafe96b2e2400cfa4a5ba629d5c22f8e687  filetransfer.cc' | sha256sum -c -
           '';
       });
     }
@@ -32,7 +32,7 @@ in
   assert backport != null;
   # The runtime is coupled to one installer release and one source revision.
   # These assertions never enter a derivation; they only refuse a mismatch.
-  assert pin.version == "3.24.2";
+  assert pin.version == "3.25.0";
   assert upstream.rev == backport.revision;
   assert builtins.hashFile "sha256" ../patches/nix/completed-resume-416.patch == backport.patchSha256; {
     runtime = components.nix-cli;

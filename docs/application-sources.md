@@ -120,8 +120,7 @@ inspect `systemctl status uupd.timer` and the service logs.
 Run `ujust update` as your desktop user. It runs Bluefin's OS, Flatpak and Brew
 updates before Foundation. A failed update command stops the sequence. Bluefin's
 conditional probes can still mark a discovery failure as a skip. Use
-`finite-home-update` for the staged build, backup and recovery path. Direct NH
-can run with `--no-nom`.
+`finite-home-update` for the staged build, backup and recovery path. NH 4.5 and later use their built-in progress monitor in a terminal.
 
 Home Manager's Flatpak auto-update is disabled. Check system and user installs
 separately.

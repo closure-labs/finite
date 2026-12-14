@@ -150,7 +150,6 @@ DAKOTA_PILOT_ONLY = {
     'files/dakota/common/usr/lib/finite/dakota-nix/host.conf',
     'files/dakota/common/usr/lib/sysusers.d/finite-dakota-nix.conf',
     'files/dakota/common/usr/libexec/finite/dakota-nix-runtime',
-    'patches/nix/completed-resume-416-determinate-3.24.5.patch',
     'scripts/dakota/build-dakota-iso.sh',
     'scripts/dakota/dakota-mok-console.py',
     'scripts/dakota/prepared-inputs.py',

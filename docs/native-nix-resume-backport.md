@@ -8,9 +8,9 @@ exactly equal to the delivered length. Other 416 responses remain errors.
 
 Track [NixOS/nix#16722](https://github.com/NixOS/nix/pull/16722) and
 [DeterminateSystems/nix-src#750](https://github.com/DeterminateSystems/nix-src/issues/750).
-On 2026-12-05 the community fix was still open, and the source pinned by
-[Determinate 3.24.5](https://github.com/DeterminateSystems/determinate/releases/tag/v3.24.5)
-still lacked the completed-download recovery. The installer-version assertion
+The source pinned by
+[Determinate 3.25.0](https://github.com/DeterminateSystems/determinate/releases/tag/v3.25.0)
+still lacks the completed-download recovery. The installer-version assertion
 couples the installer to the patched runtime until a released fix passes both
 the transfer fixture and the signed-NAR guest check.
 
@@ -63,7 +63,7 @@ reported integrity failure.
 - an object `{"revision", "patchSha256"}` keeps the backport. `revision` must
   equal the locked `native-nix` flake input and `patchSha256` the bytes of
   `patches/nix/completed-resume-416.patch`; `lib/native-nix-backport.nix`
-  asserts both, together with installer version 3.24.2.
+  asserts both, together with installer version 3.25.0.
 - `null` retires it. Nothing else has to change in the same commit.
 
 What each consumer does with the two values:
@@ -104,7 +104,7 @@ the same revision string from the pin that was previously a literal.
    payload without `nix-runtime/` when its pin is retired (the `complete()`
    check, see `docs/shared-image-payload.md`). Confirm that change has merged
    before the retiring change is queued.
-4. Hosts upgraded from an image with the backport keep the patched 3.24.2
+4. Hosts upgraded from an image with the backport keep the patched 3.25.0
    runtime already selected in their persistent default profile. The retired
    service does not replace, downgrade or remove it; it has the fix. Fresh
    installations get the installer's Nix from the seed.

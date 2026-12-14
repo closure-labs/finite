@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -31,6 +32,27 @@ class Configuration(unittest.TestCase):
         # cache-nix-action v7 exports hit, not actions/cache's cache-hit.
         self.assertEqual(record['env']['STORE_HIT'], '${{ steps.store-cache.outputs.hit }}')
         self.assertEqual(record['env']['SOURCE_HIT'], '${{ steps.source-cache.outputs.hit }}')
+
+    def test_snapshot_requires_the_exact_merge_schema_and_never_creates_a_store(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            database = Path(temporary) / 'db.sqlite'
+            self.assertFalse(helper.compatible_store(database))
+            self.assertFalse(database.exists())
+            with contextlib.closing(sqlite3.connect(database)) as db:
+                db.execute('CREATE TABLE ValidPaths(id, path, hash, registrationTime, deriver, narSize, ultimate, sigs, ca)')
+                self.assertTrue(helper.compatible_store(database))
+                db.execute('ALTER TABLE ValidPaths ADD COLUMN provenance TEXT')
+                self.assertFalse(helper.compatible_store(database))
+
+    def test_incompatible_schema_selects_sources_before_any_sqlite_configuration(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / 'output'
+            with patch.dict(os.environ, GITHUB_ACTIONS='true', RUNNER_OS='Linux', GITHUB_OUTPUT=str(output)), \
+                    patch.object(sys, 'argv', ['cache-sqlite.py']), patch.object(helper, 'compatible_store', return_value=False), \
+                    patch.object(helper, 'configure') as configure:
+                helper.main()
+            self.assertEqual(output.read_text(), 'compatible=false\n')
+            configure.assert_not_called()
 
     def test_preserves_existing_config_and_is_idempotent_at_both_startup_locations(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -82,7 +104,7 @@ class Configuration(unittest.TestCase):
         def index(name):
             return next(i for i, step in enumerate(steps) if step['name'] == name)
         validate = index('Validate public CI options before cache selection')
-        timeout = index('Bound SQLite CLI waits for cache restore and post-job save')
+        timeout = index('Check Nix store schema and bound SQLite CLI waits')
         store = index('Restore Nix checks snapshot')
         sources = index('Restore Nix source downloads only')
         resolver = index('Prepare pinned scoped SecretSpec resolver')
@@ -95,7 +117,7 @@ class Configuration(unittest.TestCase):
         self.assertLess(resolver, canonical)
         self.assertLess(canonical, mapper)
         self.assertEqual(steps[validate]['run'], 'python3 scripts/ci/ci-options.py --github-env')
-        self.assertEqual(steps[timeout]['if'], steps[store]['if'])
+        self.assertEqual(steps[timeout]['id'], 'snapshot')
         # No build/realization before restoration: source cache can now help the
         # resolver, and no recent resolver daemon write races the checkpoint.
         self.assertFalse(any('nix build' in step.get('run', '') for step in steps[:store]))
@@ -103,8 +125,9 @@ class Configuration(unittest.TestCase):
     def test_measured_cache_defaults_and_explicit_experiments(self):
         steps = yaml.safe_load((ROOT / '.github/actions/setup-nix/action.yml').read_text())['runs']['steps']
         conditions = {step['name']: step['if'] for step in steps if 'if' in step}
-        def selected(name, mode, profile, job, enabled):
-            expression = conditions[name].replace('inputs.cache-mode', 'inputs.cache_mode')
+        def selected(name, mode, profile, job, enabled, compatible):
+            expression = conditions[name].replace('steps.snapshot.outputs.compatible', repr(compatible))
+            expression = expression.replace('inputs.cache-mode', 'inputs.cache_mode')
             expression = expression.replace('inputs.cache-profile', 'inputs.cache_profile')
             expression = expression.replace('inputs.job-profile', 'inputs.job_profile')
             expression = expression.replace('&&', ' and ').replace('||', ' or ').replace('!(', 'not (')
@@ -130,10 +153,14 @@ class Configuration(unittest.TestCase):
         ]
         for mode, profile, job, enabled, store, sources in cases:
             with self.subTest(mode=mode, profile=profile, job=job, enabled=enabled):
-                self.assertEqual(selected('Restore Nix checks snapshot', mode, profile, job, enabled), store)
-                self.assertEqual(selected('Restore Nix source downloads only', mode, profile, job, enabled), sources)
-                self.assertEqual(selected('Bound SQLite CLI waits for cache restore and post-job save',
-                                          mode, profile, job, enabled), store)
+                def check(name, compatible=''):
+                    return selected(name, mode, profile, job, enabled, compatible)
+                self.assertEqual(check('Check Nix store schema and bound SQLite CLI waits'), store)
+                self.assertEqual(check('Restore Nix checks snapshot', 'true' if store else ''), store)
+                self.assertEqual(check('Restore Nix source downloads only', 'true' if store else ''), sources)
+                if store:
+                    self.assertFalse(check('Restore Nix checks snapshot', 'false'))
+                    self.assertTrue(check('Restore Nix source downloads only', 'false'))
 
 
 class SetupProfiles(unittest.TestCase):
@@ -152,7 +179,7 @@ class SetupProfiles(unittest.TestCase):
 
     def test_restore_truth_table_preserves_every_existing_role_policy(self):
         steps = self.action()['runs']['steps']
-        conditions = {s['id']: s['if'] for s in steps if s.get('id') in ('store-cache', 'source-cache')}
+        conditions = {s['id']: s['if'] for s in steps if s.get('id') in ('snapshot', 'store-cache', 'source-cache')}
         for role in ('controller', 'checks', 'image', 'vm'):
             for mode in ('', 'baseline', 'optimized', 'none'):
                 for cache in ('auto', 'checks', 'sources'):
@@ -163,9 +190,15 @@ class SetupProfiles(unittest.TestCase):
                         expected_store = mode != 'none' and (mode == 'baseline' or
                             (mode == '' and optimized != 'true') or full)
                         expected_sources = mode == 'optimized' and not full
-                        for key, expected in (('store-cache', expected_store), ('source-cache', expected_sources)):
-                            with self.subTest(role=role, mode=mode, cache=cache, optimized=optimized, restore=key):
-                                self.assertEqual(self.evaluate(conditions[key], role, mode, cache, optimized), expected)
+                        requested = self.evaluate(conditions['snapshot'], role, mode, cache, optimized)
+                        self.assertEqual(requested, expected_store)
+                        for compatible in ('true', 'false') if requested else ('',):
+                            for key, expected in (('store-cache', compatible == 'true'),
+                                                  ('source-cache', expected_sources or compatible == 'false')):
+                                with self.subTest(role=role, mode=mode, cache=cache, optimized=optimized,
+                                                  restore=key, compatible=compatible):
+                                    condition = conditions[key].replace('steps.snapshot.outputs.compatible', repr(compatible))
+                                    self.assertEqual(self.evaluate(condition, role, mode, cache, optimized), expected)
 
     def test_all_workflow_calls_declare_roles_and_only_checks_can_write_snapshot(self):
         calls = []
