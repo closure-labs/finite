@@ -19,9 +19,19 @@ fi
 "${restorecon[@]}" /var /var/lib "$state" /nix "$store" "$runtime/bin/nix" \
     "$state/control/build-hook" "$state/control/build-hook/nix" \
     "$state/rootfs/root/.cache/nix" /nix/var/nix/gcroots/auto /nix/var/log/nix/drvs
+# A local store import can create gc.lock after this service finishes,
+# outside the daemon's named transition. Give it the normal Nix mode and
+# context before first use. Never replace an inode another process can lock.
+lock=/nix/var/nix/gc.lock
+[[ ! -L $lock ]]
+if [[ ! -e $lock ]]; then
+    (umask 077; set -C; : > "$lock")
+fi
+[[ -f $lock && $(stat -c '%u:%h' "$lock") == 0:1 ]]
+"${restorecon[@]}" "$lock"
 config=$state/control/config
 "${restorecon[@]}" -i "$config" "$config"/{nix.conf,nix.custom.conf,finite-host.conf} \
-    /nix/var/nix /nix/var/nix/db /nix/var/nix/gcroots /nix/var/nix/gc.lock \
+    /nix/var/nix /nix/var/nix/db /nix/var/nix/gcroots \
     /nix/var/nix/daemon-socket
 
 # Nix publishes immutable objects by adding or replacing immediate children

@@ -95,6 +95,7 @@ for creator in init_t kernel_t; do
   check_named_type "$creator" finite_nix_companion_state_t sock_file determinate-nixd.socket finite_nix_socket_t
 done
 check_named_type finite_nix_supervisor_t finite_nix_companion_state_t sock_file determinate-nixd-logger.socket finite_nix_logger_socket_t
+check_named_type finite_nix_daemon_t finite_nix_state_root_t file gc.lock finite_nix_state_t
 check_named_type finite_nix_daemon_t finite_nix_state_root_t dir gcroots finite_nix_gcroot_t
 check_named_type finite_nix_daemon_t finite_nix_gcroot_t dir auto finite_nix_auto_gcroot_t
 check_named_type finite_nix_daemon_t finite_nix_gcroot_t dir per-user var_t
@@ -178,9 +179,7 @@ if [[ -f $receipt ]]; then
   for prefix in /nix /var/home/nix; do
     check_label "$prefix/${runtime#/nix/}/bin/nix" "$runtime_type"
     check_label "$prefix/var/nix/db" finite_nix_state_t
-    if [[ -e $prefix/var/nix/gc.lock ]]; then
-      check_label "$prefix/var/nix/gc.lock" finite_nix_state_t
-    fi
+    check_label "$prefix/var/nix/gc.lock" finite_nix_state_t
     check_label "$prefix/var/nix/daemon-socket/socket" finite_nix_socket_t
   done
 fi
