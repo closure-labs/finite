@@ -41,6 +41,7 @@ for prefix in /nix /var/home/nix; do
     done < /tmp/runtimes
     expect_type "$prefix/store/test/lib/systemd/system/nix.service" systemd_unit_file_t
     expect_type "$prefix/var/nix/db/db.sqlite-wal" finite_nix_state_t
+    expect_type "$prefix/var/nix/gc.lock" finite_nix_state_t
     expect_type "$prefix/var/nix/gcroots/auto/test-root" finite_nix_auto_gcroot_t
     expect_type "$prefix/var/log/nix/drvs/ab/test.drv.bz2" finite_nix_build_log_t
     expect_type "$prefix/var/nix/builds/test" finite_nix_build_tmp_t
