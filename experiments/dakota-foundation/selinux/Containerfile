@@ -9,6 +9,7 @@ RUN bash /tmp/selinux-payload
 
 FROM ${DAKOTA_IMAGE}
 COPY --from=policy /out/ /
+COPY --chmod=0755 finite-user-manager /usr/lib/systemd/finite-user-manager
 COPY finite-selinux-policy.service finite-nix-relabel.service /usr/lib/systemd/system/
 COPY require-nix-relabel.conf /usr/lib/systemd/system/finite-nix-daemon.socket.d/10-relabel.conf
 COPY require-nix-relabel.conf /usr/lib/systemd/system/finite-nix-companion.socket.d/10-relabel.conf

@@ -31,7 +31,25 @@ done
 matchpathcon -V /etc/passwd /etc/group
 uid=$(id -u finite-qa)
 [[ $uid -gt 0 && $(stat -c %u /var/home/finite-qa) == "$uid" ]]
-systemctl start "user@$uid.service"
+# A UID change alone leaves systemd --user and its children in init_t.
+# Apply a temporary per-account drop-in, keeping the normal user@ PAM stack.
+manager="user@$uid.service"
+dropin=/run/systemd/system/$manager.d
+[[ ! -e $dropin && ! -L $dropin ]]
+matchpathcon -V /usr/lib/systemd/{finite-user-manager,systemd} /usr/bin/setpriv
+install -d -m 0755 "$dropin"
+cat > "$dropin/50-finite.conf" <<'UNIT'
+[Service]
+ExecStart=
+ExecStart=/usr/lib/systemd/finite-user-manager
+UNIT
+systemctl daemon-reload
+systemctl start "$manager"
+manager_pid=$(systemctl show --property=MainPID --value "$manager")
+[[ $manager_pid =~ ^[1-9][0-9]+$ && /proc/$manager_pid/exe -ef /usr/lib/systemd/systemd ]]
+[[ $(tr -d '\000' < "/proc/$manager_pid/attr/current") == user_u:user_r:user_t:s0 ]]
+grep -qxE "Uid:[[:space:]]+$uid([[:space:]]+$uid){3}" "/proc/$manager_pid/status"
+grep -qxE 'NoNewPrivs:[[:space:]]+1' "/proc/$manager_pid/status"
 session() {
     setpriv --reuid="$uid" --regid="$(id -g finite-qa)" --init-groups \
         env -i USER=finite-qa HOME=/var/home/finite-qa PATH=/usr/bin:/bin \
@@ -51,6 +69,11 @@ as_user() {
         --setenv=NIX_REMOTE=daemon --setenv=NIX_CONF_DIR=/var/lib/finite-nix/control/config \
         --setenv="PATH=$runtime/bin:/usr/bin:/bin" "$@"
 }
+# Check a real child of the user manager before running Nix or Home Manager.
+[[ $(as_user /usr/bin/id -u) == "$uid" ]]
+[[ $(as_user /usr/bin/cat /proc/self/attr/current | tr -d '\000') == user_u:user_r:user_t:s0 ]]
+as_user /usr/bin/cat /proc/self/status | grep -xE 'NoNewPrivs:[[:space:]]+1' >/dev/null
+echo FINITE_UKI_VM_CONFINED_USER_MANAGER
 as_user /usr/bin/nix store info --store daemon --json | jq -e '.trusted == false'
 as_user "$home/activate"
 [[ -L /var/home/finite-qa/.finite-qa && $(< /var/home/finite-qa/.finite-qa) == foundation ]]

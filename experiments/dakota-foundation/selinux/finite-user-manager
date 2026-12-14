@@ -1,0 +1,15 @@
+#!/usr/bin/bash -p
+# Dakota's systemd lacks SELinuxContext=. Only start the confined user
+# manager after systemd has dropped the real, effective, saved and fs UIDs.
+set -euo pipefail
+[[ $# == 0 && $UID -gt 0 ]]
+while read -r name real effective saved fs; do
+    if [[ $name == Uid: ]]; then break; fi
+done < /proc/self/status
+[[ $name == Uid: && $real == "$UID" && $effective == "$UID" && $saved == "$UID" && $fs == "$UID" ]]
+IFS= read -r -d '' context < /proc/self/attr/current || [[ -n $context ]]
+[[ $context == system_u:system_r:init_t:s0 ]]
+# Setting NoNewPrivileges on user@ itself can prevent the initial transition
+# from kernel_t to init_t. Set it inside user_t before executing the manager.
+printf '%s' user_u:user_r:user_t:s0 > /proc/self/attr/exec
+exec /usr/bin/setpriv --no-new-privs /usr/lib/systemd/systemd --user
