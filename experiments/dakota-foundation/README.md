@@ -90,6 +90,28 @@ the runtime receipt, and the running daemon must map the verified store
 library. The stock ISO still runs the store executable. Build-time checks
 test the native and backing paths and reject similarly named runtimes.
 
+After relabeling, a regular file that is itself a hashed store output
+uses a separate type so garbage collection can unlink it without
+unlinking host `usr_t` files. The daemon cannot change its contents.
+Directories, symlinks, nested files and `.lock` paths keep their prior
+labels. Executable outputs still enter the builder domain when launched
+by the daemon.
+
+The collector accepts new temporary roots from other store workers at
+`/nix/var/nix/gc-socket/socket`. Only the daemon creates this socket
+and connects to its own listener. Workers can also lock store directories
+so that concurrent GC skips active imports. The VM checks the socket label
+on both mount paths after collecting with each provider. Its signed NAR
+test binds only to loopback port 8008, an HTTP port in the pinned policy.
+
+Changing the login UID alone leaves the systemd user manager in `init_t`.
+The UKI includes an opt-in launcher for the confined Fedora `user_t` domain.
+Only the disposable activation account selects it through a per-UID drop-in
+under `/run`. The launcher checks all four user IDs, enters the confined user
+domain and runs `setpriv --no-new-privs` before starting `systemd --user`.
+The test verifies the manager executable, UID, context and privilege flag
+before activating Home Manager. Normal login setup is unchanged.
+
 The daemon can read systemd units in hashed store outputs to verify
 their contents. These units have a separate type from host system units.
 The daemon cannot edit either kind. The UKI prepares empty bind targets
@@ -97,8 +119,8 @@ before service startup. For build logs, Nix allocates a private PTY and
 passes the open slave to the builder. The builder cannot open a terminal
 by path. The switch test checks that the build's stderr reaches the client.
 
-The community UKI opts out of automatic KVM detection. Both UKI providers
-stop a build if Nix cannot create the sandbox. The existing permissive
+Both UKI providers opt out of automatic KVM detection and stop a build if
+Nix cannot create the sandbox. The existing permissive
 pilot still has unresolved access decisions for namespace setup, process
 references during collection and removal of relabeled outputs. See the
 [process visibility investigation](procfs.md) for scope and controls.

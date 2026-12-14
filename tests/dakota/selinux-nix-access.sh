@@ -41,7 +41,11 @@ permission() {
   if [[ "$domain" == *:* ]]; then
     source=$domain
   fi
-  reply=$(query access "$source" "system_u:$target:s0" "$class")
+  local target_context="system_u:$target:s0"
+  if [[ "$target" == *:*:*:* ]]; then
+    target_context=$target
+  fi
+  reply=$(query access "$source" "$target_context" "$class")
   read -r allowed _ _ _ _ flags <<< "$reply"
   [[ "$allowed" =~ ^[0-9a-fA-F]+$ && "$flags" =~ ^[0-9a-fA-F]+$ ]]
   bit=$(< "$selinuxfs/class/$class/perms/$perm")
@@ -65,6 +69,7 @@ for manager in init_t kernel_t; do
 done
 transition finite_nix_supervisor_t finite_nix_runtime_exec_t finite_nix_daemon_t
 transition finite_nix_daemon_t bin_t finite_nix_build_t
+transition finite_nix_daemon_t finite_nix_store_file_t finite_nix_build_t
 transition finite_nix_daemon_t finite_nix_runtime_exec_t finite_nix_build_t
 transition finite_nix_daemon_t finite_nix_community_exec_t finite_nix_build_t
 transition finite_nix_daemon_t finite_nix_worker_exec_t finite_nix_daemon_t
@@ -79,8 +84,24 @@ permission deny finite_nix_build_t object_r:finite_nix_hook_dir_t dir search
 permission deny finite_nix_build_t object_r:finite_nix_hook_exec_t file execute
 permission deny finite_nix_build_t object_r:finite_nix_hook_exec_t file entrypoint
 permission deny finite_nix_build_t object_r:finite_nix_store_t dir add_name
+# Confine the activation manager before executing either Nix client.
+activation=user_u:user_r:user_t:s0
+permission allow init_t system_r:init_t process setexec
+permission allow init_t "$activation" process transition
+permission allow init_t "$activation" process2 nnp_transition
+permission allow "$activation" object_r:bin_t file entrypoint
+permission allow "$activation" object_r:init_exec_t file execute_no_trans
+permission allow "$activation" object_r:finite_nix_config_t file read
+permission deny "$activation" object_r:finite_nix_config_t file write
+permission deny "$activation" object_r:finite_nix_state_t file read
+permission deny init_t object_r:finite_nix_socket_t sock_file write
+permission deny init_t object_r:finite_nix_config_t file read
 client=unconfined_u:unconfined_r:unconfined_t:s0
 for type in finite_nix_runtime_exec_t finite_nix_community_exec_t; do
+  permission deny init_t "object_r:$type" file execute
+  permission allow "$activation" "object_r:$type" file execute_no_trans
+  permission deny "$activation" "object_r:$type" file write
+  [[ $(query create "$activation" "system_u:object_r:$type:s0" process) == "$activation" ]]
   client_context=$(query create "$client" "system_u:object_r:$type:s0" process)
   [[ "$client_context" == "$client" ]] || { echo "Ordinary client would enter $client_context" >&2; exit 1; }
 done
@@ -96,6 +117,30 @@ for creator in init_t kernel_t; do
 done
 check_named_type finite_nix_supervisor_t finite_nix_companion_state_t sock_file determinate-nixd-logger.socket finite_nix_logger_socket_t
 check_named_type finite_nix_daemon_t finite_nix_state_root_t file gc.lock finite_nix_state_t
+for entry in active-builds temproots userpool; do
+  check_named_type finite_nix_daemon_t finite_nix_state_root_t dir "$entry" finite_nix_state_t
+done
+check_named_type finite_nix_daemon_t finite_nix_state_root_t dir gc-socket finite_nix_gc_socket_dir_t
+check_named_type finite_nix_daemon_t finite_nix_gc_socket_dir_t sock_file socket finite_nix_gc_socket_t
+check_named_type finite_nix_daemon_t finite_nix_gc_socket_dir_t sock_file other finite_nix_gc_socket_dir_t
+for perm in bind listen accept connectto; do
+  permission allow finite_nix_daemon_t system_r:finite_nix_daemon_t unix_stream_socket "$perm"
+done
+for peer in finite_nix_build_t finite_nix_supervisor_t user_u:user_r:user_t:s0; do
+  permission deny "$peer" system_r:finite_nix_daemon_t unix_stream_socket connectto
+done
+for perm in create setattr unlink write; do
+  permission allow finite_nix_daemon_t object_r:finite_nix_gc_socket_t sock_file "$perm"
+  permission deny finite_nix_daemon_t object_r:finite_nix_gc_socket_dir_t sock_file "$perm"
+  permission deny finite_nix_daemon_t object_r:finite_nix_state_root_t sock_file "$perm"
+  for peer in finite_nix_build_t finite_nix_supervisor_t user_u:user_r:user_t:s0; do
+    permission deny "$peer" object_r:finite_nix_gc_socket_t sock_file "$perm"
+  done
+done
+permission allow finite_nix_daemon_t object_r:finite_nix_store_t dir lock
+permission deny finite_nix_build_t object_r:finite_nix_store_t dir lock
+permission deny finite_nix_supervisor_t object_r:finite_nix_store_t dir lock
+permission deny finite_nix_daemon_t object_r:ephemeral_port_t tcp_socket name_connect
 check_named_type finite_nix_daemon_t finite_nix_state_root_t dir gcroots finite_nix_gcroot_t
 check_named_type finite_nix_daemon_t finite_nix_gcroot_t dir auto finite_nix_auto_gcroot_t
 check_named_type finite_nix_daemon_t finite_nix_gcroot_t dir per-user var_t
@@ -147,6 +192,17 @@ done
 permission allow init_t object_r:finite_nix_rootfs_t dir mounton
 permission deny init_t object_r:finite_nix_rootfs_t dir add_name
 permission deny init_t object_r:finite_nix_rootfs_t file write
+permission allow finite_nix_daemon_t object_r:finite_nix_store_t dir remove_name
+permission allow finite_nix_daemon_t object_r:finite_nix_store_file_t file read
+permission allow finite_nix_daemon_t object_r:finite_nix_store_file_t file unlink
+permission deny finite_nix_daemon_t object_r:finite_nix_store_file_t file execute_no_trans
+permission deny finite_nix_daemon_t object_r:usr_t file unlink
+for perm in read execute execute_no_trans; do
+  permission allow user_u:user_r:user_t:s0 object_r:finite_nix_store_file_t file "$perm"
+done
+for domain in finite_nix_build_t finite_nix_supervisor_t user_u:user_r:user_t:s0; do
+  permission deny "$domain" object_r:finite_nix_store_file_t file unlink
+done
 permission allow finite_nix_daemon_t object_r:finite_nix_store_unit_t file read
 permission allow finite_nix_daemon_t object_r:finite_nix_store_unit_t dir search
 permission deny init_t object_r:finite_nix_store_unit_t file write
@@ -154,6 +210,9 @@ permission deny finite_nix_daemon_t object_r:finite_nix_store_unit_t file unlink
 permission deny finite_nix_daemon_t object_r:systemd_unit_file_t file read
 permission deny finite_nix_daemon_t object_r:systemd_unit_file_t dir search
 for domain in finite_nix_daemon_t finite_nix_build_t finite_nix_supervisor_t; do
+  for perm in create write append setattr link rename; do
+    permission deny "$domain" object_r:finite_nix_store_file_t file "$perm"
+  done
   permission deny "$domain" object_r:finite_nix_store_unit_t file write
   permission deny "$domain" object_r:finite_nix_store_unit_t file execute
   permission deny "$domain" object_r:systemd_unit_file_t file write
@@ -172,6 +231,11 @@ done
 permission allow finite_nix_build_t object_r:finite_nix_build_tmp_t file write
 permission deny finite_nix_build_t object_r:http_port_t tcp_socket name_connect
 permission deny finite_nix_build_t object_r:kvm_device_t chr_file open
+# access(R_OK | W_OK) probes read and write permissions before any open.
+for subject in finite_nix_daemon_t finite_nix_supervisor_t finite_nix_build_t user_u:user_r:user_t:s0; do
+  permission deny "$subject" object_r:kvm_device_t chr_file read
+  permission deny "$subject" object_r:kvm_device_t chr_file write
+done
 for type in var_t var_lib_t unlabeled_t bin_t; do
   permission deny finite_nix_daemon_t "object_r:$type" file write
 done
@@ -180,6 +244,8 @@ for type in finite_nix_state_t finite_nix_cache_t finite_nix_companion_state_t f
   permission deny finite_nix_build_t "object_r:$type" file write
 done
 permission deny finite_nix_build_t system_r:finite_nix_daemon_t process transition
+permission deny finite_nix_daemon_t object_r:sysctl_t file read
+permission deny finite_nix_daemon_t object_r:sysctl_vm_t file read
 permission deny finite_nix_daemon_t object_r:shadow_t file read
 permission deny finite_nix_daemon_t object_r:shadow_t file write
 

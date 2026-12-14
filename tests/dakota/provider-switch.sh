@@ -82,7 +82,11 @@ kit=$scratch
 observe() { runtime=$1; echo "$1 $2" >>"$scratch/events"; }
 change_provider() { echo "$1 to $2" >>"$scratch/events"; }
 as_user() { echo "resume $runtime" >>"$scratch/events"; [[ $runtime != "$resume_failure" ]]; }
-timeout() { echo "signed $runtime" >>"$scratch/events"; [[ $runtime != "$signed_failure" ]]; }
+timeout() {
+    [[ ${*: -1} == --uki-http ]] || return 1
+    echo "signed $runtime" >>"$scratch/events"
+    [[ $runtime != "$signed_failure" ]]
+}
 for from in determinate community; do
     via=community
     if [[ $from == community ]]; then via=determinate; fi
