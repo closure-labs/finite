@@ -101,7 +101,9 @@ The collector accepts new temporary roots from other store workers at
 `/nix/var/nix/gc-socket/socket`. Only the daemon creates this socket
 and connects to its own listener. Workers can also lock store directories
 so that concurrent GC skips active imports. The VM checks the socket label
-on both mount paths after collecting with each provider. Its signed NAR
+on both mount paths after collecting with each provider. The daemon can
+enumerate the runtime pins in `gcroots/finite-dakota-runtimes` but cannot
+change entries in that directory. The signed NAR
 test binds only to loopback port 8008, an HTTP port in the pinned policy.
 
 Changing the login UID alone leaves the systemd user manager in `init_t`.
