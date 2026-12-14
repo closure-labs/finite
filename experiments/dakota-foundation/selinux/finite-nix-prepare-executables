@@ -27,12 +27,28 @@ printf '%s  %s\n' "$sha256" "$source" | sha256sum --check
 # Prepare systemd's bind targets before labeling. The service manager should
 # mount the private root without having to create files in it at every start.
 rootfs=$state/rootfs
-for path in "$rootfs" "$rootfs"/{etc,var,home,etc/nix,etc/ssl,etc/pki}; do
+for path in "$rootfs" "$rootfs"/{etc,var,home,etc/nix,etc/ssl,etc/pki,.os-release-stage}; do
     [[ ! -L $path ]]
     if [[ ! -e $path ]]; then mkdir -m 0755 "$path"; fi
     [[ -d $path && $(stat -c %u "$path") == 0 ]]
     (( (8#$(stat -c %a "$path") & 022) == 0 ))
 done
+# Dakota's Toolbox makes /run/host a link to ../. With the service's
+# read-only /run bind, systemd stages host os-release at the top of the
+# private root. Never follow or change the host's /run/host while preparing it.
+(
+    shopt -s dotglob nullglob
+    entries=("$rootfs/.os-release-stage"/*)
+    (( ${#entries[@]} == 0 ))
+)
+release=$rootfs/os-release
+if [[ ! -L $release && ! -e $release ]]; then
+    ln -sT .os-release-stage/os-release "$release"
+fi
+[[ -L $release && $(stat -c %u:%g:%h "$release") == 0:0:1 ]]
+IFS= read -r -d '' target < <(readlink -z "$release")
+[[ $target == .os-release-stage/os-release ]]
+
 for path in "$rootfs"/etc/{passwd,group,nsswitch.conf,hosts,resolv.conf}; do
     [[ ! -L $path ]]
     if [[ ! -e $path ]]; then (umask 022; set -C; : > "$path"); fi

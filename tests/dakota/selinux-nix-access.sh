@@ -204,6 +204,14 @@ done
 permission allow init_t object_r:finite_nix_rootfs_t dir mounton
 permission deny init_t object_r:finite_nix_rootfs_t dir add_name
 permission deny init_t object_r:finite_nix_rootfs_t file write
+permission deny init_t object_r:finite_nix_rootfs_t lnk_file read
+permission allow init_t object_r:finite_nix_os_release_link_t lnk_file read
+permission deny user_u:user_r:user_t:s0 object_r:finite_nix_os_release_link_t lnk_file read
+for subject in init_t finite_nix_daemon_t finite_nix_supervisor_t finite_nix_build_t; do
+  for perm in create write unlink link rename setattr; do
+    permission deny "$subject" object_r:finite_nix_os_release_link_t lnk_file "$perm"
+  done
+done
 permission allow finite_nix_daemon_t object_r:finite_nix_store_t dir remove_name
 permission allow finite_nix_daemon_t object_r:finite_nix_store_file_t file read
 permission allow finite_nix_daemon_t object_r:finite_nix_store_file_t file unlink
@@ -265,7 +273,8 @@ permission deny finite_nix_daemon_t object_r:shadow_t file write
 # labels. Check both views of a provisioned store after socket activation.
 check_label() {
   local path=$1 type=$2 actual
-  actual=$(getfattr --absolute-names --only-values -n security.selinux "$path" | tr -d '\000')
+  shift 2
+  actual=$(getfattr "$@" --absolute-names --only-values -n security.selinux "$path" | tr -d '\000')
   [[ "$actual" == *":object_r:$type:"* ]] || {
     printf 'Expected %s on %s, got %s\n' "$type" "$path" "$actual" >&2
     exit 1
@@ -274,6 +283,17 @@ check_label() {
 
 receipt=/var/lib/finite-nix/control/runtime.json
 if [[ -f $receipt ]]; then
+  rootfs=/var/lib/finite-nix/rootfs
+  check_label "$rootfs/.os-release-stage" finite_nix_rootfs_t
+  check_label "$rootfs/os-release" finite_nix_os_release_link_t -h
+  [[ $(readlink "$rootfs/os-release") == .os-release-stage/os-release ]]
+  # Verify the actual read-only bind in the daemon namespace, not just
+  # the dormant mount point on disk. The host Toolbox link stays intact.
+  [[ $(readlink /run/host) == ../ ]]
+  manager_pid=$(systemctl show --property=MainPID --value finite-nix-daemon.service)
+  [[ $manager_pid =~ ^[1-9][0-9]*$ ]]
+  grep -Eq ' /[.]os-release-stage ro,' "/proc/$manager_pid/mountinfo"
+  cmp "/proc/$manager_pid/root/run/host/os-release" /usr/lib/os-release
   check_label /dev/null null_device_t
   check_label /dev/full null_device_t
   check_label /dev/zero zero_device_t

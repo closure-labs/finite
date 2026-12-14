@@ -33,6 +33,9 @@ expect_type /var/lib/finite-nix/control/determinate-nixd finite_nix_daemon_exec_
 expect_type /var/lib/finite-nix/control/build-hook/nix finite_nix_hook_exec_t
 expect_type /var/lib/finite-nix/control/build-hook/nix-daemon finite_nix_worker_exec_t
 expect_type /var/lib/finite-nix/rootfs/root/.cache/nix/binary-cache.sqlite finite_nix_cache_t
+expect_type /var/lib/finite-nix/rootfs/.os-release-stage finite_nix_rootfs_t
+expect_type /var/lib/finite-nix/rootfs/os-release finite_nix_os_release_link_t
+expect_type /var/lib/finite-nix/rootfs/etc/os-release finite_nix_rootfs_t
 expect_type /run/systemd/resolve/stub-resolv.conf net_conf_t
 expect_type /usr/lib/systemd/system/nix-test.service systemd_unit_file_t
 expect_type /usr/bin/setpriv bin_t

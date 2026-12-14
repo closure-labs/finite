@@ -64,7 +64,7 @@ fi
 "${restorecon[@]}" /var /var/lib "$state" /nix "$store" "$runtime/bin/nix" \
     "$state/control/build-hook" "$state/control/build-hook/nix" \
     "$state/rootfs/root/.cache/nix" /nix/var/nix/gcroots/auto /nix/var/log/nix/drvs
-"${restorecon[@]}" "$state/rootfs"/{var,home,etc} \
+"${restorecon[@]}" "$state/rootfs"/{var,home,etc,.os-release-stage,os-release} \
     "$state/rootfs/etc"/{nix,ssl,pki,passwd,group,nsswitch.conf,hosts,resolv.conf,os-release}
 # A local store import can create gc.lock after this service finishes,
 # outside the daemon's named transition. Give it the normal Nix mode and

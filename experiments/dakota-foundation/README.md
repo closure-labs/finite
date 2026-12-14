@@ -79,6 +79,16 @@ outputs, removing the receipt requests a full migration on the next boot.
 sudo setfattr -x trusted.finite_nix_relabel /nix/store
 ```
 
+Dakota's Toolbox sets `/run/host` to `../`. With the daemon's read-only
+`/run` bind, systemd therefore stages host release information directly
+under the private service root. Startup prepares an empty
+`.os-release-stage` directory and checks that the root-owned `os-release`
+symlink targets exactly `.os-release-stage/os-release`. A separate label
+lets systemd read that link while keeping the private directory protected
+against new entries. The test checks the live read-only mount and compares
+the service's view with `/usr/lib/os-release`. Nothing changes the host
+`/run/host` link.
+
 Dakota's systemd was built with `-SELINUX`, so the policy uses executable labels for
 domain transitions. The Determinate companion enters `finite_nix_supervisor_t`.
 Its child enters `finite_nix_daemon_t`. Community Nix starts directly in
