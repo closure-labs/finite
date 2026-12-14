@@ -228,6 +228,10 @@ class DakotaIsoTests(unittest.TestCase):
 
     def test_installed_diagnostics_parse_only_complete_known_stages_and_matching_failure(self):
         inspect = HARNESS["installed_diagnostics"]
+        progress = ("nix-accounts-ready", "nix-users-verified", "nix-witness-verified", "nix-runtime-check")
+        markers = b"".join(f"FINITE_DAKOTA_BOOT_STAGE {stage}\n".encode() for stage in progress)
+        self.assertEqual(inspect(markers + b"Dakota ISO boot phase begin failed at line 98\n", "begin"),
+                         (progress, "phase-script-failed at line 98"))
         output = (b"private host and disk details\nFINITE_DAKOTA_BOOT_STAGE service-started\r\n"
                   b"FINITE_DAKOTA_BOOT_STAGE private-content\nFINITE_DAKOTA_BOOT_STAGE observer-started\n"
                   b"FINITE_DAKOTA_BOOT_STAGE service-started\nDakota ISO boot phase recovery failed at line 12\n"

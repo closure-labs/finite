@@ -21,6 +21,19 @@ USER = 'FINITE_UKI_VM_NIX_UNPRIVILEGED\n'
 
 
 class ProviderChecks(unittest.TestCase):
+    def test_bootstrap_uses_create_pull_policy_and_pinned_dakota(self):
+        prepare = VM['prepare']
+        pin = json.loads((ROOT / 'sources/dakota-uki-verifier.json').read_text())
+        image = pin['sourceImage'] + '@' + pin['sourceDigest']
+        run = Mock()
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.dict(prepare.__globals__, run=run, sparse=Mock(), sha256=Mock(return_value='wrong')):
+            with self.assertRaisesRegex(ValueError, 'Bootstrap MOK'):
+                prepare(Path(directory), pin)
+            run.assert_called_once_with('podman', 'unshare', 'bash', '-c', VM['BOOTSTRAP'], 'bootstrap',
+                                        image, pin['kernelRelease'], cwd=Path(directory))
+        self.assertIn('podman create --pull=missing "$1" /bin/true', VM['BOOTSTRAP'])
+
     def test_validation_only_workflow_is_paired_and_has_no_secrets(self):
         self.assertEqual(WORKFLOW['permissions'], {'contents': 'read'})
         self.assertEqual(set(WORKFLOW[True]), {'workflow_call', 'workflow_dispatch'})
