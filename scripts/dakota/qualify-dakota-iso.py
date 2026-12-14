@@ -46,7 +46,8 @@ QEMU_FAILURES = (
 BOOT_STAGES = frozenset((
     "service-started", "observer-started", "secure-boot-verified", "first-boot-services-verified",
     "installed-entry-verified", "encrypted-root-verified", "observer-passed", "nix-kit-mounted",
-    "nix-kit-provisioned", "nix-daemon-verified", "receipt-ready",
+    "nix-kit-provisioned", "nix-accounts-ready", "nix-users-verified", "nix-witness-verified",
+    "nix-runtime-check", "nix-daemon-verified", "receipt-ready",
 ))
 BOOT_STAGE = re.compile(rb"(?m)^FINITE_DAKOTA_BOOT_STAGE ([a-z-]{1,40})\r?$")
 EFI_READER_FAILURE = re.compile(rb"(?m)^FINITE_DAKOTA_BOOT_EFI (unavailable|malformed)\r?$")

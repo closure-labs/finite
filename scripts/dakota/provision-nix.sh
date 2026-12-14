@@ -76,16 +76,20 @@ verify_runtime_files() {
   fi
 }
 
-# A private daemon root and a host bind mount can name the same inode
-# differently. Match the executable mapping by device and inode instead.
+# A private daemon root and a host bind mount can name the same file differently.
+# On Btrfs, maps reports the superblock device but stat reports a subvolume
+# device. Compare the kernel's mapping link to the verified file in that case.
 check_mapped_library() {
-  local library=$1 maps=$2 major minor inode device
+  local library=$1 maps=$2 major minor inode device range mapped_device
   read -r major minor inode < <(stat -Lc '%Hd %Ld %i' -- "$library") || return 1
   printf -v device '%02x:%02x' "$major" "$minor"
-  awk -v dev="$device" -v ino="$inode" '
-    $2 ~ /x/ && $4 == dev && ("i" $5) == ("i" ino) { matched=1 }
-    END { exit !matched }
-  ' "$maps"
+  while read -r range mapped_device; do
+    [[ $range =~ ^[0-9a-f]+-[0-9a-f]+$ ]] || continue
+    if [[ $mapped_device == "$device" || $library -ef ${maps%/*}/map_files/$range ]]; then
+      return 0
+    fi
+  done < <(awk -v ino="$inode" '$2 ~ /x/ && ("i" $5) == ("i" ino) { print $1, $4 }' "$maps")
+  return 1
 }
 
 # Guest checks use the same receipt and file validation as provisioning.

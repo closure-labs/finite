@@ -16,7 +16,7 @@ ISO = runpy.run_path(str(HERE / 'qualify-dakota-iso.py'))
 GUEST = (HERE / 'qualify-uki-vm-guest.sh').read_text()
 BOOTSTRAP = """
 set -euo pipefail
-container=$(podman create --pull=never "$1" /bin/true)
+container=$(podman create --pull=missing "$1" /bin/true)
 trap 'podman rm "$container" >/dev/null' EXIT
 tree=$(podman mount "$container")
 cp "$tree/usr/lib/modules/$2/vmlinuz" kernel
@@ -92,7 +92,6 @@ def prepare(work, pin):
     sparse(work / 'installer.raw', 28)
     sparse(work / 'target.raw', 40)
     image = pin['sourceImage'] + '@' + pin['sourceDigest']
-    run('podman', 'pull', '--policy=missing', image)
     run('podman', 'unshare', 'bash', '-c', BOOTSTRAP, 'bootstrap', image, pin['kernelRelease'], cwd=work)
     if sha256(work / 'dakota.der') != pin['bootFiles']['usr/lib/dakota/secure-boot/dakota-secure-boot.der']:
         raise ValueError('Bootstrap MOK differs from its Dakota pin')
