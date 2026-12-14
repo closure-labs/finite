@@ -164,7 +164,9 @@ def push(selected, closure):
     if not missing:
         summary('Another writer completed the upload. No new paths needed.')
         return
-    cache._upload([selected[0]['outputPath']], 'env')
+    root = selected[0]['outputPath']
+    cache._upload([root], 'env')
+    incomplete = 0
     for attempt in range(3):
         if attempt:
             time.sleep(2 ** attempt)
@@ -179,6 +181,12 @@ def push(selected, closure):
             size = sum(after[path] for path in added)
             summary(f'Published {len(added)} paths ({size:,} compressed bytes) and verified every NAR hash.')
             return
+        # A successful devenv exit can leave the upload queue undelivered.
+        # Allow time for propagation, then retry only on confirmed misses.
+        incomplete += 1
+        if incomplete == 2 and attempt < 2:
+            summary(f'Still missing {closure["pathCount"] - len(after) - len(public)} paths. Retrying the same runtime once.')
+            cache._upload([root], 'env')
     raise ValueError('Public caches do not contain the complete matching runtime closure')
 
 

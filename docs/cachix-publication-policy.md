@@ -36,8 +36,10 @@ the proprietary companion, deployment kits and disk images as roots.
    `CACHIX_AUTH_TOKEN` with write access to `finite-os`. Only the upload
    step maps it to `FINITE_CACHIX_TOKEN` for devenv's SecretSpec provider.
    The step rechecks identities, the receipt and anonymous cache inventory
-   before upload. A missing token or incomplete post-upload inventory fails
-   the job. No secret values are logged.
+   before upload. If the uploader exits successfully but both initial reads
+   still show missing paths, the writer retries the same CLI root once.
+   A failed read never authorizes another upload. A missing token, conflicting
+   metadata or incomplete final inventory fails the job. No secret values are logged.
 3. A fresh runner for each provider checks that both paths are absent
    and requests the same outputs with signature checks enabled and all
    builds disabled. The receipt must match. The reader runs `nix store verify`
