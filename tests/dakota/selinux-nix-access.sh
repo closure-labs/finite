@@ -132,6 +132,7 @@ for service in finite_nix_daemon_t finite_nix_supervisor_t; do
   permission allow "$service" system_r:kernel_t fd use
   permission allow "$service" system_r:kernel_t unix_stream_socket accept
   permission allow "$service" object_r:http_port_t tcp_socket name_connect
+  permission deny "$service" object_r:device_t chr_file open
   permission deny "$service" object_r:kvm_device_t chr_file open
   permission deny "$service" object_r:ssh_port_t tcp_socket name_connect
 done
@@ -162,6 +163,9 @@ check_label() {
 
 receipt=/var/lib/finite-nix/control/runtime.json
 if [[ -f $receipt ]]; then
+  check_label /dev/null null_device_t
+  check_label /dev/full null_device_t
+  check_label /dev/urandom urandom_device_t
   mountpoint -q /nix
   [[ /nix -ef /var/home/nix ]]
   runtime=$(jq -er .runtime "$receipt")
