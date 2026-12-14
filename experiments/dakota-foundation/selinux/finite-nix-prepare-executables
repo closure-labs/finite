@@ -24,6 +24,24 @@ source=$runtime/bin/nix
 sha256=$(jq -er '.binarySha256 | select(test("^[0-9a-f]{64}$"))' "$receipt")
 printf '%s  %s\n' "$sha256" "$source" | sha256sum --check
 
+# Prepare systemd's bind targets before labeling. The service manager should
+# mount the private root without having to create files in it at every start.
+rootfs=$state/rootfs
+for path in "$rootfs" "$rootfs"/{etc,var,home,etc/nix,etc/ssl,etc/pki}; do
+    [[ ! -L $path ]]
+    if [[ ! -e $path ]]; then mkdir -m 0755 "$path"; fi
+    [[ -d $path && $(stat -c %u "$path") == 0 ]]
+    (( (8#$(stat -c %a "$path") & 022) == 0 ))
+done
+for path in "$rootfs"/etc/{passwd,group,nsswitch.conf,hosts,resolv.conf}; do
+    [[ ! -L $path ]]
+    if [[ ! -e $path ]]; then (umask 022; set -C; : > "$path"); fi
+    [[ -f $path && ! -s $path && $(stat -c %u:%h "$path") == 0:1 ]]
+done
+if [[ ! -e $rootfs/etc/os-release && ! -L $rootfs/etc/os-release ]]; then
+    ln -s ../usr/lib/os-release "$rootfs/etc/os-release"
+fi
+
 # The multicall binary dispatches its private subcommand by argv. A separate
 # inode and root-only directory keep its SELinux type off the public client.
 [[ ! -L $private ]]

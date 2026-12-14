@@ -73,7 +73,7 @@ PY
 }
 
 check_provider() {
-    local expected=$1 pid payload=$kit/usr/lib/finite/dakota-nix/payload
+    local expected=$1 pid features payload=$kit/usr/lib/finite/dakota-nix/payload
     [[ /nix -ef /var/home/nix && $(< /nix/.finite-provider) == "$expected" ]]
     if [[ $expected == community ]]; then payload+=-community; fi
     cmp "$payload/runtime.json" "$state/control/runtime.json"
@@ -92,10 +92,30 @@ check_provider() {
         systemctl is-active --quiet finite-nix-companion.socket
     else
         [[ /proc/$pid/exe -ef "$state/control/build-hook/nix-daemon" ]]
+        grep -zFxq 'FINITE_DAKOTA_NO_KVM=1' "/proc/$pid/environ"
+        features=$(as_user nix config show system-features)
+        [[ -n $features && " $features " != *" kvm "* ]]
         check_community_worker "$pid"
         grep -q ':finite_nix_daemon_t:' "/proc/$pid/attr/current"
         [[ ! -e $state/control/determinate-nixd && ! -S /nix/var/determinate/determinate-nixd.socket ]]
     fi
+}
+
+# A freshly added ordinary file doesn't exercise the labels left by a
+# previous boot. Label a dead store output just as the UKI would, without
+# ever installing the fixture as a host unit.
+add_dead_unit() {
+    local tree=$scratch/finite-gc-unit bundle=/usr/libexec/finite-selinux unit
+    mkdir -p "$tree/lib/systemd/system"
+    printf '%s\n' '# Unreferenced GC fixture' >"$tree/lib/systemd/system/finite-gc.service"
+    dead_unit=$(nix-store --store daemon --add "$tree")
+    [[ $dead_unit =~ ^/nix/store/[0-9a-df-np-sv-z]{32}-finite-gc-unit$ ]]
+    unit=$dead_unit/lib/systemd/system/finite-gc.service
+    [[ -f $unit && $(realpath -e "$unit") == "$unit" ]]
+    "$bundle/lib/ld-linux-x86-64.so.2" --library-path "$bundle/lib" "$bundle/bin/restorecon" -Rx "$dead_unit"
+    [[ $(matchpathcon -n "$unit") == system_u:object_r:finite_nix_store_unit_t:s0 ]]
+    matchpathcon -V "$unit"
+    as_user nix-store --store daemon --verify-path "$dead_unit"
 }
 
 # Run outside the daemon service. Profile links alone cannot detect a GC
@@ -137,13 +157,13 @@ PY
 }
 
 observe() {
-    local provider=$1 phase=$2 output
+    local provider=$1 phase=$2 output dead_unit
     check_provider "$provider"
     # Distinct derivations force a real sandbox build by each daemon. These
     # paths are visible to the daemon but must be absent inside the sandbox.
-    output=$(as_user nix-build --out-link "$home/$phase" --option substitute false \
+    output=$(as_user nix-build --out-link "$home/$phase" --option substitute false --argstr provider "$provider" \
         --argstr phase "$phase" --expr "$(cat <<'NIX'
-{ phase }: derivation {
+{ phase, provider }: derivation {
   name = "finite-switch-" + phase;
   system = builtins.currentSystem;
   builder = "/bin/sh";
@@ -151,15 +171,21 @@ observe() {
     test ! -e /.finite-nix
     test ! -e /var/home/nix
     test ! -e /nix/var/nix/db
+    if test "${provider}" = community; then test ! -e /dev/kvm; fi
+    echo "finite-switch-log-${phase}" >&2
     echo built > "$out"
   '' ];
 }
 NIX
-)")
+)" 2>"$scratch/build-$phase.log") || { cat "$scratch/build-$phase.log" >&2; return 1; }
+    cat "$scratch/build-$phase.log" >&2
+    grep -Fq "finite-switch-log-$phase" "$scratch/build-$phase.log"
     [[ $output =~ ^/nix/store/[0-9a-z]{32}-finite-switch-$phase$ && $(< "$output") == built ]]
     # Only the snapshot is collected. Verify the Foundation activation and
     # the complete surviving store via the current daemon.
+    add_dead_unit
     check_live_gc_roots
+    [[ ! -e $dead_unit && ! -L $dead_unit ]]
     echo "FINITE_UKI_VM_LIVE_GC $provider $phase"
     nix-store --verify --check-contents
     [[ -L $home/.finite-qa && $(< "$home/.finite-qa") == foundation ]]
@@ -173,8 +199,8 @@ check_downloads() {
     echo "FINITE_UKI_VM_DOWNLOADS $runtime"
     # Collect both failures and still run the reverse transition. A failed or
     # inconclusive control prevents qualification, even if rollback succeeds.
-    as_user timeout 180 python3 -I "$kit/completed-resume-416.py" "$runtime/bin" || resumed=false
-    timeout 200 python3 -I "$kit/check-native-nix-nars.py" --runtime "$runtime" || signed=false
+    as_user timeout 180 env FINITE_DAKOTA_NO_KVM=1 python3 -I "$kit/completed-resume-416.py" "$runtime/bin" || resumed=false
+    FINITE_DAKOTA_NO_KVM=1 timeout 200 python3 -I "$kit/check-native-nix-nars.py" --runtime "$runtime" || signed=false
 }
 
 change_provider() {

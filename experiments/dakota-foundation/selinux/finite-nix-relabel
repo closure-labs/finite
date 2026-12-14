@@ -23,7 +23,32 @@ label_device() {
 }
 label_device /dev/null 1:3 null_device_t
 label_device /dev/full 1:7 null_device_t
+label_device /dev/random 1:8 random_device_t
 label_device /dev/urandom 1:9 urandom_device_t
+# Only the devtmpfs master has a static context. Never relabel a devpts
+# mount through a /dev/ptmx symlink.
+if [[ -L /dev/ptmx ]]; then
+    [[ $(realpath -e /dev/ptmx) == /dev/pts/ptmx ]]
+else
+    label_device /dev/ptmx 5:2 ptmx_t
+fi
+
+# resolved can create the stub before policy load. Never follow an arbitrary
+# resolv.conf target or relabel the whole /run directory.
+resolver=$(realpath -e /etc/resolv.conf 2>/dev/null || true)
+case "$resolver" in
+    /run/systemd/resolve/stub-resolv.conf|/run/systemd/resolve/resolv.conf)
+        [[ -f $resolver && ! -L $resolver && $(stat -c %h "$resolver") == 1 ]]
+        owner=$(stat -c %u "$resolver")
+        [[ $owner == 0 || $owner == "$(id -u systemd-resolve)" ]]
+        (( (8#$(stat -c %a "$resolver") & 022) == 0 ))
+        [[ $(matchpathcon -n "$resolver") == system_u:object_r:net_conf_t:s0 ]]
+        label=$(getfattr --absolute-names --only-values -n security.selinux "$resolver" | tr -d '\000')
+        if [[ $label == system_u:object_r:tmpfs_t:s0 ]]; then
+            "${restorecon[@]}" "$resolver"
+        fi
+        matchpathcon -V "$resolver" ;;
+esac
 
 # Check the entry points and directories prepared for socket activation.
 # Private executables may have fresh inodes even on an otherwise unchanged boot.
@@ -35,6 +60,8 @@ fi
 "${restorecon[@]}" /var /var/lib "$state" /nix "$store" "$runtime/bin/nix" \
     "$state/control/build-hook" "$state/control/build-hook/nix" \
     "$state/rootfs/root/.cache/nix" /nix/var/nix/gcroots/auto /nix/var/log/nix/drvs
+"${restorecon[@]}" "$state/rootfs"/{var,home,etc} \
+    "$state/rootfs/etc"/{nix,ssl,pki,passwd,group,nsswitch.conf,hosts,resolv.conf,os-release}
 # A local store import can create gc.lock after this service finishes,
 # outside the daemon's named transition. Give it the normal Nix mode and
 # context before first use. Never replace an inode another process can lock.

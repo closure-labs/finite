@@ -90,6 +90,19 @@ the runtime receipt, and the running daemon must map the verified store
 library. The stock ISO still runs the store executable. Build-time checks
 test the native and backing paths and reject similarly named runtimes.
 
+The daemon can read systemd units in hashed store outputs to verify
+their contents. These units have a separate type from host system units.
+The daemon cannot edit either kind. The UKI prepares empty bind targets
+before service startup. For build logs, Nix allocates a private PTY and
+passes the open slave to the builder. The builder cannot open a terminal
+by path. The switch test checks that the build's stderr reaches the client.
+
+The community UKI opts out of automatic KVM detection. Both UKI providers
+stop a build if Nix cannot create the sandbox. The existing permissive
+pilot still has unresolved access decisions for namespace setup, process
+references during collection and removal of relabeled outputs. See the
+[process visibility investigation](procfs.md) for scope and controls.
+
 The remote-build hook also uses the Nix multi-call executable. The pilot
 gives this root-only helper a separate inode and label so it can use the
 daemon database. A derivation invoking the public Nix executable enters

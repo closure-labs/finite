@@ -9,7 +9,9 @@ if ! mountpoint -q /nix || [[ ! /nix -ef /var/home/nix || -L /var/home/nix ]] ||
 fi
 case "$provider" in
     determinate) package=determinate-nix ;;
-    community) package=nix ;;
+    community)
+        package=nix
+        export FINITE_DAKOTA_NO_KVM=1 ;;
     *) exit 1 ;;
 esac
 [[ $runtime =~ ^/nix/store/[0-9a-z]{32}-$package-[0-9]+\.[0-9]+\.[0-9]+$ ]]

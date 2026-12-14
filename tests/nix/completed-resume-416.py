@@ -144,6 +144,8 @@ def reproduce(prefetch, timeout=120, *, unsatisfied_ranges=None):
                                      'filetransfer-retry-delay = 1',
                                      'filetransfer-retry-jitter = false', '')),
         }
+        if os.environ.get('FINITE_DAKOTA_NO_KVM') == '1':
+            environment['FINITE_DAKOTA_NO_KVM'] = '1'
         for name in ('home', 'etc'):
             (root / name).mkdir()
         version = subprocess.run([str(prefetch), '--version'], capture_output=True, text=True,

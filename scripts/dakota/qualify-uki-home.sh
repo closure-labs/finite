@@ -9,11 +9,16 @@ read -r runtime < /var/lib/finite-nix/control/runtime
 read -r home < "$kit/home"
 [[ $home =~ ^/nix/store/[0-9a-z]{32}-home-manager-generation$ ]]
 install -d -m 0700 "$state"
+export FINITE_DAKOTA_NO_KVM=1
 # Host-exported generation belongs to the test fixture. Do not add any signing
 # key, change trusted-users, or open the guest to a network substituter.
 NIX_REMOTE=local "$runtime/bin/nix-store" --import < "$kit/home.export" > "$state/imported"
 grep -Fxq "$home" "$state/imported"
 "$runtime/bin/nix-store" --verify-path "$home"
+# The offline import runs after the boot-time relabel. Apply the same
+# immutable-output contexts before the user manager executes that generation.
+/usr/libexec/finite-nix-relabel
+matchpathcon -V "$home/activate"
 useradd --create-home --home-dir /var/home/finite-qa --user-group --shell /usr/bin/bash finite-qa
 # useradd can leave both new public account files labeled shadow_t.
 # Check the replacement inodes and expected labels before the next bind.
@@ -42,6 +47,7 @@ as_user() {
         systemd-run --user --quiet --wait --pipe --collect --expand-environment=no \
         --working-directory=/var/home/finite-qa \
         --setenv=HOME=/var/home/finite-qa --setenv=USER=finite-qa \
+        --setenv=FINITE_DAKOTA_NO_KVM=1 \
         --setenv=NIX_REMOTE=daemon --setenv=NIX_CONF_DIR=/var/lib/finite-nix/control/config \
         --setenv="PATH=$runtime/bin:/usr/bin:/bin" "$@"
 }
