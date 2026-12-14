@@ -118,8 +118,11 @@ The daemon can read systemd units in hashed store outputs to verify
 their contents. These units have a separate type from host system units.
 The daemon cannot edit either kind. The UKI prepares empty bind targets
 before service startup. For build logs, Nix allocates a private PTY and
-passes the open slave to the builder. The builder cannot open a terminal
-by path. The switch test checks that the build's stderr reaches the client.
+passes the open slave to the builder. The builder starts a separate session.
+The switch test checks that it cannot open the controlling terminal alias
+`/dev/tty` and that its stderr reaches the client. The relabel service checks
+character device numbers before restoring the standard labels for this alias
+and `/dev/zero`. It leaves the console, numbered TTYs and devpts nodes alone.
 
 Both UKI providers opt out of automatic KVM detection and stop a build if
 Nix cannot create the sandbox. The existing permissive

@@ -177,6 +177,10 @@ observe() {
     test ! -e /var/home/nix
     test ! -e /nix/var/nix/db
     test ! -e /dev/kvm
+    # Both providers start a new session. The alias is present but must
+    # never open a controlling terminal from the host.
+    test -c /dev/tty
+    if (exec 3</dev/tty) 2>/dev/null; then exit 1; fi
     if test "${provider}" = community; then
       # Nix writes this account after mapping the host build UID and GID.
       mapped=no

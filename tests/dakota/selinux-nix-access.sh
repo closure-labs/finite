@@ -193,9 +193,12 @@ permission allow finite_nix_build_t object_r:finite_nix_pty_t chr_file write
 permission deny finite_nix_build_t object_r:finite_nix_pty_t chr_file open
 permission deny finite_nix_build_t object_r:finite_nix_pty_t chr_file ioctl
 permission deny finite_nix_build_t object_r:ptmx_t chr_file open
-for terminal in devpts_t user_devpts_t; do
-  for perm in open read write ioctl setattr; do
-    permission deny finite_nix_daemon_t "object_r:$terminal" chr_file "$perm"
+permission allow finite_nix_daemon_t object_r:devtty_t chr_file getattr
+for terminal in devpts_t user_devpts_t tty_device_t console_device_t device_t; do
+  for subject in finite_nix_daemon_t finite_nix_supervisor_t finite_nix_build_t; do
+    for perm in open read write ioctl setattr; do
+      permission deny "$subject" "object_r:$terminal" chr_file "$perm"
+    done
   done
 done
 permission allow init_t object_r:finite_nix_rootfs_t dir mounton
@@ -273,6 +276,8 @@ receipt=/var/lib/finite-nix/control/runtime.json
 if [[ -f $receipt ]]; then
   check_label /dev/null null_device_t
   check_label /dev/full null_device_t
+  check_label /dev/zero zero_device_t
+  check_label /dev/tty devtty_t
   check_label /dev/random random_device_t
   if [[ ! -L /dev/ptmx ]]; then check_label /dev/ptmx ptmx_t; fi
   check_label /dev/urandom urandom_device_t
