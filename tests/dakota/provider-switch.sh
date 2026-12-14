@@ -22,6 +22,15 @@ printf '0000-1000 r-xp 00000000 %02x:%02x %s /nix/store/different/path\n' \
 check_mapped_library "$scratch/libnixstore.so" "$scratch/maps"
 cp "$scratch/library" "$scratch/copy"
 if check_mapped_library "$scratch/copy" "$scratch/maps"; then exit 1; fi
+# Btrfs can report a different device in maps. The inode alone cannot
+# distinguish different subvolumes, so require the actual mapped file.
+mkdir "$scratch/map_files"
+printf '0000-1000 r-xp 00000000 ff:ffff %s /nix/store/different/path\n' "$inode" >"$scratch/maps"
+if check_mapped_library "$scratch/library" "$scratch/maps"; then exit 1; fi
+ln -s ../copy "$scratch/map_files/0000-1000"
+if check_mapped_library "$scratch/library" "$scratch/maps"; then exit 1; fi
+ln -sfn ../library "$scratch/map_files/0000-1000"
+check_mapped_library "$scratch/libnixstore.so" "$scratch/maps"
 sed -i 's/r-xp/r--p/' "$scratch/maps"
 if check_mapped_library "$scratch/library" "$scratch/maps"; then exit 1; fi
 

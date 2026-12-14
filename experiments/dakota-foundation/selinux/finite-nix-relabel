@@ -9,14 +9,69 @@ restorecon=("$bundle/lib/ld-linux-x86-64.so.2" --library-path "$bundle/lib" "$bu
 [[ $store -ef /var/home/nix/store ]]
 runtime=$(jq -er '.runtime' "$state/control/runtime.json")
 
+# devtmpfs predates the policy load. Only repair generic labels on the
+# standard character devices used by Nix, even on a store-label cache hit.
+label_device() {
+    local path=$1 number=$2 expected=$3 actual
+    [[ -c $path && ! -L $path && $(stat -c '%t:%T' "$path") == "$number" ]]
+    [[ $(matchpathcon -n "$path") == "system_u:object_r:$expected:s0" ]]
+    actual=$(getfattr --absolute-names --only-values -n security.selinux "$path" | tr -d '\000')
+    if [[ $actual == "system_u:object_r:$expected:s0" ]]; then return; fi
+    [[ $actual == system_u:object_r:device_t:s0 ]]
+    "${restorecon[@]}" "$path"
+    matchpathcon -V "$path"
+}
+label_device /dev/null 1:3 null_device_t
+label_device /dev/full 1:7 null_device_t
+label_device /dev/random 1:8 random_device_t
+label_device /dev/urandom 1:9 urandom_device_t
+# Only the devtmpfs master has a static context. Never relabel a devpts
+# mount through a /dev/ptmx symlink.
+if [[ -L /dev/ptmx ]]; then
+    [[ $(realpath -e /dev/ptmx) == /dev/pts/ptmx ]]
+else
+    label_device /dev/ptmx 5:2 ptmx_t
+fi
+
+# resolved can create the stub before policy load. Never follow an arbitrary
+# resolv.conf target or relabel the whole /run directory.
+resolver=$(realpath -e /etc/resolv.conf 2>/dev/null || true)
+case "$resolver" in
+    /run/systemd/resolve/stub-resolv.conf|/run/systemd/resolve/resolv.conf)
+        [[ -f $resolver && ! -L $resolver && $(stat -c %h "$resolver") == 1 ]]
+        owner=$(stat -c %u "$resolver")
+        [[ $owner == 0 || $owner == "$(id -u systemd-resolve)" ]]
+        (( (8#$(stat -c %a "$resolver") & 022) == 0 ))
+        [[ $(matchpathcon -n "$resolver") == system_u:object_r:net_conf_t:s0 ]]
+        label=$(getfattr --absolute-names --only-values -n security.selinux "$resolver" | tr -d '\000')
+        if [[ $label == system_u:object_r:tmpfs_t:s0 ]]; then
+            "${restorecon[@]}" "$resolver"
+        fi
+        matchpathcon -V "$resolver" ;;
+esac
+
 # Check the entry points and directories prepared for socket activation.
-# The hook may have a fresh inode even on an otherwise unchanged boot.
+# Private executables may have fresh inodes even on an otherwise unchanged boot.
 if [[ $(< /nix/.finite-provider) == determinate ]]; then
     "${restorecon[@]}" "$state/control/determinate-nixd" /nix/var/determinate
+else
+    "${restorecon[@]}" "$state/control/build-hook/nix-daemon"
 fi
 "${restorecon[@]}" /var /var/lib "$state" /nix "$store" "$runtime/bin/nix" \
     "$state/control/build-hook" "$state/control/build-hook/nix" \
     "$state/rootfs/root/.cache/nix" /nix/var/nix/gcroots/auto /nix/var/log/nix/drvs
+"${restorecon[@]}" "$state/rootfs"/{var,home,etc} \
+    "$state/rootfs/etc"/{nix,ssl,pki,passwd,group,nsswitch.conf,hosts,resolv.conf,os-release}
+# A local store import can create gc.lock after this service finishes,
+# outside the daemon's named transition. Give it the normal Nix mode and
+# context before first use. Never replace an inode another process can lock.
+lock=/nix/var/nix/gc.lock
+[[ ! -L $lock ]]
+if [[ ! -e $lock ]]; then
+    (umask 077; set -C; : > "$lock")
+fi
+[[ -f $lock && $(stat -c '%u:%h' "$lock") == 0:1 ]]
+"${restorecon[@]}" "$lock"
 config=$state/control/config
 "${restorecon[@]}" -i "$config" "$config"/{nix.conf,nix.custom.conf,finite-host.conf} \
     /nix/var/nix /nix/var/nix/db /nix/var/nix/gcroots \

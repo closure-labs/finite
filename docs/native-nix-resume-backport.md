@@ -31,6 +31,13 @@ pins the release commit, source tree, patch, original and patched
 rebuilds the CLI against the patched store library. A separate unmodified
 installer runs on a clean VM to test upstream OSTree integration.
 
+The same pin records the before and after hashes for `globals.cc`.
+The Foundation UKI sets `FINITE_DAKOTA_NO_KVM=1` for the community daemon
+and its clients. This skips the early device probe that would advertise
+KVM to builds before Nix reads its configuration. The stock private CLI
+retains upstream feature detection. This change is independent of the
+transfer fix and must be evaluated separately when retiring that fix.
+
 Run the same checks as kit preparation and the trusted cache writer.
 
 ```bash

@@ -19,6 +19,34 @@ reject select_provider kit --provider other
 reject select_provider kit --provider community --migrate-storage
 reject select_provider kit --switch
 
+# An inactive unit declares a directory. An active bind can report /dev/vda3
+# for both the intended store and a different directory on the same volume.
+(
+  mkdir "$work/mount" "$work/unrelated"
+  ln -s mount "$work/symlink"
+  mounted=false
+  active=false
+  what=$work/mount
+  mountpoint() { "$mounted"; }
+  systemctl() {
+    case "$*" in
+      'show -p What --value nix.mount') echo "$what" ;;
+      'is-active --quiet nix.mount') "$active" ;;
+      *) return 1 ;;
+    esac
+  }
+  check_native_mount "$work/mount" "$work/mount"
+  what=/dev/vda3
+  reject check_native_mount "$work/mount" "$work/mount"
+  mounted=true
+  reject check_native_mount "$work/mount" "$work/mount"
+  active=true
+  check_native_mount "$work/mount" "$work/mount/."
+  reject check_native_mount "$work/mount" "$work/unrelated"
+  reject check_native_mount "$work/mount" "$work/symlink"
+  reject check_native_mount "$work/symlink" "$work/mount"
+)
+
 # Exercise both patched closures without executing the staged binaries.
 for name in community determinate; do
   package=nix
@@ -58,6 +86,15 @@ for name in community determinate; do
     reject verify_runtime_receipt "$name" "$runtime" "$pin" "$work/invalid"
   done
   if [[ $name == community ]]; then
+    private=$work/nix-daemon
+    cp "$bin/nix" "$private"
+    ln -s "$private" "$work/running"
+    check_private_daemon "$work/running" "$private" "$bin/nix"
+    reject check_private_daemon "$bin/nix" "$private" "$bin/nix"
+    reject check_private_daemon "$work/running" "$work/running" "$bin/nix"
+    reject check_private_daemon "$bin/nix" "$bin/nix" "$bin/nix"
+    echo tampered > "$private"
+    reject check_private_daemon "$work/running" "$private" "$bin/nix"
     for mutation in '.runtime = .installer.runtime' '.installer.runtime = .runtime'; do
       jq "$mutation" "$pin" > "$work/invalid"
       reject verify_runtime_receipt "$name" "$runtime" "$work/invalid" "$receipt"

@@ -58,7 +58,8 @@ permission() {
 
 for manager in init_t kernel_t; do
   transition "$manager" finite_nix_daemon_exec_t finite_nix_supervisor_t
-  transition "$manager" finite_nix_community_exec_t finite_nix_daemon_t
+  transition "$manager" finite_nix_worker_exec_t finite_nix_daemon_t
+  transition "$manager" finite_nix_community_exec_t "$manager"
   permission allow "$manager" system_r:finite_nix_supervisor_t process transition
   permission allow "$manager" system_r:finite_nix_daemon_t process transition
 done
@@ -66,6 +67,12 @@ transition finite_nix_supervisor_t finite_nix_runtime_exec_t finite_nix_daemon_t
 transition finite_nix_daemon_t bin_t finite_nix_build_t
 transition finite_nix_daemon_t finite_nix_runtime_exec_t finite_nix_build_t
 transition finite_nix_daemon_t finite_nix_community_exec_t finite_nix_build_t
+transition finite_nix_daemon_t finite_nix_worker_exec_t finite_nix_daemon_t
+permission allow finite_nix_daemon_t object_r:finite_nix_worker_exec_t file execute_no_trans
+permission deny finite_nix_daemon_t object_r:finite_nix_worker_exec_t file write
+for perm in execute entrypoint write; do
+  permission deny finite_nix_build_t object_r:finite_nix_worker_exec_t file "$perm"
+done
 transition finite_nix_daemon_t finite_nix_hook_exec_t finite_nix_daemon_t
 permission allow finite_nix_daemon_t object_r:finite_nix_hook_exec_t file execute_no_trans
 permission deny finite_nix_build_t object_r:finite_nix_hook_dir_t dir search
@@ -88,6 +95,7 @@ for creator in init_t kernel_t; do
   check_named_type "$creator" finite_nix_companion_state_t sock_file determinate-nixd.socket finite_nix_socket_t
 done
 check_named_type finite_nix_supervisor_t finite_nix_companion_state_t sock_file determinate-nixd-logger.socket finite_nix_logger_socket_t
+check_named_type finite_nix_daemon_t finite_nix_state_root_t file gc.lock finite_nix_state_t
 check_named_type finite_nix_daemon_t finite_nix_state_root_t dir gcroots finite_nix_gcroot_t
 check_named_type finite_nix_daemon_t finite_nix_gcroot_t dir auto finite_nix_auto_gcroot_t
 check_named_type finite_nix_daemon_t finite_nix_gcroot_t dir per-user var_t
@@ -120,10 +128,44 @@ permission allow finite_nix_daemon_t object_r:finite_nix_build_log_t file create
 permission allow finite_nix_daemon_t object_r:finite_nix_build_log_t file write
 permission allow user_u:user_r:user_t:s0 object_r:finite_nix_build_log_t file read
 permission allow finite_nix_daemon_t object_r:finite_nix_socket_t sock_file write
+# A build gets its inherited log descriptor, never a login terminal.
+pty=$(query create system_u:system_r:finite_nix_daemon_t:s0 system_u:object_r:devpts_t:s0 chr_file)
+[[ $pty == system_u:object_r:finite_nix_pty_t:s0 ]]
+permission allow finite_nix_daemon_t object_r:ptmx_t chr_file open
+permission allow finite_nix_daemon_t object_r:finite_nix_pty_t chr_file setattr
+permission allow system_u:object_r:finite_nix_pty_t:s0 object_r:devpts_t filesystem associate
+permission allow finite_nix_build_t object_r:finite_nix_pty_t chr_file read
+permission allow finite_nix_build_t object_r:finite_nix_pty_t chr_file write
+permission deny finite_nix_build_t object_r:finite_nix_pty_t chr_file open
+permission deny finite_nix_build_t object_r:finite_nix_pty_t chr_file ioctl
+permission deny finite_nix_build_t object_r:ptmx_t chr_file open
+for terminal in devpts_t user_devpts_t; do
+  for perm in open read write ioctl setattr; do
+    permission deny finite_nix_daemon_t "object_r:$terminal" chr_file "$perm"
+  done
+done
+permission allow init_t object_r:finite_nix_rootfs_t dir mounton
+permission deny init_t object_r:finite_nix_rootfs_t dir add_name
+permission deny init_t object_r:finite_nix_rootfs_t file write
+permission allow finite_nix_daemon_t object_r:finite_nix_store_unit_t file read
+permission allow finite_nix_daemon_t object_r:finite_nix_store_unit_t dir search
+permission deny init_t object_r:finite_nix_store_unit_t file write
+permission deny finite_nix_daemon_t object_r:finite_nix_store_unit_t file unlink
+permission deny finite_nix_daemon_t object_r:systemd_unit_file_t file read
+permission deny finite_nix_daemon_t object_r:systemd_unit_file_t dir search
+for domain in finite_nix_daemon_t finite_nix_build_t finite_nix_supervisor_t; do
+  permission deny "$domain" object_r:finite_nix_store_unit_t file write
+  permission deny "$domain" object_r:finite_nix_store_unit_t file execute
+  permission deny "$domain" object_r:systemd_unit_file_t file write
+done
 for service in finite_nix_daemon_t finite_nix_supervisor_t; do
+  permission deny "$service" system_r:init_t process ptrace
+  permission deny "$service" "system_r:$service" capability sys_ptrace
+  permission deny "$service" "system_r:$service" capability sys_admin
   permission allow "$service" system_r:kernel_t fd use
   permission allow "$service" system_r:kernel_t unix_stream_socket accept
   permission allow "$service" object_r:http_port_t tcp_socket name_connect
+  permission deny "$service" object_r:device_t chr_file open
   permission deny "$service" object_r:kvm_device_t chr_file open
   permission deny "$service" object_r:ssh_port_t tcp_socket name_connect
 done
@@ -138,6 +180,7 @@ for type in finite_nix_state_t finite_nix_cache_t finite_nix_companion_state_t f
   permission deny finite_nix_build_t "object_r:$type" file write
 done
 permission deny finite_nix_build_t system_r:finite_nix_daemon_t process transition
+permission deny finite_nix_daemon_t object_r:shadow_t file read
 permission deny finite_nix_daemon_t object_r:shadow_t file write
 
 # The policy queries alone do not prove that the live inodes received these
@@ -153,6 +196,11 @@ check_label() {
 
 receipt=/var/lib/finite-nix/control/runtime.json
 if [[ -f $receipt ]]; then
+  check_label /dev/null null_device_t
+  check_label /dev/full null_device_t
+  check_label /dev/random random_device_t
+  if [[ ! -L /dev/ptmx ]]; then check_label /dev/ptmx ptmx_t; fi
+  check_label /dev/urandom urandom_device_t
   mountpoint -q /nix
   [[ /nix -ef /var/home/nix ]]
   runtime=$(jq -er .runtime "$receipt")
@@ -162,12 +210,26 @@ if [[ -f $receipt ]]; then
     determinate)
       runtime_type=finite_nix_runtime_exec_t
       check_label /var/lib/finite-nix/control/determinate-nixd finite_nix_daemon_exec_t ;;
-    community) runtime_type=finite_nix_community_exec_t ;;
+    community)
+      runtime_type=finite_nix_community_exec_t
+      private=/var/lib/finite-nix/control/build-hook
+      check_label "$private" finite_nix_hook_dir_t
+      check_label "$private/nix-daemon" finite_nix_worker_exec_t
+      check_label "$private/nix" finite_nix_hook_exec_t
+      [[ $(stat -c '%u:%g:%a' "$private") == 0:0:700 ]]
+      [[ $(stat -c '%u:%g:%a:%h' "$private/nix-daemon") == 0:0:500:1 ]]
+      [[ ! "$private/nix-daemon" -ef "$private/nix" && ! "$private/nix-daemon" -ef "$runtime/bin/nix" ]]
+      cmp "$private/nix-daemon" "$runtime/bin/nix" ;;
     *) exit 1 ;;
   esac
   for prefix in /nix /var/home/nix; do
     check_label "$prefix/${runtime#/nix/}/bin/nix" "$runtime_type"
+    units=$prefix/${runtime#/nix/}/lib/systemd/system
+    if [[ -d $units && ! -L $units ]]; then
+      check_label "$units" finite_nix_store_unit_t
+    fi
     check_label "$prefix/var/nix/db" finite_nix_state_t
+    check_label "$prefix/var/nix/gc.lock" finite_nix_state_t
     check_label "$prefix/var/nix/daemon-socket/socket" finite_nix_socket_t
   done
 fi

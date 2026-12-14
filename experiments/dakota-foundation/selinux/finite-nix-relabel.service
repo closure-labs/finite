@@ -13,7 +13,7 @@ AssertPathExists=/sys/fs/selinux/policy
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/libexec/finite-nix-prepare-hook
+ExecStart=/usr/libexec/finite-nix-prepare-executables
 ExecStart=/usr/bin/install -d -o root -g root -m 0700 /var/lib/finite-nix/rootfs/root/.cache/nix
 ExecStart=/usr/bin/install -d -o root -g root -m 0755 /nix/var/nix/gcroots/auto /nix/var/log/nix/drvs
 ExecStart=/usr/libexec/finite-nix-relabel

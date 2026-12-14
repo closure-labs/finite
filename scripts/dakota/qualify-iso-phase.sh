@@ -46,6 +46,7 @@ if [[ $phase == begin ]]; then
   for account in "${accounts[@]}"; do
     useradd --create-home --home-dir "$state/$account" --user-group --shell /usr/bin/bash "$account"
   done
+  boot_stage nix-accounts-ready
 else
   [[ ! -e /dev/disk/by-id/virtio-finite-dakota-nix ]]
 fi
@@ -63,6 +64,7 @@ for account in "${accounts[@]}"; do
   [[ $(nix_as "$account" finite-nix namespace /usr/bin/findmnt -n -o TARGET --mountpoint /nix) == /nix ]]
   nix_as "$account" nix store ping --store daemon >&2
 done
+boot_stage nix-users-verified
 if [[ $phase == begin ]]; then
   witness=$(nix_as "${accounts[0]}" nix-store --add "$state/witness")
   [[ $witness =~ ^/nix/store/[0-9a-z]{32}-witness$ ]]
@@ -78,6 +80,7 @@ for account in "${accounts[@]}"; do
   nix_as "$account" nix-store --check-validity "$witness" >&2
   [[ $(nix_as "$account" finite-nix namespace /usr/bin/cat "$witness") == "$(< "$state/witness")" ]]
 done
+boot_stage nix-witness-verified
 [[ $(< /var/home/nix/.finite-provider) == "$provider" ]]
 jq -e --arg provider "$provider" '.provider == $provider' /var/lib/finite-nix/control/runtime.json >/dev/null
 if [[ $provider == community ]]; then
@@ -88,7 +91,10 @@ fi
 systemctl is-active --quiet finite-nix-daemon.service
 cmp "$state/runtime.json" /var/lib/finite-nix/control/runtime.json
 source "$state/provision-nix.sh"
-check_provider_runtime "$(systemctl show --property=MainPID --value finite-nix-daemon.service)" "$state/runtime.json"
+boot_stage nix-runtime-check
+# A helper can call die (exit 1). Run it in a subshell so the phase ERR trap
+# reports the failure immediately without exposing guest output to the host.
+(check_provider_runtime "$(systemctl show --property=MainPID --value finite-nix-daemon.service)" "$state/runtime.json")
 [[ ! -e /nix && ! -L /nix ]]
 boot_stage nix-daemon-verified
 boot_manifest=$(bootc status --json | jq -er .status.booted.image.imageDigest)
