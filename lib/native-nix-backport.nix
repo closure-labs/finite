@@ -7,6 +7,10 @@
   # Each caller still controls retirement through its own reviewed pin.
   originalSourceSha256 = "1e788850ec16d1427675246080a2201f71e7886b02efb5ff67716d207f8972e1";
   patchedSourceSha256 = "5db950d3c17467d0ea9c8420be3dadafe96b2e2400cfa4a5ba629d5c22f8e687";
+  # Keep the opt-out in the same cached derivation. Only the Dakota UKI
+  # sets it. Other profiles retain automatic KVM discovery.
+  originalGlobalsSha256 = "731bbe8000ad94fd8ca6aa52450a1072b430bf3713a0942199270b8c1143019c";
+  patchedGlobalsSha256 = "6e460710ca3e5f829670ae7ba7f4a0411cbe575c1db53f26c3f85475e5eb39fc";
   backport = pin.nativeBackport;
   upstream = inputs.native-nix;
   pkgs = import upstream.inputs.nixpkgs {inherit system;};
@@ -25,6 +29,12 @@
             echo '${originalSourceSha256}  filetransfer.cc' | sha256sum -c -
             patch -p3 --fuzz=0 < ${patch}
             echo '${patchedSourceSha256}  filetransfer.cc' | sha256sum -c -
+            # Nix probes KVM before loading nix.conf.
+            echo '${originalGlobalsSha256}  globals.cc' | sha256sum -c -
+            substituteInPlace globals.cc --replace-fail \
+              'if (access("/dev/kvm", R_OK | W_OK) == 0)' \
+              'if (getEnv("FINITE_DAKOTA_NO_KVM") != "1" && access("/dev/kvm", R_OK | W_OK) == 0)'
+            echo '${patchedGlobalsSha256}  globals.cc' | sha256sum -c -
           '';
       });
     }

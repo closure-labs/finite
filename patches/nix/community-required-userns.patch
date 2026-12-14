@@ -1,0 +1,44 @@
+--- a/src/libstore/linux/build/linux-derivation-builder.cc
++++ b/src/libstore/linux/build/linux-derivation-builder.cc
+@@ -10,6 +10,7 @@
+ #include "nix/store/filetransfer.hh"
+ #include "nix/util/cgroup.hh"
+ #include "nix/util/linux-namespaces.hh"
++#include "nix/util/environment-variables.hh"
+ #include "nix/util/file-system-at.hh"
+ #include "nix/util/os-filename.hh"
+ #include "nix/util/logging.hh"
+@@ -568,7 +569,9 @@
+
+     userNamespaceSync.create();
+
+-    usingUserNamespace = userNamespacesSupported();
++    /* The UKI service requires a real CLONE_NEWUSER, including for
++       privileged builds. Never retry without it if clone() fails. */
++    usingUserNamespace = getEnv("FINITE_DAKOTA_REQUIRE_USERNS") == "1" || userNamespacesSupported();
+
+     Pipe sendPid;
+     sendPid.create();
+--- a/src/libstore/unix/build/unix-derivation-builder.cc
++++ b/src/libstore/unix/build/unix-derivation-builder.cc
+@@ -1,5 +1,6 @@
+ #include "nix/store/build/derivation-builder.hh"
+ #include "nix/util/configuration.hh"
++#include "nix/util/environment-variables.hh"
+ #include "nix/util/file-system-at.hh"
+ #include "nix/util/os-filename.hh"
+ #include "nix/util/file-system.hh"
+@@ -1094,7 +1095,12 @@
+     }
+
+ #ifdef __linux__
+-    if (useSandbox && !mountAndPidNamespacesSupported()) {
++    /* For the UKI, run the actual sandbox setup below instead of probing
++       sysctls to decide whether a less isolated fallback is possible. */
++    if (getEnv("FINITE_DAKOTA_REQUIRE_USERNS") == "1") {
++        if (localSettings.sandboxMode != smEnabled || localSettings.sandboxFallback)
++            throw Error("the Dakota service requires sandbox = true and sandbox-fallback = false");
++    } else if (useSandbox && !mountAndPidNamespacesSupported()) {
+         if (!localSettings.sandboxFallback)
+             throw Error(
+                 "this system does not support the kernel namespaces that are required for sandboxing; use '--no-sandbox' to disable sandboxing");

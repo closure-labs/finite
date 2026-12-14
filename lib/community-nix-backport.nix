@@ -1,5 +1,5 @@
 # Build the upstream release with its own pinned dependencies and the local
-# file transfer fix and an opt-out for the UKI's KVM probe. The independent
+# file transfer fix and UKI sandbox controls. The independent
 # installer trial uses the original binary.
 {system}: let
   pin = builtins.fromJSON (builtins.readFile ../sources/dakota-community-nix.json);
@@ -22,6 +22,10 @@
     path = ../patches/nix/community-completed-resume-416.patch;
     name = "community-completed-resume-416.patch";
   };
+  userNamespacePatch = builtins.path {
+    path = ../patches/nix/community-required-userns.patch;
+    name = "community-required-userns.patch";
+  };
   components = (scopes.packageSetsFor {inherit pkgs;}).nixComponents.overrideScope (
     _: previous: {
       # The optional BLAKE3 parallel backend initializes oneTBB even on
@@ -36,6 +40,7 @@
             echo '${backport.originalSourceSha256}  filetransfer.cc' | sha256sum -c -
             patch -p3 --fuzz=0 < ${patch}
             echo '${backport.patchedSourceSha256}  filetransfer.cc' | sha256sum -c -
+            patch -p3 --fuzz=0 < ${userNamespacePatch}
             # Nix probes KVM before loading nix.conf. Do not advertise a
             # device that is forbidden to the UKI service and its builders.
             echo '${pin.ukiKvmProbe.originalSha256}  globals.cc' | sha256sum -c -
@@ -53,6 +58,7 @@ in
   assert pin.runtime != pin.installer.runtime;
   assert pkgs.lib.fileContents "${src}/.version" == pin.version;
   assert builtins.hashFile "sha256" "${src}/src/libstore/filetransfer.cc" == backport.originalSourceSha256;
+  assert builtins.hashFile "sha256" userNamespacePatch == pin.ukiUserNamespace.patchSha256;
   assert builtins.hashFile "sha256" patch == backport.patchSha256; {
     runtime = components.nix-cli;
     library = components.nix-store;

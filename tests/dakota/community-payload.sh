@@ -15,6 +15,7 @@ cp scripts/dakota/community-{payload,installer-trial}.sh scripts/dakota/provisio
 bash -n "$trial"
 digest() { sha256sum <"$1" | cut -d' ' -f1; }
 [[ $(digest patches/nix/community-completed-resume-416.patch) == "$(jq -er .nativeBackport.patchSha256 "$pin")" ]]
+[[ $(digest patches/nix/community-required-userns.patch) == "$(jq -er .ukiUserNamespace.patchSha256 "$pin")" ]]
 
 # The offline payload contains the patched runtime and store library. Only
 # the clean installer VM should perform an HTTP download.

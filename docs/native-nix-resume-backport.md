@@ -39,11 +39,21 @@ Large BLAKE3 hashes may take longer. Build concurrency and garbage
 collection are unchanged.
 
 The same pin records the before and after hashes for `globals.cc`.
-The Foundation UKI sets `FINITE_DAKOTA_NO_KVM=1` for the community daemon
-and its clients. This skips the early device probe that would advertise
-KVM to builds before Nix reads its configuration. The stock private CLI
-retains upstream feature detection. This change is independent of the
+Determinate's shared build verifies its own pair of hashes in
+`lib/native-nix-backport.nix`. The Foundation UKI sets
+`FINITE_DAKOTA_NO_KVM=1` for both providers' daemons and native clients.
+This skips the early device probe that would advertise KVM to builds
+before Nix reads its configuration. The stock private CLI and standard
+images retain automatic feature detection. This change is independent of the
 transfer fix and must be evaluated separately when retiring that fix.
+
+The community UKI service also requires a user namespace on the real
+builder clone. This avoids a separate sysctl probe and prevents a fallback
+to a build without a user namespace. The service rejects disabled or
+relaxed sandboxing and enabled fallback. The UKI trial checks the build
+account mapping in the sandbox and still requires the private store,
+host configuration and KVM device to be absent. The stock CLI keeps
+the upstream namespace detection code.
 
 Run the same checks as kit preparation and the trusted cache writer.
 
