@@ -276,6 +276,14 @@ class DakotaIsoTests(unittest.TestCase):
         self.assertNotIn("private", str(failure.exception))
         self.assertTrue(failure.exception.__suppress_context__)
 
+    def test_every_installed_phase_has_a_private_monitor_and_only_its_own_media(self):
+        for phase in HARNESS["PHASES"]:
+            with self.subTest(phase=phase):
+                monitor = Path("boots") / f"{phase}.sock"
+                devices = HARNESS["installed_devices"](phase, monitor, ["kit"], ["update"])
+                media = {"begin": ["kit"], "stage": ["update"]}.get(phase, [])
+                self.assertEqual(devices, ["-qmp", f"unix:{monitor},server=on,wait=off", *media])
+
     def test_installed_screen_uses_only_read_only_qmp_and_discards_the_private_frame(self):
         guest = Mock()
         guest.process.poll.return_value = None
