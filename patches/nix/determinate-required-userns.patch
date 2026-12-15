@@ -1,0 +1,43 @@
+--- a/src/libstore/linux/build/linux-derivation-builder.cc
++++ b/src/libstore/linux/build/linux-derivation-builder.cc
+@@ -10,6 +10,7 @@
+ #include "nix/store/filetransfer.hh"
+ #include "nix/util/cgroup.hh"
+ #include "nix/util/linux-namespaces.hh"
++#include "nix/util/environment-variables.hh"
+ #include "nix/util/file-system-at.hh"
+ #include "nix/util/logging.hh"
+ #include "nix/util/serialise.hh"
+@@ -547,7 +548,9 @@
+
+     userNamespaceSync.create();
+
+-    usingUserNamespace = userNamespacesSupported();
++    /* Require CLONE_NEWUSER for the Dakota service. Clone and map
++       failures propagate through the normal sandbox setup path. */
++    usingUserNamespace = getEnv("FINITE_DAKOTA_REQUIRE_USERNS") == "1" || userNamespacesSupported();
+
+     Pipe sendPid;
+     sendPid.create();
+--- a/src/libstore/unix/build/derivation-builder.cc
++++ b/src/libstore/unix/build/derivation-builder.cc
+@@ -1,4 +1,5 @@
+ #include "nix/store/build/derivation-builder.hh"
++#include "nix/util/environment-variables.hh"
+ #include "nix/util/file-system-at.hh"
+ #include "nix/util/file-system.hh"
+ #include "nix/store/local-store.hh"
+@@ -1858,7 +1859,12 @@
+     }
+
+ #ifdef __linux__
+-    if (useSandbox && !mountAndPidNamespacesSupported()) {
++    /* Test sandbox support by actually creating the requested namespaces.
++       A failed setup must never cause a less isolated build. */
++    if (getEnv("FINITE_DAKOTA_REQUIRE_USERNS") == "1") {
++        if (localSettings.sandboxMode != smEnabled || localSettings.sandboxFallback)
++            throw Error("the Dakota service requires sandbox = true and sandbox-fallback = false");
++    } else if (useSandbox && !mountAndPidNamespacesSupported()) {
+         if (!localSettings.sandboxFallback)
+             throw Error(
+                 "this system does not support the kernel namespaces that are required for sandboxing; use '--no-sandbox' to disable sandboxing");

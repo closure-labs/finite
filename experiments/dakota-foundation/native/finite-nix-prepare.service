@@ -1,0 +1,17 @@
+[Unit]
+Description=Verify and prepare the Dakota Nix runtime before socket activation
+DefaultDependencies=no
+After=local-fs.target
+RequiresMountsFor=/var/lib/finite-nix /var/home/nix /nix
+Before=shutdown.target
+Conflicts=shutdown.target
+AssertPathIsMountPoint=/nix
+AssertPathExists=/var/lib/finite-nix/control/runtime.json
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/finite-nix /nix/var
+ExecStart=/usr/libexec/finite-nix-prepare-executables

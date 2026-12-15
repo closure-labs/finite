@@ -1,4 +1,4 @@
-ARG ROOT_IMAGE=localhost/finite-dakota-foundation-selinux:permissive
+ARG ROOT_IMAGE=localhost/finite-dakota-foundation:20261210
 FROM ${ROOT_IMAGE}
 ARG REVISION
 ARG DAKOTA_DIGEST

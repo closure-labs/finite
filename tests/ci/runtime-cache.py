@@ -52,7 +52,9 @@ class RuntimeWriter(unittest.TestCase):
         self.assertTrue({'lib/native-nix-backport.nix', 'scripts/dakota/provisioning-payload.nix',
                          'sources/dakota-determinate-successor.json', 'sources/dakota-community-nix.json',
                          'lib/community-nix-backport.nix', 'patches/nix/community-completed-resume-416.patch',
-                         'patches/nix/completed-resume-416.patch', 'patches/nix/rejected-import-lock.patch',
+                         'patches/nix/community-required-userns.patch', 'patches/nix/completed-resume-416.patch',
+                         'patches/nix/determinate-required-userns.patch', 'scripts/dakota/check-provider-runtime.sh',
+                         'patches/nix/rejected-import-lock.patch',
                          'patches/nix/community-rejected-import-lock.patch',
                          'patches/nix/determinate-rejected-import-lock.patch',
                          'flake.lock'} <= set(triggers['push']['paths']))
@@ -63,12 +65,8 @@ class RuntimeWriter(unittest.TestCase):
         tools, upload = job['steps'][-2:]
         self.assertIn('.#devenv', tools['run'])
         self.assertIn('nix-store --query --requisites "$devenv"', tools['run'])
-        self.assertIn('bash scripts/dakota/check-community-runtime.sh',
-                      [step.get('run') for step in job['steps'] if step.get('if') == "matrix.provider == 'community'"])
-        determinate = [step['run'] for step in job['steps'][:-2] if step.get('if') == "matrix.provider == 'determinate'"]
-        self.assertEqual(len(determinate), 1)
-        for arg in ('runtime.outPath', 'check-native-nix-nars.py', '--isolated-selftest', '--check-rejection'):
-            self.assertIn(arg, determinate[0])
+        self.assertIn('bash scripts/dakota/check-provider-runtime.sh "$RUNTIME_PROVIDER"',
+                      [step.get('run') for step in job['steps'][:-2] if 'if' not in step])
         self.assertIn('test -x "$cachix/bin/cachix"', tools['run'])
         self.assertEqual(upload['if'], "steps.prepare.outputs.miss == 'true'")
         self.assertEqual(upload['run'], 'python3 scripts/ci/runtime-cache.py push')

@@ -58,9 +58,9 @@ jobs:
           [[ $(podman info --format '{{.Host.Security.Rootless}}') == true ]]
           nix build --file lib/ci-tools.nix native-boot-tools --out-link "$RUNNER_TEMP/uki-tools"
           export PATH="$RUNNER_TEMP/uki-tools/bin:$PATH"
-          upstream=$(bash scripts/dakota/upstream.sh update)
+          upstream=$(bash scripts/dakota/upstream.sh base)
           podman pull "$upstream"
-      - name: Build the reviewed Foundation and SELinux root
+      - name: Build the reviewed Foundation root
         run: bash experiments/dakota-foundation/build-uki-root.sh "$RUNNER_TEMP/root.oci.tar"
       - name: Seal with a disposable key and independently verify the candidate
         id: preflight

@@ -70,12 +70,14 @@ On Dakota, check the selected provider, the active receipt, and the daemon.
 cat /var/home/nix/.finite-provider
 jq '{provider,version,runtime}' /var/lib/finite-nix/control/runtime.json
 systemctl status finite-nix-daemon.socket finite-nix-daemon.service
-journalctl -b -u finite-nix-daemon -u finite-nix-relabel
+journalctl -b -u finite-nix-daemon
 /var/lib/finite-nix/bin/finite-nix namespace /usr/bin/findmnt --mountpoint /nix
 ```
 
 The stock ISO has no host mount. On the Foundation UKI also check
-`findmnt --mountpoint /nix` and `test /nix -ef /var/home/nix`. Only a
+`findmnt --mountpoint /nix`, `test /nix -ef /var/home/nix` and
+`journalctl -b -u finite-nix-prepare`. A failed runtime or mount check
+blocks socket activation. Only a
 Determinate installation has `finite-nix-companion.socket`. If rollback
 restored an older deployment's `/etc`, rerun the matching verified kit on
 a compatible deployment to recreate missing units and accounts.
