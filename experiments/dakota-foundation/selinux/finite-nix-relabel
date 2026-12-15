@@ -76,6 +76,15 @@ if [[ ! -e $lock ]]; then
 fi
 [[ -f $lock && $(stat -c '%u:%h' "$lock") == 0:1 ]]
 "${restorecon[@]}" "$lock"
+# LocalStore expects a root-owned 0755 index and enumerates it at GC.
+# Leave its contents alone, including on an existing installation.
+index=/nix/var/nix/gcroots/per-user
+[[ -d ${index%/*} && ! -L ${index%/*} && ! -L $index ]]
+if [[ ! -e $index ]]; then
+    mkdir -m 0755 -- "$index"
+fi
+[[ -d $index && $(stat -c '%u:%a' "$index") == 0:755 ]]
+"${restorecon[@]}" "$index"
 config=$state/control/config
 "${restorecon[@]}" -i "$config" "$config"/{nix.conf,nix.custom.conf,finite-host.conf} \
     /nix/var/nix /nix/var/nix/db /nix/var/nix/gcroots \

@@ -14,6 +14,7 @@
 /nix/var/nix/gc-socket/socket -s system_u:object_r:finite_nix_gc_socket_t:s0
 /nix/var/nix/gcroots -d system_u:object_r:finite_nix_gcroot_t:s0
 /nix/var/nix/gcroots/finite-dakota-runtimes -d system_u:object_r:finite_nix_runtime_gcroot_t:s0
+/nix/var/nix/gcroots/per-user -d system_u:object_r:finite_nix_user_root_index_t:s0
 /nix/var/nix/gcroots/auto(/.*)? system_u:object_r:finite_nix_auto_gcroot_t:s0
 /nix/var/log/nix/drvs(/.*)? system_u:object_r:finite_nix_build_log_t:s0
 /nix/var/nix/builds(/.*)? system_u:object_r:finite_nix_build_tmp_t:s0

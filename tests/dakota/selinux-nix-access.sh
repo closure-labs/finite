@@ -143,14 +143,19 @@ permission deny finite_nix_supervisor_t object_r:finite_nix_store_t dir lock
 permission deny finite_nix_daemon_t object_r:ephemeral_port_t tcp_socket name_connect
 check_named_type finite_nix_daemon_t finite_nix_state_root_t dir gcroots finite_nix_gcroot_t
 check_named_type finite_nix_daemon_t finite_nix_gcroot_t dir auto finite_nix_auto_gcroot_t
-check_named_type finite_nix_daemon_t finite_nix_gcroot_t dir per-user var_t
+check_named_type finite_nix_daemon_t finite_nix_gcroot_t dir per-user finite_nix_user_root_index_t
 for perm in getattr open read search; do
   permission allow finite_nix_daemon_t object_r:finite_nix_runtime_gcroot_t dir "$perm"
+  permission allow finite_nix_daemon_t object_r:finite_nix_user_root_index_t dir "$perm"
+  permission allow user_u:user_r:user_t:s0 object_r:finite_nix_user_root_index_t dir "$perm"
 done
 permission deny finite_nix_daemon_t object_r:var_t dir read
+permission deny finite_nix_supervisor_t object_r:finite_nix_user_root_index_t dir read
+permission deny finite_nix_build_t object_r:finite_nix_user_root_index_t dir read
 for subject in finite_nix_daemon_t finite_nix_build_t finite_nix_supervisor_t user_u:user_r:user_t:s0; do
   for perm in add_name remove_name write rmdir; do
     permission deny "$subject" object_r:finite_nix_runtime_gcroot_t dir "$perm"
+    permission deny "$subject" object_r:finite_nix_user_root_index_t dir "$perm"
   done
 done
 permission allow finite_nix_daemon_t object_r:finite_nix_logger_socket_t sock_file write
@@ -330,6 +335,7 @@ if [[ -f $receipt ]]; then
     fi
     check_label "$prefix/var/nix/db" finite_nix_state_t
     check_label "$prefix/var/nix/gc.lock" finite_nix_state_t
+    check_label "$prefix/var/nix/gcroots/per-user" finite_nix_user_root_index_t
     check_label "$prefix/var/nix/gcroots/finite-dakota-runtimes" finite_nix_runtime_gcroot_t
     check_label "$prefix/var/nix/daemon-socket/socket" finite_nix_socket_t
   done

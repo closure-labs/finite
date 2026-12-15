@@ -113,7 +113,11 @@ and connects to its own listener. Workers can also lock store directories
 so that concurrent GC skips active imports. The VM checks the socket label
 on both mount paths after collecting with each provider. The daemon can
 enumerate the runtime pins in `gcroots/finite-dakota-runtimes` but cannot
-change entries in that directory. The signed NAR
+change entries in that directory. Both versions of Nix also enumerate
+`gcroots/per-user`, even when empty. Only the top directory has a
+dedicated label. The daemon can list that directory without gaining
+permission to list arbitrary `var_t` directories or to change the index.
+The signed NAR
 test binds only to loopback port 8008, an HTTP port in the pinned policy.
 
 Changing the login UID alone leaves the systemd user manager in `init_t`.

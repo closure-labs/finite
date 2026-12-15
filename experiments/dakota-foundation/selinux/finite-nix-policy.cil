@@ -21,6 +21,7 @@
 (type finite_nix_cache_t)
 (type finite_nix_gcroot_t)
 (type finite_nix_runtime_gcroot_t)
+(type finite_nix_user_root_index_t)
 (type finite_nix_auto_gcroot_t)
 (type finite_nix_build_log_t)
 (type finite_nix_config_t)
@@ -43,7 +44,7 @@
      finite_nix_cache_t finite_nix_config_t finite_nix_companion_state_t finite_nix_socket_t finite_nix_logger_socket_t
      finite_nix_gc_socket_dir_t finite_nix_gc_socket_t
      finite_nix_store_t finite_nix_store_file_t finite_nix_build_tmp_t finite_nix_rootfs_t
-     finite_nix_gcroot_t finite_nix_runtime_gcroot_t finite_nix_auto_gcroot_t finite_nix_build_log_t
+     finite_nix_gcroot_t finite_nix_runtime_gcroot_t finite_nix_user_root_index_t finite_nix_auto_gcroot_t finite_nix_build_log_t
      finite_nix_store_unit_t finite_nix_pty_t finite_nix_os_release_link_t))
 (typeattributeset exec_type (finite_nix_daemon_exec_t finite_nix_runtime_exec_t finite_nix_community_exec_t finite_nix_worker_exec_t))
 
@@ -221,10 +222,14 @@
 ; The offline seed pins both runtime closures under this directory. GC must
 ; enumerate it, but only provisioning can add or remove those links.
 (allow finite_nix_daemon_t finite_nix_runtime_gcroot_t (dir (getattr open read search)))
-; Only the daemon manages automatic GC-root symlinks. Per-user root links
-; continue to use Fedora's existing contexts and Unix ownership.
+; LocalStore::findRoots walks gcroots/per-user even if it is empty.
+; Provision the top directory before socket activation. Its entries and
+; user profiles keep their previous contexts and ownership.
+(typetransition finite_nix_daemon_t finite_nix_gcroot_t dir "per-user" finite_nix_user_root_index_t)
+(allow finite_nix_daemon_t finite_nix_user_root_index_t (dir (getattr open read search)))
+(allow userdomain finite_nix_user_root_index_t (dir (getattr open read search)))
+; Only the daemon manages automatic GC-root symlinks.
 (typetransition finite_nix_daemon_t finite_nix_gcroot_t dir "auto" finite_nix_auto_gcroot_t)
-(typetransition finite_nix_daemon_t finite_nix_gcroot_t dir "per-user" var_t)
 (allow finite_nix_daemon_t finite_nix_auto_gcroot_t (dir (add_name create getattr open read remove_name search write)))
 (allow finite_nix_daemon_t finite_nix_auto_gcroot_t (lnk_file (create getattr read rename unlink)))
 (allow userdomain finite_nix_auto_gcroot_t (dir (getattr open read search)))

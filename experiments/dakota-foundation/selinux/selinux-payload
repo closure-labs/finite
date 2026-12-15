@@ -64,6 +64,9 @@ for prefix in /nix /var/home/nix; do
     expect_type "$prefix/var/nix/gc-socket/socket" finite_nix_gc_socket_t
     expect_type "$prefix/var/nix/gc-socket/other" var_t
     expect_type "$prefix/var/nix/gc-socket-other/socket" var_t
+    expect_type "$prefix/var/nix/gcroots/per-user" finite_nix_user_root_index_t
+    expect_type "$prefix/var/nix/gcroots/per-user/fixture" var_t
+    expect_type "$prefix/var/nix/gcroots/per-user-other" var_t
     expect_type "$prefix/var/nix/gcroots/auto/test-root" finite_nix_auto_gcroot_t
     expect_type "$prefix/var/nix/gcroots/finite-dakota-runtimes" finite_nix_runtime_gcroot_t
     expect_type "$prefix/var/nix/gcroots/finite-dakota-runtimes/test-root" var_t
