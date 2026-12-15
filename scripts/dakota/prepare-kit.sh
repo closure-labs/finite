@@ -16,9 +16,11 @@ community=$(nix build --no-link --print-out-paths --max-jobs 1 --cores 2 --impur
 [[ $community =~ ^/nix/store/[0-9a-z]{32}-finite-dakota-community-nix-payload$ ]]
 # Substituting a prebuilt payload does not necessarily realize its embedded CLI.
 nix build --no-link --max-jobs 1 --cores 2 --impure --no-update-lock-file --no-write-lock-file \
-    --file scripts/dakota/provisioning-payload.nix 'communityRuntime^out'
-bash scripts/dakota/check-community-runtime.sh
+    --file scripts/dakota/provisioning-payload.nix 'runtime^out' 'communityRuntime^out'
 bash scripts/dakota/community-payload.sh "$kit" "$community"
+payloads=$kit/usr/lib/finite/dakota-nix
+bash scripts/dakota/check-provider-runtime.sh determinate "$payloads/payload/runtime.json"
+bash scripts/dakota/check-provider-runtime.sh community "$payloads/payload-community/runtime.json"
 install -m 0644 scripts/dakota/provision-nix*.sh "$kit/"
 install -m 0644 files/dakota/common/usr/lib/sysusers.d/finite-dakota-nix.conf "$kit/nix-sysusers.conf"
 install -m 0644 files/dakota/common/usr/lib/finite/dakota-nix/host.conf "$kit/host.conf"

@@ -21,8 +21,12 @@ repository=$(jq -er '.repository | select(. == "https://github.com/projectbluefi
 workflow_ref=refs/heads/testing
 signer="$repository/.github/workflows/publish.yml@$workflow_ref"
 issuer=https://token.actions.githubusercontent.com
+# Stock media and Foundation both use the newer stable release. Only the
+# disposable bootc switch uses the previous release as its offline archive.
 jq -e --arg signer "$signer" --arg issuer "$issuer" '
   .certificateIdentity == $signer and .issuer == $issuer
+  and ([.release, .update.release] | all(test("^stable-[0-9]{8}$")))
+  and .release > .update.release and .digest != .update.digest
 ' "$pin" >/dev/null
 selected=$(jq -ec --arg variant "$variant" 'if $variant == "base" then . else .update end' "$pin")
 digest=$(jq -er .digest <<<"$selected")

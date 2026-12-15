@@ -76,6 +76,52 @@ class DakotaMokConsoleTests(unittest.TestCase):
 
 
 class DakotaIsoTests(unittest.TestCase):
+    def test_stock_media_and_foundation_use_the_newer_stable_pin(self):
+        pin = json.loads((ROOT / "sources/dakota.json").read_bytes())
+        self.assertGreater(pin["release"], pin["update"]["release"])
+        self.assertNotEqual(pin["digest"], pin["update"]["digest"])
+        for workflow in ("dakota-community-nix.yml", "dakota-uki-candidate.yml"):
+            with self.subTest(workflow=workflow):
+                source = (ROOT / ".github/workflows" / workflow).read_text()
+                self.assertIn("upstream=$(bash scripts/dakota/upstream.sh base)", source)
+                self.assertNotIn("scripts/dakota/upstream.sh update", source)
+
+    def test_secure_boot_refresh_is_required_on_both_post_switch_boots(self):
+        program = (ROOT / "scripts/dakota/qualify-iso-phase.sh").read_text()
+        # Exercise the switch/rollback block alone, with no live system manager or disk.
+        block = program[program.index("staged_manifest=''"):program.index("boot_stage receipt-ready")]
+        mocks = r"""
+phase=$1
+failure=$2
+bootc() {
+  [[ $* == 'status --json' ]]
+  echo '{"status":{"rollback":{"composefs":{"bootType":"Bls","missingVerityAllowed":false,"verity":"test"}},"rollbackQueued":true}}'
+}
+timeout() {
+  [[ $* == '180 bootc rollback' ]]
+  echo queued
+}
+systemctl() {
+  if [[ $3 == "$failure" ]]; then
+    echo 0
+    return
+  fi
+  case "$*" in
+    'show -P Wants multi-user.target') echo dakota-secure-boot-update.service ;;
+    'show -P Result dakota-secure-boot-update.service') echo success ;;
+    'show -P ExecMainStartTimestampMonotonic dakota-secure-boot-update.service') echo 42 ;;
+    *) return 1 ;;
+  esac
+}
+"""
+        for phase in ("updated", "rolled-back"):
+            for failure in ("", "Wants", "Result", "ExecMainStartTimestampMonotonic"):
+                with self.subTest(phase=phase, failure=failure):
+                    result = subprocess.run(["bash", "-euo", "pipefail", "-c", mocks + block, "qa", phase, failure],
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode == 0, not failure, result.stderr)
+                    self.assertEqual("queued" in result.stderr.splitlines(), phase == "updated" and not failure)
+
     def test_requires_the_exact_kernel_and_active_shim(self):
         expected = {
             "manifestDigest": "sha256:" + "a" * 64,
@@ -276,6 +322,34 @@ class DakotaIsoTests(unittest.TestCase):
         self.assertNotIn("private", str(failure.exception))
         self.assertTrue(failure.exception.__suppress_context__)
 
+    def test_slow_stage_boot_samples_once_without_restarting_the_receipt_reader(self):
+        guest_type = HARNESS["InstalledGuest"]
+        for phase, output, samples in (("stage", b"", 1), ("stage", b"firmware\nFINITE_DAKOTA_BOOT_STAGE checking-vm\n", 0),
+                                       ("updated", b"", 0)):
+            with self.subTest(phase=phase, samples=samples):
+                guest = guest_type.__new__(guest_type)
+                guest.phase, guest.stages, guest.output = phase, [], output
+                monitor = Path("private.sock")
+                screen = Mock(return_value="start-job-text")
+                receipt = {"phase": phase}
+
+                def wait_for_receipt(marker):
+                    self.assertEqual(marker, HARNESS["BOOT_MARKER"])
+                    for now in (59, 60, 120):
+                        with patch("time.monotonic", return_value=now):
+                            guest.check_failure()
+                        self.assertEqual(screen.call_count, samples if now >= 60 else 0)
+                    return receipt
+
+                guest.record = Mock(side_effect=wait_for_receipt)
+                log = io.StringIO()
+                with patch.dict(guest_type.installed_receipt.__globals__, {"installed_screen": screen}), \
+                        contextlib.redirect_stdout(log), patch("time.monotonic", return_value=0):
+                    self.assertIs(guest.installed_receipt(monitor, MOK, {}), receipt)
+                guest.record.assert_called_once_with(HARNESS["BOOT_MARKER"])
+                self.assertEqual(log.getvalue().count("display start-job-text"), samples)
+                self.assertNotIn("private", log.getvalue())
+
     def test_every_installed_phase_has_a_private_monitor_and_only_its_own_media(self):
         for phase in HARNESS["PHASES"]:
             with self.subTest(phase=phase):
@@ -312,6 +386,8 @@ class DakotaIsoTests(unittest.TestCase):
 
         classify = HARNESS["classify_boot_screen"]
         for raw, expected in (("Security Violation: private text", "security-violation-text"),
+                              ("A start job is running for private path", "start-job-text"),
+                              ("Timed out waiting for device private UUID", "device-timeout-text"),
                               ("No bootable device private ID", "no-bootable-device-text"),
                               ("private unrelated details", "unrecognized")):
             with self.subTest(expected=expected):

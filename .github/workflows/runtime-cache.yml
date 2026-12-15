@@ -15,11 +15,13 @@ on:
       - patches/nix/rejected-import-lock.patch
       - patches/nix/community-rejected-import-lock.patch
       - patches/nix/determinate-rejected-import-lock.patch
+      - patches/nix/community-required-userns.patch
       - patches/nix/completed-resume-416.patch
+      - patches/nix/determinate-required-userns.patch
       - scripts/ci/runtime-cache.py
       - scripts/ci/devenv_cache.py
       - scripts/dakota/provisioning-payload.nix
-      - scripts/dakota/check-community-runtime.sh
+      - scripts/dakota/check-provider-runtime.sh
       - scripts/bluebuild/check-native-nix-nars.py
       - tests/nix/community-resume-416.py
       - tests/nix/completed-resume-416.py
@@ -67,18 +69,8 @@ jobs:
       - name: Realize and measure the pinned runtime without credentials
         id: prepare
         run: python3 scripts/native-installer/watch-memory.py python3 scripts/ci/runtime-cache.py prepare
-      - name: Check the community CLI against loopback range and signature fixtures
-        if: matrix.provider == 'community'
-        run: bash scripts/dakota/check-community-runtime.sh
-      - name: Check the Determinate CLI against signed and corrupt NARs
-        if: matrix.provider == 'determinate'
-        run: |
-          runtime=$(nix eval --impure --raw --no-update-lock-file --no-write-lock-file \
-            --file scripts/dakota/provisioning-payload.nix runtime.outPath)
-          work=$(mktemp -d)
-          trap 'chmod -R u+w "$work"; rm -rf -- "$work"' EXIT
-          python3 -I scripts/bluebuild/check-native-nix-nars.py --runtime "$runtime" \
-            --isolated-selftest "$work/store" --check-rejection
+      - name: Check the selected CLI before loading upload credentials
+        run: bash scripts/dakota/check-provider-runtime.sh "$RUNTIME_PROVIDER"
       - name: Prepare the locked uploader without credentials
         if: steps.prepare.outputs.miss == 'true'
         # The locked devenv wrapper supplies its own compatible Cachix daemon.

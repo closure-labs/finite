@@ -110,7 +110,8 @@ def fixture():
         identity = dict(schema=1, sourceRevision=ORIGIN.revision, runId=str(ORIGIN.run),
                         runAttempt=str(ORIGIN.attempt), kitSha256=kit, provider=provider)
         qualification['providers'][provider] = dict(stock=dict(**identity, result=result),
-                                                   uki=dict(**identity, roundTrip=True, transferResume=True, signedNar=True))
+                                                   uki=dict(**identity, roundTrip=True, transferResume=True,
+                                                            signedNar=True, serviceIsolation=True, liveGc=True))
     evidence = {'dakota-iso-qualification.json': encoded(qualification), 'inputs.json': encoded(inputs),
                 'iso-update-integrity.json': update_bytes, 'prepared-inputs.json': encoded(checkpoint)}
     pilot['dakota-iso-qualification.json'] = evidence['dakota-iso-qualification.json']

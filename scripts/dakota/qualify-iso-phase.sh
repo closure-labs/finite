@@ -5,10 +5,13 @@ umask 077
 phase=${1:?expected installed Dakota qualification phase}
 provider=${2:?expected Nix provider}
 [[ $# == 2 && $provider =~ ^(community|determinate)$ && $phase =~ ^(begin|tpm|recovery|stage|updated|rolled-back)$ ]]
+trap 'printf "Dakota ISO boot phase %s failed at line %s\n" "$phase" "$LINENO" >&2' ERR
+# Firmware can leave the UART in the middle of a line. Start the first
+# fixed marker on a fresh line so the host can recognize it exactly.
+printf '\nFINITE_DAKOTA_BOOT_STAGE checking-vm\n' >&2
 [[ $(systemd-detect-virt --vm) =~ ^(qemu|kvm)$ ]]
 [[ $(< /sys/class/dmi/id/product_name) == 'Finite Dakota Qualification' ]]
 [[ $(< /sys/class/dmi/id/product_serial) == "finite-dakota-iso-$phase" ]]
-trap 'printf "Dakota ISO boot phase %s failed at line %s\n" "$phase" "$LINENO" >&2' ERR
 
 boot_stage() {
   printf 'FINITE_DAKOTA_BOOT_STAGE %s\n' "$1" >&2
@@ -128,14 +131,14 @@ elif [[ $phase == updated || $phase == rolled-back ]]; then
   status=$(bootc status --json)
   rollback_verity=$(jq -er '.status.rollback.composefs |
     select(.bootType == "Bls" and .missingVerityAllowed == false) | .verity' <<< "$status")
+  # Check the vendor dependency and execution on the previous release and
+  # again after rollback restores the stable image shipped on the ISO.
+  refresh=dakota-secure-boot-update.service
+  wants=$(systemctl show -P Wants multi-user.target)
+  [[ " $wants " == *" $refresh "* ]]
+  [[ $(systemctl show -P Result "$refresh") == success ]]
+  [[ $(systemctl show -P ExecMainStartTimestampMonotonic "$refresh") -gt 0 ]]
   if [[ $phase == updated ]]; then
-    # Dakota adds a vendor Wants link under /usr/lib. Check the loaded
-    # target dependency and successful execution during this boot.
-    refresh=dakota-secure-boot-update.service
-    wants=$(systemctl show -P Wants multi-user.target)
-    [[ " $wants " == *" $refresh "* ]]
-    [[ $(systemctl show -P Result "$refresh") == success ]]
-    [[ $(systemctl show -P ExecMainStartTimestampMonotonic "$refresh") -gt 0 ]]
     timeout 180 bootc rollback >&2
     bootc status --json | jq -e '.status.rollbackQueued == true' >&2
     rollback_queued=true

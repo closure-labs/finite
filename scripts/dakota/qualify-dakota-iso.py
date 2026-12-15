@@ -44,6 +44,7 @@ QEMU_FAILURES = (
     ("qemu-argument", rb"invalid (?:option|parameter)|unsupported option|parameter .* is unexpected"),
 )
 BOOT_STAGES = frozenset((
+    "checking-vm",
     "service-started", "observer-started", "secure-boot-verified", "first-boot-services-verified",
     "installed-entry-verified", "encrypted-root-verified", "observer-passed", "nix-kit-mounted",
     "nix-kit-provisioned", "nix-accounts-ready", "nix-users-verified", "nix-witness-verified",
@@ -62,6 +63,8 @@ BOOT_SCREEN_TEXT = (
     ("no bootable option", "no-bootable-device-text"),
     ("welcome to emergency mode", "emergency-mode-text"),
     ("entering emergency mode", "emergency-mode-text"),
+    ("timed out waiting for device", "device-timeout-text"),
+    ("a start job is running", "start-job-text"),
     ("welcome to gnome", "login-text"),
     ("login", "login-text"),
 )
@@ -184,6 +187,8 @@ class InstalledFailure(RuntimeError):
 
 
 class InstalledGuest(ISO["Guest"]):
+    early_screen = None
+
     def __init__(self, arguments, log, timeout, phase):
         super().__init__(arguments, log, timeout)
         self.phase = phase
@@ -205,8 +210,18 @@ class InstalledGuest(ISO["Guest"]):
             super().check_failure()
         except RuntimeError:
             raise self.diagnostic("guest-failure") from None
+        if self.early_screen and not self.stages and time.monotonic() >= self.early_screen[0]:
+            _, monitor, mok, native = self.early_screen
+            self.early_screen = None
+            screen = installed_screen(self, monitor, mok, native)
+            print(f"Dakota installed boot stage awaiting first signal, display {screen}", flush=True)
 
     def installed_receipt(self, monitor, mok, native):
+        # The staging deadline includes applying the update. A stalled boot
+        # can blank its screen long before then. Sample once while waiting,
+        # without interrupting record() or losing a partial receipt.
+        if self.phase == "stage":
+            self.early_screen = (time.monotonic() + 60, monitor, mok, native)
         try:
             return self.record(BOOT_MARKER)
         except InstalledFailure:
@@ -325,7 +340,7 @@ def provisioning_media(kit, work):
 
 def installed_devices(phase, monitor, nix_media, update_media):
     # Every installed boot can time out before the guest service starts.
-    # The private monitor lets the host classify a single frame on failure.
+    # The private monitor lets the host classify frames without sending input.
     devices = ["-qmp", f"unix:{monitor},server=on,wait=off"]
     if phase == "begin":
         devices.extend(nix_media)

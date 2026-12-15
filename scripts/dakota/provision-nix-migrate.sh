@@ -22,7 +22,7 @@ migrate_storage() {
     [[ -f $units/$unit && ! -L $units/$unit ]] || die "missing legacy unit $unit"
   done
   systemctl stop "${sockets[@]}" finite-nix-daemon.service
-  if [[ -f /usr/lib/systemd/system/finite-nix-relabel.service ]]; then systemctl stop finite-nix-relabel.service; fi
+  stop_native_preparation
   if mountpoint -q /nix; then systemctl stop nix.mount; fi
   if mountpoint -q /nix || mountpoint -q "$old"; then die 'legacy store is still mounted'; fi
   stage=$(mktemp -d "${data%/*}/.nix-migration.XXXXXXXX")

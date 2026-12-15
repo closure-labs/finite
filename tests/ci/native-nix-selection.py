@@ -18,8 +18,9 @@ class Selection(unittest.TestCase):
 
     def test_native_input_groups_require_vm(self):
         for path in ('flake.lock', 'flake.nix', 'lib/native-nix-backport.nix',
-            'patches/nix/completed-resume-416.patch', 'patches/nix/rejected-import-lock.patch',
-            'patches/nix/determinate-rejected-import-lock.patch', 'sources/determinate-nix.json',
+            'patches/nix/completed-resume-416.patch', 'patches/nix/determinate-required-userns.patch',
+            'patches/nix/rejected-import-lock.patch', 'patches/nix/determinate-rejected-import-lock.patch',
+            'sources/determinate-nix.json',
             'files/scripts/lib/install-determinate-nix.sh',
             'files/system/usr/libexec/finite/install-native-nix-runtime',
             'files/system/usr/lib/systemd/system/nix-daemon.service',
@@ -66,6 +67,13 @@ class Switch(unittest.TestCase):
         self.assertIn('assert upstream.rev == backport.revision;', nix)
         self.assertIn('== backport.patchSha256;', nix)
 
+    def test_uki_sandbox_patch_is_pinned(self):
+        patch = ROOT/'patches/nix/determinate-required-userns.patch'
+        digest = hashlib.sha256(patch.read_bytes()).hexdigest()
+        nix = (ROOT/'lib/native-nix-backport.nix').read_text()
+        self.assertIn(f'assert builtins.hashFile "sha256" ../{patch.relative_to(ROOT)} == "{digest}";', nix)
+        self.assertIn('patch -p3 --fuzz=0 < ${userNamespacePatch}', nix)
+
     def test_rejected_import_patches_are_pinned_in_both_runtimes(self):
         for provider, expression in (('community', 'community'), ('determinate', 'native')):
             nix = (ROOT / 'lib' / f'{expression}-nix-backport.nix').read_text()
@@ -78,7 +86,7 @@ class Switch(unittest.TestCase):
                     self.assertIn(f'patch -p3 --fuzz=0 < ${{{name}}}', nix)
 
     def test_rejected_import_check_in_isolation_and_on_the_daemon(self):
-        for script in ('check-community-runtime.sh', 'test-provider-switch.sh'):
+        for script in ('check-provider-runtime.sh', 'test-provider-switch.sh'):
             with self.subTest(script=script):
                 source = (ROOT / 'scripts/dakota' / script).read_text()
                 self.assertRegex(source, r'check-native-nix-nars[.]py[^\n]* --check-rejection\b')
