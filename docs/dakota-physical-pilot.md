@@ -266,7 +266,11 @@ distinct deployment. Rollback restores the exact release shipped on the ISO.
 This exercises deployment changes in both directions without installing a
 testing image or requiring a downgrade on physical hardware. The stock jobs
 check that first boot provisions the selected provider without a second
-disk for Nix. Six offline boots check the shared store, the desktop user's
+disk for Nix. On every installed boot, CI checks the attached images,
+formats and access modes through QEMU's monitor. Only the staging boot
+may attach the read-only update drive. The guest verifies that the EFI
+partition and encrypted root share the writable install target.
+Six offline boots check the shared store, the desktop user's
 Foundation flake and persistence of a personal edit. A seventh boot connects
 to the network, runs the first-login service as that user and verifies the
 active Home Manager generation. The VM tests leave graphical interaction

@@ -57,6 +57,10 @@ OBSERVER_FAILURE = re.compile(rb"(?m)^Dakota ISO guest failed at line ([1-9][0-9
 BOOT_SCRIPT_FAILURE = re.compile(
     rb"(?m)^Dakota ISO boot phase ([a-z-]{1,20}) failed at line ([1-9][0-9]{0,3})\r?$"
 )
+FOUNDATION_FAILURE = re.compile(
+    rb"(?m)^Dakota Foundation ([a-z-]{1,20}) failed during "
+    rb"(identity|account|manager|seed|network|activation|verification) at line ([1-9][0-9]{0,3})\r?\n"
+)
 BOOT_SCREEN_TEXT = (
     ("security violation", "security-violation-text"),
     ("access denied", "access-denied-text"),
@@ -135,6 +139,13 @@ class InstallerGuest(ISO["Guest"]):
             raise self.diagnostic(code) from None
 
 
+def foundation_failure(console, phase):
+    for marker in FOUNDATION_FAILURE.finditer(console):
+        if marker[1].decode("ascii") == phase:
+            return f"failed during {marker[2].decode('ascii')} at line {int(marker[3])}"
+    return None
+
+
 def installed_diagnostics(console, phase):
     complete = console[:console.rfind(b"\n") + 1]
     signals = (match[1].decode("ascii") for match in BOOT_STAGE.finditer(complete))
@@ -145,6 +156,8 @@ def installed_diagnostics(console, phase):
     observer = OBSERVER_FAILURE.search(complete)
     if observer:
         return stages, f"observer-failed at line {int(observer[1])}"
+    if failure := foundation_failure(complete, phase):
+        return stages, "Foundation " + failure
     for marker in BOOT_SCRIPT_FAILURE.finditer(complete):
         if marker[1].decode("ascii") == phase:
             return stages, f"phase-script-failed at line {int(marker[2])}"
@@ -467,11 +480,8 @@ class DesktopGuest(ISO["Guest"]):
     def check_failure(self):
         super().check_failure()
         # Report only fixed diagnostic labels, never the user's configuration.
-        failed = re.search(rb"(?m)^Dakota Foundation desktop failed during "
-                           rb"(identity|account|manager|seed|network|activation|verification) at line "
-                           rb"([1-9][0-9]{0,3})\r?$", self.output)
-        if failed:
-            raise RuntimeError(f"Desktop failed during {failed[1].decode()} at line {failed[2].decode()}")
+        if failure := foundation_failure(self.output, "desktop"):
+            raise RuntimeError("Desktop " + failure)
 
 
 def qualify(args, work):
@@ -590,8 +600,11 @@ def qualify(args, work):
         raise ValueError("Dakota ISO qualification requires a fresh boot for every phase")
     print("Starting a fresh connected boot for the installed Foundation user service", flush=True)
     command = desktop_arguments(qemu("Finite Dakota Qualification", "finite-dakota-iso-desktop"), revision)
+    monitor = boots / "desktop.sock"
+    command.extend(installed_devices("desktop", monitor, update_media))
     with tpm(state) as device, (boots / "desktop.log").open("xb") as log:
         with DesktopGuest([*command, *device], log, 4200) as guest:
+            check_installed_media(guest, monitor, native["qmp_command"], "desktop", firmware, work, separate_kit=False)
             desktop = guest.record("FINITE_DAKOTA_DESKTOP")
             if desktop.keys() != {"bootID", "provider", "foundation"}:
                 raise ValueError("Unexpected desktop receipt")

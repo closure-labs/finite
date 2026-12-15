@@ -23,15 +23,9 @@ boot_stage observer-passed
 # The booted Dakota filesystem is still the original read-only image.
 [[ ! -e /nix && ! -L /nix ]]
 [[ ,$(findmnt -n -o OPTIONS --mountpoint /), == *,ro,* ]]
-# No provisioning disk or installer media on any installed boot. Only the
-# stage phase has a second disk, checked below against the pinned update.
-# lsblk can also report in-memory zram swap devices as disks.
-disks=$(lsblk -dnro NAME,TYPE | awk '$2 == "disk" && $1 !~ /^zram[0-9]+$/ {n++} END {print n+0}')
-if [[ $phase == stage ]]; then
-  [[ $disks == 2 ]]
-else
-  [[ $disks == 1 ]]
-fi
+# The host verified the exact attached images via QMP. The observer checked
+# the ESP and encrypted root against the install target's virtio serial.
+[[ ! -e /dev/disk/by-id/virtio-finite-dakota-nix && ! -e /dev/disk/by-label/DAKOTANIX ]]
 control=/var/lib/finite-nix/control
 [[ ! -e /etc/sudoers.d/zz-finite-nix && ! -L /etc/sudoers.d/zz-finite-nix ]]
 for payload in /var/lib/finite-installer/{nix-provisioning.tar.gz,foundation.export.gz}; do

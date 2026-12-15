@@ -150,15 +150,12 @@ class DakotaIsoTests(unittest.TestCase):
 
     def test_guest_requires_a_single_automatic_first_boot_and_no_provisioning_disk(self):
         program = (ROOT / "scripts/dakota/qualify-iso-phase.sh").read_text()
-        block = program[program.index("disks=$(lsblk"):program.index("boot_stage nix-first-boot-verified")]
+        block = program[program.index("[[ ! -e /dev/disk/by-id/"):program.index("boot_stage nix-first-boot-verified")]
+        block = block.replace("/dev/disk/by-id/", "").replace("/dev/disk/by-label/", "")
         block = block.replace("/var/lib/finite-nix/control", ".").replace("/var/lib/finite-installer", ".")
         block = block.replace("/etc/sudoers.d/zz-finite-nix", "zz-finite-nix")
         mocks = r"""
-phase=$1 count=$2 start=$3 result=$4 active=$5
-lsblk() {
-  echo 'zram0 disk'
-  for ((i=0; i < count; i++)); do echo "vd$i disk"; done
-}
+phase=$1 start=$2 result=$3 active=$4
 systemctl() {
   case "$*" in
     'show -P ExecMainStartTimestampMonotonic finite-nix-first-boot.service') echo "$start" ;;
@@ -173,10 +170,10 @@ systemctl() {
             digest = "a" * 64
             receipt.write_text(digest + "\n")
 
-            def check(phase="begin", disks=1, start=42, result="success", active="yes"):
+            def check(phase="begin", start=42, result="success", active="yes"):
                 run = subprocess.run(
                     ["bash", "-euo", "pipefail", "-c", mocks + block + 'echo "$payload_sha256"',
-                     "qa", phase, str(disks), str(start), result, active],
+                     "qa", phase, str(start), result, active],
                     capture_output=True, text=True, cwd=directory)
                 if run.returncode == 0:
                     self.assertEqual(run.stdout, digest + "\n")
@@ -184,11 +181,14 @@ systemctl() {
 
             for phase in HARNESS["PHASES"]:
                 with self.subTest(phase=phase):
-                    disks = 2 if phase == "stage" else 1
                     start = 42 if phase == "begin" else 0
-                    self.assertTrue(check(phase, disks, start))
-                    self.assertFalse(check(phase, disks + 1, start))
-                    self.assertFalse(check(phase, disks, 0 if phase == "begin" else 42))
+                    self.assertTrue(check(phase, start))
+                    self.assertFalse(check(phase, 0 if phase == "begin" else 42))
+                    for name in ("virtio-finite-dakota-nix", "DAKOTANIX"):
+                        media = Path(directory) / name
+                        media.touch()
+                        self.assertFalse(check(phase, start))
+                        media.unlink()
             self.assertFalse(check(active="no"))
             self.assertFalse(check(result="failed"))
             grant = Path(directory) / "zz-finite-nix"
@@ -472,6 +472,17 @@ systemctl() {
         self.assertEqual(inspect(b"qemu-system-x86_64: Could not open private-file\n", "begin"),
                          ((), "qemu-storage"))
 
+    def test_installed_foundation_diagnostic_is_phase_specific_and_bounded(self):
+        inspect = HARNESS["installed_diagnostics"]
+        for phase in HARNESS["PHASES"]:
+            marker = f"Dakota Foundation {phase} failed during seed at line 117".encode()
+            outer = f"Dakota ISO boot phase {phase} failed at line 120\n".encode()
+            self.assertEqual(inspect(marker + b"\r\n" + outer, phase), ((), "Foundation failed during seed at line 117"))
+            for bad in (marker, marker + b" details\n", marker.replace(b"seed", b"private") + b"\n",
+                        marker.replace(b"117", b"12345") + b"\n"):
+                self.assertEqual(inspect(bad, phase), ((), None))
+            self.assertEqual(inspect(marker + b"\n", "desktop"), ((), None))
+
     def test_installed_guest_emits_new_stages_and_sanitizes_timeout_and_receipt_failures(self):
         guest_type = HARNESS["InstalledGuest"]
         guest = guest_type.__new__(guest_type)
@@ -527,7 +538,7 @@ systemctl() {
                 self.assertNotIn("private", log.getvalue())
 
     def test_every_installed_phase_has_a_private_monitor_and_only_its_own_media(self):
-        for phase in HARNESS["PHASES"]:
+        for phase in (*HARNESS["PHASES"], "desktop"):
             with self.subTest(phase=phase):
                 monitor = Path("boots") / f"{phase}.sock"
                 devices = HARNESS["installed_devices"](phase, monitor, ["update"])
