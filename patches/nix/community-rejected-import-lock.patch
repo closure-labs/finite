@@ -1,0 +1,55 @@
+--- a/src/libstore/unix/pathlocks.cc
++++ b/src/libstore/unix/pathlocks.cc
+@@ -137,7 +137,8 @@
+                 if (wait) {
+                     if (waitMsg != "")
+                         printError(waitMsg);
+-                    lockFile(fd.get(), ltWrite, true);
++                    if (!lockFile(fd.get(), ltWrite, true))
++                        continue;
+                 } else {
+                     /* Failed to lock this path; release all other
+                        locks. */
+@@ -151,7 +152,7 @@
+             /* Check that the lock file hasn't become stale (i.e.,
+                hasn't been unlinked). */
+             auto st = nix::fstat(fd.get());
+-            if (st.st_size != 0)
++            if (st.st_size != 0 || st.st_nlink == 0)
+                 /* This lock file has been unlinked, so we're holding
+                    a lock on a deleted file.  This means that other
+                    processes may create and acquire a lock on
+--- a/src/libstore/local-store.cc
++++ b/src/libstore/local-store.cc
+@@ -1097,8 +1097,12 @@
+             /* Lock the output path.  But don't lock if we're being called
+                from a build hook (whose parent process already acquired a
+                lock on this path). */
+-            if (!locksHeld.count(printStorePath(info.path)))
+-                outputLock.lockPaths({realPath});
++            bool freshLock = false;
++            if (!locksHeld.count(printStorePath(info.path))) {
++                freshLock = !repair && outputLock.tryLockNewImport(realPath);
++                if (!freshLock)
++                    outputLock.lockPaths({realPath});
++            }
+
+             /* The path may have been created by another process in the meantime, so check again. */
+             if (repair || !isValidPathUncached(info.path)) {
+@@ -1125,12 +1129,15 @@
+
+                 auto hashResult = hashSink.finish();
+
+-                if (hashResult.hash != info.narHash)
++                if (hashResult.hash != info.narHash) {
++                    if (freshLock)
++                        outputLock.deleteRejectedImportLock();
+                     throw Error(
+                         "hash mismatch importing path '%s';\n  specified: %s\n  got:       %s",
+                         printStorePath(info.path),
+                         info.narHash.to_string(HashFormat::SRI, true),
+                         hashResult.hash.to_string(HashFormat::SRI, true));
++                }
+
+                 if (hashResult.numBytesDigested != info.narSize)
+                     throw Error(

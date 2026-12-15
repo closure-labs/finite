@@ -34,6 +34,9 @@
       ../lib
       ../patches/nix/completed-resume-416.patch
       ../patches/nix/community-completed-resume-416.patch
+      ../patches/nix/rejected-import-lock.patch
+      ../patches/nix/community-rejected-import-lock.patch
+      ../patches/nix/determinate-rejected-import-lock.patch
       ../sources
       ../cosign.pub
       ../VERSION
