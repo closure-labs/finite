@@ -222,7 +222,7 @@ check_downloads() {
     # Collect both failures and still run the reverse transition. A failed or
     # inconclusive control prevents qualification, even if rollback succeeds.
     as_user timeout 180 env FINITE_DAKOTA_NO_KVM=1 python3 -I "$kit/completed-resume-416.py" "$runtime/bin" || resumed=false
-    FINITE_DAKOTA_NO_KVM=1 timeout 200 python3 -I "$kit/check-native-nix-nars.py" --runtime "$runtime" --uki-http || signed=false
+    FINITE_DAKOTA_NO_KVM=1 timeout 200 python3 -I "$kit/check-native-nix-nars.py" --runtime "$runtime" --check-rejection --uki-http || signed=false
 }
 
 change_provider() {

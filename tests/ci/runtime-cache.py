@@ -54,6 +54,9 @@ class RuntimeWriter(unittest.TestCase):
                          'lib/community-nix-backport.nix', 'patches/nix/community-completed-resume-416.patch',
                          'patches/nix/community-required-userns.patch', 'patches/nix/completed-resume-416.patch',
                          'patches/nix/determinate-required-userns.patch', 'scripts/dakota/check-provider-runtime.sh',
+                         'patches/nix/rejected-import-lock.patch',
+                         'patches/nix/community-rejected-import-lock.patch',
+                         'patches/nix/determinate-rejected-import-lock.patch',
                          'flake.lock'} <= set(triggers['push']['paths']))
         self.assertEqual(workflow['permissions'], {'contents': 'read'})
         job = workflow['jobs']['cache']

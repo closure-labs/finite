@@ -1,0 +1,50 @@
+--- a/src/libstore/unix/pathlocks.cc
++++ b/src/libstore/unix/pathlocks.cc
+@@ -138,7 +138,8 @@
+                     std::optional<Activity> act;
+                     if (waitMsg != "")
+                         act.emplace(*logger, lvlInfo, "WaitingForLock", Logger::Metadata{}, waitMsg);
+-                    lockFile(fd.get(), ltWrite, true);
++                    if (!lockFile(fd.get(), ltWrite, true))
++                        continue;
+                 } else {
+                     /* Failed to lock this path; release all other
+                        locks. */
+@@ -152,7 +153,7 @@
+             /* Check that the lock file hasn't become stale (i.e.,
+                hasn't been unlinked). */
+             auto st = nix::fstat(fd.get());
+-            if (st.st_size != 0)
++            if (st.st_size != 0 || st.st_nlink == 0)
+                 /* This lock file has been unlinked, so we're holding
+                    a lock on a deleted file.  This means that other
+                    processes may create and acquire a lock on
+--- a/src/libstore/local-store.cc
++++ b/src/libstore/local-store.cc
+@@ -1293,13 +1293,23 @@
+             /* Lock the output path.  But don't lock if we're being called
+                from a build hook (whose parent process already acquired a
+                lock on this path). */
+-            if (!locksHeld.count(printStorePath(info.path)))
+-                outputLock.lockPaths({realPath}, fmt("waiting for lock on '%s'", Magenta(printStorePath(info.path))));
++            bool freshLock = false;
++            if (!locksHeld.count(printStorePath(info.path))) {
++                freshLock = !repair && outputLock.tryLockNewImport(realPath);
++                if (!freshLock)
++                    outputLock.lockPaths({realPath}, fmt("waiting for lock on '%s'", Magenta(printStorePath(info.path))));
++            }
+
+             /* The path may have been created by another process in the meantime, so check again. */
+             if (repair || !isValidPathUncached(info.path)) {
+
+-                doAddToStore(info, source, repair);
++                try {
++                    doAddToStore(info, source, repair);
++                } catch (const HashMismatchError &) {
++                    if (freshLock)
++                        outputLock.deleteRejectedImportLock();
++                    throw;
++                }
+
+                 registerValidPath(info);
+             } else

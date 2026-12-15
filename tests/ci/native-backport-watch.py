@@ -172,7 +172,8 @@ class Watch(unittest.TestCase):
                 for expected in ('`nativeBackport` to `null`', 'DeterminateSystems/nix-src#750 is closed',
                                  'NixOS/nix#16722 is ' + ('merged' if pull['merged'] else 'closed'),
                                  '`v3.25.0` published 2026-12-08T10:00:00Z', 'total == writtenToSink',
-                                 'Determinate Nix 3.25.0', 'never merged', 'Manual cleanup'):
+                                 'Determinate Nix 3.25.0', 'never merged', 'Manual cleanup',
+                                 'Dakota pins', 'rejected-import tests', 'last consumer retires'):
                     self.assertIn(expected, body)
 
     def test_behaviour_proof_is_the_authority(self):

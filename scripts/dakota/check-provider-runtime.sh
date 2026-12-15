@@ -64,4 +64,4 @@ digest=$("$runtime/bin/nix" --extra-experimental-features 'nix-command blake3-ha
     hash file --type blake3 --base16 "$work/vector")
 [[ $digest == bafb1dfa52877517f57082bdf387ff591715fdf2fc7ed21478efebc5b0e1bbc1 ]]
 python3 -I "$fixture" "$runtime/bin/nix-prefetch-url"
-python3 -I scripts/bluebuild/check-native-nix-nars.py --runtime "$runtime" --isolated-selftest "$work/store"
+python3 -I scripts/bluebuild/check-native-nix-nars.py --runtime "$runtime" --check-rejection --isolated-selftest "$work/store"

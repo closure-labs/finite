@@ -12,6 +12,9 @@ on:
       - lib/native-nix-backport.nix
       - lib/project-policy.nix
       - patches/nix/community-completed-resume-416.patch
+      - patches/nix/rejected-import-lock.patch
+      - patches/nix/community-rejected-import-lock.patch
+      - patches/nix/determinate-rejected-import-lock.patch
       - patches/nix/community-required-userns.patch
       - patches/nix/completed-resume-416.patch
       - patches/nix/determinate-required-userns.patch

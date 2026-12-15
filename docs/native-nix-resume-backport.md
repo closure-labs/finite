@@ -74,6 +74,17 @@ the active daemon's mapped library, domain and inherited sandbox settings. When 
 these checks before retiring the patch. The Determinate retirement switch
 below is independent of this pin.
 
+### Import locks
+
+Both patched runtimes also retire their own fresh import lock after
+rejecting a corrupt NAR. The 416 test alone cannot demonstrate this.
+Run `scripts/bluebuild/check-native-nix-nars.py` with `--check-rejection`
+and a disposable `--isolated-selftest` directory for each candidate.
+This checks that a failed import leaves no new lock, preserves a
+pre-existing lock and allows a valid retry of the same signed path.
+The [UKI notes](../experiments/dakota-foundation/procfs.md#rejected-imports)
+explain the SELinux implications across provider switches.
+
 ## Workflow privileges and verified results
 
 Run isolated transfer and signed-NAR fixtures as an ordinary user with a
@@ -237,12 +248,15 @@ and changes nothing.
 
 ### After the switch pull request merges
 
-Manual, as an ordinary reviewed change:
+Review the independent Dakota pins and the import-lock test before
+removing shared inputs. Use an ordinary reviewed change for cleanup.
 
-1. Delete the `native-nix` input from `flake.nix` and `flake.lock`.
-2. Delete `lib/native-nix-backport.nix` and `patches/nix/`, and their entries
-   in `scripts/ci/native-nix-selection.py`, `scripts/ci/vm-selection.py` and
-   the tests that name them.
+1. Keep the `native-nix` input in `flake.nix` and `flake.lock` while the
+   Dakota provisioning payload still imports it.
+2. Remove `lib/native-nix-backport.nix` and individual patches only after
+   their last consumer retires. Community Nix also uses `patches/nix/`,
+   including `rejected-import-lock.patch`. Keep the selectors and tests
+   for every active input.
 3. Delete the guarded text in `lib/image-payload.nix` and the pinned branches
    in `install-determinate-nix.sh`, `install-native-nix-runtime`,
    `check-native-nix-guest.py`, `vm-acceptance.sh` and `vm-functional.sh`.
