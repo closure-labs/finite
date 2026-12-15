@@ -226,7 +226,10 @@ detached after initial provisioning. Later boots check that the service and
 shared store survive without reinstalling the kit.
 
 Both Foundation UKI trials must also prove live AppArmor enforcement,
-service isolation and GC safety. The packaged evidence requires
+service isolation and GC safety. Each successful UKI boot must pass
+the pinned Foundation aspect's privileged verifier. The Home Manager
+hook reports status to the user and cannot establish enforcement.
+The packaged evidence requires
 `appArmorEnforcing`, `serviceIsolation` and `liveGc` for each UKI provider,
 alongside the copied-store round trip, HTTP 416 recovery and signed NAR
 controls. AppArmor evidence covers the vendor policy. Nix has no dedicated

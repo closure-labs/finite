@@ -17,7 +17,7 @@ grep -Fxq "FROM $upstream@$digest" "$here/native/Containerfile"
 
 context=$(mktemp -d)
 trap 'rm -r -- "$context"' EXIT
-cp "$here/uki/"{Containerfile,10-dakota-uki.toml,10-snap-confine.conf} "$context/"
+cp "$here/uki/"{Containerfile,10-dakota-uki.toml} "$context/"
 identity=$repo/sources/boot-signing.json
 certificate=$(jq -er .certificate "$identity")
 camera_inputs=()
@@ -25,12 +25,22 @@ if [[ $# == 4 ]]; then
     camera_inputs+=(scripts/dakota/xps9350-webcam/softisp/ov02c10.yaml)
 fi
 git -C "$repo" diff --quiet HEAD -- experiments/dakota-foundation "${camera_inputs[@]}" \
-    sources/{boot-signing,dakota,dakota-determinate-successor,dakota-community-nix}.json \
+    .tack/ lib/project-policy.nix sources/{foundation,boot-signing,dakota,dakota-determinate-successor,dakota-community-nix}.json \
     flake.nix flake.lock scripts/dakota/provisioning-payload.nix lib/{native,community}-nix-backport.nix \
     patches/nix/ "$certificate" || {
     echo 'Commit the image inputs before building a revision-labeled UKI root.' >&2
     exit 1
 }
+# Stage only the two files exported by the pinned Foundation aspect. Keep
+# the base image directory modes and do not copy a Nix closure into /usr.
+overlay=$(nix build --impure --no-update-lock-file --no-write-lock-file --no-link --print-out-paths \
+    --file "$here/uki/apparmor.nix" overlay)
+[[ $overlay =~ ^/nix/store/[a-z0-9]{32}-foundation-dakota-apparmor$ ]]
+for file in "$overlay/usr/lib/bootc/kargs.d/20-foundation-apparmor.toml" \
+    "$overlay/usr/lib/systemd/system/apparmor.service.d/10-snap-confine.conf"; do
+    [[ -f $file && -s $file && ! -L $file ]]
+    install -m 0644 "$file" "$context/"
+done
 cp "$repo/$certificate" "$context/finite-boot.pem"
 actual=$(openssl x509 -in "$context/finite-boot.pem" -outform DER | sha256sum)
 [[ ${actual%% *} == "$(jq -er .certificateDerSha256 "$identity")" ]]

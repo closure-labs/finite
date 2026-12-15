@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -18,14 +19,16 @@ spec.loader.exec_module(sealer)
 
 
 class KernelArguments(unittest.TestCase):
-    def arguments(self, text, *, profile=None, extra=None):
+    def arguments(self, text, *, profile=None, foundation=None, extra=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             config = root / 'usr/lib/bootc/kargs.d'
             config.mkdir(parents=True)
-            (config / '00-native.toml').write_text(text)
+            (config / '10-native.toml').write_text(text)
+            if foundation is not None:
+                (config / '20-foundation-apparmor.toml').write_text(foundation)
             if extra is not None:
-                (config / '20-vendor.toml').write_text('kargs = ' + json.dumps(extra))
+                (config / '30-vendor.toml').write_text('kargs = ' + json.dumps(extra))
             return sealer.kernel_arguments(root, 'a' * 128, profile=profile)
 
     def test_strict_native_arguments_include_exact_imported_digest(self):
@@ -35,7 +38,16 @@ class KernelArguments(unittest.TestCase):
     def test_dakota_selects_apparmor_before_signing_and_on_the_final_uki(self):
         profile = sealer.dakota.PROFILE
         config = (ROOT / 'experiments/dakota-foundation/uki/10-dakota-uki.toml').read_text()
-        args = self.arguments(config, profile=profile, extra=['rhgb', 'quiet', 'lockdown=integrity'])
+        overlay = os.environ.get('FINITE_TEST_DAKOTA_APPARMOR')
+        if overlay is None:
+            # Standalone Python runs can exercise the signer without a Nix store.
+            self.assertNotEqual(os.environ.get('FINITE_HERMETIC_CHECK'), 'true',
+                                'The hermetic check requires the pinned Foundation overlay')
+            foundation = 'kargs = ["security=apparmor"]'
+        else:
+            foundation = (Path(overlay) / 'usr/lib/bootc/kargs.d/20-foundation-apparmor.toml').read_text()
+        args = self.arguments(config, profile=profile, foundation=foundation,
+                              extra=['rhgb', 'quiet', 'lockdown=integrity'])
         self.assertEqual(args.split().count('security=apparmor'), 1)
         self.assertIn('lockdown=integrity', args.split())
         digest = sealer.verification.digest_arguments
@@ -44,11 +56,11 @@ class KernelArguments(unittest.TestCase):
                       'apparmor.mode=complain', 'systemd.mask=apparmor.service', 'audit=0',
                       'enforcing=0', 'selinux=0', '--', 'quiet"'):
             with self.subTest(extra=extra, stage='before'), self.assertRaisesRegex(ValueError, 'AppArmor'):
-                self.arguments(config, profile=profile, extra=[extra])
+                self.arguments(config, profile=profile, foundation=foundation, extra=[extra])
             with self.subTest(extra=extra, stage='after'), self.assertRaisesRegex(ValueError, 'AppArmor'):
                 digest(extra + ' ' + args, profile=profile)
         with self.assertRaisesRegex(ValueError, 'AppArmor'):
-            self.arguments('kargs = ["rw"]', profile=profile)
+            self.arguments(config, profile=profile)
         for invalid in ('', 'security=selinux', 'quiet\0 security=apparmor'):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, 'AppArmor'):
                 digest(args.replace('security=apparmor', invalid), profile=profile)

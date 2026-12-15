@@ -21,11 +21,27 @@ into each UKI. No `updatectl` step is needed. The kernel selects AppArmor
 as its major security module in place of its compiled SELinux default.
 The stock Type 1 ISO keeps Dakota's original settings.
 
-Dakota supplies the policy and enables `apparmor.service`. On a fresh disk
-the loader needs a directory for local snap-confine rules before it parses
-that profile. A service drop-in runs just the vendor tmpfiles rule for this
-directory. The regular tmpfiles and AppArmor units can otherwise start in
-either order.
+Dakota supplies the profiles and enables `apparmor.service`. The pinned
+Foundation `home/apparmor` Den aspect supplies the kernel argument, a loader
+drop-in and a verifier through [apparmor.nix](apparmor.nix). The drop-in
+runs the vendor tmpfiles rule for the snap-confine include directory before
+the first policy load. Finite independently checks the kernel arguments
+before signing and on the finished UKI.
+
+The `bluefin-gnomeos` Home Manager hook reports the module and loader
+status as an ordinary user. Qualification runs Foundation's stricter
+`--verify` check as root on each installed boot, including the clean
+installer trial. The VM receives the verifier as a systemd credential
+and checks its digest before running it with Dakota's Bash and coreutils.
+This works before provisioning and leaves the guest Nix store untouched.
+
+To run Foundation's aspect tests and build the two host inputs from
+the repository root, use
+
+```sh
+nix build --impure --no-link --print-out-paths --no-update-lock-file --no-write-lock-file \
+  --file experiments/dakota-foundation/uki/apparmor.nix check overlay verifier
+```
 
 After boot, verify the selection, loader and two enforcing profiles.
 

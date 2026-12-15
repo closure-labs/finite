@@ -69,39 +69,27 @@ findmnt -nr -o OPTIONS --mountpoint / | tr ',' '\n' | grep -qx verity=require
 cat /proc/cmdline
 cat /sys/kernel/security/lockdown
 grep -Eq '\[(integrity|confidentiality)\]' /sys/kernel/security/lockdown
-if ! systemctl is-enabled apparmor.service || ! systemctl is-active apparmor.service; then
-    journalctl --boot --no-pager -u apparmor.service
+# This credential comes from the host's pinned Foundation build. Check it
+# before running the strict probe, including before the first Nix install.
+verifier=${CREDENTIALS_DIRECTORY:?}/foundation-apparmor-verify
+[[ -s $verifier && $2 =~ ^[a-f0-9]{64}$ ]]
+[[ $(sha256sum < "$verifier") == "$2  -" ]]
+if ! "$BASH" "$verifier" --verify; then
+    journalctl --boot --no-pager -u apparmor.service >&2
     exit 1
 fi
+echo FINITE_UKI_VM_APPARMOR_ENFORCING
 
 python3 - <<'PY'
 import json
 from pathlib import Path
 import subprocess
 
-
-def verify_apparmor(cmdline, lsm, enabled, mode, profiles):
-    selectors = [arg for arg in cmdline if arg.partition('=')[0] in ('security', 'lsm', 'apparmor')
-                 or arg.startswith('apparmor.')]
-    if selectors != ['security=apparmor'] or 'apparmor' not in lsm.strip().split(',') or enabled.strip() != 'Y':
-        raise ValueError('AppArmor was not selected and active on this UKI boot')
-    # Check the ordinary vendor policy and the profile with a first-boot
-    # dependency on the snapd state directory.
-    expected = {'ping (enforce)', '/usr/lib/snapd/snap-confine (enforce)'}
-    if mode.strip() != 'enforce' or not expected.issubset(profiles.splitlines()):
-        raise ValueError('Missing enforcing Dakota AppArmor policy')
-
-
 state = json.loads(subprocess.check_output(['bootc', 'status', '--json']))['status']['booted']
 cfs = state['composefs']
 assert cfs['bootType'] == 'Uki' and cfs['bootloader'] == 'systemd' and cfs['missingVerityAllowed'] is False
 cmdline = Path('/proc/cmdline').read_text().split()
 assert not {'enforcing=0', 'selinux=0', 'audit=0'}.intersection(cmdline)
-verify_apparmor(cmdline, Path('/sys/kernel/security/lsm').read_text(),
-                Path('/sys/module/apparmor/parameters/enabled').read_text(),
-                Path('/sys/module/apparmor/parameters/mode').read_text(),
-                Path('/sys/kernel/security/apparmor/profiles').read_text())
-print('FINITE_UKI_VM_APPARMOR_ENFORCING', flush=True)
 assert not Path('/usr/lib/systemd/system/finite-selinux-policy.service').exists()
 assert not Path('/usr/lib/systemd/system/finite-nix-relabel.service').exists()
 assert cmdline.count('composefs.digest=v1-sha512-12:' + cfs['verity']) == 1

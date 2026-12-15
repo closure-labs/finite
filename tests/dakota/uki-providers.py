@@ -1,5 +1,6 @@
 """Exercise UKI test admission and guest evidence checks without a signing key or KVM."""
 import contextlib
+import hashlib
 import json
 from pathlib import Path
 import runpy
@@ -54,16 +55,20 @@ class ProviderChecks(unittest.TestCase):
 
     def test_only_overlay_receives_switch_authority(self):
         installed = VM['installed']
-        for action in ('verify', 'stage', 'rollback', 'roundtrip'):
+        verifier = 'test verifier'
+        for action in ('verify', 'stage', 'rollback', 'roundtrip', 'installer-install', 'installer-verify'):
             with self.subTest(action=action):
                 guest, credentials = Mock(), Mock(return_value=[])
                 iso = dict(tpm=lambda path: contextlib.nullcontext([]), credentials=credentials)
-                with patch.dict(installed.__globals__, guest=guest, ISO=iso):
-                    installed(ROOT, action, action, provider='community')
+                provider = None if action.startswith('installer-') else 'community'
+                with patch.dict(installed.__globals__, guest=guest, ISO=iso, apparmor_verifier=lambda: verifier):
+                    installed(ROOT, action, action, provider=provider)
                 args = guest.call_args.args[2]
                 target, = [arg for arg in args if 'file=target.raw' in arg]
                 fields = credentials.call_args.args[2]
-                self.assertEqual(fields['finite-nix-provider'], 'community')
+                self.assertEqual(fields.get('finite-nix-provider'), provider)
+                self.assertEqual(fields['foundation-apparmor-verify'], verifier)
+                self.assertEqual(credentials.call_args.args[1].split()[-1], hashlib.sha256(verifier.encode()).hexdigest())
                 self.assertEqual('snapshot=on' in target, action == 'roundtrip')
                 self.assertEqual('finite-provider-roundtrip' in fields, action == 'roundtrip')
 
@@ -281,6 +286,9 @@ journalctl() {
         images = [(folder / name / 'Containerfile').read_text() for name in ('native', 'uki')]
         self.assertIn('ARG ROOT_IMAGE=localhost/finite-dakota-foundation:20261210\n', images[1])
         self.assertIn('/usr/lib/systemd/system/apparmor.service.d/10-snap-confine.conf', images[1])
+        self.assertIn('/usr/lib/bootc/kargs.d/20-foundation-apparmor.toml', images[1])
+        self.assertNotIn('apparmor', (folder / 'uki/10-dakota-uki.toml').read_text())
+        self.assertFalse((folder / 'uki/10-snap-confine.conf').exists())
         self.assertNotIn('apparmor', images[0])
         self.assertNotIn('apparmor', VM['BOOTSTRAP'])
         self.assertIn('finite-nix-daemon.socket.d/10-prepare.conf', images[0])
@@ -298,22 +306,43 @@ journalctl() {
         for source in [*images, (folder / 'uki/10-dakota-uki.toml').read_text(), ' '.join(guest.call_args.args[2])]:
             self.assertNotRegex(source, 'enforcing=0|selinux=0|audit=0|fedora-bootc|foundation-selinux')
 
-    def test_apparmor_requires_live_kernel_enforcement_and_vendor_profiles(self):
+    def test_only_portable_foundation_verifier_can_be_delivered(self):
+        verifier = VM['apparmor_verifier'].__wrapped__
+        store = '/nix/store/' + 'a' * 32 + '-foundation-dakota-apparmor-verify'
+        script = '#!/nix/store/bash/bin/bash\nexit 0\n'
+        with patch.object(subprocess, 'check_output', return_value=store) as build, \
+                patch.object(Path, 'read_text', return_value=script) as read:
+            self.assertEqual(verifier(), script)
+            self.assertEqual(build.call_args.args[0][-2:], [
+                ROOT / 'experiments/dakota-foundation/uki/apparmor.nix', 'verifier'])
+            for invalid in ('', '#!/bin/bash\n', script + '/nix/store/example/bin/cat'):
+                read.return_value = invalid
+                with self.assertRaises(ValueError):
+                    verifier()
+            for invalid in ('', '/tmp/verifier', store + '\n' + store):
+                build.return_value = invalid
+                with self.assertRaises(ValueError):
+                    verifier()
+
+    def test_enforcement_requires_intact_credential_and_successful_strict_check(self):
         source = VM['GUEST']
-        checks = {}
-        exec(source[source.index('def verify_apparmor('):source.index('state = json.loads(')], checks)
-        verify = checks['verify_apparmor']
-        cmdline = ['rw', 'security=apparmor']
-        lsm = 'lockdown,capability,landlock,apparmor,bpf,ima'
-        profiles = 'ping (enforce)\n/usr/lib/snapd/snap-confine (enforce)\nexample (complain)\n'
-        good = [cmdline, lsm, 'Y', 'enforce', profiles]
-        verify(*good)
-        for index, value in ((0, []), (0, cmdline * 2), (0, cmdline + ['lsm=apparmor']),
-                             (0, cmdline + ['apparmor=0']), (1, 'lockdown,noapparmor'), (2, 'N'),
-                             (3, 'complain'), (4, ''), (4, profiles.replace('ping', 'other')),
-                             (4, profiles.replace('snap-confine (enforce)', 'snap-confine (complain)'))):
-            with self.subTest(index=index, value=value), self.assertRaises(ValueError):
-                verify(*good[:index], value, *good[index + 1:])
+        start = source.index('verifier=${CREDENTIALS_DIRECTORY')
+        probe = source[start:source.index(APPARMOR, start) + len(APPARMOR)]
+        good = '[[ $# == 1 && $1 == --verify ]]\n'
+        failed = 'exit 1\n'
+        with tempfile.TemporaryDirectory() as directory:
+            credential = Path(directory) / 'foundation-apparmor-verify'
+            for content, expected, success in ((None, good, False), ('', '', False), (good, failed, False),
+                                               (failed, failed, False), (good, good, True)):
+                with self.subTest(content=content, expected=expected):
+                    if content is not None:
+                        credential.write_text(content)
+                    result = subprocess.run([
+                        'bash', '-euc', 'CREDENTIALS_DIRECTORY=$1; journalctl() { :; }\n' + probe,
+                        'guest', directory, hashlib.sha256(expected.encode()).hexdigest(),
+                    ], text=True, capture_output=True)
+                    self.assertEqual(result.returncode == 0, success, result.stderr)
+                    self.assertEqual(result.stdout, APPARMOR if success else '')
 
     def test_apparmor_evidence_must_be_a_unique_guest_marker(self):
         self.assertIs(VM['compare'](BOOT, IMAGE)['appArmorEnforcing'], True)

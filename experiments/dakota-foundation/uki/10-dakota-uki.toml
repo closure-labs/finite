@@ -1,3 +1,2 @@
 # The Type 1 installer supplied rw and systemd.firstboot outside kargs.d.
-# Sign GNOME OS's AppArmor addon argument into each bootc UKI.
-kargs = ["rw", "systemd.firstboot=no", "security=apparmor"]
+kargs = ["rw", "systemd.firstboot=no"]

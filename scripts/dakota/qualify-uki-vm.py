@@ -2,6 +2,7 @@
 """Install and boot the independently verified Dakota UKI in disposable QEMU guests."""
 import argparse
 from collections import Counter
+from functools import cache
 import hashlib
 import json
 import os
@@ -150,12 +151,36 @@ def make_firmware(work, vmtools, cert):
         (work / variables / 'tpm').mkdir(mode=0o700, parents=True)
 
 
+@cache
+def apparmor_verifier():
+    """Deliver the pinned verifier even on a clean boot with no Nix store."""
+    output = subprocess.check_output([
+        'nix', 'build', '--impure', '--no-update-lock-file', '--no-write-lock-file',
+        '--no-link', '--print-out-paths', '--file',
+        REPO / 'experiments/dakota-foundation/uki/apparmor.nix', 'verifier',
+    ], text=True).strip()
+    if not re.fullmatch(r'/nix/store/[a-z0-9]{32}-foundation-dakota-apparmor-verify', output):
+        raise ValueError('Unexpected Foundation AppArmor verifier output')
+    script = (Path(output) / 'bin/foundation-dakota-apparmor-verify').read_text()
+    # The guest supplies its own Bash. A store reference in the body would
+    # make the installer test depend on an already provisioned system.
+    shebang, _, body = script.partition('\n')
+    if not shebang.endswith('/bin/bash') or not body.strip() or '/nix/store/' in body:
+        raise ValueError('The Foundation verifier must run with Dakota system tools')
+    return script
+
+
 def installed(work, phase, action, *, negative=False, media=(), update_manifest=None, provider=None):
     variables = 'missing-mok' if negative else 'trusted'
+    command = f'/usr/bin/bash %d/finite-dakota-qa {action}'
+    verifier = None if negative else apparmor_verifier()
     with ISO['tpm'](work / variables / 'tpm') as tpm:
         # Let the desktop boot transaction complete while the observer runs.
         # bootc starts a separate systemd service when staging an update.
         extras = {'systemd.unit-dropin.finite-dakota-iso.service': '[Service]\nType=exec\n'}
+        if verifier is not None:
+            extras['foundation-apparmor-verify'] = verifier
+            command += ' ' + hashlib.sha256(verifier.encode()).hexdigest()
         if update_manifest:
             extras['finite-uki-update-manifest'] = update_manifest
         if provider:
@@ -173,7 +198,7 @@ def installed(work, phase, action, *, negative=False, media=(), update_manifest=
             '-chardev', f'file,id=evidence,path={phase}.records',
             '-device', 'virtio-serial-pci,id=evidencebus',
             '-device', 'virtserialport,bus=evidencebus.0,chardev=evidence,name=org.finite.qualification',
-            *ISO['credentials'](GUEST, f'/usr/bin/bash %d/finite-dakota-qa {action}', extras),
+            *ISO['credentials'](GUEST, command, extras),
         ], 1200 if action == 'stage' or provider or action.startswith('installer-') else 240, negative=negative)
 
 
