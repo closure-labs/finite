@@ -33,9 +33,10 @@ else
   [[ $disks == 1 ]]
 fi
 control=/var/lib/finite-nix/control
-payload=/var/lib/finite-installer/nix-provisioning.tar.gz
 [[ ! -e /etc/sudoers.d/zz-finite-nix && ! -L /etc/sudoers.d/zz-finite-nix ]]
-[[ ! -e $payload && ! -L $payload ]]
+for payload in /var/lib/finite-installer/{nix-provisioning.tar.gz,foundation.export.gz}; do
+  [[ ! -e $payload && ! -L $payload ]]
+done
 [[ -f $control/payload.sha256 && ! -L $control/payload.sha256 ]]
 IFS= read -r payload_sha256 < "$control/payload.sha256"
 [[ $payload_sha256 =~ ^[0-9a-f]{64}$ && $(stat -c %s "$control/payload.sha256") == 65 ]]
@@ -115,6 +116,7 @@ boot_stage nix-runtime-check
 (check_provider_runtime "$(systemctl show --property=MainPID --value finite-nix-daemon.service)" "$state/runtime.json")
 [[ ! -e /nix && ! -L /nix ]]
 boot_stage nix-daemon-verified
+foundation=$(/usr/bin/bash "$CREDENTIALS_DIRECTORY/finite-dakota-home" "$phase")
 boot_manifest=$(bootc status --json | jq -er .status.booted.image.imageDigest)
 [[ $boot_manifest == "$(jq -er .manifestDigest <<< "$observed")" ]]
 
@@ -163,12 +165,12 @@ fi
 boot_stage receipt-ready
 jq -cn --arg phase "$phase" --arg staged "$staged_manifest" --arg verity "$staged_verity" \
   --arg rollback "$rollback_verity" --argjson queued "$rollback_queued" --argjson boot "$observed" \
-  --arg witness "$witness" --arg provider "$provider" --arg payload "$payload_sha256" '
+  --argjson foundation "$foundation" --arg witness "$witness" --arg provider "$provider" --arg payload "$payload_sha256" '
   {marker:"FINITE_DAKOTA_ISO_BOOT",value:($boot + {
     phase:$phase, stagedManifestDigest:$staged,stagedRootVerity:$verity,
     rollbackRootVerity:$rollback,rollbackQueued:$queued,
     nix:{provider:$provider,payloadSha256:$payload,daemonActive:true,ordinaryUsers:2,hostNixAbsent:true,rootReadOnly:true,
-         privateNixMount:true,witness:$witness}
+         privateNixMount:true,witness:$witness,foundation:$foundation}
   })}' > /dev/virtio-ports/org.finite.qualification
 sync
 systemctl poweroff

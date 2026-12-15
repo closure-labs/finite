@@ -84,15 +84,25 @@ class DakotaIsoTests(unittest.TestCase):
             payload = Path(directory) / "nix-provisioning.tar.gz"
             payload.write_bytes(b"embedded runtimes")
             digest = hashlib.sha256(payload.read_bytes()).hexdigest()
+            archive = payload.with_name("foundation.export.gz")
+            archive.write_bytes(b"pinned tools and template")
+            foundation = hashlib.sha256(archive.read_bytes()).hexdigest()
             with patch.dict(prepare.__globals__, {"NIX_PAYLOAD": payload}):
-                prepare("determinate", digest)
+                prepare("determinate", digest, foundation)
                 with self.assertRaisesRegex(error, "^nix-provider$"):
-                    prepare("other", digest)
+                    prepare("other", digest, foundation)
                 for invalid in ("0" * 64, digest + "\n"):
                     with self.assertRaisesRegex(error, "^nix-payload$"):
-                        prepare("community", invalid)
+                        prepare("community", invalid, foundation)
+                for invalid in (digest, "", foundation + "\n"):
+                    with self.assertRaisesRegex(error, "^foundation-payload$"):
+                        prepare("community", digest, invalid)
+                archive.chmod(0o666)
+                with self.assertRaisesRegex(error, "^foundation-payload$"):
+                    prepare("community", digest, foundation)
+                archive.chmod(0o600)
                 run.assert_not_called()
-                prepare("community", digest)
+                prepare("community", digest, foundation)
                 run.assert_called_once_with(
                     ["/usr/bin/setpriv", "--reuid=live", "--regid=live", "--init-groups", "--reset-env",
                      "/usr/bin/sudo", "-n", "/etc/finite-nix/select-provider", "community"],
@@ -100,17 +110,17 @@ class DakotaIsoTests(unittest.TestCase):
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 run.side_effect = subprocess.CalledProcessError(1, "private selector output")
                 with self.assertRaisesRegex(error, "^nix-provider$"):
-                    prepare("community", digest)
+                    prepare("community", digest, foundation)
                 payload.chmod(0o666)
                 with self.assertRaisesRegex(error, "^nix-payload$"):
-                    prepare("determinate", digest)
+                    prepare("determinate", digest, foundation)
                 payload.chmod(0o600)
                 target = payload.rename(payload.with_suffix(".other"))
                 with self.assertRaisesRegex(error, "^nix-payload$"):
-                    prepare("determinate", digest)
+                    prepare("determinate", digest, foundation)
                 payload.symlink_to(target)
                 with self.assertRaisesRegex(error, "^nix-payload$"):
-                    prepare("determinate", digest)
+                    prepare("determinate", digest, foundation)
 
     def test_payload_digest_is_required_in_the_iso_and_every_installed_boot(self):
         digest = HARNESS["payload_digest"]({"nixPayloadSha256": "a" * 64})
@@ -188,10 +198,14 @@ systemctl() {
             grant.symlink_to("absent")
             self.assertFalse(check())
             grant.unlink()
-            archive = Path(directory) / "nix-provisioning.tar.gz"
-            archive.touch()
-            self.assertFalse(check())
-            archive.unlink()
+            for name in ("nix-provisioning.tar.gz", "foundation.export.gz"):
+                archive = Path(directory) / name
+                archive.touch()
+                self.assertFalse(check())
+                archive.unlink()
+                archive.symlink_to("absent")
+                self.assertFalse(check())
+                archive.unlink()
             for malformed in (digest, digest + "\n\n", digest.upper() + "\n", "0\n"):
                 receipt.write_text(malformed)
                 self.assertFalse(check())
@@ -272,10 +286,14 @@ systemctl() {
         scripts = ROOT / "scripts/dakota"
         program = (scripts / "qualify-iso-phase.sh").read_bytes()
         observer = (scripts / "qualify-dakota-iso-guest.sh").read_bytes()
+        home = (scripts / "qualify-iso-home.sh").read_bytes()
+        revision = HARNESS["PROOF"]["foundation_revision"]()
         command = "/usr/bin/bash %d/finite-dakota-qa tpm community"
         args = HARNESS["credentials"](program.decode(), command,
-                                      {"finite-dakota-observer": observer.decode()}, stock_installed=True)
-        self.assertEqual(args[::2], ["-smbios"] * 5)
+                                      {"finite-dakota-observer": observer.decode(),
+                                       "finite-dakota-home": home.decode(),
+                                       "finite-foundation-revision": revision}, stock_installed=True)
+        self.assertEqual(args[::2], ["-smbios"] * 7)
         prefix = "type=11,value=io.systemd.credential.binary:"
         credentials = {}
         for value in args[1::2]:
@@ -296,6 +314,37 @@ systemctl() {
                              b"[Unit]\nWants=finite-dakota-iso.service\n")
         self.assertEqual(credentials["finite-dakota-qa"], program)
         self.assertEqual(credentials["finite-dakota-observer"], observer)
+        self.assertEqual(credentials["finite-dakota-home"], home)
+        self.assertLess(sum(len(value) for value in args[1::2]), 64 * 1024)
+        self.assertEqual(credentials["finite-foundation-revision"], revision.encode())
+        self.assertIn(b"LoadCredential=finite-dakota-home\n", credentials[unit_id])
+        self.assertIn(b"LoadCredential=finite-foundation-revision\n", credentials[unit_id])
+
+    def test_only_separate_desktop_boot_can_download_the_user_profile(self):
+        command = ["-no-reboot", "-nic", "none", "-m", "6144"]
+        revision = HARNESS["PROOF"]["foundation_revision"]()
+        desktop = HARNESS["desktop_arguments"](command, revision)
+        self.assertEqual(command[2], "none")
+        self.assertEqual(desktop[2], "user,model=virtio-net-pci,ipv6=off")
+        credentials = {}
+        for value in desktop[len(command) + 1::2]:
+            name, encoded = value.split("binary:", 1)[1].split("=", 1)
+            credentials[name] = base64.b64decode(encoded, validate=True)
+        self.assertEqual(credentials["finite-foundation-revision"], revision.encode())
+        self.assertEqual(credentials["finite-dakota-qa"],
+                         (ROOT / "scripts/dakota/qualify-iso-home.sh").read_bytes())
+        self.assertIn(b"ExecStart=/usr/bin/bash %d/finite-dakota-qa desktop\n",
+                      credentials["systemd.extra-unit.finite-dakota-iso.service"])
+        for unsafe in ([], ["-nic", "user"], command + ["-nic", "none"]):
+            with self.assertRaisesRegex(ValueError, "isolated stock VM"):
+                HARNESS["desktop_arguments"](unsafe, revision)
+
+    def test_desktop_errors_do_not_disclose_guest_data(self):
+        guest_type = HARNESS["DesktopGuest"]
+        guest = guest_type.__new__(guest_type)
+        guest.output = b"personal data\nDakota Foundation desktop failed during activation at line 128\r\n"
+        with self.assertRaisesRegex(RuntimeError, "^Desktop failed during activation at line 128$"):
+            guest.check_failure()
 
     def test_requires_the_stock_recovery_key_format(self):
         key = "-".join(["cbdefghi"] * 8)

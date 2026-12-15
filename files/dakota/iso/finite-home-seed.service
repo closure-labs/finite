@@ -1,0 +1,13 @@
+[Unit]
+Description=Initialize this account's pinned Finite GNOME configuration
+ConditionUser=!@system
+ConditionKernelCommandLine=!dakota.live
+ConditionPathExists=/var/lib/finite-nix/control/foundation.json
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 -I /etc/finite-nix/home-first-login seed
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,217 @@
+#!/usr/bin/python3 -I
+"""Seed an editable Foundation consumer offline, then activate in the desktop."""
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+
+
+STATE = Path('/var/lib/finite-nix')
+STORE = Path('/nix')
+TOOLS = STATE / 'home-tools/bin'
+SHARE = STATE / 'home-tools/share/finite'
+SEEDS = Path('/etc/finite/home-profiles')
+NOTIFY = Path('/usr/bin/notify-send')
+DMI = Path('/sys/class/dmi/id')
+MARKER = '.finite-activation-pending'
+FILES = ('flake.nix', 'flake.lock', 'foundation.json', 'finite-template.json',
+         'customize.nix', 'modules/local.nix', 'profile.json')
+
+
+def read(path):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as source:
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            raise ValueError(f'Expected a regular file at {path}')
+        return source.read()
+
+
+def environment():
+    if not STORE.samefile('/var/home/nix') or not (STATE / 'control/ready').is_file():
+        raise ValueError('Finite Nix is unavailable in the desktop session')
+    runtime = (STATE / 'control/runtime').read_text().strip()
+    provider = (STORE / '.finite-provider').read_text().strip()
+    package = {'determinate': 'determinate-nix', 'community': 'nix'}.get(provider)
+    if not package or not re.fullmatch(r'/nix/store/[0-9a-z]{32}-' + package + r'-[0-9]+\.[0-9]+\.[0-9]+', runtime):
+        raise ValueError('Unexpected Nix provider or runtime')
+    os.environ.update(PATH=f'{runtime}/bin:{TOOLS}:/usr/bin:/bin', NIX_REMOTE='daemon',
+                      NIX_CONF_DIR=str(STATE / 'control/config'),
+                      FINITE_RUNNING_PROFILE_PATH=str(SHARE / 'profile.json'))
+    os.environ.pop('FINITE_HOME_FLAKE_PATH', None)
+
+
+def hardware():
+    try:
+        if ((DMI / 'sys_vendor').read_text().strip(), (DMI / 'product_name').read_text().strip()) == (
+                'Dell Inc.', 'XPS 13 9350'):
+            return 'dell-xps-9350-intel'
+    except (FileNotFoundError, PermissionError):
+        pass
+    return 'generic-x86_64'
+
+
+def selection(saved_data, provisioned, account, work):
+    # An invalid higher-priority selection never falls back to another one.
+    if saved_data is not None:
+        profile = json.loads(saved_data)
+    elif provisioned is not None:
+        profile = json.loads(subprocess.check_output([TOOLS / 'yq', '-o=json', '.', '-'], input=provisioned))
+    else:
+        profile = dict(schema=4, foundation='bluefin-gnomeos', hardware=hardware(),
+                       roles=[], packages=[], capabilities=[])
+    if profile.get('schema') != 4 or profile.get('foundation') != 'bluefin-gnomeos':
+        raise ValueError('Expected a schema-4 bluefin-gnomeos selection')
+    identity = profile.get('identity', {})
+    if (identity.get('username', account.pw_name) != account.pw_name
+            or not Path(identity.get('homeDirectory', account.pw_dir)).samefile(account.pw_dir)):
+        raise ValueError('Profile identity differs from the desktop account')
+    profile['identity'] = dict(identity, username=account.pw_name, homeDirectory=account.pw_dir)
+    submitted, host = work / 'submitted.json', work / 'host.json'
+    submitted.write_text(json.dumps(profile))
+    host.write_text(json.dumps(profile.get('host', {})))
+    generated = json.loads(subprocess.check_output([
+        'nix-instantiate', '--store', 'dummy://', '--eval', '--strict', '--json',
+        SHARE / 'foundation/lib/generate-profile.nix',
+        '--argstr', 'profileFile', submitted, '--argstr', 'hostFile', host]))
+    canonical = generated['profile']
+    if 'generic-x86_64' not in generated['hardware'][canonical['hardware']]['imageHardware']:
+        raise ValueError('Hardware selection is incompatible with the Dakota ISO')
+    return (json.dumps(canonical, indent=2, sort_keys=True) + '\n').encode()
+
+
+def write_tree(root, files):
+    root.mkdir(mode=0o700)
+    (root / 'modules').mkdir()
+    for name, data in files.items():
+        (root / name).write_bytes(data)
+
+
+def saved_selection(path):
+    if not os.path.lexists(path):
+        return None
+    if path.lstat().st_nlink != 1:
+        raise ValueError('Review hard links to the saved selection before activation')
+    return read(path)
+
+
+def fingerprint(files, saved_data):
+    result = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+    if saved_data is not None:
+        result['saved'] = hashlib.sha256(saved_data).hexdigest()
+    return result
+
+
+def seed(root, saved, account, work):
+    if os.path.lexists(root):
+        if root.is_symlink() or not all((root / name).is_file() for name in ('flake.nix', 'flake.lock', 'profile.json')):
+            raise ValueError(f'Preserve and review the existing configuration at {root}')
+        return
+    saved_data = saved_selection(saved)
+    supplied = SEEDS / (account.pw_name + '.yaml')
+    provisioned = read(supplied) if saved_data is None and os.path.lexists(supplied) else None
+    fresh = saved_data is None and provisioned is None
+    files = {name: read(SHARE / 'home-manager-template' / name) for name in FILES}
+    files['profile.json'] = selection(saved_data, provisioned, account, work)
+    stage = work / 'home-manager'
+    write_tree(stage, files)
+    (stage / MARKER).write_text(json.dumps({'default': fresh, 'hashes': fingerprint(files, saved_data)}))
+    if saved_data != saved_selection(saved):
+        raise ValueError('Saved selection changed during initialization')
+    # Same filesystem, no replacement even if the user created an empty
+    # directory while Foundation was evaluating the selection.
+    subprocess.run(['/usr/bin/mv', '-nT', '--', stage, root], check=True)
+    if stage.exists():
+        raise ValueError('Home Manager configuration appeared during initialization')
+
+
+def pending_files(root):
+    modules = root / 'modules'
+    if (root.is_symlink() or not modules.is_dir() or modules.is_symlink()
+            or set(os.listdir(root)) != {name.split('/')[0] for name in (*FILES, MARKER)}
+            or os.listdir(modules) != ['local.nix']):
+        return None
+    return {name: read(root / name) for name in FILES}
+
+
+def notify(title, message):
+    if not (os.environ.get('WAYLAND_DISPLAY') or os.environ.get('DISPLAY')):
+        return
+    # A notification server may still be starting. Its availability must
+    # never decide whether the actual profile activation succeeded.
+    try:
+        subprocess.run([NOTIFY, '--app-name=Finite', title, message], timeout=5, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def activate(root, saved, work):
+    marker = root / MARKER
+    if root.is_symlink() or not os.path.lexists(marker):
+        return False
+    original = marker.lstat()
+    receipt = json.loads(read(marker))
+    files = pending_files(root)
+    if files is None or receipt['hashes'] != fingerprint(files, saved_selection(saved)):
+        print('Personal settings changed. Review and run foundation home apply.')
+        return False
+    # Never evaluate a concurrent edit or let activation replace a live
+    # customization. The normal Foundation transaction owns the snapshot.
+    snapshot = work / 'home-manager'
+    write_tree(snapshot, files)
+    notify('Setting up Finite', 'Keep your internet connection active while Foundation downloads your apps.')
+    try:
+        subprocess.run([TOOLS / 'foundation', 'home', 'apply'], check=True,
+                       env=dict(os.environ, FINITE_HOME_FLAKE_PATH=str(snapshot)))
+    except (OSError, subprocess.CalledProcessError):
+        notify('Finite setup did not finish',
+               'Check your connection and sign in again to retry. See the finite-home-first-login.service journal for details.')
+        raise
+    # A successful switch publishes the saved selection. Only finish
+    # onboarding if this is still the same, unedited consumer.
+    if (pending_files(root) != files or not os.path.samestat(original, marker.lstat())
+            or receipt != json.loads(read(marker))):
+        print('Personal settings changed during activation. Review and run foundation home apply.')
+        return False
+    marker.unlink()
+    notify('Your Finite profile is active', 'Sign out and back in to refresh your GNOME applications.')
+    return receipt['default']
+
+
+def main(operation):
+    if not 1000 <= os.getuid() < 60000 or 'dakota.live' in Path('/proc/cmdline').read_text().split():
+        return
+    account = pwd.getpwuid(os.getuid())
+    if not Path.home().samefile(account.pw_dir):
+        raise ValueError('Desktop home differs from the current account')
+    # Foundation compares the resolved home to the profile, while Dakota
+    # may expose the same directory under separate /home and /var/home binds.
+    os.environ['HOME'] = account.pw_dir
+    os.umask(0o077)
+    config = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
+    root, saved = config / 'home-manager', config / 'finite/profile.json'
+    if not config.is_absolute() or config.is_symlink() or saved.parent.is_symlink():
+        raise ValueError('Expected a regular desktop configuration directory')
+    environment()
+    config.mkdir(exist_ok=True, parents=True)
+    # Coordinate with manual Foundation changes as well as parallel logins.
+    fd = os.open(config / '.foundation.lock', os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    with os.fdopen(fd, 'w') as lock, tempfile.TemporaryDirectory(dir=config) as scratch:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if operation == 'seed':
+            seed(root, saved, account, Path(scratch))
+            return
+        configure = activate(root, saved, Path(scratch))
+    if configure and (os.environ.get('WAYLAND_DISPLAY') or os.environ.get('DISPLAY')):
+        subprocess.run([TOOLS / 'foundation-configure'], check=True)
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] not in (['seed'], ['activate']):
+        raise SystemExit('Expected seed or activate')
+    main(sys.argv[1])

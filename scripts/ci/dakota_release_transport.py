@@ -32,6 +32,8 @@ RESERVATION = re.compile(
 )
 NOTES = '''This signed Dakota ISO includes both Nix providers. The installed system sets up Determinate Nix automatically on first boot. To choose community Nix, run `sudo /etc/finite-nix/select-provider community` in the live session before installation.
 
+The ISO includes Foundation. On first login, Finite creates your editable flake in `~/.config/home-manager`. Connect to the internet for the first desktop session so Home Manager can download your applications and activate the profile. No separate provisioning kit is required.
+
 Use an authorized spare machine for hardware qualification. Start in an empty directory. Follow the [physical pilot instructions](https://github.com/closure-labs/finite/blob/{revision}/docs/dakota-physical-pilot.md) to authenticate the three JSON receipts and `SHA256SUMS` from this release, then choose one download method.
 
 ### Download one ISO from GitHub Actions

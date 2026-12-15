@@ -9,7 +9,7 @@ Before=display-manager.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-TimeoutStartSec=10min
+TimeoutStartSec=15min
 UMask=0077
 ExecStart=/usr/bin/python3 -I /etc/finite-nix/first-boot.py
 

@@ -69,6 +69,8 @@ jobs:
           python3 tests/dakota/type1.py
           python3 tests/dakota/iso.py
           python3 tests/dakota/iso-installer.py
+          python3 tests/dakota/session-mount.py
+          bash tests/dakota/home-first-login.sh
           python3 tests/dakota/prepared-inputs.py
           python3 tests/dakota/package-qualification.py
           bash tests/dakota/iso-guest.sh
@@ -104,7 +106,7 @@ jobs:
       matrix:
         provider: [determinate, community]
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 225
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

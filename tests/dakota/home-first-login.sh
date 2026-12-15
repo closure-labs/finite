@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+# An optional built home-tools root exercises the pinned Nix profile generator.
+set -euo pipefail
+cd "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+python3 -I - "$@" <<'PY'
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+from unittest.mock import patch
+
+main = runpy.run_path('files/dakota/iso/home-first-login')['main']
+mod = main.__globals__
+temp = tempfile.TemporaryDirectory()
+base = Path(temp.name)
+account = SimpleNamespace(pw_name='finite-desktop', pw_dir=str(base / 'home'))
+home = Path(account.pw_dir)
+home.mkdir()
+config = home / '.config'
+seed_dir = base / 'profiles'
+seed_dir.mkdir()
+seed = seed_dir / 'finite-desktop.yaml'
+bin_dir = base / 'bin'
+bin_dir.mkdir()
+mod['NOTIFY'] = bin_dir / 'notify-send'
+os.environ.update(HOME=str(home), XDG_CONFIG_HOME=str(config), PATH=f'{bin_dir}:' + os.environ['PATH'])
+os.environ.pop('DISPLAY', None)
+os.environ.pop('WAYLAND_DISPLAY', None)
+mod.update(environment=lambda: None, TOOLS=bin_dir, SEEDS=seed_dir, DMI=base / 'dmi')
+
+
+def program(name, content):
+    path = bin_dir / name
+    path.write_text('#!/usr/bin/env bash\nset -eu\n' + content + '\n')
+    path.chmod(0o700)
+
+
+if len(sys.argv) > 1:
+    tools = Path(sys.argv[1])
+    mod['SHARE'] = tools / 'share/finite'
+    (bin_dir / 'yq').symlink_to(tools / 'bin/yq')
+else:
+    mod['SHARE'] = base / 'share'
+    template = mod['SHARE'] / 'home-manager-template'
+    (template / 'modules').mkdir(parents=True)
+    for name in mod['FILES']:
+        (template / name).write_text('pinned')
+        (template / name).chmod(0o444)
+    program('yq', '[[ $* == "-o=json . -" ]] && cat')
+    program('nix-instantiate', """
+[[ $* == "--store dummy:// --eval --strict --json "* ]]
+[[ $7 == --argstr && $8 == profileFile && ${11} == hostFile ]]
+jq -n --slurpfile p "$9" '{profile:$p[0],hardware:{"generic-x86_64":{imageHardware:["generic-x86_64"]}}}'
+""")
+
+program('foundation', """
+[[ $* == 'home apply' && $FINITE_HOME_FLAKE_PATH != "$XDG_CONFIG_HOME/home-manager" ]]
+[[ -f $XDG_CONFIG_HOME/home-manager/.finite-activation-pending ]]
+cmp "$XDG_CONFIG_HOME/home-manager/flake.lock" "$FINITE_HOME_FLAKE_PATH/flake.lock"
+echo apply >> "$HOME/events"
+[[ ! -f $HOME/fail ]]
+if [[ -e $HOME/concurrent-edit ]]; then
+    echo edited > "$XDG_CONFIG_HOME/home-manager/customize.nix"
+    ! grep -qx edited "$FINITE_HOME_FLAKE_PATH/customize.nix"
+fi
+mkdir -p "$XDG_CONFIG_HOME/finite"
+cp "$FINITE_HOME_FLAKE_PATH/profile.json" "$XDG_CONFIG_HOME/finite/profile.json"
+""")
+program('notify-send', """
+echo "$2" >> "$HOME/notifications"
+exit 1
+""")
+program('foundation-configure', """
+[[ ! -e $XDG_CONFIG_HOME/home-manager/.finite-activation-pending ]]
+echo configure >> "$HOME/events"
+""")
+
+
+def fresh():
+    global root, marker, saved
+    cfg = Path(tempfile.mkdtemp(dir=home))
+    os.environ['XDG_CONFIG_HOME'] = str(cfg)
+    root = cfg / 'home-manager'
+    marker = root / '.finite-activation-pending'
+    saved = cfg / 'finite/profile.json'
+    (home / 'events').write_text('')
+
+
+def rejects(step):
+    try:
+        main(step)
+    except (ValueError, OSError, subprocess.CalledProcessError):
+        return
+    raise AssertionError(f'{step} unexpectedly succeeded')
+
+
+def events():
+    return (home / 'events').read_text().splitlines()
+
+
+with patch('os.getuid', return_value=1001), patch('pwd.getpwuid', return_value=account):
+    fresh()
+    main('seed')
+    assert marker.is_file() and not events()
+    for name in mod['FILES']:
+        assert (root / name).stat().st_mode & 0o777 == 0o600
+        if name != 'profile.json':
+            assert (root / name).read_bytes() == (mod['SHARE'] / 'home-manager-template' / name).read_bytes()
+    profile = json.loads((root / 'profile.json').read_bytes())
+    assert profile['schema'] == 4 and profile['foundation'] == 'bluefin-gnomeos'
+    assert profile['hardware'] == 'generic-x86_64' and profile['roles'] == []
+    assert profile['identity']['username'] == account.pw_name
+    assert profile['identity']['homeDirectory'] == account.pw_dir
+    assert not (home / 'notifications').exists()
+    os.environ['WAYLAND_DISPLAY'] = 'wayland-0'
+    (home / 'fail').touch()
+    rejects('activate')
+    assert marker.is_file() and events() == ['apply']
+    assert (home / 'notifications').read_text().splitlines() == ['Setting up Finite', 'Finite setup did not finish']
+    (home / 'fail').unlink()
+    main('seed')
+    main('activate')
+    main('activate')
+    assert not marker.exists() and events() == ['apply', 'apply', 'configure']
+    assert (home / 'notifications').read_text().splitlines()[2:] == [
+        'Setting up Finite', 'Your Finite profile is active']
+    (root / 'customize.nix').write_text('user settings')
+    main('seed')
+    assert (root / 'customize.nix').read_text() == 'user settings' and not marker.exists()
+
+    fresh()
+    main('seed')
+    (root / 'customize.nix').write_text('review first')
+    main('activate')
+    assert not events() and marker.is_file()
+    fresh()
+    main('seed')
+    (home / 'concurrent-edit').touch()
+    main('activate')
+    (home / 'concurrent-edit').unlink()
+    assert (root / 'customize.nix').read_text().strip() == 'edited'
+    assert events() == ['apply'] and marker.is_file()
+    fresh()
+    main('seed')
+    (root / 'extra').mkdir()
+    main('activate')
+    assert not events() and marker.is_file()
+    fresh()
+    root.mkdir()
+    (root / 'customize.nix').write_text('partial configuration')
+    rejects('seed')
+    assert not marker.exists()
+    fresh()
+    root.symlink_to(home)
+    rejects('seed')
+    fresh()
+    saved.parent.mkdir()
+    saved.symlink_to(home / 'events')
+    rejects('seed')
+    assert not root.exists() and not events()
+    fresh()
+    saved.parent.mkdir()
+    seed.write_text(json.dumps(profile))
+    saved.write_text('{"schema":3}')
+    rejects('seed')
+    assert not root.exists()
+    alias = base / 'alias'
+    alias.symlink_to(home)
+    os.environ['HOME'] = str(alias)
+    identity = dict(profile['identity'], homeDirectory=str(alias))
+    saved.write_text(json.dumps(dict(profile, roles=['developer'], identity=identity)))
+    main('seed')
+    selected = json.loads((root / 'profile.json').read_bytes())
+    assert selected['roles'] == ['developer'] and selected['identity']['homeDirectory'] == account.pw_dir
+    assert os.environ['HOME'] == account.pw_dir
+    main('activate')
+    assert events() == ['apply']
+    fresh()
+    main('seed')
+    assert json.loads((root / 'profile.json').read_bytes())['roles'] == []
+    main('activate')
+    assert events() == ['apply']
+    fresh()
+    seed.write_text(json.dumps(dict(profile, identity={'username': 'another-user'})))
+    rejects('seed')
+    assert not root.exists()
+PY

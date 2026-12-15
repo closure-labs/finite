@@ -1,17 +1,21 @@
 # Finite GNOME physical pilot
 
-The Finite GNOME ISO includes **Determinate Nix and community Nix**. Choose
-community Nix in the live session or leave the default, Determinate Nix.
-The first boot of the installed OS sets up the selected provider offline.
-You only need the verified ISO on your installation media.
+The Finite GNOME ISO includes **Determinate Nix, community Nix and Foundation**.
+The first installed boot sets up the selected Nix provider and Foundation
+tools offline. Each regular account gets an editable Home Manager flake.
+**Connect to the internet at first desktop login** so Foundation can download
+the packages for your desktop. The verified ISO is the only installation
+media you need.
 
 Use a spare x86-64-v3 UEFI machine with TPM 2.0, a blank test disk, and trusted
 rescue media. Use the Finite GNOME prerelease linked in the hardware check PR.
 [Download and verify the image](#download-verify-and-install-dakota) before
 booting it.
 
-**Earlier ISOs** including `finite-gnome-pilot-49546074274-1` from PR #698
-still require their matching Nix kit. Use the
+**Already installed PR #698?** The ISO in `finite-gnome-pilot-49546074274-1`
+installed stock Bluefin Dakota. Its separate kit provided Nix and left
+Foundation setup to the user. New installer features do not carry over to
+that installation with a Dakota update. Use the
 [guide for that release](https://github.com/closure-labs/finite/blob/04835fb65ba161ab40e0dd5a05c3e4fdd6f78bfc/docs/dakota-physical-pilot.md).
 
 ## Qualify and publish an image
@@ -19,8 +23,9 @@ still require their matching Nix kit. Use the
 For publication, push a branch named `fix/dakota-qualification/<topic>` in
 this repository and open a draft PR against `main`. **Keep it out of the
 merge queue until Qualify Finite GNOME succeeds on the exact PR head.**
-Wait for both providers on stock Dakota and the Foundation UKI, the upstream
-installer trial and final packaging. Then obtain the required human
+Wait for both providers to pass the installed ISO tests, including Home Manager
+activation, the separate Foundation UKI trials, the upstream installer trial
+and final packaging. Then obtain the required human
 `/decider approve <full PR head SHA>` review and use the merge queue.
 If the PR merges too early, a fresh qualification PR is required. Manual
 runs on `main` provide validation only.
@@ -43,8 +48,9 @@ PR and close it to keep the release available. Keep recovery keys out of the PR.
 
 The workflow also retains `finite-gnome-validation-inputs-<run>-<attempt>` for
 three days after preparation. Its receipt identifies the exact ISO, update
-archive, and embedded Nix payload. The Foundation UKI jobs use an internal
-copy of that same payload. Stock ISO jobs install from the ISO alone.
+archive, and embedded Nix payload. The ISO metadata records the Foundation
+revision and archive digest. The separate Foundation UKI jobs use an internal
+copy of the Nix payload. Stock ISO jobs install from the ISO alone.
 
 To retry the VM on the same revision while the prepared artifact is still
 retained, use GitHub Actions **Re-run failed jobs**. The qualification job reads
@@ -97,15 +103,25 @@ sha256sum --check SHA256SUMS
 ### Check the image and choose a provider
 
 With either download, check that the qualification receipt covers both
-providers and the payload embedded in this ISO. The `kitSha256` field
-identifies that payload.
+providers and that each installed desktop activated the Foundation revision
+in this ISO. The `kitSha256` field identifies the embedded Nix payload.
 
 ```bash
 iso_sha=$(sha256sum < finite-gnome-dakota.iso | cut -d' ' -f1)
 jq -e --arg iso "$iso_sha" --slurpfile image iso-integrity.json '
   .schema == 2 and .isoSha256 == $iso and $image[0].isoSha256 == $iso and
   (.kitSha256 | test("^[0-9a-f]{64}$")) and .kitSha256 == $image[0].nixPayloadSha256 and
-  (.providers | keys == ["community", "determinate"])' dakota-iso-qualification.json
+  ($image[0].foundationRevision | test("^[0-9a-f]{40}$")) and
+  ($image[0].foundationArchiveSha256 | test("^[0-9a-f]{64}$")) and
+  (.providers | keys == ["community", "determinate"]) and
+  all(.providers | to_entries[];
+    .key as $provider | .value.stock.result.desktop |
+    .isoSha256 == $iso and .provider == $provider and
+    .foundation.revision == $image[0].foundationRevision and
+    .foundation.preset == "bluefin-gnomeos" and
+    .foundation.seeded == true and .foundation.sessionStore == true and
+    .foundation.activated == true)
+' dakota-iso-qualification.json
 ```
 
 Write the verified ISO to the installation media and boot it. For
@@ -129,23 +145,46 @@ the `dakota:stable` update origin, and its bootloader refresh service.
 - [Dakota live installer and media documentation](https://github.com/projectbluefin/dakota/blob/a1d710dc4462bb57483be21404d64c51c9961b43/docs/live-iso.md)
 - [Dakota Secure Boot commands](https://github.com/projectbluefin/dakota/blob/a1d710dc4462bb57483be21404d64c51c9961b43/README.md#secure-boot)
 
-## Verify Nix after installation
+## First desktop login
 
 Restart into the installed system even if Dakota took you straight to the
 desktop after account setup. On first boot, `finite-nix-first-boot.service`
-verifies the embedded payload and provisions Nix. It removes the archive
-after successful setup. Login shells and the user manager get the Nix
-wrappers on `PATH`. Check the selected provider and the shared daemon
-as a regular user.
+verifies the embedded Nix and Foundation archives, installs the tools and
+removes the archives after successful setup.
+
+1. Sign in to GNOME. The user service `finite-home-seed.service` creates
+   `~/.config/home-manager/` offline with a pinned `flake.nix`, `flake.lock`
+   and a `bluefin-gnomeos` profile for your account. It preserves existing
+   configurations.
+2. Leave the network connected while `finite-home-first-login.service` runs
+   `foundation home apply`. Finite sends a desktop notification when setup
+   starts and another when it finishes or fails. The setup window lets you
+   select roles and optional packages after the default profile activates.
+   Run `finite-configure` to change those choices later. Sign out and back
+   in to refresh GNOME's application list.
+3. If you logged in offline, connect and sign out and back in to retry.
+   Wait for the first activation before editing the flake. The automatic
+   setup stops if it detects personal changes.
+
+## Verify Nix after installation
+
+In a GNOME terminal, run these commands as the desktop user. Check the
+selected provider, the shared daemon and your active Home Manager generation.
 
 ```bash
 cat /var/home/nix/.finite-provider
 nix --version
-/var/lib/finite-nix/bin/nix store ping --store daemon
+nix store info --store daemon
+test /nix -ef /var/home/nix
+foundation home --help
+test -f ~/.config/home-manager/flake.nix
+readlink -e ~/.local/state/home-manager/gcroots/current-home
 ```
 
+The last command should print a `/nix/store/…-home-manager-generation` path.
 If setup fails, check the [recovery instructions](troubleshooting.md#finite-gnome-nix-recovery)
-before updating the OS.
+before updating the OS. After activation, [customize the flake](configuration.md#your-personal-configuration)
+in `~/.config/home-manager/`.
 
 Finite builds community Nix from the NixOS 2.36.1 source release with its
 [completed-download fix](native-nix-resume-backport.md#community-nix-on-finite-gnome).
@@ -158,11 +197,14 @@ OSTree default of `/var/home/nix` for the store, database, profiles and GC
 roots. Reserve this path for Nix. Finite keeps the client wrappers,
 service root and receipts under `/var/lib/finite-nix`. Back up both trees.
 
-The stock Dakota ISO leaves the signed root untouched. Client commands and
-the daemon see a private bind mount at `/nix`. Run store binaries inside that
-namespace. For desktop launchers and Home Manager use the matching
-[Foundation UKI](../experiments/dakota-foundation/README.md), which supplies a
-system-wide mount and a private systemd service root. Only the signed
+The installer keeps Dakota's signed root intact. The systemd user manager
+mounts `/var/home/nix` at `/nix` for GNOME, Home Manager and user services.
+A host text console or SSH login can still use the Nix and Foundation
+wrappers without seeing `/nix` directly. Use `finite-nix namespace` to run
+a store executable there.
+
+The separate [Foundation UKI](../experiments/dakota-foundation/README.md)
+supplies a system-wide mount and a private systemd service root. Only the signed
 Foundation UKI [selects AppArmor by default](../experiments/dakota-foundation/uki/README.md#apparmor-on-the-foundation-uki).
 The stock ISO keeps Dakota's kernel arguments.
 The experimental Fedora SELinux overlay has been retired for Dakota.
@@ -213,6 +255,9 @@ preview moves, then close and reopen it to verify that capture resumes.
 - As two ordinary users, ping the daemon and access the same store path before
   updating, after updating, and after rolling back. Record the exact booted
   digest and the surviving store path.
+- Verify that each desktop account has its own editable flake and an active
+  Home Manager generation. Open an app you selected and confirm it launches
+  again after signing out and back in.
 
 The stock ISO boots the pinned Bluefin Dakota stable release. On disposable
 VMs, hosted qualification stages the preceding signed stable image from an
@@ -221,8 +266,11 @@ distinct deployment. Rollback restores the exact release shipped on the ISO.
 This exercises deployment changes in both directions without installing a
 testing image or requiring a downgrade on physical hardware. The stock jobs
 check that first boot provisions the selected provider without a second
-disk for Nix. Later boots check that the service and shared store survive
-without running provisioning again.
+disk for Nix. Six offline boots check the shared store, the desktop user's
+Foundation flake and persistence of a personal edit. A seventh boot connects
+to the network, runs the first-login service as that user and verifies the
+active Home Manager generation. The VM tests leave graphical interaction
+and hardware checks to the physical pilot.
 
 Both Foundation UKI trials must also prove live AppArmor enforcement,
 service isolation and GC safety. Each successful UKI boot must pass
