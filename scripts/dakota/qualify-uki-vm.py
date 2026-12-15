@@ -82,14 +82,17 @@ def guest(work, name, arguments, seconds, *, negative=False):
             raise
     text = log.read_bytes().decode(errors='replace')
     records = work / f'{name}.records'
+    if not negative and name != 'install' and not records.is_file():
+        raise ValueError('Missing signed boot evidence port for ' + name)
     if records.exists():
         evidence = records.read_bytes().decode(errors='replace')
-        text += '\n' + evidence
+        # A signed boot attests success only through the private virtio port.
+        text = text + '\n' + evidence if negative else evidence
         # Keep diagnostics even when the guest failed before the final audit.
         report = denial_summary(evidence.splitlines())
         if report:
-            (work / f'{name}-selinux.log').write_text(json.dumps(report, indent=2) + '\n')
-    if code or (not negative and not re.search(r'(?m)^FINITE_UKI_VM_EXIT 0\r?$', text)):
+            (work / f'{name}-audit.log').write_text(json.dumps(report, indent=2) + '\n')
+    if code or (not negative and re.findall(r'(?m)^FINITE_UKI_VM_EXIT ([^\r\n]*)\r?$', text) != ['0']):
         raise ValueError(f'{name} failed, see {log}')
     return text
 
@@ -190,15 +193,18 @@ def guest_marker(console, name):
     return bool(lines)
 
 
-def compare(console, expected, provider=None):
+def compare(console, expected, provider=None, *, phase='fresh'):
     facts = json.loads(field(console, 'EVIDENCE'))
-    if 'firstProvisioning' in facts or 'nixDaemonTrusted' in facts:
-        raise ValueError('Boot metadata must not supply Nix test results')
+    if {'firstProvisioning', 'nixDaemonTrusted', 'appArmorEnforcing'}.intersection(facts):
+        raise ValueError('Boot metadata must not supply qualification results')
     digest = field(console, 'BOOTED_SHA')
     if (facts['manifest'] != expected['manifest'] or digest != expected['ukiSha256']
             or facts['composefs']['verity'] != expected['root']):
         raise ValueError('Booted manifest, root or UKI differs from the verified archive')
-    result = dict(facts, ukiSha256=digest, signerDerSha256=expected['signerDerSha256'])
+    if not guest_marker(console, 'FINITE_UKI_VM_APPARMOR_ENFORCING'):
+        raise ValueError('Missing live AppArmor enforcement evidence')
+    check_denials(console, phase)
+    result = dict(facts, ukiSha256=digest, signerDerSha256=expected['signerDerSha256'], appArmorEnforcing=True)
     if guest_marker(console, 'FINITE_UKI_VM_NIX_UNPRIVILEGED'):
         result['nixDaemonTrusted'] = False
     if guest_marker(console, 'FINITE_UKI_VM_NIX_PROVISIONED'):
@@ -235,18 +241,22 @@ def denial_summary(lines):
             for (source, target, kind, permissions, permissive), count in counts.most_common()]
 
 
+def check_denials(text, phase):
+    if not guest_marker(text, 'FINITE_UKI_VM_AUDIT_COLLECTED'):
+        raise ValueError('Missing kernel audit evidence for ' + phase)
+    denials = sum(line.startswith('FINITE_UKI_VM_AVC ') for line in text.splitlines())
+    if denials:
+        raise ValueError(f'{denials} Nix denials require review in {phase}.records')
+
+
 def audit(work, provider):
     """Require the guest's own isolation and audit checks on every provider boot."""
     for phase in ('fresh', 'stage', 'updated', 'rolled-back', 'roundtrip'):
         text = (work / (phase + '.records')).read_text(errors='replace')
-        if not guest_marker(text, 'FINITE_UKI_VM_AUDIT_COLLECTED'):
-            raise ValueError('Missing kernel audit evidence for ' + phase)
+        check_denials(text, phase)
         isolated = re.findall(r'^FINITE_UKI_VM_SERVICE_ISOLATED ([^\r\n]*)\r?$', text, re.MULTILINE)
         if isolated != [provider]:
             raise ValueError('Missing or mismatched Nix service isolation in ' + phase)
-        denials = sum(line.startswith('FINITE_UKI_VM_AVC ') for line in text.splitlines())
-        if denials:
-            raise ValueError(f'{denials} Nix denials require review in {phase}.records')
     return True
 
 
@@ -289,7 +299,7 @@ def download_evidence(records, kit, order):
 
 def round_trip(work, base, kit, provider):
     console = installed(work, 'roundtrip', 'roundtrip', media=kit, provider=provider)
-    compare(console, base, provider)
+    boot = compare(console, base, provider, phase='roundtrip')
     evidence = json.loads(field(console, 'ROUNDTRIP'))
     other = 'community' if provider == 'determinate' else 'determinate'
     live_gc = re.findall(r'^FINITE_UKI_VM_LIVE_GC ([^\r\n]*)\r?$', console, re.MULTILINE)
@@ -300,7 +310,7 @@ def round_trip(work, base, kit, provider):
             or any(evidence.get(check) is not True for check in
                    ('signedNars', 'completedResume', 'profiles', 'sandbox'))):
         raise ValueError('Incomplete provider round trip or failed transfer fixture')
-    return dict(evidence, liveGc=True)
+    return dict(evidence, liveGc=True, appArmorEnforcing=boot['appArmorEnforcing'])
 
 
 def installer_trial(work, base, media):
@@ -308,7 +318,7 @@ def installer_trial(work, base, media):
     for mode in ('install', 'verify'):
         action = 'installer-' + mode
         console = installed(work, action, action, media=media)
-        result[mode] = compare(console, base)
+        result[mode] = compare(console, base, phase=action)
         if not guest_marker(console, f'FINITE_COMMUNITY_INSTALLER_{mode.upper()}_OK'):
             raise ValueError('Missing community installer evidence: ' + mode)
     return result
@@ -329,15 +339,15 @@ def lifecycle(work, base, successor, nix_media=(), *, preprovisioned=False, prov
              '-device', 'virtio-blk-pci,drive=update,serial=finite-uki-update']
     console = installed(work, 'stage', 'stage', media=media, update_manifest=successor['manifest'],
                         provider=provider if preprovisioned else None)
-    original = compare(console, base, provider if preprovisioned else None)
+    original = compare(console, base, provider if preprovisioned else None, phase='stage')
     staged = json.loads(field(console, 'STAGED'))
     if staged != {'manifest': successor['manifest'], 'root': successor['root']}:
         raise ValueError('Unexpected staged deployment')
     updated_console = installed(work, 'updated', 'rollback', media=nix_media, provider=provider)
-    updated = compare(updated_console, successor, provider)
+    updated = compare(updated_console, successor, provider, phase='updated')
     if nix_media and updated.get('firstProvisioning') is not True:
         raise ValueError('Updated guest did not attest first provisioning')
-    restored = compare(installed(work, 'rolled-back', 'verify', provider=provider), base, provider)
+    restored = compare(installed(work, 'rolled-back', 'verify', provider=provider), base, provider, phase='rolled-back')
     if preprovisioned and any(boot.get('nixDaemonTrusted') is not False for boot in (original, updated, restored)):
         raise ValueError('The unprivileged Nix daemon must work before the switch, after the switch, and after rollback')
     return {'original': original, 'staged': staged, 'updated': updated, 'rolledBack': restored}

@@ -10,6 +10,40 @@ certificate. The authenticated root and UKI cover the OS. User data and Nix
 state have their own storage and recovery requirements.
 [bootc sealed images](https://github.com/bootc-dev/bootc/blob/v1.17.5/docs/src/building/bootc-sealed-images.7.md)
 
+## AppArmor on the Foundation UKI
+
+AppArmor is on by default for both Nix providers and the clean installer
+trial. GNOME OS's `sudo updatectl enable --now apparmor` installs a
+[signed add-on](https://gitlab.gnome.org/GNOME/gnome-build-meta/-/blob/ec1fa27342c4f5ae018fe2f06b20d6756ff98a13/elements/gnomeos/signed-boot.bst#L57-62)
+for [GNOME OS boot entries](https://gitlab.gnome.org/GNOME/gnome-build-meta/-/blob/ec1fa27342c4f5ae018fe2f06b20d6756ff98a13/files/sysupdate/40-gnomeos-kernel-apparmor.transfer).
+Finite uses bootc entries and signs the same `security=apparmor` argument
+into each UKI. No `updatectl` step is needed. The kernel selects AppArmor
+as its major security module in place of its compiled SELinux default.
+The stock Type 1 ISO keeps Dakota's original settings.
+
+Dakota supplies the policy and enables `apparmor.service`. On a fresh disk
+the loader needs a directory for local snap-confine rules before it parses
+that profile. A service drop-in runs just the vendor tmpfiles rule for this
+directory. The regular tmpfiles and AppArmor units can otherwise start in
+either order.
+
+After boot, verify the selection, loader and two enforcing profiles.
+
+```sh
+cat /proc/cmdline
+cat /sys/kernel/security/lsm
+systemctl is-active apparmor.service
+sudo cat /sys/module/apparmor/parameters/mode
+sudo grep -Fx 'ping (enforce)' /sys/kernel/security/apparmor/profiles
+sudo grep -Fx '/usr/lib/snapd/snap-confine (enforce)' /sys/kernel/security/apparmor/profiles
+```
+
+Expect one `security=apparmor` argument, `apparmor` in the active module
+list, an active loader and mode `enforce`. The vendor policy includes
+profiles with different modes. It supplies no dedicated Nix daemon profile.
+The [Nix service isolation and sandbox checks](../README.md#native-dakota-service-isolation)
+remain required.
+
 ## Building and signing
 
 From a committed checkout, build the unsigned root with the pinned Dakota
@@ -30,7 +64,7 @@ experiments/dakota-foundation/build-uki-root.sh "$PWD/installer-root.oci.tar" --
 
 This variant creates an empty `/nix` mountpoint on the pinned Dakota image.
 It leaves mount creation, users, clients, configuration and service units to
-the upstream OSTree installer. Both variants inherit Dakota's security settings.
+the upstream OSTree installer. Both variants use Dakota's AppArmor policy.
 Use the normal Foundation root above to qualify the two Finite kit providers
 and their systemd isolation. Keep the standalone trial disk separate
 from the kit and provider-switch tests.

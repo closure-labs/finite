@@ -33,8 +33,10 @@ def run(command):
     subprocess.run(list(map(str, command)), check=True)
 
 
-def digest_arguments(cmdline):
+def digest_arguments(cmdline, *, profile=None):
     """Require strict, unambiguous V1 verification; reject optional/fallback roots."""
+    if profile == dakota.PROFILE:
+        dakota.check_apparmor(cmdline)
     args = cmdline.strip('\0\n ').split()
     digests = [arg for arg in args if arg.startswith(('composefs=', 'composefs.digest='))]
     if len(digests) != 1 or not re.fullmatch(r'composefs.digest=v1-sha512-12:[0-9a-f]{128}', digests[0]):
@@ -153,7 +155,7 @@ def verify(args, validation_sha=None):
             run(['sbverify', '--cert', certificate, uki])
             section = work / f'cmdline-{index}'
             run(['objcopy', '-O', 'binary', '--only-section=.cmdline', uki, section])
-            if digest_arguments(section.read_text()) != imported:
+            if digest_arguments(section.read_text(), profile=profile) != imported:
                 raise ValueError('Signed UKI root digest differs from the independently imported final OCI')
             if profile == dakota.PROFILE:
                 for section_name, file in (('.linux', 'vmlinuz'), ('.initrd', 'initramfs.img')):

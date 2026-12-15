@@ -17,7 +17,7 @@ grep -Fxq "FROM $upstream@$digest" "$here/native/Containerfile"
 
 context=$(mktemp -d)
 trap 'rm -r -- "$context"' EXIT
-cp "$here/uki/Containerfile" "$here/uki/10-dakota-uki.toml" "$context/"
+cp "$here/uki/"{Containerfile,10-dakota-uki.toml,10-snap-confine.conf} "$context/"
 identity=$repo/sources/boot-signing.json
 certificate=$(jq -er .certificate "$identity")
 camera_inputs=()

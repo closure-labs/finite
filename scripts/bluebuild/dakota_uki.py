@@ -41,6 +41,21 @@ def check_signing_workflow(identity):
         raise ValueError('Production Dakota signing requires the protected main candidate workflow')
 
 
+def check_apparmor(cmdline):
+    """Require GNOME OS's AppArmor selector in the signed kernel arguments."""
+    # lsm= overrides security=. Reject competing selectors, mode overrides and
+    # ambiguous encodings, including arguments passed to init after "--".
+    line = cmdline.rstrip('\0\n')
+    args = line.split()
+    selectors = [arg for arg in args if arg.partition('=')[0] in ('security', 'lsm', 'apparmor')
+                 or arg.startswith('apparmor.')]
+    if (not line.isascii() or not line.isprintable() or '"' in line or '--' in args
+            or selectors != ['security=apparmor']
+            or {'systemd.mask=apparmor', 'systemd.mask=apparmor.service',
+                'audit=0', 'enforcing=0', 'selinux=0'}.intersection(args)):
+        raise ValueError('Dakota UKI requires exactly one unambiguous AppArmor selection')
+
+
 def check_boot_files(root, lock, work, sealed=False):
     importer = root / 'usr/bin/bootc'
     if importer.resolve() != importer or not importer.is_file() or oci.sha256(importer) != lock['bootcSha256']:

@@ -33,7 +33,8 @@ class Qualification(unittest.TestCase):
                 phase: {'nix': {'provider': provider}} for phase in evidence.PHASES
             })
         else:
-            record.update(roundTrip=True, signedNar=True, transferResume=True, serviceIsolation=True, liveGc=True)
+            record.update(roundTrip=True, signedNar=True, transferResume=True, serviceIsolation=True, liveGc=True,
+                          appArmorEnforcing=True)
         path = directory / f'{target}-qualification.json'
         path.write_text(json.dumps(record))
         return path
@@ -59,7 +60,8 @@ class Qualification(unittest.TestCase):
         for field, value in (('runId', '99'), ('sourceRevision', 'd' * 40), ('provider', 'determinate'),
                              ('runAttempt', '3'), ('kitSha256', 'f' * 64), ('signedNar', False),
                              ('roundTrip', 1), ('transferResume', False), ('liveGc', False),
-                             ('serviceIsolation', 1), ('serviceIsolation', False)):
+                             ('serviceIsolation', 1), ('serviceIsolation', False),
+                             ('appArmorEnforcing', False), ('appArmorEnforcing', 1)):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 bad = deepcopy(result)
                 bad['providers']['community']['uki'][field] = value

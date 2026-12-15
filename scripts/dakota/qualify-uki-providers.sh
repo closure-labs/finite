@@ -99,9 +99,12 @@ jq -e --arg provider "$provider" --arg kit "$(cat "$work/kit.sha256")" --arg rev
     --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" '
     select(.freshBoot.provider == $provider and .freshBoot.firstProvisioning and
         .lifecycle.rolledBack.provider == $provider and .lifecycle.updated.provider == $provider and
+        ([.freshBoot, .lifecycle.original, .lifecycle.updated, .lifecycle.rolledBack, .roundTrip]
+            | all(.appArmorEnforcing == true)) and
         .serviceIsolation == true and .roundTrip.liveGc == true and
         .roundTrip.from == $provider and .roundTrip.restored == $provider) |
     {schema:1, provider:$provider, kitSha256:$kit, sourceRevision:$revision, runId:$run,
-     runAttempt:$attempt, serviceIsolation:.serviceIsolation, liveGc:.roundTrip.liveGc,
+     runAttempt:$attempt, appArmorEnforcing:.freshBoot.appArmorEnforcing,
+     serviceIsolation:.serviceIsolation, liveGc:.roundTrip.liveGc,
      roundTrip:true, transferResume:.roundTrip.completedResume, signedNar:.roundTrip.signedNars}
 ' "$work/base-vm/qualification.json" > "$work/uki-qualification.json"

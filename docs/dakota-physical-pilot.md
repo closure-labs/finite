@@ -151,9 +151,10 @@ The stock Dakota ISO leaves the signed root untouched. Client commands and
 the daemon see a private bind mount at `/nix`. Run store binaries inside that
 namespace. For desktop launchers and Home Manager use the matching
 [Foundation UKI](../experiments/dakota-foundation/README.md), which supplies a
-system-wide mount and a private systemd service root. Both configurations
-inherit Dakota's security settings. The experimental Fedora SELinux overlay
-has been retired for Dakota.
+system-wide mount and a private systemd service root. Only the signed
+Foundation UKI [selects AppArmor by default](../experiments/dakota-foundation/uki/README.md#apparmor-on-the-foundation-uki).
+Installing the kit on the stock ISO leaves its kernel arguments unchanged.
+The experimental Fedora SELinux overlay has been retired for Dakota.
 
 ```bash
 /var/lib/finite-nix/bin/finite-nix namespace /usr/bin/findmnt --mountpoint /nix
@@ -224,7 +225,9 @@ testing image or requiring a downgrade on physical hardware. The kit is
 detached after initial provisioning. Later boots check that the service and
 shared store survive without reinstalling the kit.
 
-Both Foundation UKI trials must also prove live service isolation and GC
-safety. The packaged evidence requires `serviceIsolation` and `liveGc` for
-each provider, alongside the copied-store round trip, HTTP 416 recovery and
-signed NAR controls.
+Both Foundation UKI trials must also prove live AppArmor enforcement,
+service isolation and GC safety. The packaged evidence requires
+`appArmorEnforcing`, `serviceIsolation` and `liveGc` for each UKI provider,
+alongside the copied-store round trip, HTTP 416 recovery and signed NAR
+controls. AppArmor evidence covers the vendor policy. Nix has no dedicated
+profile in this release of Dakota.

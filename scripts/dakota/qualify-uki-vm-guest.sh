@@ -5,11 +5,12 @@ trap 'echo "Finite UKI VM check failed at line $LINENO" >&2' ERR
 [[ $(cat /sys/class/dmi/id/product_name) == 'Finite Dakota UKI Test' ]]
 finish() {
     local rc=$?
-    if [[ -n ${provider:-} ]]; then
+    if [[ -n ${installed_boot:-} ]]; then
         # Include audit-transport events alongside messages emitted by the kernel.
         # Preserve the raw records even when a later regression check fails.
         if journalctl --boot --no-pager --output=cat _TRANSPORT=kernel + _TRANSPORT=audit |
-            awk '/avc:[[:space:]]+denied/ && /finite_nix_|comm="(nix|determinate-nix)/ {
+            awk '(/avc:[[:space:]]+denied/ || /apparmor="(DENIED|KILLED|ERROR)"/) &&
+                 (/finite_nix_|finite-nix|comm="(nix|determinate-nix)/ || /\/nix\//) {
                    print "FINITE_UKI_VM_AVC " $0
                  }'; then
             echo FINITE_UKI_VM_AUDIT_COLLECTED
@@ -58,6 +59,7 @@ fi
 udevadm settle
 [[ -c /dev/virtio-ports/org.finite.qualification ]]
 exec >/dev/virtio-ports/org.finite.qualification 2>&1
+installed_boot=1
 echo FINITE_UKI_VM_CHECK_START
 secure_boot=$(mokutil --sb-state)
 printf '%s\n' "$secure_boot"
@@ -67,17 +69,39 @@ findmnt -nr -o OPTIONS --mountpoint / | tr ',' '\n' | grep -qx verity=require
 cat /proc/cmdline
 cat /sys/kernel/security/lockdown
 grep -Eq '\[(integrity|confidentiality)\]' /sys/kernel/security/lockdown
+if ! systemctl is-enabled apparmor.service || ! systemctl is-active apparmor.service; then
+    journalctl --boot --no-pager -u apparmor.service
+    exit 1
+fi
 
 python3 - <<'PY'
 import json
 from pathlib import Path
 import subprocess
 
+
+def verify_apparmor(cmdline, lsm, enabled, mode, profiles):
+    selectors = [arg for arg in cmdline if arg.partition('=')[0] in ('security', 'lsm', 'apparmor')
+                 or arg.startswith('apparmor.')]
+    if selectors != ['security=apparmor'] or 'apparmor' not in lsm.strip().split(',') or enabled.strip() != 'Y':
+        raise ValueError('AppArmor was not selected and active on this UKI boot')
+    # Check the ordinary vendor policy and the profile with a first-boot
+    # dependency on the snapd state directory.
+    expected = {'ping (enforce)', '/usr/lib/snapd/snap-confine (enforce)'}
+    if mode.strip() != 'enforce' or not expected.issubset(profiles.splitlines()):
+        raise ValueError('Missing enforcing Dakota AppArmor policy')
+
+
 state = json.loads(subprocess.check_output(['bootc', 'status', '--json']))['status']['booted']
 cfs = state['composefs']
 assert cfs['bootType'] == 'Uki' and cfs['bootloader'] == 'systemd' and cfs['missingVerityAllowed'] is False
 cmdline = Path('/proc/cmdline').read_text().split()
 assert not {'enforcing=0', 'selinux=0', 'audit=0'}.intersection(cmdline)
+verify_apparmor(cmdline, Path('/sys/kernel/security/lsm').read_text(),
+                Path('/sys/module/apparmor/parameters/enabled').read_text(),
+                Path('/sys/module/apparmor/parameters/mode').read_text(),
+                Path('/sys/kernel/security/apparmor/profiles').read_text())
+print('FINITE_UKI_VM_APPARMOR_ENFORCING', flush=True)
 assert not Path('/usr/lib/systemd/system/finite-selinux-policy.service').exists()
 assert not Path('/usr/lib/systemd/system/finite-nix-relabel.service').exists()
 assert cmdline.count('composefs.digest=v1-sha512-12:' + cfs['verity']) == 1

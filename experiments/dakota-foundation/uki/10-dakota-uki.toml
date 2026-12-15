@@ -1,2 +1,3 @@
-# The Type 1 installer supplied these outside the image's kargs.d files.
-kargs = ["rw", "systemd.firstboot=no"]
+# The Type 1 installer supplied rw and systemd.firstboot outside kargs.d.
+# Sign GNOME OS's AppArmor addon argument into each bootc UKI.
+kargs = ["rw", "systemd.firstboot=no", "security=apparmor"]

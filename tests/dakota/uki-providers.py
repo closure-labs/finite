@@ -14,8 +14,10 @@ ROOT = Path(__file__).resolve().parents[2]
 VM = runpy.run_path(str(ROOT / 'scripts/dakota/qualify-uki-vm.py'))
 WORKFLOW = yaml.safe_load((ROOT / '.github/workflows/dakota-community-nix.yml').read_text())
 IMAGE = dict(manifest='manifest', root='root', ukiSha256='sha', signerDerSha256='signer')
+APPARMOR = 'FINITE_UKI_VM_APPARMOR_ENFORCING\n'
+AUDIT = 'FINITE_UKI_VM_AUDIT_COLLECTED\n'
 BOOT = ('FINITE_UKI_VM_EVIDENCE {"manifest":"manifest","composefs":{"verity":"root"}}\n'
-        'FINITE_UKI_VM_BOOTED_SHA sha\n')
+        'FINITE_UKI_VM_BOOTED_SHA sha\n' + APPARMOR + AUDIT)
 USER = 'FINITE_UKI_VM_NIX_UNPRIVILEGED\n'
 
 
@@ -76,7 +78,7 @@ class ProviderChecks(unittest.TestCase):
     def test_nix_checks_require_independent_guest_records(self):
         provisioned = 'FINITE_UKI_VM_NIX_PROVISIONED\r\n'
         self.assertTrue(VM['compare'](BOOT + provisioned, IMAGE)['firstProvisioning'])
-        for field in ('firstProvisioning', 'nixDaemonTrusted'):
+        for field in ('firstProvisioning', 'nixDaemonTrusted', 'appArmorEnforcing'):
             with self.assertRaisesRegex(ValueError, 'Boot metadata'):
                 VM['compare'](BOOT.replace('"composefs"', f'"{field}":false,"composefs"'), IMAGE)
         lifecycle = VM['lifecycle']
@@ -208,7 +210,8 @@ journalctl() {
             console = BOOT + USER + f'FINITE_UKI_VM_PROVIDER {provider}\n' + roots + 'FINITE_UKI_VM_ROUNDTRIP '
             installed = Mock(return_value=console + json.dumps(evidence))
             with patch.dict(round_trip.__globals__, installed=installed):
-                self.assertEqual(round_trip(ROOT, IMAGE, [], provider), dict(evidence, liveGc=True))
+                self.assertEqual(round_trip(ROOT, IMAGE, [], provider),
+                                 dict(evidence, liveGc=True, appArmorEnforcing=True))
                 for wrong in ('', roots * 2, roots.replace(other, provider), roots.replace('restored', 'initial')):
                     with self.subTest(provider=provider, roots=wrong), self.assertRaisesRegex(ValueError, 'live GC'):
                         installed.return_value = console.replace(roots, wrong) + json.dumps(evidence)
@@ -272,11 +275,14 @@ journalctl() {
                                         cwd=directory, capture_output=True, text=True)
                 self.assertEqual(result.returncode == 0, declared == evaluated == community and native == determinate)
 
-    def test_native_image_inherits_host_security_and_requires_preparation(self):
+    def test_native_image_requires_preparation_and_only_uki_selects_apparmor(self):
         folder = ROOT / 'experiments/dakota-foundation'
         native = folder / 'native'
         images = [(folder / name / 'Containerfile').read_text() for name in ('native', 'uki')]
         self.assertIn('ARG ROOT_IMAGE=localhost/finite-dakota-foundation:20261210\n', images[1])
+        self.assertIn('/usr/lib/systemd/system/apparmor.service.d/10-snap-confine.conf', images[1])
+        self.assertNotIn('apparmor', images[0])
+        self.assertNotIn('apparmor', VM['BOOTSTRAP'])
         self.assertIn('finite-nix-daemon.socket.d/10-prepare.conf', images[0])
         self.assertIn('finite-nix-companion.socket.d/10-prepare.conf', images[0])
         dependency = (native / 'require-nix-prepare.conf').read_text().splitlines()
@@ -291,6 +297,90 @@ journalctl() {
             install(ROOT)
         for source in [*images, (folder / 'uki/10-dakota-uki.toml').read_text(), ' '.join(guest.call_args.args[2])]:
             self.assertNotRegex(source, 'enforcing=0|selinux=0|audit=0|fedora-bootc|foundation-selinux')
+
+    def test_apparmor_requires_live_kernel_enforcement_and_vendor_profiles(self):
+        source = VM['GUEST']
+        checks = {}
+        exec(source[source.index('def verify_apparmor('):source.index('state = json.loads(')], checks)
+        verify = checks['verify_apparmor']
+        cmdline = ['rw', 'security=apparmor']
+        lsm = 'lockdown,capability,landlock,apparmor,bpf,ima'
+        profiles = 'ping (enforce)\n/usr/lib/snapd/snap-confine (enforce)\nexample (complain)\n'
+        good = [cmdline, lsm, 'Y', 'enforce', profiles]
+        verify(*good)
+        for index, value in ((0, []), (0, cmdline * 2), (0, cmdline + ['lsm=apparmor']),
+                             (0, cmdline + ['apparmor=0']), (1, 'lockdown,noapparmor'), (2, 'N'),
+                             (3, 'complain'), (4, ''), (4, profiles.replace('ping', 'other')),
+                             (4, profiles.replace('snap-confine (enforce)', 'snap-confine (complain)'))):
+            with self.subTest(index=index, value=value), self.assertRaises(ValueError):
+                verify(*good[:index], value, *good[index + 1:])
+
+    def test_apparmor_evidence_must_be_a_unique_guest_marker(self):
+        self.assertIs(VM['compare'](BOOT, IMAGE)['appArmorEnforcing'], True)
+        for invalid in ('', 'Foundation user output | ' + APPARMOR, APPARMOR * 2):
+            with self.assertRaises(ValueError):
+                VM['compare'](BOOT.replace(APPARMOR, invalid), IMAGE)
+        for invalid in ('', AUDIT + 'FINITE_UKI_VM_AVC apparmor="DENIED" comm="nix"\n'):
+            with self.assertRaises(ValueError):
+                VM['compare'](BOOT.replace(AUDIT, invalid), IMAGE)
+
+    def test_positive_boot_requires_unique_exit_on_the_private_port(self):
+        success = 'FINITE_UKI_VM_EXIT 0\n'
+        for evidence in (None, '', success, success * 2, success + 'FINITE_UKI_VM_EXIT 1\n'):
+            with self.subTest(evidence=evidence), tempfile.TemporaryDirectory() as directory, \
+                    patch('subprocess.Popen') as qemu:
+                work = Path(directory)
+                def finish_guest(timeout):
+                    (work / 'fresh.log').write_text(success)
+                    return 0
+
+                qemu.return_value.__enter__.return_value.wait.side_effect = finish_guest
+                if evidence is not None:
+                    (work / 'fresh.records').write_text(evidence)
+                if evidence == success:
+                    self.assertEqual(VM['guest'](work, 'fresh', [], 30), success)
+                else:
+                    with self.assertRaises(ValueError):
+                        VM['guest'](work, 'fresh', [], 30)
+
+    def test_provider_receipt_requires_enforcement_on_all_five_boots(self):
+        source = (ROOT / 'scripts/dakota/qualify-uki-providers.sh').read_text()
+        script = source[source.index('jq -e --arg provider '):]
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            (work / 'kit.sha256').write_text('a' * 64)
+            (work / 'base-vm').mkdir()
+            boot = dict(provider='community', appArmorEnforcing=True)
+            fresh = dict(boot, firstProvisioning=True)
+            trip = dict(boot, liveGc=True, restored='community', completedResume=True, signedNars=True,
+                        **{'from': 'community'})
+            phases = {phase: boot.copy() for phase in ('original', 'rolledBack', 'updated')}
+            evidence = dict(freshBoot=fresh, roundTrip=trip, lifecycle=phases, serviceIsolation=True)
+            command = ('work=$PWD; provider=community; GITHUB_SHA=abc; GITHUB_RUN_ID=123; '
+                       'GITHUB_RUN_ATTEMPT=1\n' + script)
+
+            def issue():
+                (work / 'base-vm/qualification.json').write_text(json.dumps(evidence))
+                return subprocess.run(['bash', '-euc', command], cwd=work, capture_output=True)
+
+            issue().check_returncode()
+            self.assertIs(json.loads((work / 'uki-qualification.json').read_text())['appArmorEnforcing'], True)
+            for phase in (fresh, *phases.values(), trip):
+                phase['appArmorEnforcing'] = False
+                self.assertNotEqual(issue().returncode, 0)
+                phase['appArmorEnforcing'] = True
+
+    def test_guest_audit_catches_both_nix_providers_and_keeps_avcs(self):
+        source = VM['GUEST']
+        awk = source.split("awk '", 1)[1].split("'; then", 1)[0]
+        bad = ['apparmor="DENIED" comm="nix-daemon"', 'apparmor="KILLED" comm="determinate-nix"',
+               'apparmor="DENIED" comm="worker" name="/nix/store/file"',
+               'avc:  denied  { read } comm="nix"']
+        lines = bad + ['apparmor="STATUS" name="/nix/store/file"', 'apparmor="DENIED" comm="other"']
+        result = subprocess.run(['awk', awk], input='\n'.join(lines), text=True, check=True, capture_output=True)
+        self.assertEqual(result.stdout.splitlines(), ['FINITE_UKI_VM_AVC ' + line for line in bad])
+        with self.assertRaisesRegex(ValueError, 'denials'):
+            VM['check_denials'](AUDIT + result.stdout, 'stage')
 
     def test_live_mount_checks_reject_host_writes_and_missing_or_shadowed_binds(self):
         guest = VM['GUEST']
@@ -351,7 +441,9 @@ journalctl() {
         trial = VM['installer_trial']
         first = BOOT + 'FINITE_COMMUNITY_INSTALLER_INSTALL_OK\n'
         verified = BOOT + 'FINITE_COMMUNITY_INSTALLER_VERIFY_OK\n'
-        for second in (verified, BOOT, first, BOOT + 'diagnostic FINITE_COMMUNITY_INSTALLER_VERIFY_OK\n'):
+        for second in (verified, BOOT, first, verified.replace(AUDIT, ''), verified.replace(APPARMOR, ''),
+                       verified + 'FINITE_UKI_VM_AVC apparmor="DENIED" comm="nix"\n',
+                       BOOT + 'diagnostic FINITE_COMMUNITY_INSTALLER_VERIFY_OK\n'):
             with patch.dict(trial.__globals__, installed=Mock(side_effect=[first, second])):
                 if second == verified:
                     self.assertEqual(set(trial(ROOT, IMAGE, [])), {'install', 'verify'})
