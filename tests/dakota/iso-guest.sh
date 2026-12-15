@@ -100,6 +100,15 @@ expect_bad_crypt_root() {
 }
 expect_bad_crypt_root
 ln -s "$disk/vda2" "$mapper/slaves/vda2"
+printf '0\n' >"$disk/ro"
+printf 'finite-dakota-update' >"$disk/serial"
+expect_bad_crypt_root
+printf 'finite-dakota-target' >"$disk/serial"
+[[ $(check_crypt_root) == "$nodes/vda2" ]]
+printf '1\n' >"$disk/ro"
+expect_bad_crypt_root
+printf '0\n' >"$disk/ro"
+printf 'finite-dakota-target\n' >"$disk/serial"
 [[ $(check_crypt_root) == "$nodes/vda2" ]]
 ln -s "$other/vdb2" "$mapper/slaves/vdb2"
 expect_bad_crypt_root

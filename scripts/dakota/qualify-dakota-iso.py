@@ -349,6 +349,56 @@ def installed_devices(phase, monitor, nix_media, update_media):
     return devices
 
 
+def validate_installed_media(blocks, phase, firmware, work, *, separate_kit):
+    """Match the live QEMU backends, independent of the guest's logical devices."""
+    expected = {
+        "pflash0": (firmware / "OVMF_CODE_4M.secboot.fd", "raw", True),
+        "pflash1": (work / "OVMF_VARS.fd", "raw", False),
+        "target": (work / "installed.qcow2", "qcow2", False),
+    }
+    if phase == "begin" and separate_kit:
+        expected["nixkit"] = (work / "provision-nix.raw", "raw", True)
+    if phase == "stage":
+        expected["update"] = (work / "update.raw", "raw", True)
+
+    if not isinstance(blocks, list):
+        raise ValueError("Invalid QEMU media inventory")
+    for block in blocks:
+        if not isinstance(block, dict) or not isinstance(block.get("device"), str):
+            raise ValueError("Invalid QEMU block device")
+        # Q35 can expose an empty optical drive with a nonzero guest size.
+        if "inserted" not in block and block.get("removable") is True:
+            continue
+        name = block["device"]
+        if name not in expected:
+            raise ValueError("Unexpected or duplicate media on installed Dakota boot")
+        path, driver, readonly = expected.pop(name)
+        media = block.get("inserted")
+        if (not isinstance(media, dict) or media.get("file") != str(path)
+                or media.get("drv") != driver or media.get("ro") is not readonly
+                or media.get("backing_file_depth") != 0 or "backing_file" in media):
+            raise ValueError(f"Wrong image or access mode for Dakota {name}")
+    if expected:
+        raise ValueError("Missing Dakota media: " + ", ".join(sorted(expected)))
+
+
+def check_installed_media(guest, monitor, qmp, phase, firmware, work, *, separate_kit):
+    deadline = min(guest.deadline, time.monotonic() + 60)
+    while not monitor.is_socket():
+        if time.monotonic() >= deadline or not guest.read_console(0.25):
+            raise RuntimeError("Dakota media monitor unavailable")
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(10)
+        connection.connect(str(monitor))
+        with connection.makefile("rwb") as channel:
+            if "QMP" not in json.loads(channel.readline()):
+                raise RuntimeError("Invalid Dakota media monitor greeting")
+            qmp(channel, "qmp_capabilities")
+            blocks = qmp(channel, "query-block")
+    validate_installed_media(blocks, phase, firmware, work, separate_kit=separate_kit)
+    print(f"Verified Dakota attached media for {phase}", flush=True)
+
+
 def validate(receipt, expected):
     files = expected.get("bootFiles", {})
     observed = receipt.get("bootFiles", {})
@@ -457,6 +507,7 @@ def qualify(args, work):
         command.extend(installed_devices(phase, monitor, nix_media, update_media))
         with tpm(state, phase != "recovery") as device, (phase_work / "serial.log").open("xb") as log:
             with InstalledGuest([*command, *device], log, 2200 if phase == "stage" else 600, phase) as guest:
+                check_installed_media(guest, monitor, native["qmp_command"], phase, firmware, work, separate_kit=True)
                 if phase == "recovery":
                     native["unlock"](guest, monitor, phase_work / "unlock.ppm", recovery)
                 observed = guest.installed_receipt(monitor, mok, native)

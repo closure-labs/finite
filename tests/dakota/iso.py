@@ -358,6 +358,65 @@ systemctl() {
                 media = {"begin": ["kit"], "stage": ["update"]}.get(phase, [])
                 self.assertEqual(devices, ["-qmp", f"unix:{monitor},server=on,wait=off", *media])
 
+    def test_live_media_are_exact_for_both_installer_layouts(self):
+        firmware, work = Path("/fw"), Path("/work")
+
+        def drive(name, path, driver="raw", ro=True):
+            return {"device": name, "inserted": {"file": str(path), "drv": driver,
+                                                  "ro": ro, "backing_file_depth": 0}}
+
+        target = drive("target", work / "installed.qcow2", "qcow2", False)
+        kit = drive("nixkit", work / "provision-nix.raw")
+        update = drive("update", work / "update.raw")
+        base = [drive("pflash0", firmware / "OVMF_CODE_4M.secboot.fd"),
+                drive("pflash1", work / "OVMF_VARS.fd", ro=False),
+                {"device": "ide2-cd0", "removable": True}, target]
+
+        for phase in (*HARNESS["PHASES"], "desktop"):
+            for separate in (False, True):
+                with self.subTest(phase=phase, separate=separate):
+                    def verify(blocks):
+                        HARNESS["validate_installed_media"](blocks, phase, firmware, work,
+                                                           separate_kit=separate)
+
+                    blocks = base.copy()
+                    if phase == "stage":
+                        blocks.append(update)
+                    elif phase == "begin" and separate:
+                        blocks.append(kit)
+                    verify(list(reversed(blocks)))
+                    for i in range(len(blocks)):
+                        if "inserted" in blocks[i]:
+                            with self.assertRaisesRegex(ValueError, "Missing"):
+                                verify(blocks[:i] + blocks[i + 1:])
+                    for extra in (kit, update, target, drive("ide2-cd0", "/private/live.iso"),
+                                  drive("other", "/private/disk"), {"device": "other"}):
+                        with self.assertRaisesRegex(ValueError, "Unexpected") as error:
+                            verify([*blocks, extra])
+                        self.assertNotIn("private", str(error.exception))
+                    for change in (dict(file="/private/substitution"), dict(drv="other"),
+                                   dict(ro=not blocks[-1]["inserted"]["ro"]), dict(backing_file_depth=1)):
+                        bad = {**blocks[-1], "inserted": {**blocks[-1]["inserted"], **change}}
+                        with self.assertRaisesRegex(ValueError, "Wrong image") as error:
+                            verify([*blocks[:-1], bad])
+                        self.assertNotIn("private", str(error.exception))
+
+    def test_media_query_requires_live_read_only_qmp_inventory(self):
+        guest = SimpleNamespace(deadline=time.monotonic() + 60)
+        connection = MagicMock()
+        connection.__enter__.return_value = connection
+        channel = connection.makefile.return_value.__enter__.return_value
+        channel.readline.return_value = b'{"QMP": {}}\n'
+        qmp = Mock(side_effect=[{}, []])
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            monitor = work / "qmp.sock"
+            with patch("socket.socket", return_value=connection), patch.object(Path, "is_socket", return_value=True):
+                with self.assertRaisesRegex(ValueError, "Missing Dakota media"):
+                    HARNESS["check_installed_media"](guest, monitor, qmp, "begin", work, work, separate_kit=False)
+            connection.connect.assert_called_once_with(str(monitor))
+            self.assertEqual(qmp.call_args_list, [call(channel, "qmp_capabilities"), call(channel, "query-block")])
+
     def test_installed_screen_uses_only_read_only_qmp_and_discards_the_private_frame(self):
         guest = Mock()
         guest.process.poll.return_value = None
