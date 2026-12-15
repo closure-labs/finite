@@ -152,7 +152,7 @@ journalctl() {
         command = source.split('echo FINITE_UKI_VM_CONFINED_USER_MANAGER\n', 1)[1].split('as_user "$home/activate"', 1)[0]
         self.assertIn('/usr/bin/nix store info --store daemon --json', command)
         command = command.replace('/usr/bin/nix store info --store daemon --json', 'cat')
-        command = command.replace('/usr/bin/jq', 'jq')
+        command = command.replace('/usr/bin/jq', 'jq').replace('/usr/bin/bash', 'bash')
         valid = '{"trusted":false,"url":"daemon"}'
         for response in (valid, '', 'garbage', '{}', valid + '\n' + valid,
                          valid.replace('false', 'true'), valid.replace('daemon', 'local')):
