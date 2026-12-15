@@ -24,6 +24,73 @@ def trusted(path, *, directory=False):
     return path
 
 
+def foundation_input():
+    receipt = json.loads(trusted(CONFIG / 'foundation.json').read_bytes())
+    archive = trusted(SEED / 'foundation.export.gz')
+    with archive.open('rb') as stream:
+        if (not re.fullmatch(r'[0-9a-f]{40}', receipt['revision'])
+                or not re.fullmatch(r'/nix/store/[0-9a-z]{32}-finite-dakota-home-tools', receipt['tools'])
+                or hashlib.file_digest(stream, 'sha256').hexdigest() != receipt['archiveSha256']):
+            raise ValueError('The Foundation tools differ from the ISO receipt')
+    return receipt, archive
+
+
+def same_link(path, target):
+    if not path.is_symlink():
+        path.symlink_to(target)
+    elif os.readlink(path) != target:
+        raise ValueError(f'Unexpected Nix root at {path}')
+
+
+def install_foundation(control, receipt, archive, provider):
+    # Only import the verified local ISO export. Retain daemon signature
+    # checks and run all per-user configuration outside this root service.
+    runtime = trusted(control / 'runtime').read_text().strip()
+    package = {'determinate': 'determinate-nix', 'community': 'nix'}[provider]
+    if not re.fullmatch(r'/nix/store/[0-9a-z]{32}-' + package + r'-[0-9]+\.[0-9]+\.[0-9]+', runtime):
+        raise ValueError('Invalid installed Nix runtime')
+    tools = receipt['tools']
+    namespace = [STATE / 'bin/finite-nix', 'namespace']
+    store = namespace + ['/usr/bin/env', 'NIX_REMOTE=local', runtime + '/bin/nix-store']
+    with subprocess.Popen(['/usr/bin/gzip', '-dc', archive], stdout=subprocess.PIPE) as source:
+        result = subprocess.run([*store, '--import'], stdin=source.stdout, stdout=subprocess.PIPE,
+                                check=True, text=True)
+        if source.wait() or tools not in result.stdout.splitlines():
+            raise ValueError('Incomplete Foundation import')
+    # Pin the entire closure in the shared store across daemon restarts and GC.
+    roots = trusted(Path('/var/home/nix/var/nix/gcroots/finite-dakota-runtimes'), directory=True)
+    same_link(roots / Path(tools).name, tools)
+    paths = subprocess.check_output([*store, '--query', '--requisites', tools], text=True).splitlines()
+    if tools not in paths:
+        raise ValueError('Missing Foundation closure')
+    subprocess.run([*store, '--verify-path', *paths], check=True)
+    metadata = subprocess.check_output([*namespace, '/usr/bin/cat',
+                                        tools + '/share/finite/foundation-source.json'])
+    if json.loads(metadata)['rev'] != receipt['revision']:
+        raise ValueError('Installed Foundation revision differs from the installer')
+    same_link(STATE / 'home-tools', tools)
+    same_link(STATE / 'runtime-bin', runtime + '/bin')
+    for name in ('foundation', 'finite-configure', 'finite-home-update', 'nh'):
+        same_link(STATE / 'bin' / name, '/etc/finite-nix/finite-home-command')
+
+    # Dakota has no /nix on the signed root. Supply the store to GNOME, user
+    # units and their children only after the persistent store is usable.
+    system = trusted(CONFIG.parent / 'systemd/system', directory=True)
+    dropins = system / 'user@.service.d'
+    if not dropins.exists():
+        dropins.mkdir()
+        dropins.chmod(0o755)
+    trusted(dropins, directory=True)
+    same_link(dropins / '50-finite-nix.conf', '/etc/finite-nix/50-finite-nix.conf')
+    subprocess.run(['/usr/bin/systemctl', 'daemon-reload'], check=True)
+    # Make the receipt readable even from the unmodified host root.
+    with tempfile.TemporaryDirectory(dir=control) as staging:
+        staged = Path(staging) / 'foundation.json'
+        staged.write_bytes(metadata)
+        staged.chmod(0o444)
+        staged.replace(control / 'foundation.json')
+
+
 def provision():
     if os.geteuid() or os.getegid() or 'dakota.live' in Path('/proc/cmdline').read_text().split():
         raise PermissionError('Nix setup requires the installed system and root privileges')
@@ -40,6 +107,8 @@ def provision():
         if (not re.fullmatch(rb'[0-9a-f]{64}\n', expected)
                 or hashlib.file_digest(payload, 'sha256').hexdigest().encode() + b'\n' != expected):
             raise ValueError('The Nix payload differs from the installer digest')
+
+    receipt, foundation = foundation_input()
 
     # Extract only authenticated bytes, in a fresh private directory. Store
     # hardlinks and modes must survive, but the CI builder's uid must not.
@@ -61,7 +130,9 @@ def provision():
             staged.write_bytes(data)
             staged.chmod(0o400)
             staged.replace(control / name)
+        install_foundation(control, receipt, foundation, provider)
     archive.unlink()
+    foundation.unlink()
     print(f'Finite {provider} Nix is ready')
 
 

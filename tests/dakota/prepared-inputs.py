@@ -37,6 +37,8 @@ class PreparedInputs(unittest.TestCase):
         iso = self.root / "pilot/iso/dakota-live.iso"
         self.write_json("pilot/iso/iso-integrity.json", {
             "nixPayloadSha256": sha256(self.root / "nix-provisioning.tar.gz"),
+            "foundationRevision": json.loads((ROOT / "sources/foundation.json").read_bytes())["rev"],
+            "foundationArchiveSha256": "a" * 64,
             "validationOnly": True, "manifestDigest": base, "isoSha256": sha256(iso),
             "isoBytes": iso.stat().st_size, "type1IntegritySha256": sha256(self.root / "pilot/integrity.json"),
         })
@@ -49,6 +51,29 @@ class PreparedInputs(unittest.TestCase):
             self.write_json(name, receipt | fields)
             with self.assertRaisesRegex(ValueError, "provisioning receipts"):
                 self.seal()
+
+    def test_requires_pinned_foundation_and_archive_before_sealing(self):
+        name = "pilot/iso/iso-integrity.json"
+        receipt = json.loads((self.root / name).read_text())
+        for key, value in (("foundationRevision", "0" * 40), ("foundationRevision", None),
+                           ("foundationArchiveSha256", None), ("foundationArchiveSha256", False),
+                           ("foundationArchiveSha256", "0" * 63), ("foundationArchiveSha256", "z" * 64)):
+            bad = dict(receipt)
+            if value is None:
+                del bad[key]
+            else:
+                bad[key] = value
+            self.write_json(name, bad)
+            with self.subTest(field=key, value=value), self.assertRaisesRegex(ValueError, "Foundation"):
+                self.seal()
+
+    def test_archive_digest_cannot_change_after_preparation(self):
+        self.seal()
+        name = "pilot/iso/iso-integrity.json"
+        receipt = json.loads((self.root / name).read_text())
+        self.write_json(name, receipt | {"foundationArchiveSha256": "b" * 64})
+        with self.assertRaisesRegex(ValueError, "differs"):
+            self.verify()
 
     def write_json(self, name, value):
         (self.root / name).write_text(json.dumps(value))

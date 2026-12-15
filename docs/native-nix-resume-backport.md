@@ -44,7 +44,7 @@ Determinate's shared build verifies its own pair of hashes in
 `lib/native-nix-backport.nix`. The Foundation UKI sets
 `FINITE_DAKOTA_NO_KVM=1` for both providers' daemons and native clients.
 This skips the early device probe that would advertise KVM to builds
-before Nix reads its configuration. The stock private CLI and standard
+before Nix reads its configuration. The stock ISO and standard
 images retain automatic feature detection. This change is independent of the
 transfer fix and must be evaluated separately when retiring that fix.
 

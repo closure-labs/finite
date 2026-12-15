@@ -16,9 +16,12 @@ build users and trust settings. The Finite control files remain in
 `/var/lib/finite-nix/control`. The image only mounts a directory claimed
 by Finite. It never moves a legacy installation or changes its provider.
 
-The [stock ISO](../../docs/dakota-physical-pilot.md) carries both providers
-and sets up the private Nix clients on first boot. That ISO installs a
-Type 1 deployment. Follow the [UKI installation guidance](uki/README.md#moving-from-the-split-kernel-deployment)
+The [Finite GNOME ISO](../../docs/dakota-physical-pilot.md) installs a
+Type 1 deployment with both provider choices and the pinned Foundation
+tools. Its user manager mounts the store for GNOME and seeds an editable
+flake offline. Home Manager activates at first desktop login with network
+access. The separate UKI experiment mounts the store system-wide. Follow the
+[UKI installation guidance](uki/README.md#moving-from-the-split-kernel-deployment)
 before testing a Foundation UKI on a separate disk.
 
 Confirm that both paths refer to the same directory.

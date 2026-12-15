@@ -26,6 +26,8 @@ journalctl -b -p warning
 
 ## First-login setup or app activation fails
 
+For Finite GNOME on Dakota, start with [the Dakota checks](#finite-gnome-nix-recovery).
+
 Reopen the selector with `finite-configure`. Check the user service and build
 your current configuration to see the error.
 
@@ -46,6 +48,9 @@ journal records the error. Check profile support with
 
 ## Nix does not start
 
+The following mount and SELinux checks apply to the standard Finite images.
+For the Dakota installer, see [Finite GNOME Nix recovery](#finite-gnome-nix-recovery).
+
 Inspect persistent-state initialization, its mount, and the daemon sockets:
 
 ```bash
@@ -64,9 +69,18 @@ for diagnosis. Restore or repair it before retrying.
 
 ## Finite GNOME Nix recovery
 
-The [Finite GNOME ISO](dakota-physical-pilot.md) sets up Nix offline on the
-first installed boot. For setup failures, inspect the service log before
-updating the OS.
+If you installed `finite-gnome-pilot-49546074274-1` from PR #698, that
+release installed stock Dakota. Follow its
+[Nix kit instructions](https://github.com/closure-labs/finite/blob/04835fb65ba161ab40e0dd5a05c3e4fdd6f78bfc/docs/dakota-physical-pilot.md).
+It has no automatic Foundation setup.
+
+### Check the installed system
+
+The [Finite GNOME installer with Foundation](dakota-physical-pilot.md)
+sets up Nix and the Foundation tools offline on first boot. Inspect the
+service log before updating the OS. Use a host text console for privileged
+system commands. Inside the desktop's private mount namespace, a root
+`systemctl` command can detect a chroot and skip the requested action.
 
 ```bash
 sudo journalctl -b -u finite-nix-first-boot.service
@@ -76,7 +90,8 @@ If the payload failed verification, stop and recheck the installation media
 against the release checksums. Leave the digest and provider markers intact.
 Otherwise, after correcting the failure, retry the retained payload with
 `sudo systemctl restart finite-nix-first-boot.service`. Successful setup
-removes the archive and later boots skip the unit.
+removes the archives and later boots skip the unit. Restart into the
+installed system after a repair so the desktop starts with the store mounted.
 
 Check the selected provider, the active receipt, and the daemon.
 
@@ -88,7 +103,39 @@ journalctl -b -u finite-nix-daemon
 /var/lib/finite-nix/bin/finite-nix namespace /usr/bin/findmnt --mountpoint /nix
 ```
 
-The stock ISO has no host mount. On the Foundation UKI also check
+The stock ISO mounts `/nix` for the desktop and Nix clients. A host text
+console can use the wrappers even when `/nix` is absent there.
+
+### Check your desktop account
+
+In a GNOME terminal, run these checks as the affected user.
+
+```bash
+test /nix -ef /var/home/nix
+command -v nix foundation finite-configure nh
+journalctl --user -b -u finite-home-seed.service -u finite-home-first-login.service
+ls -la ~/.config/home-manager/
+readlink -e ~/.local/state/home-manager/gcroots/current-home
+```
+
+The seed service creates the editable flake offline. The first-login
+service downloads packages and activates Home Manager. If
+`~/.config/home-manager/.finite-activation-pending` remains after a network
+failure, reconnect and sign out and back in. To retry immediately with the
+unchanged configuration, run
+`systemctl --user restart finite-home-first-login.service`.
+
+If the journal reports an existing directory, an invalid profile or edits
+made before activation, preserve your files. Review the saved selection in
+`~/.config/finite/profile.json`, any provisioned profile in
+`/etc/finite/home-profiles/` and the contents of `~/.config/home-manager/`.
+The initializer will not overwrite an existing flake. For an existing
+configuration you trust, review your changes with `foundation home check`
+and run `foundation home apply` yourself.
+
+### Other deployments and recovery
+
+On the separate Foundation UKI also check
 `findmnt --mountpoint /nix`, `test /nix -ef /var/home/nix` and
 `journalctl -b -u finite-nix-prepare`. A failed runtime or mount check
 blocks socket activation. Only a

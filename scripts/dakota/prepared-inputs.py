@@ -6,6 +6,10 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
+from dakota_provider_evidence import foundation_revision, validate_foundation_media
 
 
 RECEIPT = "prepared-inputs.json"
@@ -75,6 +79,7 @@ def describe(root, environment, verifying=False):
     base = read_json(root / "pilot/integrity.json")
     update = read_json(root / "iso-update-integrity.json")
     iso = read_json(root / "pilot/iso/iso-integrity.json")
+    validate_foundation_media(iso, foundation_revision())
     base_manifest = base.get("manifestDigest", "")
     update_manifest = update.get("manifestDigest", "")
     expected_inputs = {"schema": 1, "baseManifest": base_manifest, "updateManifest": update_manifest,

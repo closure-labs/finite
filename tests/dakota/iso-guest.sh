@@ -135,3 +135,39 @@ for invalid in \
     exit 1
   fi
 done
+
+# Exercise the real account's generated flake, pin and ownership checks
+# separately from the VM. A valid CLI alone cannot qualify a stock desktop.
+source scripts/dakota/qualify-iso-home.sh
+share=$scratch/share
+template=$share/home-manager-template
+consumer=$scratch/home-manager
+rev=0123456789abcdef0123456789abcdef01234567
+mkdir -p "$template/modules"
+for file in flake.nix customize.nix finite-template.json modules/local.nix; do
+  echo '{}' > "$template/$file"
+done
+echo '{"schema":4,"foundation":"bluefin-gnomeos","identity":{"username":"finite-desktop","homeDirectory":"/var/home/finite-desktop"}}' > "$template/profile.json"
+jq -cn --arg rev "$rev" '{rev:$rev,narHash:"sha256-example"}' > "$share/foundation-source.json"
+cp "$share/foundation-source.json" "$template/foundation.json"
+jq '{root:"r",nodes:{r:{inputs:{foundation:"source"}},source:{locked:(. + {owner:"closure-labs",repo:"foundation"})}}}' \
+  "$template/foundation.json" > "$template/flake.lock"
+cp -r "$template" "$consumer"
+verify_consumer() {
+  bash -peuo pipefail -c "$(declare -f check_consumer)"$'\ncheck_consumer "$@"' \
+    check "$consumer" "$share" "$1" >/dev/null
+}
+verify_consumer "$rev"
+if verify_consumer "${rev//0/a}"; then exit 1; fi
+for invalid in '.identity.username="root"' '.identity.homeDirectory="/root"' '.foundation="wrong"'; do
+  jq "$invalid" "$template/profile.json" > "$consumer/profile.json"
+  if verify_consumer "$rev"; then exit 1; fi
+done
+cp "$template/profile.json" "$consumer/profile.json"
+for invalid in '.rev="another"' '.narHash="different"' '.owner="different"'; do
+  jq ".nodes.source.locked |= ($invalid)" "$template/flake.lock" > "$consumer/flake.lock"
+  if verify_consumer "$rev"; then exit 1; fi
+done
+cp "$template/flake.lock" "$consumer/flake.lock"
+ln -sf "$template/modules/local.nix" "$consumer/modules/local.nix"
+if verify_consumer "$rev"; then exit 1; fi

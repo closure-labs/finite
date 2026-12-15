@@ -1,0 +1,16 @@
+#!/usr/bin/bash
+# TTY/SSH clients may be outside the desktop manager's mount namespace.
+set -euo pipefail
+state=/var/lib/finite-nix
+tool=${0##*/}
+case "$tool" in
+    foundation|finite-configure|finite-home-update|nh) ;;
+    *) exit 2 ;;
+esac
+read -r runtime < "$state/control/runtime"
+export PATH="$runtime/bin:$state/home-tools/bin:$PATH" NIX_REMOTE=daemon
+export NIX_CONF_DIR="$state/control/config" FINITE_RUNNING_PROFILE_PATH="$state/home-tools/share/finite/profile.json"
+if [[ /nix -ef /var/home/nix ]]; then
+    exec "$state/home-tools/bin/$tool" "$@"
+fi
+exec "$state/bin/finite-nix" namespace "$state/home-tools/bin/$tool" "$@"

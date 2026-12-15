@@ -27,6 +27,7 @@ INSTALL_FAILURES = {
     'private-port': 'private qualification port unavailable',
     'certificate': 'Dakota Secure Boot certificate unavailable',
     'pending-mok': 'firmware already has a pending MOK enrollment',
+    'foundation-payload': 'the live image differs from the expected Foundation export',
     'nix-payload': 'the live image does not contain the expected Nix payload',
     'nix-provider': 'could not select the requested Nix provider',
     'daemon-start': 'installer service did not become ready',
@@ -66,17 +67,22 @@ def require(condition, code):
         raise QualificationError(code)
 
 
-def verify_embedded_nix(provider, expected):
-    require(provider in ('determinate', 'community'), 'nix-provider')
-    require(re.fullmatch(r'[0-9a-f]{64}', expected), 'nix-payload')
+def verify_archive(path, expected, failure):
+    require(re.fullmatch(r'[0-9a-f]{64}', expected), failure)
     try:
-        with os.fdopen(os.open(NIX_PAYLOAD, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as payload:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as payload:
             info = os.fstat(payload.fileno())
             require(stat.S_ISREG(info.st_mode) and info.st_size > 0 and info.st_uid == os.geteuid()
-                    and not info.st_mode & 0o022, 'nix-payload')
-            require(hashlib.file_digest(payload, 'sha256').hexdigest() == expected, 'nix-payload')
+                    and not info.st_mode & 0o022, failure)
+            require(hashlib.file_digest(payload, 'sha256').hexdigest() == expected, failure)
     except OSError:
-        raise QualificationError('nix-payload') from None
+        raise QualificationError(failure) from None
+
+
+def verify_embedded_nix(provider, expected, foundation):
+    require(provider in ('determinate', 'community'), 'nix-provider')
+    verify_archive(NIX_PAYLOAD, expected, 'nix-payload')
+    verify_archive(NIX_PAYLOAD.with_name('foundation.export.gz'), foundation, 'foundation-payload')
 
     # Leave the default untouched in the Determinate lane. Exercise the
     # documented, passwordless selector from an ordinary live session.
@@ -162,7 +168,7 @@ def install():
         certificate = b''
     require(bool(certificate), 'certificate')
     require(not MOK_NEW.exists(), 'pending-mok')
-    require(len(sys.argv) == 3, 'nix-provider')
+    require(len(sys.argv) == 4, 'nix-provider')
     verify_embedded_nix(*sys.argv[1:])
     signal('PHASE', 'nix-payload-verified')
     daemon = ready_daemon(dbus)

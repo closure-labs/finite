@@ -39,8 +39,10 @@ def zip_bytes(files):
 
 def fixture():
     pins = {name: json.loads((ROOT / 'sources' / name).read_bytes())
-            for name in ('dakota.json', 'native-composefs-verifier.json')}
+            for name in ('dakota.json', 'native-composefs-verifier.json', 'foundation.json')}
     pin, importer = pins['dakota.json'], pins['native-composefs-verifier.json']
+    foundation = dict(revision=pins['foundation.json']['rev'], preset='bluefin-gnomeos', user='finite-desktop',
+                      seeded=True, sessionStore=True, activated=False)
     certificate = b'test der certificate bytes'
     pin['bootCertificateDerSha256'] = candidate.descriptor(certificate)['sha256']
     base, update = ({'schema': 1, 'variant': role, 'bootType': 'Bls', 'image': pin['image'],
@@ -73,6 +75,7 @@ def fixture():
         'certificateDerSha256': cert, 'type1IntegritySha256': hashes('integrity.json'),
         'metadataSha256': hashes('iso/dakota-live.json'), 'repartSha256': hashes('iso/dakota-live.repart.json'),
         'isoSha256': iso['sha256'], 'isoBytes': iso['bytes'], 'nixPayloadSha256': kit,
+        'foundationRevision': foundation['revision'], 'foundationArchiveSha256': '4' * 64,
         'upstream': {'image': pin['image'], 'repository': pin['repository'], 'release': pin['release'], 'revision': pin['revision'],
                      'workflowRevision': base['workflowRevision'], 'baseDigest': pin['digest'],
                      'buildStreamImage': 'registry.gitlab.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2@sha256:' + '7'*64},
@@ -98,14 +101,16 @@ def fixture():
                         'rollbackRootVerity': {'updated': base['bootableRootDigest'], 'rolled-back': update['bootableRootDigest']}.get(phase, ''),
                         'rollbackQueued': phase == 'updated',
                         'nix': {'payloadSha256': kit, 'ordinaryUsers': 2, 'daemonActive': True,
-                                'hostNixAbsent': True, 'rootReadOnly': True,
+                                'hostNixAbsent': True, 'rootReadOnly': True, 'foundation': foundation.copy(),
                                 'privateNixMount': True, 'witness': '/nix/store/' + 'e' * 32 + '-witness'},
                         'bootFiles': {'kernelSha256': '1'*64, 'initrdSha256': '2'*64, 'loaderSha256': '3'*64, 'shimSha256': '4'*64,
                                       'certificateDerSha256': cert, 'entry': 'bootc_bluefin_dakota-test.conf',
                                       'shimPath': '/EFI/dakota/shimx64.efi', 'loaderPath': '/EFI/dakota/grubx64.efi'}}
     qualification = dict(schema=2, isoSha256=iso['sha256'], kitSha256=kit, providers={})
-    for provider in ('determinate', 'community'):
+    for index, provider in enumerate(('determinate', 'community')):
         result = dict(schema=1, isoSha256=iso['sha256'], bootTests=deepcopy(boots), updateTransport='verified-local-oci-archive')
+        result['desktop'] = dict(bootID=f'abcdef0{index}-1111-2222-3333-444444444444', isoSha256=iso['sha256'],
+                                 provider=provider, foundation=dict(foundation, activated=True))
         for boot in result['bootTests'].values():
             boot['nix']['provider'] = provider
         identity = dict(schema=1, sourceRevision=ORIGIN.revision, runId=str(ORIGIN.run),
@@ -212,6 +217,57 @@ class DakotaCandidate(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, phase):
                         candidate.exact_media(metadata, evidence, checkpoint, self.pins)
 
+    def test_rejects_wrong_foundation_in_resealed_iso_metadata(self):
+        name = 'iso/iso-integrity.json'
+        iso = json.loads(self.pilot[name])
+        checkpoint = json.loads(self.evidence['prepared-inputs.json'])
+        for field, value in (('foundationRevision', 'f' * 40), ('foundationRevision', None),
+                             ('foundationArchiveSha256', None), ('foundationArchiveSha256', 'g' * 64)):
+            with self.subTest(field=field, value=value):
+                changed = dict(iso)
+                if value is None:
+                    del changed[field]
+                else:
+                    changed[field] = value
+                self.pilot[name] = encoded(changed)
+                checkpoint['files']['pilot/' + name] = candidate.descriptor(self.pilot[name])
+                self.evidence['prepared-inputs.json'] = encoded(checkpoint)
+                with self.assertRaisesRegex(ValueError, 'Foundation'):
+                    self.stage()
+                self.assertFalse(self.output.exists())
+
+    def test_rechecks_seed_and_fresh_activation_even_when_packaging_succeeded(self):
+        name = 'dakota-iso-qualification.json'
+        checkpoint = json.loads(self.evidence['prepared-inputs.json'])['files']
+        metadata = {key: self.pilot[key] for key in candidate.PILOT_METADATA}
+        for provider in candidate.providers.PROVIDERS:
+            for phase in (*candidate.PHASES, 'desktop'):
+                with self.subTest(provider=provider, phase=phase):
+                    qualification = json.loads(self.evidence[name])
+                    stock = qualification['providers'][provider]['stock']['result']
+                    receipt = stock['desktop'] if phase == 'desktop' else stock['bootTests'][phase]['nix']
+                    for field, value in (('revision', 'b' * 40), ('activated', phase != 'desktop')):
+                        original = receipt['foundation'][field]
+                        receipt['foundation'][field] = value
+                        evidence = {**self.evidence, name: encoded(qualification)}
+                        with self.assertRaisesRegex(ValueError, phase):
+                            candidate.exact_media(metadata, evidence, checkpoint, self.pins)
+                        receipt['foundation'][field] = original
+
+    def test_cannot_publish_unactivated_installation_or_replayed_desktop_boot(self):
+        name = 'dakota-iso-qualification.json'
+        qualification = json.loads(self.evidence[name])
+        stock = qualification['providers']['determinate']['stock']['result']
+        desktop = stock.pop('desktop')
+        self.pilot[name] = self.evidence[name] = encoded(qualification)
+        with self.assertRaisesRegex(ValueError, 'desktop'):
+            self.stage()
+        stock['desktop'] = dict(desktop, bootID=stock['bootTests']['rolled-back']['bootID'])
+        self.pilot[name] = self.evidence[name] = encoded(qualification)
+        with self.assertRaisesRegex(ValueError, 'desktop'):
+            self.stage()
+        self.assertFalse(self.output.exists())
+
     def test_rejects_oversized_ci_payload(self):
         checkpoint = json.loads(self.evidence['prepared-inputs.json'])
         checkpoint['files']['nix-provisioning.tar.gz']['bytes'] = candidate.MAX_KIT + 1
@@ -287,6 +343,13 @@ class DakotaCandidate(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'upstream installer'):
                 candidate.verify_qualifiers(*args)
             installer['conclusion'] = 'success'
+            # A valid activation from some other boot cannot replace this stock job's receipt.
+            desktop = qualification['providers']['community']['stock']['result']['desktop']
+            original = desktop['bootID']
+            desktop['bootID'] = '99999999-1111-2222-3333-444444444444'
+            with self.assertRaisesRegex(ValueError, 'receipt differs'):
+                candidate.verify_qualifiers(*args)
+            desktop['bootID'] = original
             originals[artifacts[-1]['name']] = encoded({'replacement': True})
             with self.assertRaisesRegex(ValueError, 'receipt differs'):
                 candidate.verify_qualifiers(*args)
@@ -362,10 +425,13 @@ class DakotaCandidate(unittest.TestCase):
                                                         {'type': 'blob', 'mode': '100644',
                                                          'path': 'scripts/bluebuild/native_oci.py', 'sha': sha},
                                                         {'type': 'blob', 'mode': '100644',
+                                                         'path': 'sources/foundation.json', 'sha': sha},
+                                                        {'type': 'blob', 'mode': '100644',
                                                          'path': 'scripts/ci/dakota_release_candidate.py', 'sha': sha}]}
         self.client.api.return_value = tree
         self.assertEqual(candidate.checkout_tree(self.client, {'tree': {'sha': sha}}),
                          {'scripts/dakota/test.sh': ('100755', sha),
+                          'sources/foundation.json': ('100644', sha),
                           'scripts/bluebuild/native_oci.py': ('100644', sha)})
         tree['truncated'] = True
         with self.assertRaisesRegex(ValueError, 'Incomplete Git tree'):

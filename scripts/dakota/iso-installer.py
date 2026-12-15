@@ -1,5 +1,6 @@
 """Extend the pinned Dakota installer tree without modifying its OS or boot files."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -9,6 +10,7 @@ import sys
 
 UNIT = 'finite-nix-first-boot.service'
 PAYLOAD = 'nix-provisioning.tar.gz'
+FOUNDATION = 'foundation.export.gz'
 
 
 def directory(root, relative):
@@ -32,7 +34,15 @@ def install(source, destination, mode=0o644):
     destination.chmod(mode)
 
 
-def installer_tree(vendor, work, digest):
+def embed(work, seed, name, digest):
+    install(work / name, seed / name, 0o600)
+    with (seed / name).open('rb') as payload:
+        actual = hashlib.file_digest(payload, 'sha256').hexdigest()
+    if not re.fullmatch('[0-9a-f]{64}', digest) or actual != digest:
+        raise ValueError(f'The embedded {name} differs from the prepared archive')
+
+
+def installer_tree(vendor, work, digest, archive_digest, revision):
     # installer.bst generated its cleanup list before this extension. The
     # installed deployment keeps the first-boot unit and its state.
     tree = work / 'finite-installer'
@@ -43,13 +53,23 @@ def installer_tree(vendor, work, digest):
     config = directory(tree, 'etc') / 'finite-nix'
     config.mkdir()
     config.chmod(0o755)
-    install(work / PAYLOAD, seed / PAYLOAD, 0o600)
-    hashed = hashlib.sha256()
-    with (seed / PAYLOAD).open('rb') as payload:
-        for block in iter(lambda: payload.read(1024 * 1024), b''):
-            hashed.update(block)
-    if not re.fullmatch('[0-9a-f]{64}', digest) or hashed.hexdigest() != digest:
-        raise ValueError('The embedded Nix payload differs from the prepared archive')
+    embed(work, seed, PAYLOAD, digest)
+    embed(work, seed, FOUNDATION, archive_digest)
+    tools = (work / 'foundation.root').read_text().strip()
+    if (not re.fullmatch('[0-9a-f]{40}', revision)
+            or not re.fullmatch('/nix/store/[0-9a-z]{32}-finite-dakota-home-tools', tools)):
+        raise ValueError('Invalid pinned Foundation closure')
+    (config / 'foundation.json').write_text(json.dumps({
+        'revision': revision, 'archiveSha256': archive_digest, 'tools': tools,
+    }) + '\n')
+    (config / 'foundation.json').chmod(0o600)
+    for name in ('home-first-login', '50-finite-nix.conf', 'finite-home-command'):
+        install(assets / name, config / name, 0o755 if name == 'finite-home-command' else 0o644)
+    users = directory(tree, 'etc/systemd/user')
+    for unit, target in (('finite-home-seed.service', 'default.target'),
+                         ('finite-home-first-login.service', 'graphical-session.target')):
+        install(assets / unit, users / unit)
+        (directory(users, target + '.wants') / unit).symlink_to('../' + unit)
     for path, value in ((config / 'payload.sha256', digest), (seed / 'provider', 'determinate')):
         with path.open('x') as output:
             output.write(value + '\n')
@@ -76,6 +96,6 @@ def installer_tree(vendor, work, digest):
 
 
 if __name__ == '__main__':
-    tree = installer_tree(Path('/usr/share/dakota-live-installer'), Path('/build'), sys.argv[1])
+    tree = installer_tree(Path('/usr/share/dakota-live-installer'), Path('/build'), *sys.argv[1:4])
     os.environ['INSTALLER_TREE'] = str(tree)
-    os.execv(sys.executable, [sys.executable, *sys.argv[2:]])
+    os.execv(sys.executable, [sys.executable, *sys.argv[4:]])

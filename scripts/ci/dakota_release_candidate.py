@@ -29,7 +29,7 @@ SHA = r'[0-9a-f]{64}'
 COMMIT = r'[0-9a-f]{40}'
 DIGEST = 'sha256:' + SHA
 VERITY = r'[0-9a-f]{128}'
-UUID = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+UUID = providers.UUID
 PHASES = providers.PHASES
 INPUT_ROOTS = ('.github/actions/', '.tack/', 'experiments/dakota-foundation/', 'files/dakota/', 'lib/', 'patches/nix/',
                'scripts/dakota/', 'scripts/native-installer/', 'sources/', 'tests/dakota/')
@@ -221,7 +221,7 @@ def verify_merge(client, origin, pull, main_sha):
         require(live.get('sha') == current_sha and current == checkout_tree(client, live),
                 'Dakota qualification inputs changed since the original publisher checkout')
     pins = {}
-    for name in ('dakota.json', 'native-composefs-verifier.json'):
+    for name in ('dakota.json', 'native-composefs-verifier.json', 'foundation.json'):
         path = 'sources/' + name
         raw = (ROOT / path).read_bytes()
         blob = hashlib.sha1(f'blob {len(raw)}\0'.encode() + raw, usedforsecurity=False).hexdigest()
@@ -387,21 +387,14 @@ def exact_type1(receipt, pin, importer, variant):
             'certificateDerSha256': pin['bootCertificateDerSha256']}
 
 
-def exact_boots(qualification, iso_sha, base, update, expected_file_hashes, provider, payload_sha):
-    tests = qualification.get('bootTests')
-    require(set(qualification) == {'schema', 'isoSha256', 'bootTests', 'updateTransport'}
-            and qualification.get('schema') == 1 and qualification.get('isoSha256') == iso_sha
-            and qualification.get('updateTransport') == 'verified-local-oci-archive'
-            and isinstance(tests, dict) and tests.keys() == set(PHASES)
-            and all(isinstance(receipt, dict) for receipt in tests.values()),
-            'Dakota qualification lacks the exact ISO and six required boot receipts')
-    ids = set()
+def exact_boots(qualification, iso_sha, base, update, expected_file_hashes, provider, payload_sha, revision):
+    providers.validate_stock(qualification, provider, iso_sha, payload_sha, revision)
+    tests = qualification['bootTests']
     disk = None
     witness = None
     for phase in PHASES:
         boot = tests[phase]
         source = update if phase == 'updated' else base
-        boot_id = boot.get('bootID')
         identity = boot.get('espPartUUID'), boot.get('luksUUID')
         tpm = phase != 'recovery'
         nix = boot.get('nix')
@@ -411,7 +404,7 @@ def exact_boots(qualification, iso_sha, base, update, expected_file_hashes, prov
                               'bootloader', 'missingVerityAllowed', 'rootVerity', 'manifestDigest', 'tpmToken',
                               'tpmKeyslot', 'tpmPCRs', 'recoveryKeyslot', 'stagedManifestDigest',
                               'stagedRootVerity', 'rollbackRootVerity', 'rollbackQueued', 'nix'}
-                and boot['schema'] == 1 and boot['phase'] == phase and matches(UUID, boot_id) and boot_id not in ids
+                and boot['schema'] == 1 and boot['phase'] == phase
                 and all(matches(UUID, value) for value in identity) and (disk is None or identity == disk)
                 and boot['bootType'] == 'Bls' and boot['bootloader'] == 'systemd'
                 and boot['missingVerityAllowed'] is False and all(boot[field] is True for field in
@@ -428,9 +421,9 @@ def exact_boots(qualification, iso_sha, base, update, expected_file_hashes, prov
                      ('/EFI/dakota/shimx64.efi', '/EFI/dakota/grubx64.efi')}
                 and matches(r'bootc_[A-Za-z0-9_.+-]+\.conf', files['entry']), 'Dakota boot file identity differs: ' + phase)
         require(isinstance(nix, dict) and nix.keys() == {'ordinaryUsers', 'witness', 'daemonActive', 'hostNixAbsent',
-                                                        'rootReadOnly', 'privateNixMount', 'provider', 'payloadSha256'}
-                and nix['payloadSha256'] == payload_sha
-                and nix['provider'] == provider and type(nix['ordinaryUsers']) is int and nix['ordinaryUsers'] == 2
+                                                        'rootReadOnly', 'privateNixMount', 'provider', 'payloadSha256',
+                                                        'foundation'}
+                and type(nix['ordinaryUsers']) is int and nix['ordinaryUsers'] == 2
                 and all(nix[key] is True for key in ('daemonActive', 'hostNixAbsent', 'rootReadOnly', 'privateNixMount'))
                 and matches(r'/nix/store/[0-9a-z]{32}-witness', nix['witness'])
                 and (witness is None or nix['witness'] == witness), 'Dakota private Nix witness differs: ' + phase)
@@ -439,7 +432,6 @@ def exact_boots(qualification, iso_sha, base, update, expected_file_hashes, prov
                 and boot['stagedRootVerity'] == (update['bootableRootDigest'] if phase == 'stage' else '')
                 and boot['rollbackRootVerity'] == rollback and boot['rollbackQueued'] is (phase == 'updated'),
                 'Dakota staged update or rollback proof differs: ' + phase)
-        ids.add(boot_id)
         disk, witness = identity, nix['witness']
 
 
@@ -452,6 +444,9 @@ def exact_media(metadata, evidence, checkpoint, pins):
     update = object_json(evidence['iso-update-integrity.json'])
     want = [exact_type1(receipt, pin, importer, variant) for receipt, variant in ((base, 'base'), (update, 'update'))]
     iso = object_json(metadata['iso/iso-integrity.json'])
+    revision = pins['foundation.json'].get('rev')
+    require(matches(COMMIT, revision), 'Invalid reviewed Foundation revision')
+    providers.validate_foundation_media(iso, revision)
     data = object_json(metadata['iso/dakota-live.json'])
     iso_file = checkpoint['pilot/iso/dakota-live.iso']
     payload_sha = checkpoint['nix-provisioning.tar.gz']['sha256']
@@ -481,7 +476,7 @@ def exact_media(metadata, evidence, checkpoint, pins):
     qualification = object_json(evidence['dakota-iso-qualification.json'])
     for provider in providers.PROVIDERS:
         exact_boots(qualification['providers'][provider]['stock']['result'], iso_file['sha256'],
-                    base, update, want, provider, payload_sha)
+                    base, update, want, provider, payload_sha, revision)
     return iso_file
 
 

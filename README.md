@@ -13,7 +13,9 @@ Finite Vintage Dev (`finite-vintage-dev`) for Bluefin DX. Both images use
 - [Download, verify, and install an ISO](docs/installation.md)
 - [Switch an existing native installation to Finite Dev](docs/installation.md#switch-an-existing-native-installation-to-finite-dev)
 - [Set up a Dell XPS 13 9350](docs/dell-xps-9350.md)
-- [Try the Finite GNOME Dakota ISO with Determinate or community Nix on spare hardware](docs/dakota-physical-pilot.md)
+- [Try the Finite GNOME Dakota ISO on spare hardware](docs/dakota-physical-pilot.md).
+  Choose Determinate or community Nix and get a pinned Foundation flake.
+  Connect to the internet at first login so Home Manager can install your apps.
 
 ## Set up your desktop
 

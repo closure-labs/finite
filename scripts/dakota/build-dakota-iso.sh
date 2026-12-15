@@ -126,7 +126,11 @@ mkdir -p -- "$build/work" "$build/out"
 install -m 0600 "$payload" "$build/work/nix-provisioning.tar.gz"
 install -m 0644 "$root/scripts/dakota/iso-installer.py" "$build/work/iso-installer.py"
 mkdir -- "$build/work/finite-assets"
+bash "$root/scripts/dakota/export-foundation.sh" "$build/work"
+foundation_sha=$(hash_file "$build/work/foundation.export.gz")
+foundation_rev=$(jq -er '.rev | select(test("^[0-9a-f]{40}$"))' "$root/sources/foundation.json")
 install -m 0644 "$root"/files/dakota/iso/{finite-nix-first-boot.service,first-boot.py,select-provider,zz-finite-nix,finite-nix.sh,90-finite-nix.conf} \
+    "$root"/files/dakota/iso/{50-finite-nix.conf,home-first-login,finite-home-command,finite-home-seed.service,finite-home-first-login.service} \
     "$build/work/finite-assets/"
 # This extracts each verified blob once and suppresses outer tar ownership.
 # It only changes the OCI index annotation, which does not rebind the manifest.
@@ -150,7 +154,7 @@ jq -e --arg repository "$repository" --arg revision "$revision" '
     cd -- "$source"
     unset BST_RUNNER BST_FLAGS BST_FLAGS_OVERRIDE BST_PODMAN_EXTRA_ARGS
     export BST2_IMAGE="$bst_image" BUILD_GAMING=false BUILD_SECURE_BOOT_SIGNING=false
-    python3 - "$origin" "$payload_sha" <<'PYTHON'
+    python3 - "$origin" "$payload_sha" "$foundation_sha" "$foundation_rev" <<'PYTHON'
 from pathlib import Path
 import sys
 
@@ -162,7 +166,7 @@ command = live_iso.sandbox_command(sys.argv[1])
 if command[-5:] != ["python3", "/usr/libexec/dakota-live-iso/build.py", "/image", "/out", sys.argv[1]]:
     raise SystemExit("Unexpected Dakota BuildStream entry point")
 # Use the vendor's INSTALLER_TREE extension point inside the sandbox.
-command[-4:-4] = ["/build/iso-installer.py", sys.argv[2]]
+command[-4:-4] = ["/build/iso-installer.py", *sys.argv[2:]]
 live_iso.run(command)
 PYTHON
 )
@@ -203,12 +207,14 @@ jq -n --arg manifest "$manifest" --arg archive_sha "$archive_sha" --arg receipt_
     --arg origin "$origin" --arg verity "$verity" --arg repo "$repository" --arg revision "$revision" \
     --arg release "$release" --arg workflow "$workflow_revision" --arg image "$image" --arg bst "$bst_image" \
     --arg certificate_sha "$certificate_sha" --arg iso_sha "$iso_sha" --argjson iso_size "$iso_size" \
+    --arg foundation_sha "$foundation_sha" --arg foundation_rev "$foundation_rev" \
     --arg payload_sha "$payload_sha" --arg metadata_sha "$metadata_sha" --arg repart_sha "$repart_sha" '
     {schema: 1, kind: "dakota-type1-live", bootType: "Bls", validationOnly: true,
      sourceRevision: $revision, manifestDigest: $manifest, archiveSha256: $archive_sha,
      type1IntegritySha256: $receipt_sha, bootableRootDigest: $verity, certificateDerSha256: $certificate_sha,
      imageOrigin: $origin, upstream: {image: $image, release: $release, repository: $repo, revision: $revision,
        workflowRevision: $workflow, baseDigest: $manifest, buildStreamImage: $bst},
+     foundationRevision: $foundation_rev, foundationArchiveSha256: $foundation_sha,
      nixPayloadSha256: $payload_sha, isoSha256: $iso_sha, isoBytes: $iso_size, metadataSha256: $metadata_sha, repartSha256: $repart_sha}
 ' >"$media/iso-integrity.json"
 mv -nT -- "$media" "$output"
