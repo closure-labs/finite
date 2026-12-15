@@ -68,6 +68,11 @@ crypt_root_partition() {
   [[ -f $root_entry/partition && -f $esp_entry/partition && $root_entry != "$esp_entry" &&
      ${root_entry%/*} == "${esp_entry%/*}" ]] || return 1
 
+  # Both partitions must be on the writable virtio disk selected at install.
+  # Read the driver serial directly, independent of udev's lsblk attributes.
+  local disk=${root_entry%/*}
+  [[ $(<"$disk/serial") == finite-dakota-target && $(<"$disk/ro") == 0 ]] || return 1
+
   root_device="$devices/${root_entry##*/}"
   read -r root_id < "$root_entry/dev" || return
   [[ $(block_device_number "$root_device") == "$root_id" && $root_id =~ ^[0-9]+:[0-9]+$ ]] || return 1

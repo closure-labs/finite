@@ -174,7 +174,12 @@
         '';
       cache-configuration = assert lib.assertMsg ((import ../flake.nix).nixConfig == project.nixConfig)
       "Keep the concrete flake cache configuration synchronized with project-policy.nix";
-        pkgs.runCommand "finite-cache-configuration" {} ''
+        pkgs.runCommand "finite-cache-configuration" {
+          nativeBuildInputs = [pkgs.nix];
+          buildKeys = lib.concatStringsSep " " project.nixConfig.extra-trusted-public-keys;
+          finiteKey = cache.publicKey;
+        } ''
+          bash ${../tests/nix/cache-signatures.sh}
           touch "$out"
         '';
     };

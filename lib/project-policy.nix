@@ -25,6 +25,10 @@ in {
   inherit caches;
   nixConfig = {
     extra-substituters = map (cache: cache.url) caches;
-    extra-trusted-public-keys = map (cache: cache.publicKey) caches;
+    # finite-os can serve paths signed by nix-community. Trust the signer
+    # for builds without adding a substitute URL or changing the writer.
+    extra-trusted-public-keys =
+      map (cache: cache.publicKey) caches
+      ++ ["nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs="];
   };
 }
