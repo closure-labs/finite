@@ -1,0 +1,11 @@
+#!/usr/bin/bash -p
+# Require a non-root manager with matching real, effective, saved and fs UIDs.
+set -euo pipefail
+[[ $# == 0 && $UID -gt 0 ]]
+while read -r name real effective saved fs; do
+    if [[ $name == Uid: ]]; then break; fi
+done < /proc/self/status
+[[ $name == Uid: && $real == "$UID" && $effective == "$UID" && $saved == "$UID" && $fs == "$UID" ]]
+# pam_systemd can grant CAP_WAKE_ALARM. Clear both capability sets
+# before exec and prevent subsequent privilege gains.
+exec /usr/bin/setpriv --no-new-privs --inh-caps=-all --ambient-caps=-all /usr/lib/systemd/systemd --user

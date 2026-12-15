@@ -12,6 +12,71 @@ if bash scripts/dakota/test-provider-switch.sh "$scratch" determinate 2>"$scratc
     exit 1
 fi
 
+# Model /proc and both bind mounts. Check the worker separately from its
+# companion so a wrong root, namespace or sandbox setting is not overlooked.
+worker=$scratch/worker
+mkdir -p "$worker/ns" "$scratch/state/rootfs" "$scratch/state/control" "$scratch/store"
+ln -s "$scratch/state/rootfs" "$worker/root"
+ln -s "$scratch/state/control" "$worker/root/.finite-nix"
+ln -s "$scratch/store" "$worker/root/nix"
+ln -s /proc/self/ns/pid "$worker/ns/pid"
+touch "$worker/ns/mnt"
+printf 'Uid:\t0\t0\t0\t0\nNoNewPrivs:\t1\n' >"$worker/status"
+echo '0::/system.slice/finite-nix-daemon.service' >"$worker/cgroup"
+check_worker() { check_uki_daemon "$worker" "$scratch/state" "$scratch/store"; }
+for bad in 0 10 '' 1; do
+    printf '%s\0' FINITE_DAKOTA_NO_KVM=1 "FINITE_DAKOTA_REQUIRE_USERNS=$bad" >"$worker/environ"
+    if [[ $bad == 1 ]]; then
+        check_worker
+    elif check_worker; then
+        exit 1
+    fi
+done
+for path in root/nix root/.finite-nix ns/pid ns/mnt; do
+    mv "$worker/$path" "$worker/$path.saved"
+    if [[ $path == ns/mnt ]]; then
+        ln -s /proc/self/ns/mnt "$worker/$path"
+    else
+        touch "$worker/$path"
+    fi
+    if check_worker; then exit 1; fi
+    mv -T "$worker/$path.saved" "$worker/$path"
+done
+for field in cgroup status environ; do
+    mv "$worker/$field" "$worker/$field.saved"
+    case $field in
+        cgroup) echo '0::/system.slice/other.service' >"$worker/cgroup" ;;
+        status)
+            printf 'Uid:\t0\t0\t0\t0\nNoNewPrivs:\t0\n' >"$worker/status"
+            if check_worker; then exit 1; fi
+            printf 'Uid:\t0\t1000\t0\t0\nNoNewPrivs:\t1\n' >"$worker/status" ;;
+        environ) printf '%s\0' FINITE_DAKOTA_REQUIRE_USERNS=1 >"$worker/environ" ;;
+    esac
+    if check_worker; then exit 1; fi
+    mv "$worker/$field.saved" "$worker/$field"
+done
+check_worker
+
+# Simulate the guest's root ownership while exercising real socket inodes.
+(
+    owner=0
+    stat() {
+        if [[ $2 == %u ]]; then echo "$owner"; else command stat "$@"; fi
+    }
+    dir=$scratch/gc-socket
+    mkdir -m 0755 "$dir" "$scratch/other"
+    (cd "$dir" && python3 -I -c 'import socket; socket.socket(socket.AF_UNIX).bind("socket")')
+    check_gc_socket "$dir" "$dir/."
+    if (owner=1000 check_gc_socket "$dir" "$dir/.") 2>/dev/null; then exit 1; fi
+    if check_gc_socket "$dir" "$scratch/other"; then exit 1; fi
+    chmod 0777 "$dir"
+    if (check_gc_socket "$dir" "$dir/.") 2>/dev/null; then exit 1; fi
+    chmod 0755 "$dir"
+    mv "$dir/socket" "$dir/target"
+    ln -s target "$dir/socket"
+    if check_gc_socket "$dir" "$dir/."; then exit 1; fi
+)
+
 # Private daemon paths can differ from the host bind mount. A copied
 # library or a read-only data mapping must not pass the executable check.
 touch "$scratch/library"
@@ -82,7 +147,11 @@ kit=$scratch
 observe() { runtime=$1; echo "$1 $2" >>"$scratch/events"; }
 change_provider() { echo "$1 to $2" >>"$scratch/events"; }
 as_user() { echo "resume $runtime" >>"$scratch/events"; [[ $runtime != "$resume_failure" ]]; }
-timeout() { echo "signed $runtime" >>"$scratch/events"; [[ $runtime != "$signed_failure" ]]; }
+timeout() {
+    [[ ${*: -1} == --check-rejection ]] || return 1
+    echo "signed $runtime" >>"$scratch/events"
+    [[ $runtime != "$signed_failure" ]]
+}
 for from in determinate community; do
     via=community
     if [[ $from == community ]]; then via=determinate; fi

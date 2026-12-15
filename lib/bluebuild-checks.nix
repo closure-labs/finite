@@ -37,6 +37,8 @@
       ../patches/nix/rejected-import-lock.patch
       ../patches/nix/community-rejected-import-lock.patch
       ../patches/nix/determinate-rejected-import-lock.patch
+      ../patches/nix/community-required-userns.patch
+      ../patches/nix/determinate-required-userns.patch
       ../sources
       ../cosign.pub
       ../VERSION

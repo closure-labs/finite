@@ -13,7 +13,7 @@ state have their own storage and recovery requirements.
 ## Building and signing
 
 From a committed checkout, build the unsigned root with the pinned Dakota
-base and the Foundation and permissive SELinux layers.
+base and the native Foundation service layer.
 
 ```sh
 experiments/dakota-foundation/build-uki-root.sh "$PWD/dakota-uki-root.oci.tar"
@@ -30,9 +30,9 @@ experiments/dakota-foundation/build-uki-root.sh "$PWD/installer-root.oci.tar" --
 
 This variant creates an empty `/nix` mountpoint on the pinned Dakota image.
 It leaves mount creation, users, clients, configuration and service units to
-the upstream OSTree installer. It retains Dakota's stock SELinux setup.
-Use the normal Foundation root above for the two Finite kit providers and
-their permissive SELinux validation. Keep the standalone trial disk separate
+the upstream OSTree installer. Both variants inherit Dakota's security settings.
+Use the normal Foundation root above to qualify the two Finite kit providers
+and their systemd isolation. Keep the standalone trial disk separate
 from the kit and provider-switch tests.
 
 ### Dell XPS 13 9350 with the Intel IPU7 webcam
@@ -173,7 +173,7 @@ artifact on a spare disk through installation, encrypted boot with TPM and
 recovery unlock, GNOME login, Nix provisioning from an empty store, and
 `foundation home apply`. Install a second signed version and verify both the
 upgrade and rollback under Secure Boot. Confirm the expected UKI and strict
-root digest after each boot. The candidate inherits the pilot's permissive
-SELinux policy and its outstanding Nix builder denials. Dakota signing would
-require upstream participation. [Foundation and SELinux qualification](../README.md)
+root digest after each boot. Verify both daemon isolation and ordinary user
+access. Dakota signing would require upstream participation.
+[Foundation service qualification](../README.md#native-dakota-service-isolation)
 · [Dakota UKI tracking issue](https://github.com/projectbluefin/dakota/issues/2017)

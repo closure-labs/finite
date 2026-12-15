@@ -87,8 +87,8 @@ Save the recovery key securely. Use Dakota's instructions for the installer,
 MokManager, and enabling Secure Boot. Dakota owns shim, its signing certificate,
 the `dakota:stable` update origin, and its bootloader refresh service.
 
-- [Dakota live installer and media documentation](https://github.com/projectbluefin/dakota/blob/4e72c01c2fa12198221a2f5e501c7e6545efec84/docs/live-iso.md)
-- [Dakota Secure Boot commands](https://github.com/projectbluefin/dakota/blob/4e72c01c2fa12198221a2f5e501c7e6545efec84/README.md#secure-boot)
+- [Dakota live installer and media documentation](https://github.com/projectbluefin/dakota/blob/a1d710dc4462bb57483be21404d64c51c9961b43/docs/live-iso.md)
+- [Dakota Secure Boot commands](https://github.com/projectbluefin/dakota/blob/a1d710dc4462bb57483be21404d64c51c9961b43/README.md#secure-boot)
 
 ## Choose Nix after installation
 
@@ -151,7 +151,9 @@ The stock Dakota ISO leaves the signed root untouched. Client commands and
 the daemon see a private bind mount at `/nix`. Run store binaries inside that
 namespace. For desktop launchers and Home Manager use the matching
 [Foundation UKI](../experiments/dakota-foundation/README.md), which supplies a
-system-wide mount and currently uses permissive SELinux.
+system-wide mount and a private systemd service root. Both configurations
+inherit Dakota's security settings. The experimental Fedora SELinux overlay
+has been retired for Dakota.
 
 ```bash
 /var/lib/finite-nix/bin/finite-nix namespace /usr/bin/findmnt --mountpoint /nix
@@ -213,7 +215,16 @@ preview moves, then close and reopen it to verify that capture resumes.
   updating, after updating, and after rolling back. Record the exact booted
   digest and the surviving store path.
 
-Hosted qualification drives the same installation and unlock paths and stages
-the exact verified newer Dakota image from a local OCI archive. The Nix kit is
+The stock ISO boots the pinned Bluefin Dakota stable release. On disposable
+VMs, hosted qualification stages the preceding signed stable image from an
+offline OCI archive with `bootc switch`. The `updated` phase checks that
+distinct deployment. Rollback restores the exact release shipped on the ISO.
+This exercises deployment changes in both directions without installing a
+testing image or requiring a downgrade on physical hardware. The kit is
 detached after initial provisioning. Later boots check that the service and
 shared store survive without reinstalling the kit.
+
+Both Foundation UKI trials must also prove live service isolation and GC
+safety. The packaged evidence requires `serviceIsolation` and `liveGc` for
+each provider, alongside the copied-store round trip, HTTP 416 recovery and
+signed NAR controls.

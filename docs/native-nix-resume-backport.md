@@ -31,32 +31,47 @@ pins the release commit, source tree, patch, original and patched
 rebuilds the CLI against the patched store library. A separate unmodified
 installer runs on a clean VM to test upstream OSTree integration.
 
-The community runtime uses the pinned BLAKE3 library without its optional
+Each patched runtime uses its pinned BLAKE3 library without the optional
 oneTBB backend. During startup, oneTBB 2022.3.0 opens
 `/proc/sys/vm/nr_hugepages` even with `TBB_MALLOC_USE_HUGE_PAGES=0`.
-Omitting this backend avoids the probe in both community environments.
+Omitting this backend avoids the probe for both providers. This also
+affects standard images that use the same patched Determinate CLI.
 Large BLAKE3 hashes may take longer. Build concurrency and garbage
 collection are unchanged.
 
 The same pin records the before and after hashes for `globals.cc`.
-The Foundation UKI sets `FINITE_DAKOTA_NO_KVM=1` for the community daemon
-and its clients. This skips the early device probe that would advertise
-KVM to builds before Nix reads its configuration. The stock private CLI
-retains upstream feature detection. This change is independent of the
+Determinate's shared build verifies its own pair of hashes in
+`lib/native-nix-backport.nix`. The Foundation UKI sets
+`FINITE_DAKOTA_NO_KVM=1` for both providers' daemons and native clients.
+This skips the early device probe that would advertise KVM to builds
+before Nix reads its configuration. The stock private CLI and standard
+images retain automatic feature detection. This change is independent of the
 transfer fix and must be evaluated separately when retiring that fix.
 
-Run the same checks as kit preparation and the trusted cache writer.
+The UKI service for either provider also requires a user namespace on the real
+builder clone. This avoids a separate sysctl probe and prevents a fallback
+to a build without a user namespace. The service rejects disabled or
+relaxed sandboxing and enabled fallback. The UKI trial checks the build
+account mapping in the sandbox and still requires the private store,
+host configuration and KVM device to be absent. The stock CLI keeps
+the upstream namespace detection code.
+
+Run the same runtime fixtures as kit preparation and the trusted cache writer.
 
 ```bash
-nix build --impure --no-link --file scripts/dakota/provisioning-payload.nix 'communityRuntime^out'
-bash scripts/dakota/check-community-runtime.sh
+nix build --impure --no-link --file scripts/dakota/provisioning-payload.nix 'runtime^out' 'communityRuntime^out'
+bash scripts/dakota/check-provider-runtime.sh determinate
+bash scripts/dakota/check-provider-runtime.sh community
 ```
 
 The checks reject a runtime closure containing oneTBB, verify a 1 MiB
 BLAKE3 test vector and exercise the KVM opt-out. The transfer fixtures
 use disposable local stores and cover range parsing, interrupted
-downloads, signatures and hash rejection. The UKI tests also check the active
-daemon's mapped library. When changing the pin, verify a newer release with
+downloads, signatures and hash rejection. Kit preparation also compares
+the realized executable and library against the staged receipts. It rejects
+a hash mismatch even if the Nix store paths agree. The UKI tests check
+the active daemon's mapped library, systemd service, mount namespace and
+inherited sandbox settings. When changing the pin, verify a newer release with
 these checks before retiring the patch. The Determinate retirement switch
 below is independent of this pin.
 
@@ -69,7 +84,7 @@ and a disposable `--isolated-selftest` directory for each candidate.
 This checks that a failed import leaves no new lock, preserves a
 pre-existing lock and allows a valid retry of the same signed path.
 The [UKI notes](../experiments/dakota-foundation/procfs.md#rejected-imports)
-explain the SELinux implications across provider switches.
+describe the stale locks observed during provider switches.
 
 ## Workflow privileges and verified results
 
