@@ -226,9 +226,9 @@ def pull_request_body(report):
         '',
         '## After this merges',
         '',
-        'Manual cleanup, as a separate reviewed change: delete the `native-nix` input from',
-        '`flake.nix` and `flake.lock`, `lib/native-nix-backport.nix`, `patches/nix/`, and the',
-        'switch itself with the pinned branches of its consumers.',
+        'Manual cleanup requires a separate reviewed change. Check the Dakota pins and',
+        'rejected-import tests first. Keep `native-nix`, `lib/native-nix-backport.nix` and',
+        'each patch in `patches/nix/` until its last consumer retires.',
         '',
     ]
     return '\n'.join(lines)

@@ -1,0 +1,67 @@
+--- a/src/libstore/include/nix/store/pathlocks.hh
++++ b/src/libstore/include/nix/store/pathlocks.hh
+@@ -50,6 +50,9 @@
+     PathLocks(const PathLocks &) = delete;
+     PathLocks & operator=(const PathLocks &) = delete;
+     bool lockPaths(const std::set<std::filesystem::path> & _paths, const std::string & waitMsg = "", bool wait = true);
++    /// Only for single-path, non-repair imports. On failure, use lockPaths as usual.
++    bool tryLockNewImport(const std::filesystem::path & path);
++    void deleteRejectedImportLock() noexcept;
+     ~PathLocks();
+     void unlock();
+     void setDeletion(bool deletePaths);
+--- a/src/libstore/unix/pathlocks.cc
++++ b/src/libstore/unix/pathlocks.cc
+@@ -10,6 +10,7 @@
+ #include <sys/types.h>
+ #include <sys/stat.h>
+ #include <sys/file.h>
++#include <unistd.h>
+
+ namespace nix {
+
+@@ -69,6 +70,44 @@
+     return true;
+ }
+
++bool PathLocks::tryLockNewImport(const std::filesystem::path & path)
++{
++    assert(fds.empty());
++    checkInterrupt();
++    auto lockPath = path;
++    lockPath += ".lock";
++    AutoCloseFD fd{open(lockPath.c_str(), O_CLOEXEC | O_RDWR | O_CREAT | O_EXCL, 0600)};
++    if (!fd || !lockFile(fd.get(), ltWrite, false))
++        return false;
++    // A competing importer may have acquired and retired it before our flock.
++    auto st = nix::fstat(fd.get());
++    if (st.st_size != 0 || st.st_nlink != 1)
++        return false;
++    fds.emplace_back(fd.get(), std::move(lockPath));
++    fd.release();
++    return true;
++}
++
++void PathLocks::deleteRejectedImportLock() noexcept
++{
++    if (fds.size() != 1)
++        return;
++    auto & [fd, path] = fds.front();
++    struct stat held{}, named{};
++    if (::fstat(fd, &held) || ::lstat(path.c_str(), &named)
++        || held.st_dev != named.st_dev || held.st_ino != named.st_ino
++        || !S_ISREG(held.st_mode) || held.st_nlink != 1 || held.st_size != 0
++        || held.st_uid != geteuid() || (held.st_mode & 07777) != 0600)
++        return;
++    // Retire this name while still holding its flock. A failed unlink must
++    // leave an empty reusable file, never a named stale marker.
++    if (::unlink(path.c_str()) != 0 || ::fstat(fd, &held) != 0 || held.st_nlink != 0)
++        return;
++    // Cooperate with old waiters, too. Preserve the original hash error.
++    while (::write(fd, "d", 1) < 0 && errno == EINTR) {
++    }
++}
++
+ bool PathLocks::lockPaths(const std::set<std::filesystem::path> & paths, const std::string & waitMsg, bool wait)
+ {
+     assert(fds.empty());

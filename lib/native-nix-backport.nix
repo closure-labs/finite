@@ -16,6 +16,14 @@
     path = ../patches/nix/completed-resume-416.patch;
     name = "completed-resume-416.patch";
   };
+  importLockPatch = builtins.path {
+    path = ../patches/nix/rejected-import-lock.patch;
+    name = "rejected-import-lock.patch";
+  };
+  importPathPatch = builtins.path {
+    path = ../patches/nix/determinate-rejected-import-lock.patch;
+    name = "determinate-rejected-import-lock.patch";
+  };
   components = (upstream.lib.makeComponents {inherit pkgs;}).overrideScope (
     _: previous: {
       nix-store = previous.nix-store.overrideAttrs (old: {
@@ -25,6 +33,8 @@
             echo '${originalSourceSha256}  filetransfer.cc' | sha256sum -c -
             patch -p3 --fuzz=0 < ${patch}
             echo '${patchedSourceSha256}  filetransfer.cc' | sha256sum -c -
+            patch -p3 --fuzz=0 < ${importLockPatch}
+            patch -p3 --fuzz=0 < ${importPathPatch}
           '';
       });
     }
@@ -35,6 +45,8 @@ in
   # These assertions never enter a derivation; they only refuse a mismatch.
   assert pin.version == "3.25.0";
   assert upstream.rev == backport.revision;
+  assert builtins.hashFile "sha256" importLockPatch == "4f9077c07818f155f845a76c9dd4712b2cae2328169e84b0baabd2f8f9d67b0b";
+  assert builtins.hashFile "sha256" importPathPatch == "8ede7c47b38c5fa14275a8694401bb726333c8ab6b00e0d4f4b7b1ff1454b2c7";
   assert builtins.hashFile "sha256" ../patches/nix/completed-resume-416.patch == backport.patchSha256; {
     runtime = components.nix-cli;
     library = components.nix-store;

@@ -93,6 +93,29 @@ collection across the same label boundary used by store verification.
 Ordinary profiles, store contents and database checks still run after
 collection. Never run this collection test on an installed store.
 
+## Rejected imports
+
+In both pinned releases a signed NAR with a corrupted payload can leave an
+empty store lock after hash rejection. The next provider switch correctly
+labels that lock `usr_t`, which prevents the daemon from removing it during
+collection. The same sequence occurred twice in each UKI job of run
+[49444605945](https://github.com/closure-labs/finite/actions/runs/49444605945).
+
+The Finite backports record whether the importer exclusively created the
+lock and took the flock immediately. On a hash mismatch the importer can
+retire its own fresh file while it still holds the flock. The file must
+be empty, private, singly linked and owned by the caller. Its descriptor
+and name must identify the same inode. This assumes a trusted store
+directory, as in Nix. A failed unlink leaves the empty lock reusable.
+Waiters check both the stale marker and link count after taking the flock.
+Repair, pre-existing and borrowed build-hook locks retain their normal
+ownership. Older abandoned locks require separate investigation.
+
+The isolated and copied-store tests check for leftover output and lock
+names immediately after rejection. The isolated check also imports the
+same path with intact bytes. Review this behavior before retiring the
+shared Determinate backport or updating either pinned source.
+
 ## Community startup probes
 
 Nix 2.36.1 checks `/dev/kvm` before parsing its configuration. The UKI
