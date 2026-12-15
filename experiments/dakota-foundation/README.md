@@ -130,6 +130,15 @@ before activating Home Manager. It also checks that both the manager and a
 child have empty permitted, effective, inheritable and ambient capability
 sets. Normal login setup is unchanged.
 
+The disposable user services use journal sockets for output. With
+`systemd-run --pipe`, the launcher passed the raw VM evidence port into
+the user manager. Nix then probed that character device as a terminal.
+The test now checks the child's file descriptors and runs the privilege
+and Nix trust checks inside the session. The caller waits for each
+service to exit and prefixes diagnostic text from that unit's journal.
+Only successful commands can advance the test. The separate audit still
+reads both the kernel and audit transports.
+
 The daemon can read systemd units in hashed store outputs to verify
 their contents. These units have a separate type from host system units.
 The daemon cannot edit either kind. The UKI prepares empty bind targets

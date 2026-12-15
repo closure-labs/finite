@@ -115,6 +115,52 @@ class ProviderChecks(unittest.TestCase):
                 self.assertEqual(result.stdout, '')
                 self.assertEqual(result.stderr, f'Foundation {subject} failed the CapInh check\n')
 
+    def test_activation_does_not_pass_the_evidence_port_or_trust_journal_output(self):
+        source = (ROOT / 'scripts/dakota/qualify-uki-home.sh').read_text()
+        runner = source[source.index('as_user() {'):source.index('# Check a real child')]
+        shim = r'''
+uid=1001
+runtime=/nix/store/fixture
+session() {
+    [[ $1 == systemd-run && $2 == --user ]] || exit 10
+    [[ " $* " != *" --pipe "* ]] || exit 11
+    for arg in --wait --property=StandardInput=null --property=StandardOutput=journal --property=StandardError=journal; do
+        [[ " $* " == *" $arg "* ]] || exit 12
+    done
+    [[ " $* " == *" --unit=$unit "* ]] || exit 13
+    return "$service_rc"
+}
+journalctl() {
+    if [[ $1 == --sync ]]; then return 0; fi
+    [[ " $* " == *" _UID=$uid _SYSTEMD_USER_UNIT=$unit _TRANSPORT=stdout "* ]] || exit 14
+    echo FINITE_UKI_VM_CONFINED_USER_MANAGER
+    echo FINITE_UKI_VM_FOUNDATION_ACTIVATED
+    return "$journal_rc"
+}
+'''
+        for service, journal in ((0, 0), (23, 0), (0, 41)):
+            command = shim + runner + 'service_rc=$1; journal_rc=$2; as_user /usr/bin/true'
+            result = subprocess.run(['bash', '-euo', 'pipefail', '-c', command, 'check', str(service), str(journal)],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, service or journal, result.stderr)
+            self.assertIn('Foundation user output | FINITE_UKI_VM_FOUNDATION_ACTIVATED', result.stdout)
+            with self.assertRaises(ValueError):
+                VM['verify_activation'](result.stdout)
+
+    def test_activation_requires_a_single_untrusted_daemon_response(self):
+        source = (ROOT / 'scripts/dakota/qualify-uki-home.sh').read_text()
+        command = source.split('echo FINITE_UKI_VM_CONFINED_USER_MANAGER\n', 1)[1].split('as_user "$home/activate"', 1)[0]
+        self.assertIn('/usr/bin/nix store info --store daemon --json', command)
+        command = command.replace('/usr/bin/nix store info --store daemon --json', 'cat')
+        command = command.replace('/usr/bin/jq', 'jq')
+        valid = '{"trusted":false,"url":"daemon"}'
+        for response in (valid, '', 'garbage', '{}', valid + '\n' + valid,
+                         valid.replace('false', 'true'), valid.replace('daemon', 'local')):
+            with self.subTest(response=response):
+                result = subprocess.run(['bash', '-euc', 'as_user() { "$@"; }\n' + command],
+                                        input=response, capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, response == valid, result.stderr)
+
     def test_round_trip_requires_both_directions_and_all_controls(self):
         round_trip = VM['round_trip']
         for provider, other in (('community', 'determinate'), ('determinate', 'community')):
