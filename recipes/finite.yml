@@ -4,7 +4,7 @@ version: 1
 name: finite
 description: Finite Vintage with Bluefin (OSTree) and Home Manager
 base-image: ghcr.io/ublue-os/bluefin
-image-version: latest@sha256:62514ad6a92f13410d4255b05695dfcb012657b43c6277342bc66034b82686b9
+image-version: latest@sha256:8054a31bfdc6751bd1eb6a345959bf2dd54dce289f97ac41ec777d99772c8f32
 blue-build-tag: v0.9.42
 cosign-version: 3.1.6@sha256:7d08ec40d6f6fd9ced81a498c367ee6d4dd90d73218f58a791f78661bdbef769
 alt-tags: [finite-vintage, finite, latest]
