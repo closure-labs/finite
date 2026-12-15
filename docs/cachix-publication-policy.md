@@ -4,6 +4,20 @@ The public substituter is `https://finite-os.cachix.org`. The shared setup
 action applies its pinned public key to every Nix CI job. Two workflows use the
 same upload credential with separate sets of allowed outputs.
 
+## Build signatures
+
+Some paths served by `finite-os`, including the locked `vic/import-tree`
+source, carry only a `nix-community.cachix.org-1` signature. The shared
+[build policy](../lib/project-policy.nix) and [flake](../flake.nix) pin
+that public key. Nix trusts the signer for any store path from a configured
+substituter in CI and for local builds that accept the flake configuration.
+This adds no cache URL and leaves installed system settings unchanged.
+
+Compare the key published by [nix-community](https://cachix.org/api/v1/cache/nix-community)
+with the one advertised by [finite-os](https://cachix.org/api/v1/cache/finite-os)
+when reviewing a rotation. Keep key changes explicit. The patched runtime
+verification below still requires Finite's own signature on both outputs.
+
 ## Patched Nix runtime
 
 [Cache patched Nix runtimes](../.github/workflows/runtime-cache.yml) runs on
