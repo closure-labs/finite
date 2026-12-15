@@ -181,16 +181,27 @@ def field(console, name):
     return match.group(1)
 
 
+def guest_marker(console, name):
+    # The user manager's journal is relayed with a diagnostic prefix.
+    # Only an independent line from the guest script can attest a result.
+    lines = re.findall(r'^' + re.escape(name) + r'\r?$', console, re.MULTILINE)
+    if len(lines) > 1:
+        raise ValueError('Duplicate guest evidence marker: ' + name)
+    return bool(lines)
+
+
 def compare(console, expected, provider=None):
     facts = json.loads(field(console, 'EVIDENCE'))
+    if 'firstProvisioning' in facts or 'nixDaemonTrusted' in facts:
+        raise ValueError('Boot metadata must not supply Nix test results')
     digest = field(console, 'BOOTED_SHA')
     if (facts['manifest'] != expected['manifest'] or digest != expected['ukiSha256']
             or facts['composefs']['verity'] != expected['root']):
         raise ValueError('Booted manifest, root or UKI differs from the verified archive')
     result = dict(facts, ukiSha256=digest, signerDerSha256=expected['signerDerSha256'])
-    if 'FINITE_UKI_VM_NIX_UNPRIVILEGED' in console:
+    if guest_marker(console, 'FINITE_UKI_VM_NIX_UNPRIVILEGED'):
         result['nixDaemonTrusted'] = False
-    if 'FINITE_UKI_VM_NIX_PROVISIONED' in console:
+    if guest_marker(console, 'FINITE_UKI_VM_NIX_PROVISIONED'):
         result['firstProvisioning'] = True
     if provider:
         if result.get('nixDaemonTrusted') is not False or field(console, 'PROVIDER') != provider:
@@ -321,7 +332,7 @@ def installer_trial(work, base, media):
         action = 'installer-' + mode
         console = installed(work, action, action, media=media)
         result[mode] = compare(console, base)
-        if f'FINITE_COMMUNITY_INSTALLER_{mode.upper()}_OK' not in console:
+        if not guest_marker(console, f'FINITE_COMMUNITY_INSTALLER_{mode.upper()}_OK'):
             raise ValueError('Missing community installer evidence: ' + mode)
     return result
 
@@ -347,7 +358,7 @@ def lifecycle(work, base, successor, nix_media=(), *, preprovisioned=False, prov
         raise ValueError('Unexpected staged deployment')
     updated_console = installed(work, 'updated', 'rollback', media=nix_media, provider=provider)
     updated = compare(updated_console, successor, provider)
-    if nix_media and 'FINITE_UKI_VM_NIX_PROVISIONED' not in updated_console:
+    if nix_media and updated.get('firstProvisioning') is not True:
         raise ValueError('Updated guest did not attest first provisioning')
     restored = compare(installed(work, 'rolled-back', 'verify', provider=provider), base, provider)
     if preprovisioned and any(boot.get('nixDaemonTrusted') is not False for boot in (original, updated, restored)):

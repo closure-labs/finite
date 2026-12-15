@@ -65,9 +65,12 @@ verify_user_status() {
 }
 verify_user_status manager < "/proc/$manager_pid/status"
 session() {
+    # Keep the launcher itself off the evidence port as well as its child.
+    # pipefail propagates systemd-run's status through the diagnostic prefix.
     setpriv --reuid="$uid" --regid="$(id -g finite-qa)" --init-groups \
         env -i USER=finite-qa HOME=/var/home/finite-qa PATH=/usr/bin:/bin \
-        XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" "$@"
+        XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" "$@" \
+        </dev/null 2>&1 | sed 's/^/Foundation launcher | /'
 }
 for ((attempt=0; attempt<30; attempt++)); do
     if session systemctl --user show-environment >/dev/null 2>&1; then break; fi

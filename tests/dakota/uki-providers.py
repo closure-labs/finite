@@ -69,9 +69,23 @@ class ProviderChecks(unittest.TestCase):
     def test_boot_needs_selected_provider_and_unprivileged_access(self):
         marker = 'FINITE_UKI_VM_PROVIDER community\n'
         self.assertEqual(VM['compare'](BOOT + USER + marker, IMAGE, 'community')['provider'], 'community')
-        for missing in (marker, USER, USER + 'FINITE_UKI_VM_PROVIDER determinate\n'):
+        for missing in (marker, USER, USER + 'FINITE_UKI_VM_PROVIDER determinate\n',
+                        marker + 'Foundation user output | ' + USER, marker + USER * 2):
             with self.assertRaises(ValueError):
                 VM['compare'](BOOT + missing, IMAGE, 'community')
+
+    def test_nix_checks_require_independent_guest_records(self):
+        provisioned = 'FINITE_UKI_VM_NIX_PROVISIONED\r\n'
+        self.assertTrue(VM['compare'](BOOT + provisioned, IMAGE)['firstProvisioning'])
+        for field in ('firstProvisioning', 'nixDaemonTrusted'):
+            with self.assertRaisesRegex(ValueError, 'Boot metadata'):
+                VM['compare'](BOOT.replace('"composefs"', f'"{field}":false,"composefs"'), IMAGE)
+        lifecycle = VM['lifecycle']
+        stage = BOOT + 'FINITE_UKI_VM_STAGED {"manifest":"manifest","root":"root"}\n'
+        for invalid in ('Foundation user output | ' + provisioned, provisioned * 2, 'output\r' + provisioned):
+            with patch.dict(lifecycle.__globals__, installed=Mock(side_effect=[stage, BOOT + invalid, BOOT])):
+                with self.assertRaises(ValueError):
+                    lifecycle(ROOT, IMAGE, IMAGE, ['kit'])
 
     def test_confined_user_manager_precedes_activation(self):
         check = VM['verify_activation']
@@ -114,6 +128,29 @@ class ProviderChecks(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, '')
                 self.assertEqual(result.stderr, f'Foundation {subject} failed the CapInh check\n')
+
+    def test_launcher_only_writes_diagnostics_and_preserves_exit_status(self):
+        source = (ROOT / 'scripts/dakota/qualify-uki-home.sh').read_text()
+        session = source[source.index('session() {'):source.index('for ((attempt=0;')]
+        shim = r'''
+uid=1001
+id() { echo 1001; }
+setpriv() {
+    [[ /proc/self/fd/0 -ef /dev/null && -p /proc/self/fd/1 && /proc/self/fd/1 -ef /proc/self/fd/2 ]] || exit 10
+    echo FINITE_UKI_VM_NIX_PROVISIONED
+    echo FINITE_UKI_VM_NIX_UNPRIVILEGED >&2
+    return 23
+}
+'''
+        with tempfile.TemporaryFile() as port:
+            result = subprocess.run(['bash', '-euo', 'pipefail', '-c', shim + session + 'session test'],
+                                    stdout=port, stderr=port)
+            self.assertEqual(result.returncode, 23)
+            port.seek(0)
+            console = port.read().decode()
+        self.assertEqual(console.count('Foundation launcher | '), 2)
+        self.assertNotIn('firstProvisioning', VM['compare'](BOOT + console, IMAGE))
+        self.assertNotIn('nixDaemonTrusted', VM['compare'](BOOT + console, IMAGE))
 
     def test_activation_does_not_pass_the_evidence_port_or_trust_journal_output(self):
         source = (ROOT / 'scripts/dakota/qualify-uki-home.sh').read_text()
@@ -284,7 +321,7 @@ journalctl() {
         trial = VM['installer_trial']
         first = BOOT + 'FINITE_COMMUNITY_INSTALLER_INSTALL_OK\n'
         verified = BOOT + 'FINITE_COMMUNITY_INSTALLER_VERIFY_OK\n'
-        for second in (verified, BOOT, first):
+        for second in (verified, BOOT, first, BOOT + 'diagnostic FINITE_COMMUNITY_INSTALLER_VERIFY_OK\n'):
             with patch.dict(trial.__globals__, installed=Mock(side_effect=[first, second])):
                 if second == verified:
                     self.assertEqual(set(trial(ROOT, IMAGE, [])), {'install', 'verify'})
