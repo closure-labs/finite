@@ -150,7 +150,7 @@ if [[ -e $control/ready ]]; then
         cmp /var/lib/finite-uki-qa/runtime.json "$control/runtime.json"
         source /var/lib/finite-uki-qa/provision-nix.sh
         pid=$(systemctl show --property=MainPID --value finite-nix-daemon.service)
-        check_provider_runtime "$pid" "$control/runtime.json"
+        check_provider_runtime "$pid" "$control/runtime.json" uki
         if [[ $provider == community ]]; then
             [[ ! -e $control/determinate-nixd ]]
             if systemctl is-active --quiet finite-nix-companion.socket; then exit 1; fi

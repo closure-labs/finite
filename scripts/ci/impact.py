@@ -151,7 +151,7 @@ DAKOTA_PILOT_ONLY = {
     'lib/community-nix-backport.nix', 'patches/nix/community-completed-resume-416.patch',
     'patches/nix/community-required-userns.patch',
     'scripts/dakota/community-payload.sh', 'scripts/dakota/check-community-runtime.sh',
-    'scripts/dakota/community-installer-trial.sh',
+    'scripts/dakota/community-installer-trial.sh', 'scripts/dakota/check-provider-runtime.sh',
     'scripts/dakota/prepare-kit.sh',
     'scripts/dakota/provision-nix-migrate.sh',
     'scripts/dakota/qualify-uki-home.nix',

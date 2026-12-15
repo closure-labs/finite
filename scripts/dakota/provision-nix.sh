@@ -108,10 +108,21 @@ check_private_daemon() {
   cmp -s "$running" "$public" || die 'the private Nix daemon differs from the verified executable'
 }
 
+# Only the Foundation UKI sets these requirements. On Determinate, check
+# the mapped Nix process rather than inferring its environment from PID 1
+# or the supervising companion.
+check_uki_daemon() {
+  local proc=$1
+  grep -q ':finite_nix_daemon_t:' "$proc/attr/current" &&
+    grep -zFxq 'FINITE_DAKOTA_NO_KVM=1' "$proc/environ" &&
+    grep -zFxq 'FINITE_DAKOTA_REQUIRE_USERNS=1' "$proc/environ"
+}
+
 # Guest checks use the same receipt and file validation as provisioning.
 check_provider_runtime() {
   local pid=$1 receipt=$2 runtime library group worker root executable
   local -a workers
+  case ${3:-stock} in stock|uki) ;; *) die 'unknown Nix guest environment' ;; esac
   [[ $pid =~ ^[1-9][0-9]*$ ]] || die 'missing Nix service PID'
   runtime=$(jq -er .runtime "$receipt")
   library=$(jq -er .library "$receipt")
@@ -135,7 +146,12 @@ check_provider_runtime() {
     if [[ $executable == /.finite-nix/* ]]; then
       check_private_daemon "/proc/$worker/exe" "$root$executable" "$root$runtime/bin/nix"
     fi
-    if check_mapped_library "$root$library" "/proc/$worker/maps"; then return 0; fi
+    if check_mapped_library "$root$library" "/proc/$worker/maps"; then
+      if [[ ${3:-stock} == uki ]]; then
+        check_uki_daemon "/proc/$worker" || die 'incorrect Foundation daemon domain or missing sandbox settings'
+      fi
+      return 0
+    fi
   done
   die 'no active Nix daemon mapped the verified store library'
 }

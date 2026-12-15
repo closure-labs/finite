@@ -12,6 +12,20 @@ if bash scripts/dakota/test-provider-switch.sh "$scratch" determinate 2>"$scratc
     exit 1
 fi
 
+# A companion's own flags cannot establish the Nix worker's settings.
+mkdir -p "$scratch/worker/attr"
+printf 'system_u:system_r:finite_nix_daemon_t:s0\0' >"$scratch/worker/attr/current"
+for bad in 0 10 '' 1; do
+    printf '%s\0' FINITE_DAKOTA_NO_KVM=1 "FINITE_DAKOTA_REQUIRE_USERNS=$bad" >"$scratch/worker/environ"
+    if [[ $bad == 1 ]]; then
+        check_uki_daemon "$scratch/worker"
+    elif check_uki_daemon "$scratch/worker"; then
+        exit 1
+    fi
+done
+printf 'system_u:system_r:finite_nix_supervisor_t:s0\0' >"$scratch/worker/attr/current"
+if check_uki_daemon "$scratch/worker"; then exit 1; fi
+
 # Private daemon paths can differ from the host bind mount. A copied
 # library or a read-only data mapping must not pass the executable check.
 touch "$scratch/library"

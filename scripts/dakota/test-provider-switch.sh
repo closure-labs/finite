@@ -83,8 +83,9 @@ check_provider() {
     as_user nix store info --store daemon --json | jq -e '.url == "daemon" and .trusted == false' >/dev/null
     pid=$(systemctl show --value --property=MainPID finite-nix-daemon.service)
     [[ $pid =~ ^[1-9][0-9]*$ ]]
-    check_provider_runtime "$pid" "$state/control/runtime.json"
+    check_provider_runtime "$pid" "$state/control/runtime.json" uki
     grep -zFxq 'FINITE_DAKOTA_NO_KVM=1' "/proc/$pid/environ"
+    grep -zFxq 'FINITE_DAKOTA_REQUIRE_USERNS=1' "/proc/$pid/environ"
     features=$(as_user nix config show system-features)
     [[ -n $features && " $features " != *" kvm "* ]]
     if [[ $expected == determinate ]]; then
@@ -95,7 +96,6 @@ check_provider() {
         systemctl is-active --quiet finite-nix-companion.socket
     else
         [[ /proc/$pid/exe -ef "$state/control/build-hook/nix-daemon" ]]
-        grep -zFxq 'FINITE_DAKOTA_REQUIRE_USERNS=1' "/proc/$pid/environ"
         check_community_worker "$pid"
         grep -q ':finite_nix_daemon_t:' "/proc/$pid/attr/current"
         [[ ! -e $state/control/determinate-nixd && ! -S /nix/var/determinate/determinate-nixd.socket ]]
@@ -181,17 +181,16 @@ observe() {
     # never open a controlling terminal from the host.
     test -c /dev/tty
     if (exec 3</dev/tty) 2>/dev/null; then exit 1; fi
-    if test "${provider}" = community; then
-      # Nix writes this account after mapping the host build UID and GID.
-      mapped=no
-      while IFS=: read -r name pwd_field uid gid rest; do
-        if test "$name" = nixbld; then
-          test "$uid:$gid" = 1000:100
-          mapped=yes
-        fi
-      done < /etc/passwd
-      test "$mapped" = yes
-    fi
+    case "${provider}" in community|determinate) ;; *) exit 1 ;; esac
+    # Nix writes this account after mapping the host build UID and GID.
+    mapped=no
+    while IFS=: read -r name pwd_field uid gid rest; do
+      if test "$name" = nixbld; then
+        test "$uid:$gid" = 1000:100
+        mapped=yes
+      fi
+    done < /etc/passwd
+    test "$mapped" = yes
     echo "finite-switch-log-${phase}" >&2
     echo built > "$out"
   '' ];

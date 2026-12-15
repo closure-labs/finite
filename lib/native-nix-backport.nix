@@ -20,8 +20,17 @@
     path = ../patches/nix/completed-resume-416.patch;
     name = "completed-resume-416.patch";
   };
+  userNamespacePatch = builtins.path {
+    path = ../patches/nix/determinate-required-userns.patch;
+    name = "determinate-required-userns.patch";
+  };
   components = (upstream.lib.makeComponents {inherit pkgs;}).overrideScope (
     _: previous: {
+      # As with community Nix, avoid initializing oneTBB for every
+      # command. It reads nr_hugepages before Nix parses configuration.
+      nix-util = previous.nix-util.override {
+        libblake3 = pkgs.libblake3.override {useTBB = false;};
+      };
       nix-store = previous.nix-store.overrideAttrs (old: {
         postPatch =
           (old.postPatch or "")
@@ -29,6 +38,7 @@
             echo '${originalSourceSha256}  filetransfer.cc' | sha256sum -c -
             patch -p3 --fuzz=0 < ${patch}
             echo '${patchedSourceSha256}  filetransfer.cc' | sha256sum -c -
+            patch -p3 --fuzz=0 < ${userNamespacePatch}
             # Nix probes KVM before loading nix.conf.
             echo '${originalGlobalsSha256}  globals.cc' | sha256sum -c -
             substituteInPlace globals.cc --replace-fail \
@@ -45,6 +55,7 @@ in
   # These assertions never enter a derivation; they only refuse a mismatch.
   assert pin.version == "3.25.0";
   assert upstream.rev == backport.revision;
+  assert builtins.hashFile "sha256" ../patches/nix/determinate-required-userns.patch == "e8e954d51d2c7a53c074791944ec953e3d20e54bad5b62264a783b1b5adf731e";
   assert builtins.hashFile "sha256" ../patches/nix/completed-resume-416.patch == backport.patchSha256; {
     runtime = components.nix-cli;
     library = components.nix-store;

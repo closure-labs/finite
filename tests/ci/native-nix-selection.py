@@ -18,7 +18,8 @@ class Selection(unittest.TestCase):
 
     def test_native_input_groups_require_vm(self):
         for path in ('flake.lock', 'flake.nix', 'lib/native-nix-backport.nix',
-            'patches/nix/completed-resume-416.patch', 'sources/determinate-nix.json',
+            'patches/nix/completed-resume-416.patch', 'patches/nix/determinate-required-userns.patch',
+            'sources/determinate-nix.json',
             'files/scripts/lib/install-determinate-nix.sh',
             'files/system/usr/libexec/finite/install-native-nix-runtime',
             'files/system/usr/lib/systemd/system/nix-daemon.service',
@@ -64,6 +65,13 @@ class Switch(unittest.TestCase):
         nix = (ROOT/'lib/native-nix-backport.nix').read_text()
         self.assertIn('assert upstream.rev == backport.revision;', nix)
         self.assertIn('== backport.patchSha256;', nix)
+
+    def test_uki_sandbox_patch_is_pinned(self):
+        patch = ROOT/'patches/nix/determinate-required-userns.patch'
+        digest = hashlib.sha256(patch.read_bytes()).hexdigest()
+        nix = (ROOT/'lib/native-nix-backport.nix').read_text()
+        self.assertIn(f'assert builtins.hashFile "sha256" ../{patch.relative_to(ROOT)} == "{digest}";', nix)
+        self.assertIn('patch -p3 --fuzz=0 < ${userNamespacePatch}', nix)
 
     def test_switch_file_selects_the_migration_vm(self):
         self.assertTrue(module.required(['sources/determinate-nix.json']))

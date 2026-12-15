@@ -35,6 +35,7 @@
       ../patches/nix/completed-resume-416.patch
       ../patches/nix/community-completed-resume-416.patch
       ../patches/nix/community-required-userns.patch
+      ../patches/nix/determinate-required-userns.patch
       ../sources
       ../cosign.pub
       ../VERSION

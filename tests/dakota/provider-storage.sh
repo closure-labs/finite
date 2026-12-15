@@ -77,6 +77,11 @@ for name in community determinate; do
     (if $provider == "determinate" then {companionSha256:.determinateNixd.sha256} else {} end)' "$pin" >"$receipt"
   verify_runtime_receipt "$name" "$runtime" "$pin" "$receipt"
   verify_runtime_files "$store" "$receipt"
+  for digest in binarySha256 librarySha256; do
+    jq --arg field "$digest" '.[$field] = "a"*64' "$receipt" > "$work/mismatch"
+    verify_runtime_receipt "$name" "$runtime" "$pin" "$work/mismatch"
+    reject verify_runtime_files "$store" "$work/mismatch"
+  done
   verify_runtime_files "$work/empty" "$receipt" partial
   reject verify_runtime_files "$work/empty" "$receipt"
   for mutation in '.sourceRevision="a"*40' '.patchSha256="a"*64' '.patchedSourceSha256="a"*64' \

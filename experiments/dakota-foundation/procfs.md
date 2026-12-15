@@ -104,17 +104,25 @@ images retain automatic detection with this variable unset.
 A separate community Nix startup trace identified
 `libtbbmalloc.so.2.17` in oneTBB 2022.3.0 opening
 `/proc/sys/vm/nr_hugepages` during allocator initialization. Setting
-`TBB_MALLOC_USE_HUGE_PAGES=0` still produced this open. The community build
-therefore uses the same pinned BLAKE3 library with its optional oneTBB
-backend off. This affects both community environments. Large BLAKE3 hashes
+`TBB_MALLOC_USE_HUGE_PAGES=0` still produced this open. The same
+probe occurred in the Determinate daemon in the hosted UKI and in a
+networkless boot with its original supervisor. Each runtime now uses
+its pinned BLAKE3 library without oneTBB. Standard images using the
+patched Determinate runtime also share this change. Large BLAKE3 hashes
 may take longer. No changes to Nix build concurrency or GC are required.
 
 Nix normally reads `/proc/sys/user/max_user_namespaces` to decide whether
-it can use a user namespace. The UKI community service sets
+it can use a user namespace. The UKI service sets
 `FINITE_DAKOTA_REQUIRE_USERNS=1` to require one on the actual sandbox clone.
 The builder rejects disabled or relaxed sandboxing and enabled fallback.
 A failed clone or UID map aborts the build. The copied-store trial checks
 for the mapped build account in the generated sandbox password file.
 The stock CLI and standalone installer use their original namespace logic.
-This change leaves the separate privileged store remount, builder namespace
-setup and live GC reference checks subject to SELinux review.
+In a disposable, networkless boot of the pinned Dakota kernel, the
+unmodified Determinate supervisor started the patched daemon in
+`finite_nix_daemon_t`. The daemon built the test derivation with the mapped
+build account. Neither sysctl probe appeared. With no user namespaces
+available, the same sandbox failed during process creation and produced
+no output. The supervisor still scanned processes. The separate privileged
+store remount, builder namespace setup and live GC reference checks
+remain subject to SELinux review.

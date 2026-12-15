@@ -53,6 +53,7 @@ class RuntimeWriter(unittest.TestCase):
                          'sources/dakota-determinate-successor.json', 'sources/dakota-community-nix.json',
                          'lib/community-nix-backport.nix', 'patches/nix/community-completed-resume-416.patch',
                          'patches/nix/community-required-userns.patch', 'patches/nix/completed-resume-416.patch',
+                         'patches/nix/determinate-required-userns.patch', 'scripts/dakota/check-provider-runtime.sh',
                          'flake.lock'} <= set(triggers['push']['paths']))
         self.assertEqual(workflow['permissions'], {'contents': 'read'})
         job = workflow['jobs']['cache']
@@ -61,8 +62,8 @@ class RuntimeWriter(unittest.TestCase):
         tools, upload = job['steps'][-2:]
         self.assertIn('.#devenv', tools['run'])
         self.assertIn('nix-store --query --requisites "$devenv"', tools['run'])
-        self.assertIn('bash scripts/dakota/check-community-runtime.sh',
-                      [step.get('run') for step in job['steps'] if step.get('if') == "matrix.provider == 'community'"])
+        self.assertIn('bash scripts/dakota/check-provider-runtime.sh "$RUNTIME_PROVIDER"',
+                      [step.get('run') for step in job['steps'][:-2] if 'if' not in step])
         self.assertIn('test -x "$cachix/bin/cachix"', tools['run'])
         self.assertEqual(upload['if'], "steps.prepare.outputs.miss == 'true'")
         self.assertEqual(upload['run'], 'python3 scripts/ci/runtime-cache.py push')
