@@ -1,0 +1,22 @@
+#!/usr/bin/bash
+# The live session and the installed system share the writable Btrfs state.
+set -euo pipefail
+export PATH=/usr/bin
+umask 077
+if [[ $# != 1 || ! $1 =~ ^(community|determinate)$ ]]; then
+    echo 'Usage: sudo /etc/finite-nix/select-provider {community|determinate}' >&2
+    exit 2
+fi
+if [[ $EUID != 0 || $(id -g) != 0 || " $(< /proc/cmdline) " != *" dakota.live "* ]]; then
+    echo 'Select Nix as root in the live session before installing Dakota.' >&2
+    exit 1
+fi
+dir=/var/lib/finite-installer
+[[ -d $dir && ! -L $dir && $(stat -c '%u:%g:%a' -- "$dir") == 0:0:700 ]]
+[[ -f $dir/nix-provisioning.tar.gz && ! -L $dir/nix-provisioning.tar.gz ]]
+[[ ! -e /etc/dakota-live-cleanup-pending && ! -e /var/lib/finite-nix ]]
+choice=$(mktemp -- "$dir/provider.XXXXXXXX")
+trap 'rm -f -- "$choice"' EXIT
+printf '%s\n' "$1" > "$choice"
+mv -fT -- "$choice" "$dir/provider"
+printf 'Selected %s Nix for the first installed boot.\n' "$1"

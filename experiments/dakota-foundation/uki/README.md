@@ -81,9 +81,9 @@ experiments/dakota-foundation/build-uki-root.sh "$PWD/installer-root.oci.tar" --
 This variant creates an empty `/nix` mountpoint on the pinned Dakota image.
 It leaves mount creation, users, clients, configuration and service units to
 the upstream OSTree installer. Both variants use Dakota's AppArmor policy.
-Use the normal Foundation root above to qualify the two Finite kit providers
-and their systemd isolation. Keep the standalone trial disk separate
-from the kit and provider-switch tests.
+Use the normal Foundation root above to qualify both Nix providers and
+their systemd isolation. Keep the standalone trial disk separate from the
+Finite provisioning and provider-switch tests.
 
 ### Dell XPS 13 9350 with the Intel IPU7 webcam
 
@@ -174,9 +174,15 @@ The guest installs onto a new virtual disk. The test boots with both signer
 certificates, checks the running UKI and root against the receipt, and tries
 the same disk with the UKI signer omitted from guest firmware. Pass
 `--update-archive` and `--update-receipt` for a second image signed by the
-same key to exercise an upgrade and rollback. Pass `--provisioning-kit` with
-the verified, extracted pilot kit to exercise first Nix provisioning. With
-the kit provisioned before the switch, Nix 2.35.6 returned `trusted=false`
+same key to exercise an upgrade and rollback.
+
+To exercise Nix provisioning in the separate UKI VM, build the payload
+from a committed checkout with
+`bash scripts/dakota/prepare-kit.sh "$PWD/nix-provisioning"` and pass
+`--provisioning-kit "$PWD/nix-provisioning"`. Hosted UKI qualification uses
+a verified copy of the payload embedded in the stock ISO. The
+[stock installer](../../../docs/dakota-physical-pilot.md) is self-contained.
+With Nix provisioned before the switch, Nix 2.35.6 returned `trusted=false`
 on the initial image, on the other signed image, and after rollback. Use
 `--provision-at updated` to exercise the different case where provisioning
 first occurs on the second deployment.
@@ -203,7 +209,7 @@ to UKI measurements such as PCR 11 needs its own update and recovery design.
 · [Dakota TPM enrollment](https://github.com/projectbluefin/dakota/blob/a1d710dc4462bb57483be21404d64c51c9961b43/files/live-iso/installer/daemon.py#L559-L570)
 
 Provision Nix and verify ordinary-user daemon access on the first installed
-version before testing an OS update. The kit writes its socket units and build
+version before testing an OS update. Finite writes its socket units and build
 accounts into the running deployment's `/etc`, while the store and readiness
 marker live in persistent `/var`. In the VM, provisioning for the first time
 on the successor and rolling back to its unprovisioned predecessor restored
@@ -212,10 +218,10 @@ no longer connect to the daemon socket. If this applies, select the verified
 provisioned version in systemd-boot, then check `findmnt --mountpoint /nix`
 and run `nix store info --store daemon` as the desktop user. Returning
 to the provisioned successor in the VM restored daemon access with
-`trusted=false` without rerunning the kit. The dual-provider kit also checks
-the deployment accounts and units before reusing the shared readiness
-marker. Rerun the same kit with the installed provider to restore missing
-units on a compatible deployment.
+`trusted=false` without rerunning provisioning. The UKI VM provisioning
+script checks the deployment accounts and units before reusing the shared
+readiness marker. In this VM, use the same verified payload and provider
+to restore missing units on a compatible deployment.
 [Provisioning script](../../../scripts/dakota/provision-nix.sh)
 
 Before using an internal daily-driver disk, test the **production-signed**

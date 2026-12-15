@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The exact published kit is tested in a sealed, networkless disposable guest.
+# The ISO’s exact embedded payload is tested in a sealed, networkless disposable guest.
 set -euo pipefail
 [[ $# == 1 && $1 =~ ^(prepare|installer|qualify)$ ]]
 provider=${FINITE_NIX_PROVIDER:?}
@@ -15,7 +15,7 @@ if [[ $1 == prepare ]]; then
     if [[ -n ${PREPARED_ARTIFACT_ID:-} ]]; then
         prepared=$RUNNER_TEMP/finite-dakota-prepared
         python3 scripts/dakota/prepared-inputs.py verify "$prepared"
-        source_kit=$prepared/pilot/nix-provisioning.tar.gz
+        source_kit=$prepared/nix-provisioning.tar.gz
         sha256sum < "$source_kit" | cut -d' ' -f1 > "$work/kit.sha256"
         tar --extract --same-permissions --no-same-owner --gzip --file "$source_kit" --directory "$work"
         # This runner needs only the kit. Reclaim space occupied by the ISO and update.
@@ -68,7 +68,7 @@ if [[ $1 == installer ]]; then
 fi
 
 # Stage only test helpers alongside the extracted kit. They are never included
-# in the downloadable kit or used by a production signing job.
+# in the embedded payload or used by a production signing job.
 chmod 0755 "$kit"
 install -m 0644 scripts/dakota/{test-provider-switch,qualify-uki-home}.sh \
     tests/nix/completed-resume-416.py \

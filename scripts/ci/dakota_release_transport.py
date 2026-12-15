@@ -14,7 +14,8 @@ KIND = 'dakota-pilot-publication'
 ISO = 'finite-gnome-dakota.iso'
 PART_BYTES = 1900 * 1024 * 1024
 MAX_ASSET_BYTES = 2_000_000_000
-SUPPORT_ASSETS = ('SHA256SUMS', 'dakota-iso-qualification.json', 'iso-integrity.json', 'nix-provisioning.tar.gz')
+PUBLICATION_SCHEMA = 2
+SUPPORT_ASSETS = ('SHA256SUMS', 'dakota-iso-qualification.json', 'iso-integrity.json')
 CANDIDATE_INTS = ('producerRun', 'producerAttempt', 'qualificationPr', 'isoSize',
                   'pilotArtifactId', 'evidenceArtifactId')
 CANDIDATE_PATTERNS = {
@@ -29,16 +30,31 @@ PUBLISHER_KEYS = {'publisherRun', 'publisherAttempt', 'publisherRevision'}
 RESERVATION = re.compile(
     r'(?m)^<!-- finite-dakota-pilot:([0-9a-f]{64}):([1-9][0-9]*):([1-9][0-9]*):([0-9a-f]{40}) -->$'
 )
-NOTES = '''This physical pilot installs the exact signed Dakota image and includes one post-install kit for Determinate Nix (default) and upstream community Nix. Choose the provider when you first provision the store.
+NOTES = '''This signed Dakota ISO includes both Nix providers. The installed system sets up Determinate Nix automatically on first boot. To choose community Nix, run `sudo /etc/finite-nix/select-provider community` in the live session before installation.
 
-Download the numbered ISO parts, Nix kit, qualification and ISO integrity JSON files, and `SHA256SUMS` into one directory. Reassemble and verify them before writing the ISO to test media.
+Use an authorized spare machine for hardware qualification. Start in an empty directory. Follow the [physical pilot instructions](https://github.com/closure-labs/finite/blob/{revision}/docs/dakota-physical-pilot.md) to authenticate the three JSON receipts and `SHA256SUMS` from this release, then choose one download method.
+
+### Download one ISO from GitHub Actions
+
+Sign in to GitHub and download `finite-gnome-dakota-{run}-{attempt}.iso` from the [qualification run](https://github.com/closure-labs/finite/actions/runs/{run}) within seven days of qualification.
 
 ```sh
+mv finite-gnome-dakota-{run}-{attempt}.iso finite-gnome-dakota.iso
+awk '$2 == "finite-gnome-dakota.iso" || $2 == "iso-integrity.json" || $2 == "dakota-iso-qualification.json"' SHA256SUMS |
+  sha256sum --check
+```
+
+### Download the permanent release parts
+
+Download all numbered ISO parts from this release into the same directory.
+
+```sh
+export LC_ALL=C
 cat finite-gnome-dakota.iso.part[0-9][0-9] > finite-gnome-dakota.iso
 sha256sum --check SHA256SUMS
 ```
 
-Use an authorized spare machine for hardware qualification. Follow the [physical pilot instructions](https://github.com/closure-labs/finite/blob/{revision}/docs/dakota-physical-pilot.md).
+Check the image and embedded payload against the qualification receipt as described in the guide before writing the ISO to test media.
 '''
 
 
@@ -71,21 +87,25 @@ def release_tag(candidate):
     return f"finite-gnome-pilot-{candidate['producerRun']}-{candidate['producerAttempt']}"
 
 
-def asset_names(size):
+def asset_names(size, *, schema=PUBLICATION_SCHEMA):
     parts = tuple(f'{ISO}.part{index:02}' for index in range((size + PART_BYTES - 1) // PART_BYTES))
-    return parts, sorted((*parts, *SUPPORT_ASSETS))
+    # Hardware reviews and revocations still verify the original immutable
+    # inventory for releases that predate the embedded Nix payload.
+    legacy = ('nix-provisioning.tar.gz',) if schema == 1 else ()
+    return parts, sorted((*parts, *SUPPORT_ASSETS, *legacy))
 
 
 def validate_publication(payload):
     keys = CANDIDATE_KEYS | PUBLISHER_KEYS | {'schema', 'kind', 'tag', 'releaseId', 'assets'}
     if (not isinstance(payload, dict) or set(payload) != keys or type(payload['schema']) is not int
-            or payload['schema'] != 1 or payload['kind'] != KIND or not positive(payload['releaseId'])):
+            or payload['schema'] not in (1, PUBLICATION_SCHEMA)
+            or payload['kind'] != KIND or not positive(payload['releaseId'])):
         raise ValueError('Invalid Dakota publication receipt')
     validate_candidate({key: payload[key] for key in CANDIDATE_KEYS})
     validate_publisher({key: payload[key] for key in PUBLISHER_KEYS})
     if payload['tag'] != release_tag(payload) or not isinstance(payload['assets'], list):
         raise ValueError('Dakota publication has an invalid tag or asset list')
-    parts, names = asset_names(payload['isoSize'])
+    parts, names = asset_names(payload['isoSize'], schema=payload['schema'])
     inventory = payload['assets']
     if (len(inventory) != len(names)
             or any(not isinstance(item, dict) or set(item) != {'name', 'id', 'size', 'sha256'}
@@ -176,8 +196,9 @@ def reservation_hash(candidate, inventory):
     return hashlib.sha256(canonical({'candidate': candidate, 'assets': list(inventory.values())})).hexdigest()
 
 
-def release_body(identity, publisher):
-    return NOTES.format(revision=publisher['publisherRevision']) + (
+def release_body(identity, publisher, candidate):
+    return NOTES.format(revision=publisher['publisherRevision'], run=candidate['producerRun'],
+                        attempt=candidate['producerAttempt']) + (
         f"\n<!-- finite-dakota-pilot:{identity}:{publisher['publisherRun']}:"
         f"{publisher['publisherAttempt']}:{publisher['publisherRevision']} -->\n"
     )
@@ -238,7 +259,7 @@ def check_draft(client, release, candidate, identity, publisher):
     current = release_identity(client.api(f'releases/{release_id}'), tag, release_id)
     if (not current['draft'] or current.get('immutable') is not False
             or current.get('target_commitish') != candidate['qualificationMerge']
-            or (current.get('body') or '').rstrip('\n') != release_body(identity, publisher).rstrip('\n')
+            or (current.get('body') or '').rstrip('\n') != release_body(identity, publisher, candidate).rstrip('\n')
             or client.tag_target(tag) not in (None, candidate['qualificationMerge'])):
         raise ValueError('Dakota pilot draft identity or reserved tag changed')
 
@@ -289,7 +310,7 @@ def publish(client, candidate, assets, publisher, receipt):
         request = {'tag_name': tag, 'target_commitish': candidate['qualificationMerge'],
                    'name': 'Finite GNOME physical pilot ' + candidate['baseRelease'],
                    'draft': True, 'prerelease': True, 'make_latest': 'false',
-                   'body': release_body(identity, publisher)}
+                   'body': release_body(identity, publisher, candidate)}
         try:
             release = release_identity(client.api('releases', 'POST', request), tag)
         except (RuntimeError, subprocess.SubprocessError):
@@ -310,7 +331,7 @@ def publish(client, candidate, assets, publisher, receipt):
         remote = verify_inventory(client, release_id, expected, complete=True)
     else:
         raise ValueError('Public Dakota pilot has no canonical publication receipt')
-    payload = {'schema': 1, 'kind': KIND, **candidate, **publisher, 'tag': tag, 'releaseId': release_id,
+    payload = {'schema': PUBLICATION_SCHEMA, 'kind': KIND, **candidate, **publisher, 'tag': tag, 'releaseId': release_id,
                'assets': [{**item, 'id': remote[name]['id']} for name, item in expected.items()]}
     expected = {item['name']: item for item in payload['assets']}
     expected[PUBLICATION_ASSET] = manifest_record(payload)
@@ -342,6 +363,8 @@ def finalize(client, payload):
     release = release_identity(client.api(f'releases/{release_id}'), tag, release_id)
     if not release['draft']:
         return live_publication(client, payload)
+    if payload['schema'] != PUBLICATION_SCHEMA:
+        raise ValueError('Cannot promote a legacy Dakota pilot draft')
     expected = {asset['name']: asset for asset in payload['assets']}
     candidate = {key: payload[key] for key in CANDIDATE_KEYS}
     publisher = {key: payload[key] for key in PUBLISHER_KEYS}

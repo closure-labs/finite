@@ -4,8 +4,16 @@ This Finite GNOME companion supports the 2024 Lunar Lake XPS 13 9350 on Dakota
 stable-20261210, kernel 7.3.8 and libcamera 0.8.0. The Intel CVS bridge makes
 the OV02C10 sensor available to the IPU7. WirePlumber publishes it as
 **Built-in Front Camera**. The two binary inputs are the kernel module signed
-for the target machine and the repaired libcamera library. Finite's physical
-pilot kit includes the build scripts, patch, sensor tuning and boot units.
+for the target machine and the repaired libcamera library. First boot of
+the installed Finite GNOME ISO places the build scripts, patch, sensor tuning
+and boot units under `/var/lib/finite-nix/xps9350-webcam`. Copy the directory
+to a user-owned working directory before building the two inputs.
+
+```sh
+work=$(mktemp -d)
+cp -R /var/lib/finite-nix/xps9350-webcam "$work/"
+cd "$work/xps9350-webcam"
+```
 
 ## Prepare the two inputs
 

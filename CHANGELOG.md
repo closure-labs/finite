@@ -11,7 +11,11 @@ Development version: `0.8.6-dev`. The next stable release is 0.8.6.
 - Update Determinate Nix to 3.25.0 for images, Dakota and CI. Both image paths share the completed-download recovery patch.
 - Use `/var/home/nix` for fresh Finite GNOME stores and provide an explicit
   migration for legacy storage. Test community and Determinate Nix separately
-  on the stock ISO and Foundation UKI before publishing a combined kit.
+  on the stock ISO and Foundation UKI.
+- Embed both providers in the Dakota ISO. First boot sets up Determinate Nix
+  by default or community Nix when selected in the live session.
+- Offer the complete ISO for seven days after successful GitHub Actions
+  qualification. Release assets retain the numbered ISO parts.
 - Recover completed downloads after HTTP 416 in the community Nix 2.36.1
   runtime. Keep the upstream installer unchanged for independent testing.
 - Seed both patched Nix runtimes in `finite-os` Cachix on trusted main updates.

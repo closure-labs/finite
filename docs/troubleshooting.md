@@ -64,7 +64,21 @@ for diagnosis. Restore or repair it before retrying.
 
 ## Finite GNOME Nix recovery
 
-On Dakota, check the selected provider, the active receipt, and the daemon.
+The [Finite GNOME ISO](dakota-physical-pilot.md) sets up Nix offline on the
+first installed boot. For setup failures, inspect the service log before
+updating the OS.
+
+```bash
+sudo journalctl -b -u finite-nix-first-boot.service
+```
+
+If the payload failed verification, stop and recheck the installation media
+against the release checksums. Leave the digest and provider markers intact.
+Otherwise, after correcting the failure, retry the retained payload with
+`sudo systemctl restart finite-nix-first-boot.service`. Successful setup
+removes the archive and later boots skip the unit.
+
+Check the selected provider, the active receipt, and the daemon.
 
 ```bash
 cat /var/home/nix/.finite-provider
@@ -79,8 +93,10 @@ The stock ISO has no host mount. On the Foundation UKI also check
 `journalctl -b -u finite-nix-prepare`. A failed runtime or mount check
 blocks socket activation. Only a
 Determinate installation has `finite-nix-companion.socket`. If rollback
-restored an older deployment's `/etc`, rerun the matching verified kit on
-a compatible deployment to recreate missing units and accounts.
+restored a deployment that predates Nix setup, boot the provisioned
+deployment in systemd-boot to recover its units and build accounts.
+For an older release that supplied a separate kit, follow its
+[versioned instructions](https://github.com/closure-labs/finite/blob/04835fb65ba161ab40e0dd5a05c3e4fdd6f78bfc/docs/dakota-physical-pilot.md#existing-installations).
 
 If a [storage migration](dakota-physical-pilot.md#existing-installations)
 stops, keep users logged out. Stop both legacy sockets and the daemon.

@@ -4,11 +4,16 @@ import base64
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import runpy
+import subprocess
 import sys
+import tempfile
 import unittest
 import zipfile
+
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/ci'))
@@ -114,6 +119,46 @@ class DakotaWatchTests(unittest.TestCase):
             (None, 'unknown'),
         ]:
             self.assertEqual(watch['installer_evidence'](text)['format'], expected)
+
+
+class QualifiedImageTests(unittest.TestCase):
+    def test_raw_iso_is_the_verified_pilot_and_summary_rejects_digest_drift(self):
+        pilot = yaml.safe_load((ROOT / '.github/workflows/dakota-pilot.yml').read_text())
+        job = pilot['jobs']['package']
+        self.assertEqual(set(job['needs']), {'prepare', 'stock', 'uki'})
+        steps = job['steps']
+        i, = [i for i, step in enumerate(steps) if step.get('id') == 'complete-iso']
+        previous, stage, upload, summary = steps[i - 2:i + 2]
+        self.assertEqual(previous['name'], 'Retain the Dakota-signed Type #1 physical pilot kit')
+        self.assertEqual(upload['uses'], previous['uses'])
+        self.assertIs(upload['with']['archive'], False)
+        self.assertEqual(upload['with']['if-no-files-found'], 'error')
+        self.assertEqual(upload['with']['retention-days'], 7)
+        self.assertEqual(summary['env']['ISO_SHA256'], '${{ steps.complete-iso.outputs.artifact-digest }}')
+        self.assertEqual(summary['env']['ISO_URL'], '${{ steps.complete-iso.outputs.artifact-url }}')
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / 'finite-dakota-pilot/iso/dakota-live.iso'
+            receipt = Path(tmp) / 'finite-dakota-evidence/dakota-iso-qualification.json'
+            output = Path(tmp) / 'summary.md'
+            image.parent.mkdir(parents=True)
+            receipt.parent.mkdir()
+            image.write_bytes(b'qualified disk image')
+            digest = hashlib.sha256(image.read_bytes()).hexdigest()
+            receipt.write_text(json.dumps({'isoSha256': digest}))
+            env = dict(os.environ, RUNNER_TEMP=tmp, GITHUB_RUN_ID='42', GITHUB_RUN_ATTEMPT='2',
+                       GITHUB_STEP_SUMMARY=str(output), ISO_URL='https://github.com/example/iso')
+            subprocess.run(['bash', '-ec', stage['run']], env=env, check=True)
+            path = upload['with']['path'].replace('${{ runner.temp }}', tmp).replace(
+                '${{ github.run_id }}', '42').replace('${{ github.run_attempt }}', '2')
+            self.assertEqual(Path(path).name, 'finite-gnome-dakota-42-2.iso')
+            self.assertTrue(Path(path).samefile(image))
+            for invalid in ('', '0' * 64):
+                result = subprocess.run(['bash', '-ec', summary['run']], env=dict(env, ISO_SHA256=invalid))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(output.exists())
+            subprocess.run(['bash', '-ec', summary['run']], env=dict(env, ISO_SHA256=digest), check=True)
+            self.assertIn(env['ISO_URL'], output.read_text())
+            self.assertIn(digest, output.read_text())
 
 
 if __name__ == '__main__':

@@ -60,10 +60,10 @@ def fixture():
              'image_id': base['bootableRootDigest']}
     cert = pin['bootCertificateDerSha256']
     iso = candidate.descriptor(ISO_BYTES)
+    kit = candidate.descriptor(KIT)['sha256']
     pilot = {'README.md': b'operator instructions', 'inputs.json': encoded(inputs), 'integrity.json': encoded(base),
              'iso/dakota-live.iso': ISO_BYTES, 'iso/dakota-live.json': encoded(media),
-             'iso/dakota-live.repart.json': b'[{"partition":1}]', 'nix-provisioning.tar.gz': KIT,
-             'nix-provisioning.sha256': (candidate.descriptor(KIT)['sha256'] + '  nix-provisioning.tar.gz\n').encode(),
+             'iso/dakota-live.repart.json': b'[{"partition":1}]',
              'pilot.cer': certificate, 'pilot.pem': ssl.DER_cert_to_PEM_cert(certificate).encode()}
     hashes = lambda name: candidate.descriptor(pilot[name])['sha256']
     pilot['iso/iso-integrity.json'] = encoded({
@@ -72,7 +72,7 @@ def fixture():
         'bootableRootDigest': base['bootableRootDigest'], 'archiveSha256': base['archiveSha256'],
         'certificateDerSha256': cert, 'type1IntegritySha256': hashes('integrity.json'),
         'metadataSha256': hashes('iso/dakota-live.json'), 'repartSha256': hashes('iso/dakota-live.repart.json'),
-        'isoSha256': iso['sha256'], 'isoBytes': iso['bytes'],
+        'isoSha256': iso['sha256'], 'isoBytes': iso['bytes'], 'nixPayloadSha256': kit,
         'upstream': {'image': pin['image'], 'repository': pin['repository'], 'release': pin['release'], 'revision': pin['revision'],
                      'workflowRevision': base['workflowRevision'], 'baseDigest': pin['digest'],
                      'buildStreamImage': 'registry.gitlab.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2@sha256:' + '7'*64},
@@ -80,6 +80,7 @@ def fixture():
     update_bytes = encoded(update)
     checkpoint = {**inputs, 'repository': candidate.REPOSITORY, 'validationOnly': True, 'kind': 'finite-dakota-prepared-inputs',
                   'files': {**{'pilot/' + name: candidate.descriptor(data) for name, data in pilot.items() if name != 'README.md'},
+                            'nix-provisioning.tar.gz': candidate.descriptor(KIT),
                             'iso-update-integrity.json': candidate.descriptor(update_bytes),
                             'update.oci.tar': {'bytes': 1024, 'sha256': update['archiveSha256']}}}
     boots = {}
@@ -96,12 +97,12 @@ def fixture():
                         'stagedRootVerity': update['bootableRootDigest'] if phase == 'stage' else '',
                         'rollbackRootVerity': {'updated': base['bootableRootDigest'], 'rolled-back': update['bootableRootDigest']}.get(phase, ''),
                         'rollbackQueued': phase == 'updated',
-                        'nix': {'ordinaryUsers': 2, 'daemonActive': True, 'hostNixAbsent': True, 'rootReadOnly': True,
+                        'nix': {'payloadSha256': kit, 'ordinaryUsers': 2, 'daemonActive': True,
+                                'hostNixAbsent': True, 'rootReadOnly': True,
                                 'privateNixMount': True, 'witness': '/nix/store/' + 'e' * 32 + '-witness'},
                         'bootFiles': {'kernelSha256': '1'*64, 'initrdSha256': '2'*64, 'loaderSha256': '3'*64, 'shimSha256': '4'*64,
                                       'certificateDerSha256': cert, 'entry': 'bootc_bluefin_dakota-test.conf',
                                       'shimPath': '/EFI/dakota/shimx64.efi', 'loaderPath': '/EFI/dakota/grubx64.efi'}}
-    kit = candidate.descriptor(KIT)['sha256']
     qualification = dict(schema=2, isoSha256=iso['sha256'], kitSha256=kit, providers={})
     for provider in ('determinate', 'community'):
         result = dict(schema=1, isoSha256=iso['sha256'], bootTests=deepcopy(boots), updateTransport='verified-local-oci-archive')
@@ -127,10 +128,11 @@ class DakotaCandidate(unittest.TestCase):
         self.pins, self.pilot, self.evidence = fixture()
         self.client = Mock()
 
-    def stage(self, corrupt_archive=False):
+    def stage(self, corrupt_archive=False, image=ISO_BYTES):
         raw = dict(enumerate((zip_bytes(self.pilot), zip_bytes(self.evidence)), 1))
         artifacts = [{'id': i, 'size_in_bytes': len(data), 'digest': 'sha256:' + candidate.descriptor(data)['sha256']}
                      for i, data in raw.items()]
+        artifacts.append({'id': 3, 'size_in_bytes': len(image), 'digest': 'sha256:' + candidate.descriptor(image)['sha256']})
         if corrupt_archive:
             artifacts[0]['digest'] = 'sha256:' + 'f' * 64
 
@@ -155,7 +157,9 @@ class DakotaCandidate(unittest.TestCase):
         self.assertEqual([file.name for file in actual], [f'{candidate.ISO}.part{i:02d}' for i in range(4)])
         self.assertEqual(b''.join(file.read_bytes() for file in actual), ISO_BYTES)
         self.assertEqual([file.stat().st_size for file in actual], [13, 13, 13, 1])
-        self.assertEqual((self.output / 'nix-provisioning.tar.gz').read_bytes(), KIT)
+        self.assertEqual({file.name for file in self.output.iterdir()},
+                         {'SHA256SUMS', 'iso-integrity.json', 'dakota-iso-qualification.json',
+                          *(file.name for file in actual)})
         self.assertEqual(result['isoSha256'], candidate.descriptor(ISO_BYTES)['sha256'])
         self.assertEqual(result['isoSize'], len(ISO_BYTES))
         self.assertEqual((result['producerRun'], result['qualificationPr']), (ORIGIN.run, ORIGIN.pull_request))
@@ -171,11 +175,49 @@ class DakotaCandidate(unittest.TestCase):
             self.stage()
         self.assertFalse(self.output.exists())
 
-    def test_rejects_changed_kit_after_streaming_the_iso(self):
-        self.pilot['nix-provisioning.tar.gz'] = KIT[::-1]
-        with self.assertRaisesRegex(ValueError, 'Nix kit bytes differ'):
+    def test_raw_download_must_match_the_prepared_iso(self):
+        with self.assertRaisesRegex(ValueError, 'Complete Dakota ISO download differs'):
+            self.stage(image=ISO_BYTES[::-1])
+        self.assertFalse(self.output.exists())
+
+    def test_rejects_separate_kit_in_pilot_archive(self):
+        self.pilot['nix-provisioning.tar.gz'] = KIT
+        with self.assertRaisesRegex(ValueError, 'ZIP member'):
             self.stage()
         self.assertFalse(self.output.exists())
+
+    def test_rejects_iso_integrity_for_different_embedded_payload(self):
+        name = 'iso/iso-integrity.json'
+        iso = json.loads(self.pilot[name])
+        checkpoint = json.loads(self.evidence['prepared-inputs.json'])
+        iso['nixPayloadSha256'] = candidate.descriptor(KIT[::-1])['sha256']
+        self.pilot[name] = encoded(iso)
+        checkpoint['files']['pilot/' + name] = candidate.descriptor(self.pilot[name])
+        self.evidence['prepared-inputs.json'] = encoded(checkpoint)
+        with self.assertRaisesRegex(ValueError, 'Stock Dakota ISO differs'):
+            self.stage()
+        self.assertFalse(self.output.exists())
+
+    def test_rejects_a_provider_boot_with_different_payload_even_if_packaged(self):
+        name = 'dakota-iso-qualification.json'
+        for provider in candidate.providers.PROVIDERS:
+            for phase in candidate.PHASES:
+                with self.subTest(provider=provider, phase=phase):
+                    qualification = json.loads(self.evidence[name])
+                    boot = qualification['providers'][provider]['stock']['result']['bootTests'][phase]
+                    boot['nix']['payloadSha256'] = '0' * 64
+                    evidence = {**self.evidence, name: encoded(qualification)}
+                    checkpoint = json.loads(evidence['prepared-inputs.json'])['files']
+                    metadata = {key: self.pilot[key] for key in candidate.PILOT_METADATA}
+                    with self.assertRaisesRegex(ValueError, phase):
+                        candidate.exact_media(metadata, evidence, checkpoint, self.pins)
+
+    def test_rejects_oversized_ci_payload(self):
+        checkpoint = json.loads(self.evidence['prepared-inputs.json'])
+        checkpoint['files']['nix-provisioning.tar.gz']['bytes'] = candidate.MAX_KIT + 1
+        self.evidence['prepared-inputs.json'] = encoded(checkpoint)
+        with self.assertRaisesRegex(ValueError, 'exact verified inputs'):
+            self.stage()
 
     def test_rejects_mismatched_raw_zip_or_non_contract_member(self):
         with self.assertRaisesRegex(ValueError, 'archive digest mismatch'):
@@ -265,6 +307,41 @@ class DakotaCandidate(unittest.TestCase):
         self.assertIs(candidate.native_artifact([artifact], ORIGIN, 'evidence', window, 4), artifact)
         with self.assertRaisesRegex(ValueError, 'exact successful native upload'):
             candidate.native_artifact([{**artifact, 'created_at': '2026-12-10T16:00:03Z'}], ORIGIN, 'evidence', window, 4)
+
+    def test_package_must_upload_and_verify_the_raw_image_in_the_qualified_attempt(self):
+        package = yaml.safe_load((ROOT / candidate.WORKFLOW).read_text())['jobs']['package']
+        times = [f'2026-12-10T16:00:{second:02d}Z' for second in range(60)]
+        repo = {'id': candidate.REPOSITORY_ID, 'full_name': candidate.REPOSITORY}
+        native = dict(id=ORIGIN.run, head_sha=ORIGIN.revision, head_branch=ORIGIN.branch,
+                      head_repository_id=repo['id'], repository_id=repo['id'])
+        passed = dict(status='completed', conclusion='success')
+        run = dict(**native, **passed, run_attempt=1, workflow_id=447967996, path=candidate.WORKFLOW,
+                   event='push', repository=repo, head_repository=repo, created_at=times[0], updated_at=times[40])
+        pull = dict(number=ORIGIN.pull_request, state='closed', merged=True, merge_commit_sha=ORIGIN.merge,
+                    head=dict(ref=ORIGIN.branch, sha=ORIGIN.revision, repo=repo), base=dict(ref='main', repo=repo))
+        steps, artifacts = [], []
+        for i, step in enumerate(package['steps'], 2):
+            if 'name' not in step:
+                continue
+            steps.append(dict(**passed, name=step['name'], started_at=times[i], completed_at=times[i+1]))
+            if not step.get('uses', '').startswith('actions/upload-artifact@'):
+                continue
+            options = step['with']
+            name = Path(options['path']).name if options.get('archive') is False else options['name']
+            name = name.replace('${{ github.run_id }}', str(ORIGIN.run)).replace('${{ github.run_attempt }}', '1')
+            artifacts.append(dict(id=i, name=name, expired=False, size_in_bytes=400, digest='sha256:' + 'a' * 64,
+                                  workflow_run=native, created_at=times[i], expires_at='2099-01-01T00:00:00Z'))
+        job = dict(**passed, name=package['name'], id=1, head_sha=ORIGIN.revision, run_id=ORIGIN.run,
+                   run_attempt=1, labels=['ubuntu-24.04'], started_at=times[1], completed_at=times[30], steps=steps)
+        args = self.client, ORIGIN.run, 1, ORIGIN.pull_request, ORIGIN.merge
+        with patch.object(candidate, 'verify_merge', return_value=(self.pins, candidate.stamp(times[45]))):
+            self.client.api.side_effect = [run, pull, dict(total_count=1, jobs=[job]),
+                                           dict(total_count=len(artifacts), artifacts=artifacts)]
+            self.assertEqual(candidate.verify_producer(*args)[-1]['name'], f'finite-gnome-dakota-{ORIGIN.run}-1.iso')
+            next(step for step in steps if step['name'] == 'Verify and link the complete qualified ISO')['conclusion'] = 'skipped'
+            self.client.api.side_effect = [run, pull, dict(total_count=1, jobs=[job])]
+            with self.assertRaisesRegex(ValueError, 'Verify and link'):
+                candidate.verify_producer(*args)
 
     def test_native_run_refuses_forks_and_wrong_attempts(self):
         repository = {'id': candidate.REPOSITORY_ID, 'full_name': candidate.REPOSITORY}

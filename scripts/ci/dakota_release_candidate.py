@@ -43,9 +43,8 @@ INPUTS = {WORKFLOW, '.github/workflows/dakota-community-nix.yml', 'scripts/ci/da
                                               'nix-cache.py', 'nix-resources.py', 'nix_observation.py', 'vm_tools.py'))}
 NON_PRODUCER_LIB = {'lib/bluebuild-checks.nix', 'lib/check-sources.nix'}
 PILOT_METADATA = {'inputs.json', 'integrity.json', 'iso/dakota-live.json', 'iso/dakota-live.repart.json',
-                  'iso/iso-integrity.json', 'nix-provisioning.sha256', 'pilot.cer', 'pilot.pem'}
-PILOT_FILES = PILOT_METADATA | {'README.md', 'dakota-iso-qualification.json', 'iso/dakota-live.iso',
-                                'nix-provisioning.tar.gz'}
+                  'iso/iso-integrity.json', 'pilot.cer', 'pilot.pem'}
+PILOT_FILES = PILOT_METADATA | {'README.md', 'dakota-iso-qualification.json', 'iso/dakota-live.iso'}
 EVIDENCE_FILES = {'dakota-iso-qualification.json', 'inputs.json', 'iso-update-integrity.json', 'prepared-inputs.json'}
 
 
@@ -255,14 +254,18 @@ def verify_producer(client, run_id, attempt, pull_request, main_sha):
     qualified = step_window(package, 'Bind the four provider receipts to the prepared kit')
     evidence = step_window(package, 'Retain qualification evidence')
     pilot = step_window(package, 'Retain the Dakota-signed Type #1 physical pilot kit')
+    image = step_window(package, 'Retain the complete qualified ISO')
+    verified = step_window(package, 'Verify and link the complete qualified ISO')
     window = stamp(run.get('created_at')), stamp(package['started_at'])
     require(window[0] <= window[1] <= restored[0] <= restored[1] <= receipts[0] <= receipts[1]
-            <= qualified[0] <= qualified[1] <= evidence[0] <= evidence[1] <= pilot[0] <= pilot[1] <= stamp(run.get('updated_at')),
+            <= qualified[0] <= qualified[1] <= evidence[0] <= evidence[1] <= pilot[0] <= pilot[1]
+            <= image[0] <= image[1] <= verified[0] <= verified[1] <= stamp(run.get('updated_at')),
             'Dakota upload and successful qualification order differs')
     artifacts = inventory(client, f'actions/runs/{run_id}/artifacts', 'artifacts')
     return (origin, pins, (window, artifacts),
             native_artifact(artifacts, origin, f'finite-gnome-physical-pilot-{run_id}-{attempt}', pilot, MAX_PILOT),
-            native_artifact(artifacts, origin, f'finite-gnome-qualification-{run_id}-{attempt}', evidence, MAX_EVIDENCE))
+            native_artifact(artifacts, origin, f'finite-gnome-qualification-{run_id}-{attempt}', evidence, MAX_EVIDENCE),
+            native_artifact(artifacts, origin, f'finite-gnome-dakota-{run_id}-{attempt}.iso', image, MAX_PILOT))
 
 
 def verify_qualifiers(client, origin, context, prep_attempt, qualification):
@@ -348,12 +351,13 @@ def exact_checkpoint(evidence, pin, origin):
     facts = {'kind': 'finite-dakota-prepared-inputs', 'repository': REPOSITORY, 'validationOnly': True, **want}
     files = checkpoint.pop('files', None)
     expected = {'pilot/' + name for name in PILOT_FILES - {'README.md', 'dakota-iso-qualification.json'}}
-    expected |= {'update.oci.tar', 'iso-update-integrity.json'}
+    expected |= {'update.oci.tar', 'iso-update-integrity.json', 'nix-provisioning.tar.gz'}
     require(inputs == want and checkpoint == facts and checkpoint['validationOnly'] is True
             and isinstance(files, dict) and files.keys() == expected
             and all(isinstance(item, dict) and item.keys() == {'bytes', 'sha256'}
                     and type(item['bytes']) is int and 0 < item['bytes'] <= MAX_PILOT
                     and matches(SHA, item['sha256']) for item in files.values())
+            and files['nix-provisioning.tar.gz']['bytes'] <= MAX_KIT
             and files['iso-update-integrity.json'] == descriptor(evidence['iso-update-integrity.json']),
             'Dakota preparation evidence does not bind the exact verified inputs')
     return files, int(preparation)
@@ -383,7 +387,7 @@ def exact_type1(receipt, pin, importer, variant):
             'certificateDerSha256': pin['bootCertificateDerSha256']}
 
 
-def exact_boots(qualification, iso_sha, base, update, expected_file_hashes, provider):
+def exact_boots(qualification, iso_sha, base, update, expected_file_hashes, provider, payload_sha):
     tests = qualification.get('bootTests')
     require(set(qualification) == {'schema', 'isoSha256', 'bootTests', 'updateTransport'}
             and qualification.get('schema') == 1 and qualification.get('isoSha256') == iso_sha
@@ -424,7 +428,8 @@ def exact_boots(qualification, iso_sha, base, update, expected_file_hashes, prov
                      ('/EFI/dakota/shimx64.efi', '/EFI/dakota/grubx64.efi')}
                 and matches(r'bootc_[A-Za-z0-9_.+-]+\.conf', files['entry']), 'Dakota boot file identity differs: ' + phase)
         require(isinstance(nix, dict) and nix.keys() == {'ordinaryUsers', 'witness', 'daemonActive', 'hostNixAbsent',
-                                                        'rootReadOnly', 'privateNixMount', 'provider'}
+                                                        'rootReadOnly', 'privateNixMount', 'provider', 'payloadSha256'}
+                and nix['payloadSha256'] == payload_sha
                 and nix['provider'] == provider and type(nix['ordinaryUsers']) is int and nix['ordinaryUsers'] == 2
                 and all(nix[key] is True for key in ('daemonActive', 'hostNixAbsent', 'rootReadOnly', 'privateNixMount'))
                 and matches(r'/nix/store/[0-9a-z]{32}-witness', nix['witness'])
@@ -449,6 +454,7 @@ def exact_media(metadata, evidence, checkpoint, pins):
     iso = object_json(metadata['iso/iso-integrity.json'])
     data = object_json(metadata['iso/dakota-live.json'])
     iso_file = checkpoint['pilot/iso/dakota-live.iso']
+    payload_sha = checkpoint['nix-provisioning.tar.gz']['sha256']
     require(base['manifestDigest'] != update['manifestDigest'] and base['bootableRootDigest'] != update['bootableRootDigest']
             and checkpoint['update.oci.tar']['sha256'] == update['archiveSha256']
             and descriptor(metadata['pilot.cer'])['sha256'] == pin['bootCertificateDerSha256']
@@ -463,6 +469,7 @@ def exact_media(metadata, evidence, checkpoint, pins):
             and iso.get('type1IntegritySha256') == descriptor(metadata['integrity.json'])['sha256']
             and iso.get('metadataSha256') == descriptor(metadata['iso/dakota-live.json'])['sha256']
             and iso.get('repartSha256') == descriptor(metadata['iso/dakota-live.repart.json'])['sha256']
+            and iso.get('nixPayloadSha256') == payload_sha
             and iso.get('isoSha256') == iso_file['sha256'] and iso.get('isoBytes') == iso_file['bytes']
             and all(upstream.get(field) == value for field, value in
                     {'image': pin['image'], 'repository': pin['repository'], 'release': pin['release'],
@@ -473,24 +480,9 @@ def exact_media(metadata, evidence, checkpoint, pins):
             and data.get('image_id') == base['bootableRootDigest'], 'Stock Dakota ISO differs from the prepared byte and pin receipts')
     qualification = object_json(evidence['dakota-iso-qualification.json'])
     for provider in providers.PROVIDERS:
-        exact_boots(qualification['providers'][provider]['stock']['result'], iso_file['sha256'], base, update, want, provider)
+        exact_boots(qualification['providers'][provider]['stock']['result'], iso_file['sha256'],
+                    base, update, want, provider, payload_sha)
     return iso_file
-
-
-def store_kit(bundle, output, checkpoint, checksum):
-    zipped, files = bundle
-    name = 'nix-provisioning.tar.gz'
-    expected = checkpoint['pilot/' + name]
-    entry = files[name]
-    require(entry.file_size == expected['bytes'] and entry.file_size <= MAX_KIT
-            and checksum == f'{expected["sha256"]}  {name}\n'.encode(), 'Dakota Nix kit receipt differs')
-    digest = hashlib.sha256()
-    with (output / name).open('xb') as stream:
-        for chunk in archive_read.chunks(zipped, entry):
-            stream.write(chunk)
-            digest.update(chunk)
-    require(digest.hexdigest() == expected['sha256'], 'Dakota Nix kit bytes differ from qualification')
-    return digest.hexdigest()
 
 
 def store_iso(bundle, output, expected):
@@ -536,11 +528,16 @@ def stage(client, run_id, attempt, pull_request, main_sha, output: Path) -> dict
     output = output.absolute()
     require(not output.exists() and not any(path.is_symlink() for path in (output, *output.parents))
             and output.parent.is_dir(), 'Dakota staging requires a new directory below an existing regular parent')
-    origin, pins, context, pilot, qualification = verify_producer(client, run_id, attempt, pull_request, main_sha)
+    origin, pins, context, pilot, qualification, image = verify_producer(client, run_id, attempt, pull_request, main_sha)
     pin = pins['dakota.json']
     with archive(qualification, MAX_EVIDENCE, 120, EVIDENCE_FILES) as bundle:
         evidence = {name: small(bundle, name) for name in EVIDENCE_FILES}
     checkpoint, prep_attempt = exact_checkpoint(evidence, pin, origin)
+    # The single-file Actions download uses archive: false. GitHub's digest
+    # must cover the same raw bytes the publisher independently streams below.
+    expected = checkpoint['pilot/iso/dakota-live.iso']
+    require(image['digest'] == 'sha256:' + expected['sha256'] and image['size_in_bytes'] == expected['bytes'],
+            'Complete Dakota ISO download differs from the prepared ISO')
     combined = object_json(evidence['dakota-iso-qualification.json'])
     providers.validate(combined, object_json(evidence['prepared-inputs.json']), attempt)
     verify_qualifiers(client, origin, context, prep_attempt, combined)
@@ -553,7 +550,6 @@ def stage(client, run_id, attempt, pull_request, main_sha, output: Path) -> dict
                     'Dakota qualification receipts from both native uploads must be byte-identical')
             iso_file = exact_media(metadata, evidence, checkpoint, pins)
             digests = store_iso(bundle, output, iso_file)
-            digests['nix-provisioning.tar.gz'] = store_kit(bundle, output, checkpoint, metadata['nix-provisioning.sha256'])
         for name, public in (('dakota-iso-qualification.json', qualified), ('iso-integrity.json', metadata['iso/iso-integrity.json'])):
             with (output / name).open('xb') as stream:
                 stream.write(public)

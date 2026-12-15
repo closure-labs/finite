@@ -36,11 +36,19 @@ class PreparedInputs(unittest.TestCase):
                                                      "archiveSha256": sha256(self.root / "update.oci.tar")})
         iso = self.root / "pilot/iso/dakota-live.iso"
         self.write_json("pilot/iso/iso-integrity.json", {
+            "nixPayloadSha256": sha256(self.root / "nix-provisioning.tar.gz"),
             "validationOnly": True, "manifestDigest": base, "isoSha256": sha256(iso),
             "isoBytes": iso.stat().st_size, "type1IntegritySha256": sha256(self.root / "pilot/integrity.json"),
         })
-        kit = self.root / "pilot/nix-provisioning.tar.gz"
-        (self.root / "pilot/nix-provisioning.sha256").write_text(f"{sha256(kit)}  nix-provisioning.tar.gz\n")
+
+    def test_embedded_nix_must_match_uki_input_before_sealing(self):
+        name = "pilot/iso/iso-integrity.json"
+        receipt = json.loads((self.root / name).read_text())
+        del receipt["nixPayloadSha256"]
+        for fields in ({}, {"nixPayloadSha256": "a" * 64}):
+            self.write_json(name, receipt | fields)
+            with self.assertRaisesRegex(ValueError, "provisioning receipts"):
+                self.seal()
 
     def write_json(self, name, value):
         (self.root / name).write_text(json.dumps(value))
@@ -89,7 +97,7 @@ class PreparedInputs(unittest.TestCase):
 
     def test_rejects_inputs_changed_after_preparation(self):
         self.seal()
-        for name in ["update.oci.tar", "pilot/nix-provisioning.tar.gz", "pilot/iso/dakota-live.iso",
+        for name in ["update.oci.tar", "nix-provisioning.tar.gz", "pilot/iso/dakota-live.iso",
                      "pilot/pilot.pem"]:
             with self.subTest(name=name):
                 path = self.root / name

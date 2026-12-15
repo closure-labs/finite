@@ -12,7 +12,7 @@ import dakota_provider_evidence as evidence
 
 KIT, ISO = 'a' * 64, 'b' * 64
 CHECKPOINT = dict(sourceRevision='c' * 40, runId='1234', runAttempt='2', files={
-    'pilot/nix-provisioning.tar.gz': {'sha256': KIT}, 'pilot/iso/dakota-live.iso': {'sha256': ISO},
+    'nix-provisioning.tar.gz': {'sha256': KIT}, 'pilot/iso/dakota-live.iso': {'sha256': ISO},
 })
 
 
@@ -30,7 +30,7 @@ class Qualification(unittest.TestCase):
                       runAttempt=attempt, sourceRevision=CHECKPOINT['sourceRevision'])
         if target == 'stock':
             record['result'] = dict(isoSha256=ISO, bootTests={
-                phase: {'nix': {'provider': provider}} for phase in evidence.PHASES
+                phase: {'nix': {'provider': provider, 'payloadSha256': KIT}} for phase in evidence.PHASES
             })
         else:
             record.update(roundTrip=True, signedNar=True, transferResume=True, serviceIsolation=True, liveGc=True,
@@ -74,6 +74,17 @@ class Qualification(unittest.TestCase):
         del result['providers']['community']
         with self.assertRaisesRegex(ValueError, 'both Nix providers'):
             evidence.validate(result, CHECKPOINT, 2)
+
+    def test_each_boot_identifies_the_embedded_payload(self):
+        for phase in evidence.PHASES:
+            for value in (None, '0' * 64):
+                result = evidence.combine(self.root, CHECKPOINT, 2)
+                nix = result['providers']['determinate']['stock']['result']['bootTests'][phase]['nix']
+                del nix['payloadSha256']
+                if value:
+                    nix['payloadSha256'] = value
+                with self.subTest(phase=phase, value=value), self.assertRaisesRegex(ValueError, phase):
+                    evidence.validate(result, CHECKPOINT, 2)
 
     def test_boot_on_wrong_provider_or_iso_is_not_qualification(self):
         result = evidence.combine(self.root, CHECKPOINT, 2)

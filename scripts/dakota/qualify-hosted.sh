@@ -40,20 +40,17 @@ if [[ $1 != prepare ]]; then
 		[[ ! -e $pilot ]]
 		exit 0
 	fi
-	# The verified archive was made by this workflow run's preparation job.
-	tar --extract --gzip --same-permissions --no-same-owner \
-		--file "$prepared/pilot/nix-provisioning.tar.gz" --directory "$work"
 	filesystem_tools=$(nix build "${nix_args[@]}" --file scripts/dakota/provisioning-payload.nix filesystem-tools)
 	export PATH="$filesystem_tools/bin:$PATH"
 	python3 scripts/dakota/qualify-dakota-iso.py --provider "$2" --iso "$pilot/iso/dakota-live.iso" \
 		--iso-integrity "$pilot/iso/iso-integrity.json" \
 		--integrity "$pilot/integrity.json" --update "$prepared/update.oci.tar" \
-		--update-integrity "$prepared/iso-update-integrity.json" --provisioning-kit "$work/nix-provisioning" \
+		--update-integrity "$prepared/iso-update-integrity.json" \
 		--scratch "$work" --output "$work/stock.json"
 	jq -n --arg provider "$2" --arg revision "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
 		--slurpfile checkpoint "$prepared/prepared-inputs.json" --slurpfile result "$work/stock.json" \
 		'{schema:1, provider:$provider, sourceRevision:$revision, runId:$run, runAttempt:$attempt,
-		  kitSha256:$checkpoint[0].files["pilot/nix-provisioning.tar.gz"].sha256, result:$result[0]}' \
+		  kitSha256:$checkpoint[0].files["nix-provisioning.tar.gz"].sha256, result:$result[0]}' \
 		>"$evidence/stock-qualification.json"
 	exit 0
 fi
@@ -61,7 +58,7 @@ fi
 [[ ! -e $prepared && ! -L $prepared ]]
 mkdir -- "$evidence"
 # The installation and update archives are the exact vendor-published
-# images. Nix is distributed independently as a post-install provisioning kit.
+# images. Nix is embedded in installer state outside the signed OS.
 tools=$(nix build "${nix_args[@]}" --file lib/ci-tools.nix native-boot-tools)
 importer=$(nix build "${nix_args[@]}" --file lib/ci-tools.nix native-bootc)
 export PATH="$importer/bin:$tools/bin:$PATH"
@@ -77,12 +74,13 @@ python3 scripts/dakota/type1-evidence.py --variant update --archive "$bundle/upd
 cp -- "$evidence/iso-update-integrity.json" "$bundle/"
 cmp -- "$pilot/pilot.pem" "$work/update.pem"
 openssl x509 -in "$pilot/pilot.pem" -outform DER -out "$pilot/pilot.cer"
+# Package once with original modes and links. Only the installed ISO and
+# the independent UKI test runner need these bytes, never a second download.
+bash scripts/dakota/prepare-kit.sh "$work/nix-provisioning"
+tar -C "$work" -czf "$bundle/nix-provisioning.tar.gz" nix-provisioning
 bash scripts/dakota/build-dakota-iso.sh --archive "$work/base.oci.tar" \
-	--integrity "$pilot/integrity.json" --output "$pilot/iso"
+	--integrity "$pilot/integrity.json" --nix-payload "$bundle/nix-provisioning.tar.gz" --output "$pilot/iso"
 rm -- "$work/base.oci.tar"
-
-kit="$work/nix-provisioning"
-bash scripts/dakota/prepare-kit.sh "$kit"
 
 jq -n --arg revision "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
 	--slurpfile base "$pilot/integrity.json" --slurpfile update "$evidence/iso-update-integrity.json" \
@@ -90,11 +88,6 @@ jq -n --arg revision "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$GI
 	  baseManifest:$base[0].manifestDigest, updateManifest:$update[0].manifestDigest}' >"$evidence/inputs.json"
 cp -- "$evidence/inputs.json" "$pilot/"
 
-# Package with original modes and symlinks. GitHub artifact transport does
-# not preserve either when uploading a directory directly.
-tar -C "$work" -czf "$pilot/nix-provisioning.tar.gz" nix-provisioning
-sha256sum <"$pilot/nix-provisioning.tar.gz" | awk '{print $1 "  nix-provisioning.tar.gz"}' \
-	>"$pilot/nix-provisioning.sha256"
 python3 scripts/dakota/prepared-inputs.py seal "$bundle"
 mv -nT -- "$bundle" "$prepared"
 [[ ! -e $bundle ]]
