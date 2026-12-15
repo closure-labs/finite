@@ -36,11 +36,9 @@ done
 # Dakota's Toolbox makes /run/host a link to ../. With the service's
 # read-only /run bind, systemd stages host os-release at the top of the
 # private root. Never follow or change the host's /run/host while preparing it.
-(
-    shopt -s dotglob nullglob
-    entries=("$rootfs/.os-release-stage"/*)
-    (( ${#entries[@]} == 0 ))
-)
+# Failed enumeration must never be mistaken for an empty staging directory.
+entry=$(find -P "$rootfs/.os-release-stage" -mindepth 1 -maxdepth 1 -printf x -quit)
+[[ -z $entry ]]
 release=$rootfs/os-release
 if [[ ! -L $release && ! -e $release ]]; then
     ln -sT .os-release-stage/os-release "$release"
