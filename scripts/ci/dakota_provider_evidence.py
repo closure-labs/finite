@@ -8,7 +8,7 @@ import re
 PROVIDERS = ('determinate', 'community')
 TARGETS = ('stock', 'uki')
 PHASES = ('begin', 'tpm', 'recovery', 'stage', 'updated', 'rolled-back')
-UKI_CHECKS = ('roundTrip', 'signedNar', 'transferResume', 'serviceIsolation', 'liveGc')
+UKI_CHECKS = ('roundTrip', 'signedNar', 'transferResume', 'serviceIsolation', 'liveGc', 'appArmorEnforcing')
 
 
 def validate(receipt, checkpoint, attempt):
@@ -32,7 +32,7 @@ def validate(receipt, checkpoint, attempt):
                     or not int(checkpoint['runAttempt']) <= int(record['runAttempt']) <= attempt):
                 raise ValueError(f'{provider} {target} qualification used a different kit, run, attempt or revision')
         if any(targets['uki'][check] is not True for check in UKI_CHECKS):
-            raise ValueError(f'{provider} UKI isolation, GC, switch or download qualification failed')
+            raise ValueError(f'{provider} UKI AppArmor, isolation, GC, switch or download qualification failed')
         stock = targets['stock']['result']
         if (not isinstance(stock, dict) or stock.get('isoSha256') != iso or not isinstance(stock.get('bootTests'), dict)
                 or stock['bootTests'].keys() != set(PHASES)):

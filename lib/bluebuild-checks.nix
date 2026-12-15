@@ -96,6 +96,7 @@ in {
   '';
   bluebuild = check "bluebuild-contracts" [pkgs.age pkgs.diffutils pkgs.gawk pkgs.git pkgs.glib pkgs.gnugrep pkgs.gnutar pkgs.xz pkgs.jq pkgs.openssl pkgs.sqlite applications.ciSecretsRun (import ./secretspec.nix {inherit pkgs;}) pkgs.yq-go (pkgs.python3.withPackages (p: [p.pyyaml]))] ''
     export PYTHONDONTWRITEBYTECODE=1
+    export FINITE_TEST_DAKOTA_APPARMOR=${foundation.packages.${pkgs.stdenv.hostPlatform.system}.dakota-apparmor}
     python3 tests/automation/bluefin-upstream.py
     python3 tests/ci/containerfile-experiment.py
     python3 experiments/native-nix/test_pilot.py

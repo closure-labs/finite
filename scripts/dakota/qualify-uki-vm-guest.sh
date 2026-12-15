@@ -5,11 +5,12 @@ trap 'echo "Finite UKI VM check failed at line $LINENO" >&2' ERR
 [[ $(cat /sys/class/dmi/id/product_name) == 'Finite Dakota UKI Test' ]]
 finish() {
     local rc=$?
-    if [[ -n ${provider:-} ]]; then
+    if [[ -n ${installed_boot:-} ]]; then
         # Include audit-transport events alongside messages emitted by the kernel.
         # Preserve the raw records even when a later regression check fails.
         if journalctl --boot --no-pager --output=cat _TRANSPORT=kernel + _TRANSPORT=audit |
-            awk '/avc:[[:space:]]+denied/ && /finite_nix_|comm="(nix|determinate-nix)/ {
+            awk '(/avc:[[:space:]]+denied/ || /apparmor="(DENIED|KILLED|ERROR)"/) &&
+                 (/finite_nix_|finite-nix|comm="(nix|determinate-nix)/ || /\/nix\//) {
                    print "FINITE_UKI_VM_AVC " $0
                  }'; then
             echo FINITE_UKI_VM_AUDIT_COLLECTED
@@ -58,6 +59,7 @@ fi
 udevadm settle
 [[ -c /dev/virtio-ports/org.finite.qualification ]]
 exec >/dev/virtio-ports/org.finite.qualification 2>&1
+installed_boot=1
 echo FINITE_UKI_VM_CHECK_START
 secure_boot=$(mokutil --sb-state)
 printf '%s\n' "$secure_boot"
@@ -67,6 +69,16 @@ findmnt -nr -o OPTIONS --mountpoint / | tr ',' '\n' | grep -qx verity=require
 cat /proc/cmdline
 cat /sys/kernel/security/lockdown
 grep -Eq '\[(integrity|confidentiality)\]' /sys/kernel/security/lockdown
+# This credential comes from the host's pinned Foundation build. Check it
+# before running the strict probe, including before the first Nix install.
+verifier=${CREDENTIALS_DIRECTORY:?}/foundation-apparmor-verify
+[[ -s $verifier && $2 =~ ^[a-f0-9]{64}$ ]]
+[[ $(sha256sum < "$verifier") == "$2  -" ]]
+if ! "$BASH" "$verifier" --verify; then
+    journalctl --boot --no-pager -u apparmor.service >&2
+    exit 1
+fi
+echo FINITE_UKI_VM_APPARMOR_ENFORCING
 
 python3 - <<'PY'
 import json

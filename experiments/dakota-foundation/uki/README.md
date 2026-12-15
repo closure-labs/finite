@@ -10,6 +10,56 @@ certificate. The authenticated root and UKI cover the OS. User data and Nix
 state have their own storage and recovery requirements.
 [bootc sealed images](https://github.com/bootc-dev/bootc/blob/v1.17.5/docs/src/building/bootc-sealed-images.7.md)
 
+## AppArmor on the Foundation UKI
+
+AppArmor is on by default for both Nix providers and the clean installer
+trial. GNOME OS's `sudo updatectl enable --now apparmor` installs a
+[signed add-on](https://gitlab.gnome.org/GNOME/gnome-build-meta/-/blob/ec1fa27342c4f5ae018fe2f06b20d6756ff98a13/elements/gnomeos/signed-boot.bst#L57-62)
+for [GNOME OS boot entries](https://gitlab.gnome.org/GNOME/gnome-build-meta/-/blob/ec1fa27342c4f5ae018fe2f06b20d6756ff98a13/files/sysupdate/40-gnomeos-kernel-apparmor.transfer).
+Finite uses bootc entries and signs the same `security=apparmor` argument
+into each UKI. No `updatectl` step is needed. The kernel selects AppArmor
+as its major security module in place of its compiled SELinux default.
+The stock Type 1 ISO keeps Dakota's original settings.
+
+Dakota supplies the profiles and enables `apparmor.service`. The pinned
+Foundation `home/apparmor` Den aspect supplies the kernel argument, a loader
+drop-in and a verifier through [apparmor.nix](apparmor.nix). The drop-in
+runs the vendor tmpfiles rule for the snap-confine include directory before
+the first policy load. Finite independently checks the kernel arguments
+before signing and on the finished UKI.
+
+The `bluefin-gnomeos` Home Manager hook reports the module and loader
+status as an ordinary user. Qualification runs Foundation's stricter
+`--verify` check as root on each installed boot, including the clean
+installer trial. The VM receives the verifier as a systemd credential
+and checks its digest before running it with Dakota's Bash and coreutils.
+This works before provisioning and leaves the guest Nix store untouched.
+
+To run Foundation's aspect tests and build the two host inputs from
+the repository root, use
+
+```sh
+nix build --impure --no-link --print-out-paths --no-update-lock-file --no-write-lock-file \
+  --file experiments/dakota-foundation/uki/apparmor.nix check overlay verifier
+```
+
+After boot, verify the selection, loader and two enforcing profiles.
+
+```sh
+cat /proc/cmdline
+cat /sys/kernel/security/lsm
+systemctl is-active apparmor.service
+sudo cat /sys/module/apparmor/parameters/mode
+sudo grep -Fx 'ping (enforce)' /sys/kernel/security/apparmor/profiles
+sudo grep -Fx '/usr/lib/snapd/snap-confine (enforce)' /sys/kernel/security/apparmor/profiles
+```
+
+Expect one `security=apparmor` argument, `apparmor` in the active module
+list, an active loader and mode `enforce`. The vendor policy includes
+profiles with different modes. It supplies no dedicated Nix daemon profile.
+The [Nix service isolation and sandbox checks](../README.md#native-dakota-service-isolation)
+remain required.
+
 ## Building and signing
 
 From a committed checkout, build the unsigned root with the pinned Dakota
@@ -30,7 +80,7 @@ experiments/dakota-foundation/build-uki-root.sh "$PWD/installer-root.oci.tar" --
 
 This variant creates an empty `/nix` mountpoint on the pinned Dakota image.
 It leaves mount creation, users, clients, configuration and service units to
-the upstream OSTree installer. Both variants inherit Dakota's security settings.
+the upstream OSTree installer. Both variants use Dakota's AppArmor policy.
 Use the normal Foundation root above to qualify the two Finite kit providers
 and their systemd isolation. Keep the standalone trial disk separate
 from the kit and provider-switch tests.

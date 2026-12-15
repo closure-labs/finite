@@ -60,6 +60,8 @@ jobs:
           printf '%s\n' "$iso_tools/bin" >>"$GITHUB_PATH"
       - name: Check stock ISO and Nix provisioning contracts
         run: |
+          nix build --impure --no-link --no-update-lock-file --no-write-lock-file \
+            --file experiments/dakota-foundation/uki/apparmor.nix check overlay verifier
           bash tests/dakota/runtime.sh --noexec-payload
           bash tests/dakota/community-payload.sh
           bash tests/dakota/provider-storage.sh

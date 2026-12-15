@@ -27,4 +27,6 @@ let
     ];
   };
 in
-  home.activationPackage
+  assert builtins.elem "home/apparmor" home.config.foundation.featureIds;
+  assert home.config.foundation.apparmor.enable && home.config.home.activation ? foundationAppArmor;
+    home.activationPackage
