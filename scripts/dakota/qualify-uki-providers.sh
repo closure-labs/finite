@@ -71,7 +71,7 @@ fi
 # in the downloadable kit or used by a production signing job.
 chmod 0755 "$kit"
 install -m 0644 scripts/dakota/{test-provider-switch,qualify-uki-home}.sh \
-    tests/dakota/selinux-nix-access.sh tests/nix/completed-resume-416.py \
+    tests/nix/completed-resume-416.py \
     scripts/bluebuild/check-native-nix-nars.py "$kit/"
 home=$(nix build --file scripts/dakota/qualify-uki-home.nix --no-link --print-out-paths \
     --no-update-lock-file --no-write-lock-file --impure)
@@ -99,7 +99,9 @@ jq -e --arg provider "$provider" --arg kit "$(cat "$work/kit.sha256")" --arg rev
     --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" '
     select(.freshBoot.provider == $provider and .freshBoot.firstProvisioning and
         .lifecycle.rolledBack.provider == $provider and .lifecycle.updated.provider == $provider and
+        .serviceIsolation == true and .roundTrip.liveGc == true and
         .roundTrip.from == $provider and .roundTrip.restored == $provider) |
     {schema:1, provider:$provider, kitSha256:$kit, sourceRevision:$revision, runId:$run,
-     runAttempt:$attempt, roundTrip:true, transferResume:.roundTrip.completedResume, signedNar:.roundTrip.signedNars}
+     runAttempt:$attempt, serviceIsolation:.serviceIsolation, liveGc:.roundTrip.liveGc,
+     roundTrip:true, transferResume:.roundTrip.completedResume, signedNar:.roundTrip.signedNars}
 ' "$work/base-vm/qualification.json" > "$work/uki-qualification.json"

@@ -126,7 +126,7 @@ def verified(archive, receipt, cert):
 def run_install(work):
     return guest(work, 'install', [
         '-kernel', 'kernel', '-append',
-        'root=/dev/vda rw console=ttyS0 systemd.unit=finite-uki-install.service finite.vm.install=1 enforcing=0',
+        'root=/dev/vda rw console=ttyS0 systemd.unit=finite-uki-install.service finite.vm.install=1',
         '-drive', 'if=none,id=bootstrap,format=raw,file=installer.raw',
         '-device', 'virtio-blk-pci,drive=bootstrap,serial=finite-uki-bootstrap',
         '-drive', 'if=none,id=target,format=raw,file=target.raw',
@@ -211,40 +211,16 @@ def compare(console, expected, provider=None):
 
 
 def verify_activation(console):
-    markers = re.findall(r'^FINITE_UKI_VM_(CONFINED_USER_MANAGER|FOUNDATION_ACTIVATED)\r?$', console, re.MULTILINE)
-    if markers != ['CONFINED_USER_MANAGER', 'FOUNDATION_ACTIVATED']:
-        raise ValueError('Missing or out-of-order confined Foundation activation evidence')
-
-
-def sandbox_denial(record):
-    """Recognize the known permissive pilot limitations, never grant policy access."""
-    denial = re.search(r'avc:\s+denied\s+\{([^}]+)\}', record)
-    source = re.search(r'\bscontext=\w+:\w+:(\w+):', record)
-    target = re.search(r'\btcontext=\w+:\w+:(\w+):', record)
-    category = re.search(r'\btclass=(\w+)', record)
-    if not (denial and source and target and category and re.search(r'\bpermissive=1\b', record)):
-        return False
-    actor, obj, kind = source[1], target[1], category[1]
-    perms = set(denial[1].split())
-    if not perms:
-        return False
-    if actor == 'finite_nix_build_t' and obj == 'finite_nix_store_t':
-        # Nix creates the private chroot outputs under the same type as the store.
-        return ((kind == 'dir' and perms <= {'add_name', 'write', 'create'})
-                or (kind == 'file' and perms <= {'create', 'open', 'write', 'setattr'}))
-    if actor == 'finite_nix_daemon_t':
-        if kind == 'dir' and obj in ('finite_nix_store_t', 'finite_nix_build_tmp_t', 'tmpfs_t'):
-            return perms == {'mounton'}
-        if kind == 'filesystem' and obj in ('tmpfs_t', 'proc_t', 'sysfs_t', 'devpts_t'):
-            return perms <= {'mount', 'unmount'}
-    return False
+    markers = re.findall(r'^FINITE_UKI_VM_(RESTRICTED_USER_MANAGER|FOUNDATION_ACTIVATED)\r?$', console, re.MULTILINE)
+    if markers != ['RESTRICTED_USER_MANAGER', 'FOUNDATION_ACTIVATED']:
+        raise ValueError('Missing or out-of-order restricted Foundation activation evidence')
 
 
 def denial_summary(lines):
     """Group unexpected AVCs for review without logging paths, arguments or PIDs."""
     counts = Counter()
     for record in lines:
-        if not record.startswith('FINITE_UKI_VM_AVC ') or sandbox_denial(record):
+        if not record.startswith('FINITE_UKI_VM_AVC '):
             continue
         match = re.search(
             r'avc:\s+denied\s+\{([\w ]+)\}.*?\bscontext=\w+:\w+:(\w+):'
@@ -259,18 +235,19 @@ def denial_summary(lines):
             for (source, target, kind, permissions, permissive), count in counts.most_common()]
 
 
-def audit(work):
-    counts = {}
+def audit(work, provider):
+    """Require the guest's own isolation and audit checks on every provider boot."""
     for phase in ('fresh', 'stage', 'updated', 'rolled-back', 'roundtrip'):
-        lines = (work / (phase + '.records')).read_text(errors='replace').splitlines()
-        if 'FINITE_UKI_VM_AUDIT_COLLECTED' not in lines:
-            raise ValueError('Missing SELinux audit evidence for ' + phase)
-        records = [line for line in lines if line.startswith('FINITE_UKI_VM_AVC ')]
-        unknown = sum(not sandbox_denial(record) for record in records)
-        if unknown:
-            raise ValueError(f'{unknown} unrecognized Nix denials require review in {phase}.records')
-        counts[phase] = len(records)
-    return counts
+        text = (work / (phase + '.records')).read_text(errors='replace')
+        if not guest_marker(text, 'FINITE_UKI_VM_AUDIT_COLLECTED'):
+            raise ValueError('Missing kernel audit evidence for ' + phase)
+        isolated = re.findall(r'^FINITE_UKI_VM_SERVICE_ISOLATED ([^\r\n]*)\r?$', text, re.MULTILINE)
+        if isolated != [provider]:
+            raise ValueError('Missing or mismatched Nix service isolation in ' + phase)
+        denials = sum(line.startswith('FINITE_UKI_VM_AVC ') for line in text.splitlines())
+        if denials:
+            raise ValueError(f'{denials} Nix denials require review in {phase}.records')
+    return True
 
 
 def download_evidence(records, kit, order):
@@ -323,7 +300,7 @@ def round_trip(work, base, kit, provider):
             or any(evidence.get(check) is not True for check in
                    ('signedNars', 'completedResume', 'profiles', 'sandbox'))):
         raise ValueError('Incomplete provider round trip or failed transfer fixture')
-    return evidence
+    return dict(evidence, liveGc=True)
 
 
 def installer_trial(work, base, media):
@@ -415,7 +392,7 @@ def qualify(args):
             result['roundTrip'] = round_trip(work, base, kit, args.provider)
             result['downloads'] = download_evidence((work / 'roundtrip.records').read_text(errors='replace'),
                                                      args.provisioning_kit, (provider, result['roundTrip']['via']))
-            result['permissiveSandboxDenials'] = audit(work)
+            result['serviceIsolation'] = audit(work, provider)
     (work / 'qualification.json').write_text(json.dumps(result, indent=2) + '\n')
     if kit:
         (work / 'provision-nix.raw').unlink()

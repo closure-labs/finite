@@ -12,7 +12,7 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo=$(git -C "$here" rev-parse --show-toplevel)
 revision=$(git -C "$repo" rev-parse HEAD)
 upstream=$(jq -er '.image' "$repo/sources/dakota.json")
-digest=$(jq -er '.update.digest' "$repo/sources/dakota.json")
+digest=$(jq -er '.digest' "$repo/sources/dakota.json")
 grep -Fxq "FROM $upstream@$digest" "$here/native/Containerfile"
 
 context=$(mktemp -d)
@@ -44,8 +44,21 @@ if [[ ${2:-} == --community-installer ]]; then
     variant=(--build-arg "ROOT_IMAGE=$upstream@$digest" --build-arg NIX_MODE=community-installer)
     tag=localhost/finite-dakota-foundation-uki-root:community-installer-$revision
 else
+    pin=$repo/sources/dakota-determinate-successor.json
+    # Evaluate the same patched outputs as the kit without realizing either
+    # closure. The clean installer trial has a different, unmodified Nix executable.
+    community_pin=$repo/sources/dakota-community-nix.json
+    paths=$(nix eval --impure --json --no-write-lock-file --no-update-lock-file \
+        --file "$repo/scripts/dakota/provisioning-payload.nix" \
+        --apply 'p: { determinate = p.runtime.outPath; community = p.communityRuntime.outPath; }')
+    determinate=$(jq -er .determinate <<<"$paths")
+    community=$(jq -er --slurpfile pin "$community_pin" \
+        '.community | select(. == $pin[0].runtime and . != $pin[0].installer.runtime)' <<<"$paths")
+    [[ $determinate =~ ^/nix/store/[0-9a-z]{32}-determinate-nix-([0-9]+\.[0-9]+\.[0-9]+)$ ]]
+    [[ ${BASH_REMATCH[1]} == "$(jq -er .version "$pin")" ]]
+    [[ $community =~ ^/nix/store/[0-9a-z]{32}-nix-([0-9]+\.[0-9]+\.[0-9]+)$ ]]
+    [[ ${BASH_REMATCH[1]} == "$(jq -er .version "$community_pin")" ]]
     podman build --tag localhost/finite-dakota-foundation:20261210 "$here/native"
-    "$here/build-selinux.sh"
 fi
 podman build --pull=never --network=none --build-arg "REVISION=$revision" \
     --build-arg "DAKOTA_DIGEST=$digest" "${variant[@]}" --tag "$tag" "$context"

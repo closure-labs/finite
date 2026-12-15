@@ -1,6 +1,5 @@
 """Exercise UKI test admission and guest evidence checks without a signing key or KVM."""
 import contextlib
-import hashlib
 import json
 from pathlib import Path
 import runpy
@@ -87,9 +86,9 @@ class ProviderChecks(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     lifecycle(ROOT, IMAGE, IMAGE, ['kit'])
 
-    def test_confined_user_manager_precedes_activation(self):
+    def test_restricted_user_manager_precedes_activation(self):
         check = VM['verify_activation']
-        manager = 'FINITE_UKI_VM_CONFINED_USER_MANAGER\r\n'
+        manager = 'FINITE_UKI_VM_RESTRICTED_USER_MANAGER\r\n'
         activated = 'FINITE_UKI_VM_FOUNDATION_ACTIVATED\n'
         check(manager + 'other output\n' + activated)
         for invalid in ('', manager, activated, activated + manager, manager * 2 + activated,
@@ -170,7 +169,7 @@ session() {
 journalctl() {
     if [[ $1 == --sync ]]; then return 0; fi
     [[ " $* " == *" _UID=$uid _SYSTEMD_USER_UNIT=$unit _TRANSPORT=stdout "* ]] || exit 14
-    echo FINITE_UKI_VM_CONFINED_USER_MANAGER
+    echo FINITE_UKI_VM_RESTRICTED_USER_MANAGER
     echo FINITE_UKI_VM_FOUNDATION_ACTIVATED
     return "$journal_rc"
 }
@@ -186,7 +185,7 @@ journalctl() {
 
     def test_activation_requires_a_single_untrusted_daemon_response(self):
         source = (ROOT / 'scripts/dakota/qualify-uki-home.sh').read_text()
-        command = source.split('echo FINITE_UKI_VM_CONFINED_USER_MANAGER\n', 1)[1].split('as_user "$home/activate"', 1)[0]
+        command = source.split('echo FINITE_UKI_VM_RESTRICTED_USER_MANAGER\n', 1)[1].split('as_user "$home/activate"', 1)[0]
         self.assertIn('/usr/bin/nix store info --store daemon --json', command)
         command = command.replace('/usr/bin/nix store info --store daemon --json', 'cat')
         command = command.replace('/usr/bin/jq', 'jq').replace('/usr/bin/bash', 'bash')
@@ -209,7 +208,7 @@ journalctl() {
             console = BOOT + USER + f'FINITE_UKI_VM_PROVIDER {provider}\n' + roots + 'FINITE_UKI_VM_ROUNDTRIP '
             installed = Mock(return_value=console + json.dumps(evidence))
             with patch.dict(round_trip.__globals__, installed=installed):
-                self.assertEqual(round_trip(ROOT, IMAGE, [], provider), evidence)
+                self.assertEqual(round_trip(ROOT, IMAGE, [], provider), dict(evidence, liveGc=True))
                 for wrong in ('', roots * 2, roots.replace(other, provider), roots.replace('restored', 'initial')):
                     with self.subTest(provider=provider, roots=wrong), self.assertRaisesRegex(ValueError, 'live GC'):
                         installed.return_value = console.replace(roots, wrong) + json.dumps(evidence)
@@ -249,41 +248,67 @@ journalctl() {
                 with self.assertRaises(ValueError):
                     check(records[0] + bad, kit, order)
 
-    def test_policy_selects_only_evaluated_patched_paths(self):
-        script = ROOT / 'experiments/dakota-foundation/build-selinux.sh'
+    def test_native_root_checks_both_runtime_paths_before_build(self):
+        source = (ROOT / 'experiments/dakota-foundation/build-uki-root.sh').read_text()
+        check = source[source.index('    pin=$repo'):source.index('    podman build --tag')]
         determinate = '/nix/store/' + 'a' * 32 + '-determinate-nix-3.25.0'
         community = '/nix/store/' + 'b' * 32 + '-nix-2.36.1'
         installer = '/nix/store/' + 'c' * 32 + '-nix-2.36.1'
         with tempfile.TemporaryDirectory() as directory:
-            work = Path(directory)
-            sources = work / 'sources'
+            sources = Path(directory) / 'sources'
             sources.mkdir()
-            policy = work / 'experiments/dakota-foundation'
-            (policy / 'selinux').mkdir(parents=True)
-            (policy / 'selinux/Containerfile').touch()
-            (policy / script.name).write_text(script.read_text())
-            data = dict(url='fixture', sha256=hashlib.sha256(b'').hexdigest())
-            (sources / 'dakota-determinate-successor.json').write_text(json.dumps(
-                dict(version='3.25.0', selinuxPolicy=data, selinuxFileContexts=data)))
-            for declared, evaluated in ((community, community), (community, installer), (installer, installer)):
+            (sources / 'dakota-determinate-successor.json').write_text(json.dumps(dict(version='3.25.0')))
+            for declared, evaluated, native in ((community, community, determinate), (community, installer, determinate),
+                                                (installer, installer, determinate), (community, community, community)):
                 (sources / 'dakota-community-nix.json').write_text(json.dumps(
                     dict(version='2.36.1', runtime=declared, installer=dict(runtime=installer))))
-                result = subprocess.run(['bash', '-c', """
-                    nix() { [[ $* == *communityRuntime.outPath* ]] || exit 1; echo "$NIX_PATHS"; }
-                    curl() { touch "${!#}"; }
-                    podman() { cp "${!#}/runtimes" selected; }
+                command = """
+                    repo=$PWD
                     NIX_PATHS=$1
-                    source experiments/dakota-foundation/build-selinux.sh
-                """, 'test', json.dumps(dict(determinate=determinate, community=evaluated))],
-                    cwd=work, capture_output=True, text=True)
-                if declared == evaluated == community:
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual((work / 'selected').read_text().splitlines(),
-                                     [determinate + ' finite_nix_runtime_exec_t', community + ' finite_nix_community_exec_t'])
-                    (work / 'selected').unlink()
-                else:
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertFalse((work / 'selected').exists())
+                    nix() { [[ $* == *communityRuntime.outPath* ]] || exit 1; echo "$NIX_PATHS"; }
+                """ + check
+                result = subprocess.run(['bash', '-euc', command, 'test',
+                                         json.dumps(dict(determinate=native, community=evaluated))],
+                                        cwd=directory, capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, declared == evaluated == community and native == determinate)
+
+    def test_native_image_inherits_host_security_and_requires_preparation(self):
+        folder = ROOT / 'experiments/dakota-foundation'
+        native = folder / 'native'
+        images = [(folder / name / 'Containerfile').read_text() for name in ('native', 'uki')]
+        self.assertIn('ARG ROOT_IMAGE=localhost/finite-dakota-foundation:20261210\n', images[1])
+        self.assertIn('finite-nix-daemon.socket.d/10-prepare.conf', images[0])
+        self.assertIn('finite-nix-companion.socket.d/10-prepare.conf', images[0])
+        dependency = (native / 'require-nix-prepare.conf').read_text().splitlines()
+        for directive in ('After', 'Requires'):
+            self.assertIn(directive + '=finite-nix-prepare.service', dependency)
+        unit = (native / 'build-hook.conf').read_text().splitlines()
+        for directive in ('ProtectSystem=yes', 'PrivateMounts=yes', 'NoNewPrivileges=yes'):
+            self.assertIn(directive, unit)
+        install = VM['run_install']
+        guest = Mock()
+        with patch.dict(install.__globals__, guest=guest):
+            install(ROOT)
+        for source in [*images, (folder / 'uki/10-dakota-uki.toml').read_text(), ' '.join(guest.call_args.args[2])]:
+            self.assertNotRegex(source, 'enforcing=0|selinux=0|audit=0|fedora-bootc|foundation-selinux')
+
+    def test_live_mount_checks_reject_host_writes_and_missing_or_shadowed_binds(self):
+        guest = VM['GUEST']
+        checks = {}
+        exec(guest[guest.index('def verify_mounts('):guest.index("proc = Path('/proc')")], checks)
+        verify = checks['verify_mounts']
+        paths = ('/var', '/run', '/usr', '/.finite-nix', '/.os-release-stage', '/nix', '/tmp')
+        mounts = [f'1 2 3:4 / {path} {access},nosuid shared:1 - tmpfs tmpfs rw'
+                  for path, access in zip(paths, ['ro'] * 5 + ['rw', 'rw'])]
+        verify(mounts)
+        for i, path in enumerate(paths):
+            line = mounts[i]
+            flipped = line.replace('ro,', 'rw,') if 'ro,' in line else line.replace('rw,', 'ro,')
+            for replacements in ([], [line, line], [flipped]):
+                with self.subTest(path=path, replacements=replacements), self.assertRaises(ValueError):
+                    verify(mounts[:i] + replacements + mounts[i + 1:])
+        with self.assertRaises(ValueError):
+            verify(mounts[:-1] + [mounts[-1].replace('tmpfs', 'ext4')])
 
     def test_denial_summary_retains_unparsed_and_enforcing_events_without_guest_paths(self):
         event = ('FINITE_UKI_VM_AVC avc: denied { write read } for pid=1 path="/sensitive" '
@@ -297,25 +322,30 @@ journalctl() {
         self.assertEqual(report[0]['permissions'], 'read write')
         self.assertNotIn('sensitive', json.dumps(report))
 
-    def test_permissive_audit_rejects_unexpected_permissions_or_missing_boot_records(self):
+    def test_audit_requires_live_isolation_and_zero_denials_on_every_boot(self):
+        # A once-exempt sandbox denial must also fail on a native image.
         denial = ('FINITE_UKI_VM_AVC avc:  denied  { add_name } for pid=1 '
                   'scontext=system_u:system_r:finite_nix_build_t:s0 '
                   'tcontext=system_u:object_r:finite_nix_store_t:s0 tclass=dir permissive=1\n')
+        self.assertEqual(VM['denial_summary']([denial])[0]['count'], 1)
         collected = 'FINITE_UKI_VM_AUDIT_COLLECTED\n'
-        self.assertEqual(VM['denial_summary']([denial]), [])
+        isolated = 'FINITE_UKI_VM_SERVICE_ISOLATED community\n'
+        valid = isolated + collected
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
-            for phase in ('fresh', 'stage', 'updated', 'rolled-back'):
-                (work / (phase + '.records')).write_text(collected)
-            path = work / 'roundtrip.records'
-            path.write_text(denial + collected)
-            self.assertEqual(VM['audit'](work)['roundtrip'], 1)
-            for bad in (denial, denial.replace('add_name', 'unlink') + collected,
-                        denial.replace('store_t', 'state_t') + collected,
-                        denial.replace('permissive=1', 'permissive=0') + collected):
-                with self.assertRaises(ValueError):
-                    path.write_text(bad)
-                    VM['audit'](work)
+            paths = [work / (phase + '.records') for phase in ('fresh', 'stage', 'updated', 'rolled-back', 'roundtrip')]
+            for path in paths:
+                path.write_text(valid)
+            self.assertIs(VM['audit'](work, 'community'), True)
+            for path in paths:
+                for bad in (isolated, collected, collected + valid, isolated + valid,
+                            'Foundation user output | ' + valid, valid.replace('community', 'determinate'),
+                            denial + valid, denial.replace('permissive=1', 'permissive=0') + valid,
+                            'FINITE_UKI_VM_AVC malformed\n' + valid):
+                    with self.subTest(path=path, bad=bad), self.assertRaises(ValueError):
+                        path.write_text(bad)
+                        VM['audit'](work, 'community')
+                path.write_text(valid)
 
     def test_installer_requires_post_reboot_evidence(self):
         trial = VM['installer_trial']

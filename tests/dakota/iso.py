@@ -76,6 +76,52 @@ class DakotaMokConsoleTests(unittest.TestCase):
 
 
 class DakotaIsoTests(unittest.TestCase):
+    def test_stock_media_and_foundation_use_the_newer_stable_pin(self):
+        pin = json.loads((ROOT / "sources/dakota.json").read_bytes())
+        self.assertGreater(pin["release"], pin["update"]["release"])
+        self.assertNotEqual(pin["digest"], pin["update"]["digest"])
+        for workflow in ("dakota-community-nix.yml", "dakota-uki-candidate.yml"):
+            with self.subTest(workflow=workflow):
+                source = (ROOT / ".github/workflows" / workflow).read_text()
+                self.assertIn("upstream=$(bash scripts/dakota/upstream.sh base)", source)
+                self.assertNotIn("scripts/dakota/upstream.sh update", source)
+
+    def test_secure_boot_refresh_is_required_on_both_post_switch_boots(self):
+        program = (ROOT / "scripts/dakota/qualify-iso-phase.sh").read_text()
+        # Exercise the switch/rollback block alone, with no live system manager or disk.
+        block = program[program.index("staged_manifest=''"):program.index("boot_stage receipt-ready")]
+        mocks = r"""
+phase=$1
+failure=$2
+bootc() {
+  [[ $* == 'status --json' ]]
+  echo '{"status":{"rollback":{"composefs":{"bootType":"Bls","missingVerityAllowed":false,"verity":"test"}},"rollbackQueued":true}}'
+}
+timeout() {
+  [[ $* == '180 bootc rollback' ]]
+  echo queued
+}
+systemctl() {
+  if [[ $3 == "$failure" ]]; then
+    echo 0
+    return
+  fi
+  case "$*" in
+    'show -P Wants multi-user.target') echo dakota-secure-boot-update.service ;;
+    'show -P Result dakota-secure-boot-update.service') echo success ;;
+    'show -P ExecMainStartTimestampMonotonic dakota-secure-boot-update.service') echo 42 ;;
+    *) return 1 ;;
+  esac
+}
+"""
+        for phase in ("updated", "rolled-back"):
+            for failure in ("", "Wants", "Result", "ExecMainStartTimestampMonotonic"):
+                with self.subTest(phase=phase, failure=failure):
+                    result = subprocess.run(["bash", "-euo", "pipefail", "-c", mocks + block, "qa", phase, failure],
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode == 0, not failure, result.stderr)
+                    self.assertEqual("queued" in result.stderr.splitlines(), phase == "updated" and not failure)
+
     def test_requires_the_exact_kernel_and_active_shim(self):
         expected = {
             "manifestDigest": "sha256:" + "a" * 64,

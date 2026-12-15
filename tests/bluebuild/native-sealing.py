@@ -55,7 +55,7 @@ class DakotaProfile(unittest.TestCase):
         pin = module.verifier_pin(module.PROFILE)
         upstream = json.loads((ROOT / 'sources/dakota.json').read_text())
         revision = 'b' * 40
-        labels = {'io.finite.dakota.base-digest': upstream['update']['digest'],
+        labels = {'io.finite.dakota.base-digest': upstream['digest'],
                   'io.finite.profile': module.PROFILE, 'io.finite.boot-architecture': 'native-composefs',
                   'org.opencontainers.image.revision': revision}
         module.check_labels(labels, pin, revision)
@@ -63,6 +63,23 @@ class DakotaProfile(unittest.TestCase):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'candidate'):
                 module.check_labels({**labels, key: 'stale'}, pin, revision)
         self.assertNotEqual(pin['bootcSha256'], module.verifier_pin('finite-native')['bootcSha256'])
+
+    def test_dakota_importer_rejects_the_offline_switch_image_and_workflow_revision(self):
+        module = sealer.dakota
+        upstream = json.loads((ROOT / 'sources/dakota.json').read_text())
+        lock = module.verifier_pin(module.PROFILE)
+        # A hotfix can be built by a different revision of the publishing workflow.
+        upstream['workflowRevision'] = 'a' * 40
+        with tempfile.TemporaryDirectory() as directory:
+            sources = Path(directory) / 'sources'
+            sources.mkdir()
+            (sources / 'dakota.json').write_text(json.dumps(upstream))
+            for mismatch in ({'sourceDigest': upstream['update']['digest']},
+                             {'sourceRevision': upstream['update']['revision']},
+                             {'sourceRevision': upstream['workflowRevision']}):
+                (sources / 'dakota-uki-verifier.json').write_text(json.dumps({**lock, **mismatch}))
+                with self.subTest(mismatch=mismatch), self.assertRaisesRegex(ValueError, 'boot input pins'):
+                    module.verifier_pin(module.PROFILE, Path(directory))
 
     def test_only_the_protected_dakota_workflow_can_authorize_its_profile(self):
         module = sealer.dakota

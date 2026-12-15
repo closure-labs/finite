@@ -1,5 +1,10 @@
 # Process visibility during Nix garbage collection
 
+The policy results below document an earlier experiment with a Fedora
+SELinux overlay. Current Dakota images inherit the vendor settings and
+[verify service isolation](README.md#native-dakota-service-isolation).
+The startup scan and live GC requirements still apply.
+
 The [Determinate UKI trial](https://github.com/closure-labs/finite/actions/runs/49301365365/job/151750393896)
 reported 6,597 unexpected procfs denials from `finite_nix_supervisor_t`
 on the first boot alone. This was a permissive guest. Each count represents
@@ -11,7 +16,7 @@ In a private PID and network namespace, the pinned `determinate-nixd`
 3.25.0 opened other processes' `task` directories and `stat` files before
 any client connected. The scan persisted with `DETSYS_IDS_TELEMETRY=disabled`,
 an empty `NIX_SENTRY_ENDPOINT`, and even with automatic GC explicitly
-disabled in the test. Keep the supervisor's access to other services denied.
+disabled in the test. The startup scan is independent of garbage collection.
 
 The control used the original installer payload, companion, socket names
 and [vendor launch arguments](https://github.com/DeterminateSystems/nix-installer/blob/v3.25.0/src/action/common/configure_determinate_nixd_init_service/nix-daemon.determinate-nixd.service).
@@ -61,7 +66,7 @@ The pinned Determinate module has one access rule, allowing `init_t` to
 read a `default_t` symlink. It supplies file contexts and no supervisor
 transition. With the pinned Fedora policy, an ordinary `bin_t` launch
 from `init_t` selects `unconfined_service_t`. Starting from `kernel_t`
-selects `kernel_generic_helper_t`. Finite deliberately puts the supervisor
+selects `kernel_generic_helper_t`. The former Finite policy placed the supervisor
 in `finite_nix_supervisor_t` for either starting context.
 
 Replaying the [Determinate](https://github.com/closure-labs/finite/actions/runs/49301365365/job/151750393896)
@@ -77,7 +82,7 @@ that the installer module was applied incorrectly.
 
 ## Store daemon
 
-Both providers use `finite_nix_daemon_t` to find runtime roots, including
+Both providers scan procfs to find runtime roots, including
 open file descriptors and memory mappings. A private PID namespace for the
 whole service caused the collector to delete both kinds of live paths in a
 disposable test. The experimental external roots daemon preserved them when
@@ -88,17 +93,17 @@ The disposable UKI round trip tests the initial, alternate and restored
 providers. A separate unprivileged process holds one unrooted file open and
 maps a second with no remaining descriptor. The first collection must remove
 a third file and preserve both live paths. The second must reclaim both
-after release. A separate dead output containing a relabeled unit tests
-collection across the same label boundary used by store verification.
+after release. A separate dead output containing a systemd unit tests
+collection of a complete directory tree.
 Ordinary profiles, store contents and database checks still run after
 collection. Never run this collection test on an installed store.
 
 ## Rejected imports
 
 In both pinned releases a signed NAR with a corrupted payload can leave an
-empty store lock after hash rejection. The next provider switch correctly
-labels that lock `usr_t`, which prevents the daemon from removing it during
-collection. The same sequence occurred twice in each UKI job of run
+empty store lock after hash rejection. In the former policy experiment, the
+next provider switch labeled that lock `usr_t`, resulting in an unlink
+denial during collection. The same sequence occurred twice in each UKI job of run
 [49444605945](https://github.com/closure-labs/finite/actions/runs/49444605945).
 
 The Finite backports record whether the importer exclusively created the
@@ -141,11 +146,10 @@ The builder rejects disabled or relaxed sandboxing and enabled fallback.
 A failed clone or UID map aborts the build. The copied-store trial checks
 for the mapped build account in the generated sandbox password file.
 The stock CLI and standalone installer use their original namespace logic.
-In a disposable, networkless boot of the pinned Dakota kernel, the
+In an earlier networkless test of the Fedora policy overlay, the
 unmodified Determinate supervisor started the patched daemon in
 `finite_nix_daemon_t`. The daemon built the test derivation with the mapped
 build account. Neither sysctl probe appeared. With no user namespaces
 available, the same sandbox failed during process creation and produced
-no output. The supervisor still scanned processes. The separate privileged
-store remount, builder namespace setup and live GC reference checks
-remain subject to SELinux review.
+no output. The supervisor still scanned processes. The current trial keeps the mapped build
+and live GC reference checks for both providers.

@@ -38,15 +38,15 @@ as_user() {
         env -i HOME="$home" USER=finite-qa PATH=/usr/bin:/bin "$@"
 }
 
-# Hold one connection open while the pinned daemon starts its worker.
-# The listener alone cannot prove that the re-exec stayed in the daemon domain.
+# Hold the socket open to check the actual re-exec, its mounts and mapped
+# library using the same checks as the listener.
 check_community_worker() {
-    python3 -I - "$1" <<'PY'
+    python3 -I - "$1" "$kit/provision-nix.sh" "$state/control/runtime.json" <<'PY'
 import os
 from pathlib import Path
 import socket
+import subprocess
 import sys
-import time
 
 listener = Path("/proc") / sys.argv[1] / "exe"
 group = Path("/sys/fs/cgroup/system.slice/finite-nix-daemon.service/cgroup.procs")
@@ -54,20 +54,25 @@ name = f"nix-daemon.worker-{os.getpid()}".encode()
 with socket.socket(socket.AF_UNIX) as connection:
     connection.settimeout(5)
     connection.connect("/nix/var/nix/daemon-socket/socket")
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        for pid in group.read_text().split():
-            worker = Path("/proc") / pid
-            try:
-                args = (worker / "cmdline").read_bytes().split(b"\0")
-            except FileNotFoundError:
-                continue
-            if args[0] == name and b"--process-ops" in args:
-                assert (worker / "exe").samefile(listener), "Unexpected community worker executable"
-                assert ":finite_nix_daemon_t:" in (worker / "attr/current").read_text(), "Wrong worker domain"
-                print("Verified community Nix worker in finite_nix_daemon_t")
-                sys.exit(0)
-        time.sleep(0.05)
+    # Nix worker protocol WORKER_MAGIC_1 and WORKER_MAGIC_2. Wait for the
+    # server's greeting so we cannot race its dynamic loader or inspect a fork
+    # that has yet to exec. It blocks waiting for the client protocol version.
+    connection.sendall((0x6E697863).to_bytes(8, "little"))
+    with connection.makefile("rb") as reply:
+        assert reply.read(8) == (0x6478696F).to_bytes(8, "little"), "Bad Nix worker greeting"
+        assert len(reply.read(8)) == 8, "Missing Nix worker version"
+    for pid in group.read_text().split():
+        worker = Path("/proc") / pid
+        try:
+            args = (worker / "cmdline").read_bytes().split(b"\0")
+        except FileNotFoundError:
+            continue
+        if args[0] == name and b"--process-ops" in args:
+            assert (worker / "exe").samefile(listener), "Unexpected community worker executable"
+            subprocess.run(["bash", "-eu", "-c", 'source "$1"; check_provider_runtime "$2" "$3" uki',
+                            "verify-worker", sys.argv[2], pid, sys.argv[3]], check=True)
+            print("Verified community Nix worker runtime")
+            sys.exit(0)
     sys.exit("No community daemon worker for the test connection")
 PY
 }
@@ -81,31 +86,28 @@ check_provider() {
     jq -e --arg name "$expected" --arg path "$runtime" \
         '.provider == $name and .runtime == $path' "$state/control/runtime.json" >/dev/null
     as_user nix store info --store daemon --json | jq -e '.url == "daemon" and .trusted == false' >/dev/null
+    systemctl is-active --quiet finite-nix-prepare.service
     pid=$(systemctl show --value --property=MainPID finite-nix-daemon.service)
     [[ $pid =~ ^[1-9][0-9]*$ ]]
     check_provider_runtime "$pid" "$state/control/runtime.json" uki
-    grep -zFxq 'FINITE_DAKOTA_NO_KVM=1' "/proc/$pid/environ"
-    grep -zFxq 'FINITE_DAKOTA_REQUIRE_USERNS=1' "/proc/$pid/environ"
     features=$(as_user nix config show system-features)
     [[ -n $features && " $features " != *" kvm "* ]]
     if [[ $expected == determinate ]]; then
         [[ /proc/$pid/exe -ef "$state/control/determinate-nixd" ]]
-        grep -q ':finite_nix_supervisor_t:' "/proc/$pid/attr/current"
         grep -zFxq 'DETSYS_IDS_TELEMETRY=disabled' "/proc/$pid/environ"
         grep -zFxq 'NIX_SENTRY_ENDPOINT=' "/proc/$pid/environ"
         systemctl is-active --quiet finite-nix-companion.socket
     else
         [[ /proc/$pid/exe -ef "$state/control/build-hook/nix-daemon" ]]
         check_community_worker "$pid"
-        grep -q ':finite_nix_daemon_t:' "/proc/$pid/attr/current"
         [[ ! -e $state/control/determinate-nixd && ! -S /nix/var/determinate/determinate-nixd.socket ]]
     fi
 }
 
-# Exercise the labels left by a previous boot for both a single-file
-# output and a directory tree. Never install the fixture as a host unit.
+# Collect a single-file output and a directory tree containing a systemd
+# unit. Never install the fixture as a host unit.
 add_dead_outputs() {
-    local tree=$scratch/finite-gc-unit bundle=/usr/libexec/finite-selinux unit
+    local tree=$scratch/finite-gc-unit unit
     printf '%s\n' 'Unreferenced GC fixture' >"$scratch/finite-gc-file"
     dead_file=$(nix-store --store daemon --add "$scratch/finite-gc-file")
     [[ $dead_file =~ ^/nix/store/[0-9a-df-np-sv-z]{32}-finite-gc-file$ ]]
@@ -116,11 +118,19 @@ add_dead_outputs() {
     [[ $dead_unit =~ ^/nix/store/[0-9a-df-np-sv-z]{32}-finite-gc-unit$ ]]
     unit=$dead_unit/lib/systemd/system/finite-gc.service
     [[ -f $unit && $(realpath -e "$unit") == "$unit" ]]
-    "$bundle/lib/ld-linux-x86-64.so.2" --library-path "$bundle/lib" "$bundle/bin/restorecon" -Rx "$dead_unit" "$dead_file"
-    [[ $(matchpathcon -n "$dead_file") == system_u:object_r:finite_nix_store_file_t:s0 ]]
-    [[ $(matchpathcon -n "$unit") == system_u:object_r:finite_nix_store_unit_t:s0 ]]
-    matchpathcon -V "$unit" "$dead_file"
+    cmp "$scratch/finite-gc-file" "$dead_file"
+    cmp "$tree/lib/systemd/system/finite-gc.service" "$unit"
     as_user nix-store --store daemon --verify-path "$dead_unit" "$dead_file"
+}
+
+# Nix creates a shared socket during GC. Its directory must prevent other
+# users from replacing it. Both views of the store must reach the same inode.
+check_gc_socket() {
+    local dir=$1 backing=$2
+    check_directory "$dir"
+    check_directory "$backing"
+    [[ $dir -ef $backing && -S $dir/socket && ! -L $dir/socket &&
+       $dir/socket -ef $backing/socket && $(stat -c %u "$dir/socket") == 0 ]]
 }
 
 # Run outside the daemon service. Profile links alone cannot detect a GC
@@ -204,8 +214,7 @@ NIX
     # the complete surviving store via the current daemon.
     add_dead_outputs
     check_live_gc_roots
-    [[ -S /nix/var/nix/gc-socket/socket && /nix/var/nix/gc-socket/socket -ef /var/home/nix/var/nix/gc-socket/socket ]]
-    matchpathcon -V /nix/var/nix/gc-socket{,/socket} /var/home/nix/var/nix/gc-socket{,/socket}
+    check_gc_socket /nix/var/nix/gc-socket /var/home/nix/var/nix/gc-socket
     [[ ! -e $dead_file && ! -L $dead_file ]]
     [[ ! -e $dead_unit && ! -L $dead_unit ]]
     echo "FINITE_UKI_VM_LIVE_GC $provider $phase"
@@ -222,7 +231,7 @@ check_downloads() {
     # Collect both failures and still run the reverse transition. A failed or
     # inconclusive control prevents qualification, even if rollback succeeds.
     as_user timeout 180 env FINITE_DAKOTA_NO_KVM=1 python3 -I "$kit/completed-resume-416.py" "$runtime/bin" || resumed=false
-    FINITE_DAKOTA_NO_KVM=1 timeout 200 python3 -I "$kit/check-native-nix-nars.py" --runtime "$runtime" --check-rejection --uki-http || signed=false
+    FINITE_DAKOTA_NO_KVM=1 timeout 200 python3 -I "$kit/check-native-nix-nars.py" --runtime "$runtime" --check-rejection || signed=false
 }
 
 change_provider() {
@@ -239,7 +248,7 @@ change_provider() {
         return 1
     fi
     check_provider "$from"
-    systemctl stop "${sockets[@]}" finite-nix-daemon.service finite-nix-relabel.service
+    systemctl stop "${sockets[@]}" finite-nix-daemon.service finite-nix-prepare.service
     systemctl disable "${sockets[@]}"
     # Save control metadata, never copy, format or recreate the database.
     mv -T "$state" "$scratch/$from"
@@ -249,7 +258,7 @@ change_provider() {
     systemctl daemon-reload
 
     # Simulate the interrupted installation state only in this guest. Reuse
-    # the verified kit's normal resume, seeding, relabel and activation paths.
+    # the verified kit's normal resume, seeding, preparation and activation paths.
     install -d -m 0755 "$state/control"
     install -m 0444 "$payload/runtime.json" "$state/control/runtime.json"
     printf '%s\n' "$to" >/var/home/nix/.finite-provider

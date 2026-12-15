@@ -70,7 +70,8 @@ use disposable local stores and cover range parsing, interrupted
 downloads, signatures and hash rejection. Kit preparation also compares
 the realized executable and library against the staged receipts. It rejects
 a hash mismatch even if the Nix store paths agree. The UKI tests check
-the active daemon's mapped library, domain and inherited sandbox settings. When changing the pin, verify a newer release with
+the active daemon's mapped library, systemd service, mount namespace and
+inherited sandbox settings. When changing the pin, verify a newer release with
 these checks before retiring the patch. The Determinate retirement switch
 below is independent of this pin.
 
@@ -83,7 +84,7 @@ and a disposable `--isolated-selftest` directory for each candidate.
 This checks that a failed import leaves no new lock, preserves a
 pre-existing lock and allows a valid retry of the same signed path.
 The [UKI notes](../experiments/dakota-foundation/procfs.md#rejected-imports)
-explain the SELinux implications across provider switches.
+describe the stale locks observed during provider switches.
 
 ## Workflow privileges and verified results
 

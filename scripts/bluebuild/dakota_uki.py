@@ -17,8 +17,8 @@ def verifier_pin(profile, root=ROOT):
         return json.loads((root / 'sources/native-composefs-verifier.json').read_text())
     lock = json.loads((root / 'sources/dakota-uki-verifier.json').read_text())
     upstream = json.loads((root / 'sources/dakota.json').read_text())
-    if (lock['sourceImage'] != upstream['image'] or lock['sourceDigest'] != upstream['update']['digest']
-            or lock['sourceRevision'] != upstream['update']['revision']
+    if (lock['sourceImage'] != upstream['image'] or lock['sourceDigest'] != upstream['digest']
+            or lock['sourceRevision'] != upstream['revision']
             or lock['bootFiles']['usr/lib/dakota/secure-boot/dakota-secure-boot.der'] != upstream['bootCertificateDerSha256']):
         raise ValueError('Dakota boot input pins differ from the reviewed upstream source')
     return lock

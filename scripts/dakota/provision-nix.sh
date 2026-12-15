@@ -92,7 +92,7 @@ check_mapped_library() {
   return 1
 }
 
-# Only the SELinux UKI prepares a separately labeled copy before activation.
+# The Foundation UKI prepares a private daemon inode before socket activation.
 community_daemon() {
   if [[ -x /usr/libexec/finite-nix-prepare-executables ]]; then
     echo /.finite-nix/build-hook/nix-daemon
@@ -108,12 +108,17 @@ check_private_daemon() {
   cmp -s "$running" "$public" || die 'the private Nix daemon differs from the verified executable'
 }
 
-# Only the Foundation UKI sets these requirements. On Determinate, check
-# the mapped Nix process rather than inferring its environment from PID 1
-# or the supervising companion.
+# Check the live Foundation service, including the worker behind a companion.
+# The daemon needs its own mount namespace, but GC must see host processes.
 check_uki_daemon() {
-  local proc=$1
-  grep -q ':finite_nix_daemon_t:' "$proc/attr/current" &&
+  local proc=$1 state=$2 data=$3
+  [[ $proc/root -ef $state/rootfs && $proc/root/nix -ef $data &&
+     $proc/root/.finite-nix -ef $state/control &&
+     $proc/ns/pid -ef /proc/self/ns/pid &&
+     -e $proc/ns/mnt && ! $proc/ns/mnt -ef /proc/self/ns/mnt ]] &&
+    grep -Fxq $'Uid:\t0\t0\t0\t0' "$proc/status" &&
+    grep -Fxq $'NoNewPrivs:\t1' "$proc/status" &&
+    grep -Fxq '0::/system.slice/finite-nix-daemon.service' "$proc/cgroup" &&
     grep -zFxq 'FINITE_DAKOTA_NO_KVM=1' "$proc/environ" &&
     grep -zFxq 'FINITE_DAKOTA_REQUIRE_USERNS=1' "$proc/environ"
 }
@@ -130,10 +135,17 @@ check_provider_runtime() {
   case $(jq -er .provider "$receipt") in
     community)
       workers=("$pid")
-      executable=$(community_daemon "$runtime") ;;
+      executable=$(community_daemon "$runtime")
+      if [[ ${3:-stock} == uki && $executable != /.finite-nix/build-hook/nix-daemon ]]; then
+        die 'missing Foundation daemon preparation'
+      fi ;;
     determinate)
       printf '%s  %s\n' "$(jq -er .companionSha256 "$receipt")" "/proc/$pid/exe" |
         sha256sum --check --status || die 'unexpected running Determinate companion'
+      if [[ ${3:-stock} == uki ]]; then
+        check_uki_daemon "/proc/$pid" /var/lib/finite-nix /var/home/nix ||
+          die 'incorrect Foundation companion identity, mounts or sandbox settings'
+      fi
       group=$(systemctl show --value --property=ControlGroup finite-nix-daemon.service)
       [[ $group == /system.slice/finite-nix-daemon.service ]] || die 'unexpected Nix service cgroup'
       mapfile -t workers < "/sys/fs/cgroup$group/cgroup.procs" ;;
@@ -148,7 +160,8 @@ check_provider_runtime() {
     fi
     if check_mapped_library "$root$library" "/proc/$worker/maps"; then
       if [[ ${3:-stock} == uki ]]; then
-        check_uki_daemon "/proc/$worker" || die 'incorrect Foundation daemon domain or missing sandbox settings'
+        check_uki_daemon "/proc/$worker" /var/lib/finite-nix /var/home/nix ||
+          die 'incorrect Foundation daemon identity, mounts or sandbox settings'
       fi
       return 0
     fi
@@ -199,6 +212,14 @@ start_native_mount() {
   systemctl start nix.mount
   mountpoint -q /nix || die 'nix.mount did not mount /nix'
   [[ /nix -ef $1 && ! -L /nix && ! -L $1 ]] || die 'wrong native Nix mount'
+}
+
+# The Foundation oneshot remains active after exit. Refresh its checks and
+# private executables on the next activation if we have to reseed the store.
+stop_native_preparation() {
+  if [[ -f /usr/lib/systemd/system/finite-nix-prepare.service ]]; then
+    systemctl stop finite-nix-prepare.service
+  fi
 }
 
 select_provider() {
@@ -341,6 +362,7 @@ if [[ -f $control/ready ]]; then
 fi
 if [[ -f $units/finite-nix-daemon.service ]]; then
   systemctl stop finite-nix-daemon.service "${sockets[@]}"
+  stop_native_preparation
 fi
 install -d -m 0755 "$control" "$control/config" "$rootfs" "$state/bin"
 install -d -m 0755 "$rootfs"/{dev,etc,proc,run,sys,tmp,usr,nix,.finite-nix}

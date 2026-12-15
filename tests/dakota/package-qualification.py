@@ -33,7 +33,7 @@ class Qualification(unittest.TestCase):
                 phase: {'nix': {'provider': provider}} for phase in evidence.PHASES
             })
         else:
-            record.update(roundTrip=True, signedNar=True, transferResume=True)
+            record.update(roundTrip=True, signedNar=True, transferResume=True, serviceIsolation=True, liveGc=True)
         path = directory / f'{target}-qualification.json'
         path.write_text(json.dumps(record))
         return path
@@ -58,10 +58,16 @@ class Qualification(unittest.TestCase):
         result = evidence.combine(self.root, CHECKPOINT, 2)
         for field, value in (('runId', '99'), ('sourceRevision', 'd' * 40), ('provider', 'determinate'),
                              ('runAttempt', '3'), ('kitSha256', 'f' * 64), ('signedNar', False),
-                             ('roundTrip', 1), ('transferResume', False)):
+                             ('roundTrip', 1), ('transferResume', False), ('liveGc', False),
+                             ('serviceIsolation', 1), ('serviceIsolation', False)):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 bad = deepcopy(result)
                 bad['providers']['community']['uki'][field] = value
+                evidence.validate(bad, CHECKPOINT, 2)
+        for key in evidence.UKI_CHECKS:
+            with self.subTest(missing=key), self.assertRaises(ValueError):
+                bad = deepcopy(result)
+                del bad['providers']['determinate']['uki'][key]
                 evidence.validate(bad, CHECKPOINT, 2)
         del result['providers']['community']
         with self.assertRaisesRegex(ValueError, 'both Nix providers'):

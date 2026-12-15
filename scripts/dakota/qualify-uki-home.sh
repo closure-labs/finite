@@ -16,28 +16,21 @@ export FINITE_DAKOTA_NO_KVM=1
 NIX_REMOTE=local "$runtime/bin/nix-store" --import < "$kit/home.export" > "$state/imported"
 grep -Fxq "$home" "$state/imported"
 "$runtime/bin/nix-store" --verify-path "$home"
-# The offline import runs after the boot-time relabel. Apply the same
-# immutable-output contexts before the user manager executes that generation.
-/usr/libexec/finite-nix-relabel
-matchpathcon -V "$home/activate"
 useradd --create-home --home-dir /var/home/finite-qa --user-group --shell /usr/bin/bash finite-qa
-# useradd can leave both new public account files labeled shadow_t.
-# Check the replacement inodes and expected labels before the next bind.
-bundle=/usr/libexec/finite-selinux
 for account_file in /etc/passwd /etc/group; do
     [[ -f $account_file && ! -L $account_file && $(stat -c '%u:%h' "$account_file") == 0:1 ]]
-    [[ $(matchpathcon -n "$account_file") == system_u:object_r:passwd_file_t:s0 ]]
 done
-"$bundle/lib/ld-linux-x86-64.so.2" --library-path "$bundle/lib" "$bundle/bin/restorecon" /etc/passwd /etc/group
-matchpathcon -V /etc/passwd /etc/group
 uid=$(id -u finite-qa)
 [[ $uid -gt 0 && $(stat -c %u /var/home/finite-qa) == "$uid" ]]
-# A UID change alone leaves systemd --user and its children in init_t.
+# The default PAM stack can grant CAP_WAKE_ALARM to user managers.
 # Apply a temporary per-account drop-in, keeping the normal user@ PAM stack.
 manager="user@$uid.service"
 dropin=/run/systemd/system/$manager.d
 [[ ! -e $dropin && ! -L $dropin ]]
-matchpathcon -V /usr/lib/systemd/{finite-user-manager,systemd} /usr/bin/setpriv
+for executable in /usr/lib/systemd/{finite-user-manager,systemd} /usr/bin/setpriv; do
+    [[ -f $executable && -x $executable && $(stat -Lc %u "$executable") == 0 ]]
+    (( (8#$(stat -Lc %a "$executable") & 022) == 0 ))
+done
 install -d -m 0755 "$dropin"
 cat > "$dropin/50-finite.conf" <<'UNIT'
 [Service]
@@ -49,7 +42,6 @@ systemctl start "$manager"
 manager_pid=$(systemctl show --property=MainPID --value "$manager")
 [[ $manager_pid =~ ^[1-9][0-9]+$ ]]
 [[ /proc/$manager_pid/exe -ef /usr/lib/systemd/systemd ]]
-[[ $(tr -d '\000' < "/proc/$manager_pid/attr/current") == user_u:user_r:user_t:s0 ]]
 verify_user_status() {
     local subject=$1 status field
     [[ $subject == manager || $subject == child ]]
@@ -104,16 +96,14 @@ as_user() {
 # Check a real child of the user manager before running Nix or Home Manager.
 # Read its own status directly. Never parse the journal as test evidence.
 verify_activation_child() {
-    local uid=$1 context
+    local uid=$1
     [[ $(/usr/bin/id -u) == "$uid" ]]
-    IFS= read -r -d '' context < /proc/self/attr/current || [[ -n $context ]]
-    [[ $context == user_u:user_r:user_t:s0 ]]
     [[ /proc/self/fd/0 -ef /dev/null && -S /proc/self/fd/1 && -S /proc/self/fd/2 ]]
     verify_user_status child < /proc/self/status
 }
 as_user /usr/bin/bash -peuo pipefail -c \
     "$(declare -f verify_user_status verify_activation_child)"$'\nverify_activation_child "$1"' check "$uid"
-echo FINITE_UKI_VM_CONFINED_USER_MANAGER
+echo FINITE_UKI_VM_RESTRICTED_USER_MANAGER
 as_user /usr/bin/bash -peuo pipefail -c '
     /usr/bin/nix store info --store daemon --json |
         /usr/bin/jq -se "length == 1 and .[0].url == \"daemon\" and .[0].trusted == false"

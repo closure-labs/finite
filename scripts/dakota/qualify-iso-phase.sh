@@ -131,14 +131,14 @@ elif [[ $phase == updated || $phase == rolled-back ]]; then
   status=$(bootc status --json)
   rollback_verity=$(jq -er '.status.rollback.composefs |
     select(.bootType == "Bls" and .missingVerityAllowed == false) | .verity' <<< "$status")
+  # Check the vendor dependency and execution on the previous release and
+  # again after rollback restores the stable image shipped on the ISO.
+  refresh=dakota-secure-boot-update.service
+  wants=$(systemctl show -P Wants multi-user.target)
+  [[ " $wants " == *" $refresh "* ]]
+  [[ $(systemctl show -P Result "$refresh") == success ]]
+  [[ $(systemctl show -P ExecMainStartTimestampMonotonic "$refresh") -gt 0 ]]
   if [[ $phase == updated ]]; then
-    # Dakota adds a vendor Wants link under /usr/lib. Check the loaded
-    # target dependency and successful execution during this boot.
-    refresh=dakota-secure-boot-update.service
-    wants=$(systemctl show -P Wants multi-user.target)
-    [[ " $wants " == *" $refresh "* ]]
-    [[ $(systemctl show -P Result "$refresh") == success ]]
-    [[ $(systemctl show -P ExecMainStartTimestampMonotonic "$refresh") -gt 0 ]]
     timeout 180 bootc rollback >&2
     bootc status --json | jq -e '.status.rollbackQueued == true' >&2
     rollback_queued=true

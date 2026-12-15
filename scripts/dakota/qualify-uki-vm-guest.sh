@@ -76,7 +76,11 @@ import subprocess
 state = json.loads(subprocess.check_output(['bootc', 'status', '--json']))['status']['booted']
 cfs = state['composefs']
 assert cfs['bootType'] == 'Uki' and cfs['bootloader'] == 'systemd' and cfs['missingVerityAllowed'] is False
-assert Path('/proc/cmdline').read_text().split().count('composefs.digest=v1-sha512-12:' + cfs['verity']) == 1
+cmdline = Path('/proc/cmdline').read_text().split()
+assert not {'enforcing=0', 'selinux=0', 'audit=0'}.intersection(cmdline)
+assert not Path('/usr/lib/systemd/system/finite-selinux-policy.service').exists()
+assert not Path('/usr/lib/systemd/system/finite-nix-relabel.service').exists()
+assert cmdline.count('composefs.digest=v1-sha512-12:' + cfs['verity']) == 1
 efi = Path('/sys/firmware/efi/efivars')
 def variable(name):
     path = efi / (name + '-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f')
@@ -128,7 +132,6 @@ if [[ -b $media ]]; then
             install -m 0400 "$control/runtime.json" /var/lib/finite-uki-qa/runtime.json
         fi
         if [[ -f $kit/qualify-uki-home.sh ]]; then
-            bash "$kit/selinux-nix-access.sh"
             bash "$kit/qualify-uki-home.sh" "$kit"
         fi
         umount "$kit"
@@ -154,15 +157,47 @@ if [[ -e $control/ready ]]; then
         if [[ $provider == community ]]; then
             [[ ! -e $control/determinate-nixd ]]
             if systemctl is-active --quiet finite-nix-companion.socket; then exit 1; fi
-            grep -q ':finite_nix_daemon_t:' "/proc/$pid/attr/current"
         else
             systemctl is-active --quiet finite-nix-companion.socket
-            grep -q ':finite_nix_supervisor_t:' "/proc/$pid/attr/current"
         fi
         if [[ -f /var/lib/finite-uki-qa/home ]]; then
             [[ $(< /var/home/finite-qa/.finite-qa) == foundation ]]
             nix-store --check-validity "$(cat /var/lib/finite-uki-qa/home)"
         fi
+        systemctl is-active --quiet finite-nix-prepare.service
+        # Check the live private mount namespace. Unit settings alone cannot
+        # prove that a bind mount stayed read-only after the daemon started.
+        python3 -I - "$pid" <<'PY'
+from pathlib import Path
+import sys
+
+
+def verify_mounts(lines):
+    required = {path: 'ro' for path in ('/usr', '/var', '/run', '/.finite-nix', '/.os-release-stage')}
+    required.update({'/nix': 'rw', '/tmp': 'rw'})
+    seen = set()
+    for line in lines:
+        fields = line.split()
+        path = fields[4]
+        if path not in required:
+            continue
+        options = fields[5].split(',')
+        if path in seen or required[path] not in options or ('rw' in options and 'ro' in options):
+            raise ValueError('Unexpected Nix service mount at ' + path)
+        if path == '/tmp' and fields[fields.index('-') + 1] != 'tmpfs':
+            raise ValueError('Missing temporary filesystem')
+        seen.add(path)
+    if seen != required.keys():
+        raise ValueError('Missing private mounts ' + str(sorted(required.keys() - seen)))
+
+
+proc = Path('/proc') / sys.argv[1]
+verify_mounts((proc / 'mountinfo').read_text().splitlines())
+if (proc / 'root/tmp').samefile('/tmp'):
+    raise ValueError('Service shares the host temporary directory')
+PY
+        cmp "/proc/$pid/root/run/host/os-release" /usr/lib/os-release
+        echo "FINITE_UKI_VM_SERVICE_ISOLATED $provider"
         echo "FINITE_UKI_VM_PROVIDER $provider"
     fi
 fi
