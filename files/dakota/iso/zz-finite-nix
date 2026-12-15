@@ -1,0 +1,2 @@
+# The passwordless live account may only select between these two providers.
+live ALL=(root) NOPASSWD: /etc/finite-nix/select-provider community, /etc/finite-nix/select-provider determinate

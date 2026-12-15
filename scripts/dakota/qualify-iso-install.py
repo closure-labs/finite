@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """Drive the stock Dakota installer in the disposable ISO qualification guest."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,16 +16,19 @@ TARGET_SERIAL = 'finite-dakota-target'
 PORT = Path('/dev/virtio-ports/org.finite.qualification')
 CERTIFICATE = Path('/usr/lib/dakota/secure-boot/dakota-secure-boot.der')
 MOK_NEW = Path('/sys/firmware/efi/efivars/MokNew-605dab50-e046-4300-abb6-3dd810dd8b23')
+NIX_PAYLOAD = Path('/var/lib/finite-installer/nix-provisioning.tar.gz')
 BUS = 'org.gnome.Installer1'
 OBJECT = '/org/gnome/Installer'
 RECOVERY_KEY = re.compile(r'[cbdefghijklnrtuv]{8}(?:-[cbdefghijklnrtuv]{8}){7}')
 
-INSTALL_PHASES = ('live-guest-verified', 'daemon-ready', 'install-requested')
+INSTALL_PHASES = ('live-guest-verified', 'nix-payload-verified', 'daemon-ready', 'install-requested')
 INSTALL_FAILURES = {
     'guest-guard': 'not the disposable Dakota live guest',
     'private-port': 'private qualification port unavailable',
     'certificate': 'Dakota Secure Boot certificate unavailable',
     'pending-mok': 'firmware already has a pending MOK enrollment',
+    'nix-payload': 'the live image does not contain the expected Nix payload',
+    'nix-provider': 'could not select the requested Nix provider',
     'daemon-start': 'installer service did not become ready',
     'daemon-state': 'installer was not idle',
     'disk-count': 'installer did not advertise exactly one disk',
@@ -60,6 +64,30 @@ class QualificationError(Exception):
 def require(condition, code):
     if not condition:
         raise QualificationError(code)
+
+
+def verify_embedded_nix(provider, expected):
+    require(provider in ('determinate', 'community'), 'nix-provider')
+    require(re.fullmatch(r'[0-9a-f]{64}', expected), 'nix-payload')
+    try:
+        with os.fdopen(os.open(NIX_PAYLOAD, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as payload:
+            info = os.fstat(payload.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_size > 0 and info.st_uid == os.geteuid()
+                    and not info.st_mode & 0o022, 'nix-payload')
+            require(hashlib.file_digest(payload, 'sha256').hexdigest() == expected, 'nix-payload')
+    except OSError:
+        raise QualificationError('nix-payload') from None
+
+    # Leave the default untouched in the Determinate lane. Exercise the
+    # documented, passwordless selector from an ordinary live session.
+    if provider == 'community':
+        try:
+            subprocess.run(['/usr/bin/setpriv', '--reuid=live', '--regid=live', '--init-groups', '--reset-env',
+                            '/usr/bin/sudo', '-n', '/etc/finite-nix/select-provider', 'community'],
+                           check=True, timeout=60, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            raise QualificationError('nix-provider') from None
 
 
 def ready_daemon(dbus):
@@ -134,6 +162,9 @@ def install():
         certificate = b''
     require(bool(certificate), 'certificate')
     require(not MOK_NEW.exists(), 'pending-mok')
+    require(len(sys.argv) == 3, 'nix-provider')
+    verify_embedded_nix(*sys.argv[1:])
+    signal('PHASE', 'nix-payload-verified')
     daemon = ready_daemon(dbus)
     signal('PHASE', 'daemon-ready')
     require(not daemon.GetEncryptionBlocker(timeout=5), 'tpm-unavailable')

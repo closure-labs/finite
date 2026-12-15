@@ -1,4 +1,4 @@
-"""Bind independent stock ISO and Foundation UKI trials to the same Nix kit."""
+"""Bind independent stock ISO and Foundation UKI trials to the same embedded Nix payload."""
 import argparse
 import json
 import os
@@ -13,7 +13,7 @@ UKI_CHECKS = ('roundTrip', 'signedNar', 'transferResume', 'serviceIsolation', 'l
 
 def validate(receipt, checkpoint, attempt):
     files = checkpoint['files']
-    kit = files['pilot/nix-provisioning.tar.gz']['sha256']
+    kit = files['nix-provisioning.tar.gz']['sha256']
     iso = files['pilot/iso/dakota-live.iso']['sha256']
     if (not isinstance(receipt, dict) or set(receipt) != {'schema', 'kitSha256', 'isoSha256', 'providers'}
             or receipt['schema'] != 2 or receipt['kitSha256'] != kit or receipt['isoSha256'] != iso
@@ -39,7 +39,7 @@ def validate(receipt, checkpoint, attempt):
             raise ValueError(f'{provider} stock qualification lacks the exact ISO and six boot receipts')
         for phase, boot in stock['bootTests'].items():
             if (not isinstance(boot, dict) or not isinstance(boot.get('nix'), dict)
-                    or boot['nix'].get('provider') != provider):
+                    or boot['nix'].get('provider') != provider or boot['nix'].get('payloadSha256') != kit):
                 raise ValueError(f'{provider} stock Nix selection differs in {phase}')
 
 
@@ -63,7 +63,7 @@ def latest(root, target, provider, checkpoint, attempt):
 
 def combine(root, checkpoint, attempt):
     files = checkpoint['files']
-    receipt = dict(schema=2, kitSha256=files['pilot/nix-provisioning.tar.gz']['sha256'],
+    receipt = dict(schema=2, kitSha256=files['nix-provisioning.tar.gz']['sha256'],
                    isoSha256=files['pilot/iso/dakota-live.iso']['sha256'],
                    providers={provider: {target: latest(root, target, provider, checkpoint, attempt)
                                          for target in TARGETS} for provider in PROVIDERS})

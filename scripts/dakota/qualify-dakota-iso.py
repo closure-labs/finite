@@ -46,8 +46,8 @@ QEMU_FAILURES = (
 BOOT_STAGES = frozenset((
     "checking-vm",
     "service-started", "observer-started", "secure-boot-verified", "first-boot-services-verified",
-    "installed-entry-verified", "encrypted-root-verified", "observer-passed", "nix-kit-mounted",
-    "nix-kit-provisioned", "nix-accounts-ready", "nix-users-verified", "nix-witness-verified",
+    "installed-entry-verified", "encrypted-root-verified", "observer-passed", "nix-first-boot-verified",
+    "nix-accounts-ready", "nix-users-verified", "nix-witness-verified",
     "nix-runtime-check", "nix-daemon-verified", "receipt-ready",
 ))
 BOOT_STAGE = re.compile(rb"(?m)^FINITE_DAKOTA_BOOT_STAGE ([a-z-]{1,40})\r?$")
@@ -271,11 +271,14 @@ def tpm(state, enabled=True):
             socket.unlink(missing_ok=True)
 
 
-def credentials(program, command, extras=None):
+def credentials(program, command, extras=None, *, stock_installed=False):
     """Pass systemd credentials through SMBIOS, as Dakota's smoke test does."""
+    # Wait for normal first-boot activation without pulling the service in.
+    ordering = "After=finite-nix-first-boot.service\n" if stock_installed else ""
     unit = (
         "[Unit]\nAfter=local-fs.target dbus.service dakota-installer.service "
         "dakota-tpm-reseal.service dakota-secure-boot-update.service\n"
+        f"{ordering}"
         "Wants=local-fs.target\n[Service]\nType=oneshot\nTimeoutStartSec=infinity\n"
         "StandardOutput=file:/dev/ttyS0\nStandardError=file:/dev/ttyS0\n"
         "LoadCredential=finite-dakota-qa\n"
@@ -328,7 +331,7 @@ def media(archive, receipt, work):
 
 
 def provisioning_media(kit, work):
-    # A read-only second disk is attached only after booting the installed OS.
+    # Only the separate Foundation UKI harness uses this read-only disk.
     # Preserve modes and symlinks such as the Nix runtime's loader paths.
     size = int(subprocess.check_output(["du", "-sb", "--", kit], text=True).split()[0])
     disk = work / "provision-nix.raw"
@@ -338,12 +341,10 @@ def provisioning_media(kit, work):
             "-device", "virtio-blk-pci,drive=nixkit,serial=finite-dakota-nix"]
 
 
-def installed_devices(phase, monitor, nix_media, update_media):
+def installed_devices(phase, monitor, update_media):
     # Every installed boot can time out before the guest service starts.
     # The private monitor lets the host classify frames without sending input.
     devices = ["-qmp", f"unix:{monitor},server=on,wait=off"]
-    if phase == "begin":
-        devices.extend(nix_media)
     if phase == "stage":
         devices.extend(update_media)
     return devices
@@ -427,12 +428,33 @@ def private_recovery(install):
     return value
 
 
+def payload_digest(image):
+    digest = image.get("nixPayloadSha256")
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ValueError("The Dakota ISO receipt lacks a valid Nix payload digest")
+    return digest
+
+
+def validate_nix(nix, provider, payload_sha256, receipts):
+    if (not isinstance(nix, dict) or nix.get("provider") != provider
+            or nix.get("payloadSha256") != payload_sha256
+            or nix.get("daemonActive") is not True or nix.get("ordinaryUsers") != 2
+            or any(nix.get(field) is not True for field in
+                   ("hostNixAbsent", "rootReadOnly", "privateNixMount"))
+            or not isinstance(nix.get("witness"), str)
+            or not re.fullmatch(r"/nix/store/[0-9a-z]{32}-witness", nix["witness"])):
+        raise ValueError("Missing evidence for the requested embedded Nix provider")
+    if receipts and nix["witness"] != receipts["begin"]["nix"]["witness"]:
+        raise ValueError("The Nix witness changed across an OS boot")
+
+
 def qualify(args, work):
     if ISO["available_mib"]() < MEMORY_MIB + ISO["RESERVE_MIB"]:
         raise RuntimeError("Host lacks memory for the Dakota ISO plus its reserves")
     base = acceptance_state(args.integrity)
     update = acceptance_state(args.update_integrity)
     image = json.loads(args.iso_integrity.read_text())
+    payload_sha256 = payload_digest(image)
     iso_sha256 = ISO["file_sha256"](args.iso)
     if (image.get("schema") != 1 or image.get("isoSha256") != iso_sha256
             or image.get("manifestDigest") != base["manifestDigest"]
@@ -449,7 +471,6 @@ def qualify(args, work):
     state.mkdir()
     print("Preparing the Dakota qualification media", flush=True)
     update_media = media(args.update, args.update_integrity, work)
-    nix_media = provisioning_media(args.provisioning_kit, work)
     mok = runpy.run_path(str(HERE / "dakota-mok-console.py"))
     native = runpy.run_path(str(NATIVE / "qualify-production.py"))
 
@@ -462,7 +483,8 @@ def qualify(args, work):
     with tpm(state) as device, (work / "install.log").open("xb") as log:
         command = qemu("Finite Dakota ISO Installer", "finite-dakota-iso-install")
         command.extend(ISO["install_media"](args.iso))
-        command.extend(credentials(INSTALL_GUEST.read_text(), "/usr/bin/python3 %d/finite-dakota-qa"))
+        command.extend(credentials(INSTALL_GUEST.read_text(),
+                                   f"/usr/bin/python3 %d/finite-dakota-qa {args.provider} {payload_sha256}"))
         print("Starting the first Dakota installer VM", flush=True)
         with InstallerGuest([*command, *device], log, 3000) as guest:
             recovery = private_recovery(guest.installer_receipt())
@@ -502,9 +524,10 @@ def qualify(args, work):
             (HERE / "qualify-iso-phase.sh").read_text(),
             f"/usr/bin/bash %d/finite-dakota-qa {phase} {args.provider}",
             {"finite-dakota-observer": (HERE / "qualify-dakota-iso-guest.sh").read_text()},
+            stock_installed=True,
         ))
         monitor = boots / f"{phase}.sock"
-        command.extend(installed_devices(phase, monitor, nix_media, update_media))
+        command.extend(installed_devices(phase, monitor, update_media))
         with tpm(state, phase != "recovery") as device, (phase_work / "serial.log").open("xb") as log:
             with InstalledGuest([*command, *device], log, 2200 if phase == "stage" else 600, phase) as guest:
                 check_installed_media(guest, monitor, native["qmp_command"], phase, firmware, work, separate_kit=True)
@@ -516,15 +539,7 @@ def qualify(args, work):
                         or observed.get("tpmPresent") is not (phase != "recovery")
                         or observed.get("tpmTokenVerified") is not (phase != "recovery")):
                     raise ValueError("Unexpected installed Dakota boot phase or TPM evidence")
-                nix = observed.get("nix", {})
-                if (nix.get("provider") != args.provider
-                        or nix.get("daemonActive") is not True or nix.get("ordinaryUsers") != 2
-                        or any(nix.get(field) is not True for field in
-                               ("hostNixAbsent", "rootReadOnly", "privateNixMount"))
-                        or not re.fullmatch(r"/nix/store/[0-9a-z]{32}-witness", nix.get("witness", ""))):
-                    raise ValueError("Missing evidence for the requested multi-user Nix provider")
-                if receipts and nix["witness"] != receipts["begin"]["nix"]["witness"]:
-                    raise ValueError("The Nix witness changed across an OS boot")
+                validate_nix(observed.get("nix"), args.provider, payload_sha256, receipts)
                 if phase == "stage" and (observed.get("stagedManifestDigest") != update["manifestDigest"]
                                          or observed.get("stagedRootVerity") != update["bootableRootDigest"]):
                     raise ValueError("The exact Dakota update was not staged")
@@ -548,13 +563,11 @@ def qualify(args, work):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for flag in ("iso", "iso-integrity", "integrity", "update", "update-integrity",
-                 "provisioning-kit", "scratch", "output"):
+    for flag in ("iso", "iso-integrity", "integrity", "update", "update-integrity", "scratch", "output"):
         parser.add_argument(f"--{flag}", required=True, type=Path)
     parser.add_argument("--provider", choices=("determinate", "community"), default="determinate")
     args = parser.parse_args()
-    for name in ("iso", "iso_integrity", "integrity", "update", "update_integrity",
-                 "provisioning_kit", "scratch"):
+    for name in ("iso", "iso_integrity", "integrity", "update", "update_integrity", "scratch"):
         setattr(args, name, getattr(args, name).resolve(strict=True))
     if not os.access("/dev/kvm", os.R_OK | os.W_OK):
         raise RuntimeError("Dakota ISO qualification requires accessible KVM")

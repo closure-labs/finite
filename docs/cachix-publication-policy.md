@@ -29,13 +29,13 @@ Disable this workflow in Actions to suspend runtime uploads.
 
 Separate matrix jobs seed the patched Determinate and community Nix CLIs.
 Each provider selects its own pinned build and matching `libnixstore` from
-`scripts/dakota/provisioning-payload.nix`. The normal image and Dakota kit
+`scripts/dakota/provisioning-payload.nix`. The normal image and the Dakota ISO
 share the Determinate derivation. The upstream installers remain unmodified.
 
 Only the selected CLI is a publication root. Its recursive closure must
 include its evaluated store library and fit within **512 paths and 1 GiB
 of uncompressed NAR bytes per provider**. The writer excludes installers,
-the proprietary companion, deployment kits and disk images as roots.
+the proprietary companion, provisioning payloads and disk images as roots.
 
 1. The writer verifies the checkout SHA and builds both outputs without
    credentials. It checks the resulting derivations and paths and hashes a

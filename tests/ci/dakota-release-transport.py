@@ -107,7 +107,6 @@ class DakotaTransportTests(unittest.TestCase):
         self.files = {
             release.ISO + '.part00': b'abcd', release.ISO + '.part01': b'efg',
             'dakota-iso-qualification.json': b'{"schema":1}\n', 'iso-integrity.json': b'{"schema":1}\n',
-            'nix-provisioning.tar.gz': b'kit',
         }
         self.candidate = {'producerRun': 84, 'producerAttempt': 2, 'qualificationPr': 639,
                           'sourceRevision': 'a' * 40, 'qualificationMerge': 'b' * 40, 'isoSize': 7,
@@ -131,6 +130,12 @@ class DakotaTransportTests(unittest.TestCase):
         self.assertEqual(self.client.creations[0]['make_latest'], 'false')
         self.assertIn(f"/blob/{self.publisher['publisherRevision']}/docs/dakota-physical-pilot.md",
                       self.client.creations[0]['body'])
+        notes = self.client.creations[0]['body']
+        self.assertIn('sudo /etc/finite-nix/select-provider community', notes)
+        self.assertIn('finite-gnome-dakota-84-2.iso', notes)
+        self.assertIn('/actions/runs/84)', notes)
+        self.assertNotIn('nix-provisioning.tar.gz', notes)
+        self.assertEqual(payload['schema'], 2)
         self.assertEqual(payload['tag'], 'finite-gnome-pilot-84-2')
         self.assertEqual([item['name'] for item in payload['assets']], sorted(self.files))
         self.assertEqual(self.receipt.read_bytes(), self.client.uploaded[release.PUBLICATION_ASSET])
@@ -147,6 +152,34 @@ class DakotaTransportTests(unittest.TestCase):
         self.assertEqual(release.finalize(self.client, payload), item)
         self.assertEqual(self.client.promotions, [(self.client.id, True)])
         self.assertEqual(len(self.client.creations), 1)
+
+    def test_historical_publication_keeps_its_exact_inventory(self):
+        payload = self.stage()
+        kit = {'name': 'nix-provisioning.tar.gz', 'id': 9000, 'size': 3, 'sha256': digest(b'kit')}
+        legacy = {**payload, 'schema': 1, 'assets': [*payload['assets'], kit]}
+        self.assertEqual(release.validate_publication(legacy), legacy)
+        for wrong in ({**legacy, 'schema': 2}, {**payload, 'schema': 1}):
+            with self.assertRaisesRegex(ValueError, 'invalid asset inventory'):
+                release.validate_publication(wrong)
+        with self.assertRaisesRegex(ValueError, 'legacy Dakota pilot draft'):
+            release.finalize(self.client, legacy)
+        self.assertEqual(self.client.promotions, [])
+        self.client.record.update(draft=False, immutable=True)
+        self.client.tag = legacy['qualificationMerge']
+        self.client.inventory[kit['name']] = {'id': kit['id'], 'name': kit['name'], 'state': 'uploaded',
+                                              'digest': kit['sha256'], 'size': kit['size']}
+        receipt = release.publication_bytes(legacy)
+        self.client.inventory[release.PUBLICATION_ASSET].update(digest=digest(receipt), size=len(receipt))
+        self.assertEqual(release.live_publication(self.client, legacy)['id'], legacy['releaseId'])
+        self.client.inventory[kit['name']]['digest'] = '0' * 64
+        with self.assertRaisesRegex(ValueError, 'asset differs'):
+            release.live_publication(self.client, legacy)
+
+    def test_separate_kit_never_staged_in_new_publication(self):
+        (self.directory / 'nix-provisioning.tar.gz').write_bytes(b'kit')
+        with self.assertRaisesRegex(ValueError, 'unexpected asset inventory'):
+            self.stage()
+        self.assertEqual(self.client.creations, [])
 
     def test_resumes_matching_draft_after_an_ambiguous_creation_and_failed_upload(self):
         self.client.uncertain_creation = True
