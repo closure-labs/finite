@@ -44,8 +44,9 @@ export NIX_CONF_DIR=/var/lib/finite-nix/control/config NIX_REMOTE=daemon
 The Foundation UKI uses Bluefin Dakota's GNOME OS base, bootc and a signed
 systemd-boot chain with a strict composefs root. The former Fedora SELinux
 overlay is retired. Finite no longer loads an extra policy, changes labels
-or requests permissive mode on Dakota. The image inherits the vendor's
-security configuration. This change applies only to Dakota. Flatpak
+or requests permissive mode on Dakota. The signed Foundation UKI selects
+[AppArmor with Dakota's profiles](uki/README.md#apparmor-on-the-foundation-uki).
+The stock ISO keeps its upstream security defaults. Flatpak
 sandboxing protects applications and does not isolate the system Nix daemon.
 
 Both Nix sockets depend on `finite-nix-prepare.service`. Before either
@@ -89,7 +90,8 @@ systemctl show finite-nix-daemon.service -p MainPID -p NoNewPrivileges -p Protec
 
 Expect `trusted=false` for an ordinary account. Qualification checks the
 actual mounts, service processes, signed boot identity and kernel journal
-on each provider boot. Any reported Nix AVC fails the trial. Switching
+on each provider boot. A missing enforcing AppArmor policy or a reported
+Nix denial fails the trial. Switching
 and destructive collection tests run only on disposable snapshots. They
 preserve real installation markers and guard the live open-file and
 mapping cases in both directions.

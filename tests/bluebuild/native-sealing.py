@@ -18,17 +18,45 @@ spec.loader.exec_module(sealer)
 
 
 class KernelArguments(unittest.TestCase):
-    def arguments(self, text):
+    def arguments(self, text, *, profile=None, extra=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             config = root / 'usr/lib/bootc/kargs.d'
             config.mkdir(parents=True)
             (config / '00-native.toml').write_text(text)
-            return sealer.kernel_arguments(root, 'a' * 128)
+            if extra is not None:
+                (config / '20-vendor.toml').write_text('kargs = ' + json.dumps(extra))
+            return sealer.kernel_arguments(root, 'a' * 128, profile=profile)
 
     def test_strict_native_arguments_include_exact_imported_digest(self):
         self.assertEqual(self.arguments('kargs = ["rw", "quiet"]'),
                          'rw quiet composefs.digest=v1-sha512-12:' + 'a' * 128)
+
+    def test_dakota_selects_apparmor_before_signing_and_on_the_final_uki(self):
+        profile = sealer.dakota.PROFILE
+        config = (ROOT / 'experiments/dakota-foundation/uki/10-dakota-uki.toml').read_text()
+        args = self.arguments(config, profile=profile, extra=['rhgb', 'quiet', 'lockdown=integrity'])
+        self.assertEqual(args.split().count('security=apparmor'), 1)
+        self.assertIn('lockdown=integrity', args.split())
+        digest = sealer.verification.digest_arguments
+        self.assertEqual(digest(args + '\0', profile=profile), 'a' * 128)
+        for extra in ('security=apparmor', 'security=selinux', 'lsm=lockdown', 'apparmor=0',
+                      'apparmor.mode=complain', 'systemd.mask=apparmor.service', 'audit=0',
+                      'enforcing=0', 'selinux=0', '--', 'quiet"'):
+            with self.subTest(extra=extra, stage='before'), self.assertRaisesRegex(ValueError, 'AppArmor'):
+                self.arguments(config, profile=profile, extra=[extra])
+            with self.subTest(extra=extra, stage='after'), self.assertRaisesRegex(ValueError, 'AppArmor'):
+                digest(extra + ' ' + args, profile=profile)
+        with self.assertRaisesRegex(ValueError, 'AppArmor'):
+            self.arguments('kargs = ["rw"]', profile=profile)
+        for invalid in ('', 'security=selinux', 'quiet\0 security=apparmor'):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, 'AppArmor'):
+                digest(args.replace('security=apparmor', invalid), profile=profile)
+
+    def test_other_native_profiles_keep_their_own_security_defaults(self):
+        for profile in ('finite-native', 'finite-native-dev'):
+            args = self.arguments('kargs = ["rw", "security=selinux"]', profile=profile)
+            self.assertEqual(sealer.verification.digest_arguments(args, profile=profile), 'a' * 128)
 
     def test_graphical_unlock_uses_native_renderer_for_gpt_discovered_luks(self):
         config = ROOT / 'files/scripts/lib/native-kargs.toml'

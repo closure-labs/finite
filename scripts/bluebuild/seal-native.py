@@ -48,7 +48,7 @@ def existing_parents(root, files):
     return result
 
 
-def kernel_arguments(root, digest):
+def kernel_arguments(root, digest, *, profile=None):
     arguments = []
     directory = root / 'usr/lib/bootc/kargs.d'
     if directory.exists() and (directory.is_symlink() or not directory.resolve().is_relative_to(root)):
@@ -68,7 +68,10 @@ def kernel_arguments(root, digest):
     if ('rw' not in arguments or 'ro' in arguments or any(arg.startswith(
             ('ostree=', 'composefs=', 'composefs.digest=')) for arg in arguments)):
         raise ValueError('Native input must require rw and must not override the authenticated root')
-    return ' '.join([*arguments, 'composefs.digest=v1-sha512-12:' + digest])
+    cmdline = ' '.join([*arguments, 'composefs.digest=v1-sha512-12:' + digest])
+    if profile == dakota.PROFILE:
+        dakota.check_apparmor(cmdline)
+    return cmdline
 
 
 def remove_unpacked_tree(path):
@@ -239,7 +242,7 @@ def seal_and_verify(args, secret, output):
         for name in ('canonical-root', 'layout-canonical-root'):
             shutil.rmtree(work / name)
     cmdline = work / 'cmdline'
-    cmdline.write_text(kernel_arguments(root, digest) + '\n')
+    cmdline.write_text(kernel_arguments(root, digest, profile=args.profile) + '\n')
     unsigned_uki = work / 'unsigned.efi'
     run(['ukify', '--config=/dev/null', 'build', '--linux=' + str(kernel), '--initrd=' + str(initrd),
          '--stub=' + str(stub), '--uname=' + release, '--os-release=@' + str(regular(root, 'usr/lib/os-release')),
