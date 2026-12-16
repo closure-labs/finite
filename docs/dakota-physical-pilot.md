@@ -31,10 +31,21 @@ If the PR merges too early, a fresh qualification PR is required. Manual
 runs on `main` provide validation only.
 
 The qualification workflow retains the ISO and evidence for seven days.
-The packaging job summary lists the run and attempt to use. A maintainer
-can publish an approved revision by dispatching **Publish or withdraw Finite
-GNOME ISO** on `main` with `operation=publish` and the exact qualification run,
-attempt, and merged PR number. The publisher verifies the hosted receipts,
+The packaging job summary lists the run and attempt to use. After the
+protected merge, use both workflows on `main` in this order. Give each the
+same `qualification_run`, `qualification_attempt` and `qualification_pr`.
+
+1. Run **Promote the qualified Finite GNOME bootc origin**. It verifies the
+   qualification and reconstructs the exact manifest from the verified
+   Dakota base. The protected release job signs the Finite digest and checks
+   public access before and after updating the `stable` alias. On first use
+   a package administrator may need to make `ghcr.io/closure-labs/finite-gnome`
+   public and rerun the failed job. Do not publish an ISO with a private
+   or unsigned origin.
+2. Run **Publish or withdraw Finite GNOME ISO** with `operation=publish`.
+   Publication checks the signed origin against the same qualification.
+
+The publisher verifies the hosted receipts,
 splits the original ISO, and attests the publication receipt before the release
 goes public. The publisher then opens the hardware check PR for that release.
 Use `operation=propose` with the exact release tag if PR creation needs a retry.
@@ -116,8 +127,12 @@ jq -e --arg iso "$iso_sha" --slurpfile image iso-integrity.json '
   (.providers | keys == ["community", "determinate"]) and
   all(.providers | to_entries[];
     .key as $provider | .value.stock.result |
-    .schema == 2 and .graphical == {installer:true, recoveryPage:true,
-      initialSetup:true, gdmLogin:true, waylandSession:true} and
+    .schema == 3 and .graphical == {installer:true, recoveryPage:true,
+      initialSetup:true, gdmLogin:true, waylandSession:true,
+      displayHandover:true, liveAccount:true, firstBootLogin:true} and
+    (.bootTests | length == 6 and all(.[];
+      .nix.nativeNixMount == true and .nix.privateNixMount == true and
+      .nix.rootReadOnly == true)) and
     (.desktop | .isoSha256 == $iso and .provider == $provider and
     .foundation.revision == $image[0].foundationRevision and
     .foundation.preset == "bluefin-gnomeos" and
@@ -139,23 +154,24 @@ To restore the default in the same live session, run
 
 Select the blank disk and keep encryption and Secure Boot enrollment selected.
 After **Erase and Install**, keep the machine on power with the lid open.
-Finite keeps the live installer open during the disk transfer. Wait for
-**Bluefin Is Installed** and save the recovery key securely off the machine.
-Do not include the key or a screenshot of that page in a bug report.
+Dakota starts GNOME Initial Setup on a second display while the installer
+copies the system. Create your account there. Reserve the login name `nix`
+for the store at `/var/home/nix`. Wait for **Bluefin Is Installed** in the
+new session. Save the recovery key securely off the machine. Do not include
+the key or a screenshot of that page in a bug report.
 
 Choose **Restart Now** and remove the USB when the machine restarts.
 Follow the displayed MokManager instructions for the expected Dakota key.
-GNOME account creation happens on the installed disk after restart. Choose a
-login name other than `nix` so `/var/home/nix` remains available for the store.
-Dakota owns shim, its signing certificate,
-the `dakota:stable` update origin, and its bootloader refresh service.
+Sign in to the installed system with the account you just created. Dakota
+provides shim, its signing certificate and the bootloader refresh service.
+Finite maintains the digest-pinned OS update origin for this image.
 
-- [Dakota live installer and media documentation](https://github.com/projectbluefin/dakota/blob/a1d710dc4462bb57483be21404d64c51c9961b43/docs/live-iso.md)
-- [Dakota Secure Boot commands](https://github.com/projectbluefin/dakota/blob/a1d710dc4462bb57483be21404d64c51c9961b43/README.md#secure-boot)
+- [Dakota live installer and media documentation](https://github.com/projectbluefin/dakota/blob/6fa94a3d92def77aed4399b71bed0a1d50131c0c/docs/live-iso.md)
+- [Dakota Secure Boot commands](https://github.com/projectbluefin/dakota/blob/6fa94a3d92def77aed4399b71bed0a1d50131c0c/README.md#secure-boot)
 
 ## First desktop login
 
-On first boot, before GNOME Initial Setup, `finite-nix-first-boot.service`
+On the first installed boot, before GDM starts, `finite-nix-first-boot.service`
 verifies the embedded Nix and Foundation archives, installs the tools and
 removes the archives after successful setup.
 
@@ -204,21 +220,48 @@ OSTree default of `/var/home/nix` for the store, database, profiles and GC
 roots. Reserve this path for Nix. Finite keeps the client wrappers,
 service root and receipts under `/var/lib/finite-nix`. Back up both trees.
 
-The installer keeps Dakota's signed root intact. The systemd user manager
-mounts `/var/home/nix` at `/nix` for GNOME, Home Manager and user services.
-A host text console or SSH login can still use the Nix and Foundation
-wrappers without seeing `/nix` directly. Use `finite-nix namespace` to run
-a store executable there.
+Finite verifies the vendor signature and provenance, then adds a small OCI
+layer before sealing the Type 1 deployment. It contains an empty `/nix`, the
+`nix.mount` unit and its enablement link. The unit binds the provisioned store
+system-wide. GNOME, terminals and user services retain the normal system root.
+The Nix daemon still runs in its own private service root. Finite signs the
+derived image separately. Dakota's signature covers the original base only.
 
-The separate [Foundation UKI](../experiments/dakota-foundation/README.md)
-supplies a system-wide mount and a private systemd service root. Only the signed
-Foundation UKI [selects AppArmor by default](../experiments/dakota-foundation/uki/README.md#apparmor-on-the-foundation-uki).
-The stock ISO keeps Dakota's kernel arguments.
-The experimental Fedora SELinux overlay has been retired for Dakota.
+Only the separate [Foundation UKI](../experiments/dakota-foundation/README.md)
+[selects AppArmor by default](../experiments/dakota-foundation/uki/README.md#apparmor-on-the-foundation-uki).
+The Type 1 ISO keeps Dakota's kernel arguments. The experimental Fedora
+SELinux overlay has been retired for Dakota.
+
+## Update a native pilot
+
+The installed bootc origin pins an immutable manifest. Ordinary
+`bootc upgrade` will stay on that digest. To move to another compatible
+native pilot, back up your data, verify the **new** release's attested
+publication receipt and checksums as above, and keep the new verified
+`iso-integrity.json` beside the receipt. Check the Finite signature with
+Cosign before staging the exact digest. Do this from the installed system
+only when you are ready to change the next boot.
 
 ```bash
-/var/lib/finite-nix/bin/finite-nix namespace /usr/bin/findmnt --mountpoint /nix
+(
+  set -euo pipefail
+  receipt=finite-gnome-publication.json
+  digest=$(jq -er '.baseManifest | select(test("^sha256:[0-9a-f]{64}$"))' "$receipt")
+  evidence=$(jq -er '[.producerRun, .producerAttempt, .qualificationPr] | join("/")' "$receipt")
+  vendor=$(jq -er '.upstream.baseDigest | select(test("^sha256:[0-9a-f]{64}$"))' iso-integrity.json)
+  image="ghcr.io/closure-labs/finite-gnome@$digest"
+  cosign verify --certificate-identity https://github.com/closure-labs/finite/.github/workflows/dakota-native-origin.yml@refs/heads/main \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+    -a "qualification=$evidence" -a "vendor=$vendor" "$image"
+  sudo bootc switch "$image"
+)
 ```
+
+Inspect `bootc status` before restarting. After reboot, confirm the booted
+digest, Secure Boot, the mount and the same user profiles. For recovery,
+check the previous deployment in `bootc status` before using
+`sudo bootc rollback` and restarting. This procedure cannot add the
+first-install payload to an older stock Dakota system.
 
 ## Existing installations
 
@@ -266,21 +309,24 @@ preview moves, then close and reopen it to verify that capture resumes.
   Home Manager generation. Open an app you selected and confirm it launches
   again after signing out and back in.
 
-The stock ISO boots the pinned Bluefin Dakota stable release. On disposable
-VMs, hosted qualification stages the preceding signed stable image from an
+The ISO boots the Finite derivative of Bluefin Dakota stable-20261215.
+Hosted qualification stages the corresponding December 10 derivative from an
 offline OCI archive with `bootc switch`. The `updated` phase checks that
 distinct deployment. Rollback restores the exact release shipped on the ISO.
 This exercises deployment changes in both directions without installing a
 testing image or requiring a downgrade on physical hardware. The stock jobs
 check that first boot provisions the selected provider without a second
 disk for Nix. The host verifies the blank VM target and live ISO, then drives
-the actual GTK installer on a private QEMU display. It requires the recovery
-page and uses the restart button. A separate guest observer verifies the
-embedded payloads and enrollment request. On every installed boot, CI checks the attached images,
+the actual GTK installer on a private QEMU display. CI requires Initial Setup
+to take the seat before live logout, creates the account during migration,
+checks the recovery page and uses the restart button. A separate guest
+observer verifies the embedded payloads and enrollment request. On every
+installed boot, CI checks the attached images,
 formats and access modes through QEMU's monitor. Only the staging boot
 may attach the read-only update drive. The guest verifies that the EFI
 partition and encrypted root share the writable install target.
-On the first installed boot, GNOME Initial Setup creates the desktop account.
+On the first installed boot, CI checks live access cleanup and signs in to
+the migrated account through GDM.
 Six offline boots check the shared store, the desktop user's Foundation
 flake and persistence of a personal edit. On a seventh boot with networking,
 the host signs in to that same account through GDM. The guest checks the

@@ -21,16 +21,53 @@ def row_point(screen, disk):
     return screen.point(disk) or screen.point("64gb") or screen.point("64 gb")
 
 
+def shell_overlay(screen):
+    # GNOME 51 can start in Overview. The newly created account can also
+    # get a tour prompt even though the live account suppresses it.
+    if screen.has("welcome to", "skip", "take tour"):
+        return "tour"
+    if screen.has("type to search"):
+        return "overview"
+    return None
+
+
+def foreground(ui, label, ready, timeout=120):
+    # A window preview can contain every label from the real installer.
+    # Escape closes Overview or invokes Skip on the welcome dialog. Never
+    # click through a modal or use a coordinate from the previous frame.
+    dismissed = set()
+    while True:
+        screen = ui.wait(label, lambda s: shell_overlay(s) or ready(s), timeout=timeout)
+        overlay = shell_overlay(screen)
+        if not overlay:
+            return screen
+        if overlay in dismissed:
+            raise RuntimeError("GNOME Shell still obscures the installer")
+        dismissed.add(overlay)
+        ui.step("installer-dismiss-" + overlay)
+        ui.keys("esc")
+        ui.pause(1)
+
+
 def welcome_button(screen):
     # GNOME may use the first click to focus the window. Never repeat
     # input at a stale coordinate or click the identically named title.
-    if any(screen.has(label) for label in ("destination", "erase disk", "disk encryption", "cancel")):
+    if shell_overlay(screen) or any(screen.has(label) for label in (
+            "destination", "erase disk", "disk encryption", "cancel")):
         return None
     for trial in screen.points("try bluefin"):
         for button in screen.points("install bluefin"):
             if button[0] > trial[0] and abs(button[1] - trial[1]) <= 16:
                 return button
     return None
+
+
+def automatic_unlock(screen):
+    # The December installer also offers a passphrase. Leave the controls
+    # untouched and require the displayed automatic option. The observer
+    # independently checks GetUnlock and the installed guest checks the TPM.
+    return (screen.has("unlock at startup", "automatically")
+            and not screen.has("passphrase"))
 
 
 def destination(ui, disk):
@@ -44,13 +81,22 @@ def destination(ui, disk):
         row = row_point(screen, disk)
         for label, found in (("destination-heading", screen.has("destination")), ("target-row", row),
                              ("encryption-row", screen.has("disk encryption")),
+                             ("automatic-unlock", automatic_unlock(screen)),
                              ("secure-boot-row", screen.has("secure boot"))):
             if found and label not in seen:
                 ui.step("installer-" + label)
                 seen.add(label)
         return screen.has("destination") and row
 
-    screen = ui.wait("installer-welcome", welcome_button, timeout=240)
+    # At small heights the welcome actions can be below the fold. Only
+    # scroll over vendor welcome content and still require the paired buttons.
+    screen = foreground(ui, "installer-launch", lambda s: welcome_button(s) or s.has(
+        "welcome to bluefin", "try it for as long"), timeout=240)
+    if not welcome_button(screen):
+        ui.scroll("down", screen.point("welcome to bluefin"))
+        screen = ui.wait("installer-welcome", welcome_button)
+    else:
+        ui.step("installer-welcome")
     ui.click(*welcome_button(screen))
     ui.pause(2)
     screen = ui.wait("installer-navigation", lambda s: disk_page(s) or welcome_button(s))
@@ -62,12 +108,12 @@ def destination(ui, disk):
     else:
         ui.step("installer-destination")
 
-    # The security group can be below the fold. Verify both settings
+    # The security group can be below the fold. Verify all three settings
     # before selecting the disk, then re-locate the row after scrolling.
-    if not screen.has("disk encryption", "secure boot"):
+    if not (screen.has("disk encryption", "secure boot") and automatic_unlock(screen)):
         ui.scroll("down", screen.point("destination"))
         settings = ui.wait("installer-security", lambda s: s.has("disk encryption", "secure boot")
-                           and not s.has("erase disk") and not s.has("cancel"))
+                           and automatic_unlock(s) and not s.has("erase disk") and not s.has("cancel"))
         ui.scroll("up", settings.point("secure boot"))
         screen = ui.wait("installer-target-after-scroll", disk_page)
     return row_point(screen, disk)
@@ -91,22 +137,25 @@ def install(ui, ready):
     if confirm.has("contains data") or confirm.has("will not be encrypted"):
         raise RuntimeError("Unexpected installer confirmation")
     ui.click(*confirm.point("erase and install"))
+    # The installer hands the seat to GNOME after a short progress page.
+    # Its cover may already be visible by the time we sample the display.
     ui.wait("installer-progress", lambda s: not s.has("erase disk") and not s.has("destination") and (
-        s.has("installing bluefin") or s.has("bluefin is installed", "restart now")))
+        s.has("installing bluefin") or s.has("starting account setup", "bluefin keeps installing")))
     ui.step("installation-started")
 
 
 def restart(ui):
-    # The observer has already verified the key and queued MOK. The fixed
-    # restart bar stays visible even when the key is below the fold.
+    # The observer has verified the new user's session, key and queued MOK.
     def completion(screen):
         return (not screen.has("destination") and not screen.has("disk encryption")
                 and screen.has("bluefin is installed", "restart now"))
 
-    screen = ui.wait("installer-completion", completion)
+    screen = foreground(ui, "installer-resumed", completion)
+    ui.step("installer-completion")
+    # The fixed restart bar stays visible even when the key is below the fold.
     if not screen.has("recovery key"):
         ui.scroll("down", screen.point("bluefin is installed"))
         screen = ui.wait("installer-recovery", lambda s: s.has("recovery key", "restart now")
-                         and not s.has("destination") and not s.has("disk encryption"))
+                         and not shell_overlay(s) and not s.has("destination") and not s.has("disk encryption"))
     ui.step("recovery-page-visible")
     ui.click(*screen.point("restart now"))

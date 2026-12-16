@@ -1,7 +1,8 @@
 """Drive GNOME Initial Setup and GDM on the private Dakota VM display.
 
-The host only submits UI input. Installed guest checks must separately
-observe the expected Wayland session, account and Foundation activation.
+The host submits account input after GDM takes over the seat, then signs
+in on the installed disk. Guest checks must separately prove the handover,
+Wayland desktop, account identity and Foundation activation.
 """
 import re
 
@@ -27,8 +28,15 @@ def _secret(ui, password):
 
 def _page(ui, name, predicate, timeout=120):
     def check(frame):
+        if frame.has('account setup could not start') or frame.has('installation failed'):
+            raise RuntimeError('Dakota failed during graphical handover')
         if frame.has('setup failed') or frame.has('passwords do not match'):
             raise RuntimeError('GNOME Initial Setup rejected the account')
+        # Setup can start while the live screen is still transitioning.
+        # Only enter data on a wizard page free of the installer or cover.
+        if any(frame.has(label) for label in ('starting account setup', 'installing bluefin',
+                                              'disk encryption', 'recovery key', 'restart now')):
+            return False
         return predicate(frame)
 
     return ui.wait(name, check, timeout=timeout)
@@ -50,7 +58,7 @@ def _summary(frame):
 
 
 def initial_setup(ui, password):
-    """Follow the English, offline GNOME 51.1 first-run pages."""
+    """Create the account during Dakota's offline handover to GNOME 51.1."""
     _page(ui, 'gis-language', lambda s: s.has('welcome', 'english'), timeout=600)
     _next(ui)
     _page(ui, 'gis-keyboard', lambda s: s.has('typing', 'keyboard layout'))

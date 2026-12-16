@@ -109,6 +109,16 @@ def events():
     return (home / 'events').read_text().splitlines()
 
 
+# Service accounts can have regular UIDs. Never touch their homes or run
+# either stage of onboarding. Only then substitute the fixture's /tmp home.
+for ignored in ('gdm-greeter-1', 'gnome-initial-setup', 'nixbld-1', 'svc'):
+    identity = SimpleNamespace(pw_name=ignored, pw_uid=1001, pw_shell='/bin/bash',
+                               pw_dir='/srv/svc' if ignored == 'svc' else '/home/' + ignored)
+    with patch('pwd.getpwuid', return_value=identity), patch.object(Path, 'home', side_effect=AssertionError):
+        main('seed')
+        main('activate')
+mod['desktop_account'] = lambda user: user is account
+
 with (patch('os.getuid', return_value=1001), patch('pwd.getpwuid', return_value=account),
       patch('socket.if_nameindex', return_value=[(1, 'lo'), (2, 'eth0')])):
     fresh()

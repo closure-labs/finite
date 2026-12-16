@@ -66,10 +66,10 @@ def installer_tree(vendor, work, digest, archive_digest, revision):
     # Keep the live user on Dakota's own environment and user unit graph.
     # The installed first boot enables these files only
     # after verifying the imported Foundation closure.
-    for name in ('home-first-login', '50-finite-nix.conf', 'finite-home-command',
-                 'finite-nix.sh', '90-finite-nix.conf', 'finite-home-seed.service',
+    for name in ('home-first-login', 'finite-home-command',
+                 'finite-nix.sh', '90-finite-nix', 'finite-home-seed.service',
                  'finite-home-first-login.service'):
-        install(assets / name, config / name, 0o755 if name == 'finite-home-command' else 0o644)
+        install(assets / name, config / name, 0o755 if name in ('finite-home-command', '90-finite-nix') else 0o644)
     for path, value in ((config / 'payload.sha256', digest), (seed / 'provider', 'determinate')):
         with path.open('x') as output:
             output.write(value + '\n')

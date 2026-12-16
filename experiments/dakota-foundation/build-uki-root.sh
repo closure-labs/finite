@@ -68,7 +68,7 @@ else
     [[ ${BASH_REMATCH[1]} == "$(jq -er .version "$pin")" ]]
     [[ $community =~ ^/nix/store/[0-9a-z]{32}-nix-([0-9]+\.[0-9]+\.[0-9]+)$ ]]
     [[ ${BASH_REMATCH[1]} == "$(jq -er .version "$community_pin")" ]]
-    podman build --tag localhost/finite-dakota-foundation:20261210 "$here/native"
+    podman build --tag localhost/finite-dakota-foundation:20261215 "$here/native"
 fi
 podman build --pull=never --network=none --build-arg "REVISION=$revision" \
     --build-arg "DAKOTA_DIGEST=$digest" "${variant[@]}" --tag "$tag" "$context"

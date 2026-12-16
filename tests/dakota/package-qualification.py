@@ -11,7 +11,8 @@ sys.path.insert(0, str(ROOT / 'scripts/ci'))
 import dakota_provider_evidence as evidence
 
 KIT, ISO = 'a' * 64, 'b' * 64
-GRAPHICAL = dict(installer=True, recoveryPage=True, initialSetup=True, gdmLogin=True, waylandSession=True)
+GRAPHICAL = dict(installer=True, recoveryPage=True, initialSetup=True, gdmLogin=True, waylandSession=True,
+                 displayHandover=True, liveAccount=True, firstBootLogin=True)
 FOUNDATION = dict(revision=json.loads((ROOT / 'sources/foundation.json').read_bytes())['rev'],
                   preset='bluefin-gnomeos', user='finite-desktop', seeded=True, sessionStore=True, activated=False)
 CHECKPOINT = dict(sourceRevision='c' * 40, runId='1234', runAttempt='2', files={
@@ -36,10 +37,11 @@ class Qualification(unittest.TestCase):
                            isoSha256=ISO, foundation=dict(FOUNDATION, activated=True))
             boots = {
                 phase: {'bootID': f'{index:08d}-1111-2222-3333-444444444444',
-                        'nix': {'provider': provider, 'payloadSha256': KIT, 'foundation': FOUNDATION}}
+                        'nix': {'provider': provider, 'payloadSha256': KIT, 'foundation': FOUNDATION,
+                                'nativeNixMount': True, 'rootReadOnly': True, 'privateNixMount': True}}
                 for index, phase in enumerate(evidence.PHASES)
             }
-            record['result'] = dict(schema=2, updateTransport='verified-local-oci-archive', isoSha256=ISO,
+            record['result'] = dict(schema=3, updateTransport='verified-local-oci-archive', isoSha256=ISO,
                                     desktop=desktop, bootTests=boots, graphical=GRAPHICAL)
         else:
             record.update(roundTrip=True, signedNar=True, transferResume=True, serviceIsolation=True, liveGc=True,
@@ -85,6 +87,16 @@ class Qualification(unittest.TestCase):
         del result['providers']['community']
         with self.assertRaisesRegex(ValueError, 'both Nix providers'):
             evidence.validate(result, CHECKPOINT, 2)
+
+    def test_every_boot_requires_native_mount_and_private_daemon(self):
+        complete = evidence.combine(self.root, CHECKPOINT, 2)
+        for provider in evidence.PROVIDERS:
+            for phase in evidence.PHASES:
+                for key in ('nativeNixMount', 'privateNixMount', 'rootReadOnly'):
+                    bad = json.loads(json.dumps(complete))
+                    del bad['providers'][provider]['stock']['result']['bootTests'][phase]['nix'][key]
+                    with self.assertRaisesRegex(ValueError, 'mount'):
+                        evidence.validate(bad, CHECKPOINT, 2)
 
     def test_both_providers_require_exact_graphical_checks(self):
         result = evidence.combine(self.root, CHECKPOINT, 2)

@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import vendor_oci as oci
+import native_layer
 
 
 def boot_inputs(rootfs):
@@ -34,20 +35,9 @@ def boot_inputs(rootfs):
 
 
 def archive_manifest(archive, pin, variant):
-    selected = pin if variant == "base" else pin["update"]
-    image = oci.Image(archive)
-    try:
-        labels = image.config.get("config", {}).get("Labels", {})
-        manifest = image.index["manifests"][0]["digest"]
-        if (pin["schema"] != 1 or manifest != selected["digest"]
-                or image.config.get("os") != "linux" or image.config.get("architecture") != "amd64"
-                or labels.get("containers.bootc") != "1"
-                or labels.get("org.opencontainers.image.source") != pin["repository"]
-                or labels.get("org.opencontainers.image.revision") != selected["revision"]):
-            raise ValueError(f"OCI image differs from the exact reviewed Dakota {variant}")
-        return manifest
-    finally:
-        image.close()
+    # Reconstruct the exact extension from the authenticated vendor
+    # manifest. A vendor signature alone never authenticates a derivative.
+    return native_layer.verify(archive, pin, variant)
 
 
 def verify(archive, receipt, certificate, scratch, variant):
@@ -73,6 +63,13 @@ def verify(archive, receipt, certificate, scratch, variant):
                         work / "bundle"], check=True)
         rootfs = work / "bundle/rootfs"
         kernel, initrd, loader, der = boot_inputs(rootfs)
+        mountpoint = rootfs / "nix"
+        unit = rootfs / "usr/lib/systemd/system/nix.mount"
+        link = unit.parent / "local-fs.target.wants/nix.mount"
+        if (not mountpoint.is_dir() or mountpoint.is_symlink() or any(mountpoint.iterdir())
+                or unit.resolve() != unit or unit.read_bytes() != (ROOT / "experiments/dakota-foundation/native/nix.mount").read_bytes()
+                or not link.is_symlink() or link.readlink() != Path("../nix.mount")):
+            raise ValueError("Native Nix mount differs from the reviewed image")
         cert_hash = oci.sha256(der)
         if cert_hash != pin["bootCertificateDerSha256"]:
             raise ValueError("Embedded Dakota certificate differs from the reviewed pin")
@@ -94,7 +91,8 @@ def verify(archive, receipt, certificate, scratch, variant):
             "schema": 1,
             "variant": variant,
             "bootType": "Bls",
-            "image": pin["image"],
+            "image": pin["nativeImage"],
+            "vendorManifestDigest": selected["digest"],
             "release": selected["release"],
             "sourceRevision": selected["revision"],
             "workflowRevision": selected.get("workflowRevision", selected["revision"]),

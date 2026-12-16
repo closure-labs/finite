@@ -284,7 +284,11 @@ journalctl() {
         folder = ROOT / 'experiments/dakota-foundation'
         native = folder / 'native'
         images = [(folder / name / 'Containerfile').read_text() for name in ('native', 'uki')]
-        self.assertIn('ARG ROOT_IMAGE=localhost/finite-dakota-foundation:20261210\n', images[1])
+        pin = json.loads((ROOT / 'sources/dakota.json').read_text())
+        tag = 'localhost/finite-dakota-foundation:' + pin['release'].removeprefix('stable-')
+        self.assertEqual(images[0].splitlines()[0], f"FROM {pin['image']}@{pin['digest']}")
+        self.assertIn(f'ARG ROOT_IMAGE={tag}\n', images[1])
+        self.assertIn(f'podman build --tag {tag} ', (folder / 'build-uki-root.sh').read_text())
         self.assertIn('/usr/lib/systemd/system/apparmor.service.d/10-snap-confine.conf', images[1])
         self.assertIn('/usr/lib/bootc/kargs.d/20-foundation-apparmor.toml', images[1])
         self.assertNotIn('apparmor', (folder / 'uki/10-dakota-uki.toml').read_text())

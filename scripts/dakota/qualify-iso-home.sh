@@ -25,13 +25,34 @@ check_consumer() {
   done
 }
 
-# Nix builders are locked service identities in the regular UID range.
-# Refuse a pre-created desktop account before the host drives Initial Setup.
-no_desktop_users() {
-  awk -F: '$1 == "finite-desktop" {exit 1}
-    $3 >= 1000 && $3 < 60000 && !($1 == "nixbld-" ($3 - 30000) &&
-      $3 >= 30001 && $3 <= 30010 && $4 == 30000 &&
-      $6 == "/var/empty" && $7 == "/usr/bin/false") {exit 1}'
+check_live_cleanup() {
+  local root=${1%/} path live_status=0 conf wheel
+  # Check temporary access independently of Dakota's cleanup manifest.
+  for path in /etc/systemd/system/user@.service.d/50-finite-nix.conf /etc/environment.d/90-finite-nix.conf \
+    /etc/sudoers.d/zz-dakota-live /etc/polkit-1/rules.d/49-dakota-live.rules /etc/sudoers.d/zz-finite-nix \
+    /var/lib/AccountsService/users/live /var/home/live /var/opt/dakota-installer /etc/dakota-live-cleanup-pending \
+    /etc/systemd/system/{,multi-user.target.wants/}{dakota-installer,dakota-installer-icon,dakota-live-cleanup}.service \
+    /etc/dbus-1/system.d/org.gnome.Installer1.conf /etc/tmpfiles.d/dakota-live.conf \
+    /{etc/xdg/autostart,var/usrlocal/share/applications}/org.projectbluefin.Installer.desktop; do
+    [[ ! -e $root$path && ! -L $root$path ]] || return 1
+  done
+  getent passwd live >/dev/null || live_status=$?
+  [[ $live_status == 2 ]] || return 1
+  wheel=$(getent group wheel) || return
+  [[ ,${wheel##*:}, != *,live,* ]] || return 1
+  conf=$root/etc/gdm/custom.conf
+  if [[ -f $conf ]]; then
+    awk '/^[[:space:]]*((AutomaticLogin|TimedLogin)(Enable|Delay)?|InitialSetupEnable)[[:space:]]*=/ {exit 1}' "$conf"
+  fi
+}
+
+check_native_store() {
+  local target=$1 source=$2 options
+  [[ -d $target && $target -ef $source && ! -L $target && ! -L $source ]] || return 1
+  systemctl is-active --quiet nix.mount || return
+  options=,$(findmnt -n -o OPTIONS --mountpoint "$target"), || return
+  [[ $options != *$'\n'* && $options == *,rw,* && $options == *,nosuid,* && $options == *,nodev,* &&
+     $options != *,ro,* && $options != *,noexec,* ]]
 }
 
 active_wayland() {
@@ -51,36 +72,50 @@ owned_executable() {
   grep -qxE "Uid:[[:space:]]+$owner([[:space:]]+$owner){3}" "/proc/$pid/status"
 }
 
-setup_running() {
+# GIS already created the user in the live installer. On each interactive
+# installed boot wait for a local GDM session before accepting any input.
+greeter_running() {
   local properties owner dir
+  step=seat
   properties=$(active_wayland) || return
+  step=greeter
   grep -Fxq Class=greeter <<< "$properties" || return
+  grep -Eq '^Name=gdm-greeter(-[1-9][0-9]*)?$' <<< "$properties" || return
   grep -Fxq Service=gdm-launch-environment <<< "$properties" || return
   owner=$(sed -n 's/^User=//p' <<< "$properties")
+  step=shell
   for dir in /proc/[0-9]*; do
-    if owned_executable "${dir##*/}" "$owner" /usr/libexec/gnome-initial-setup; then return 0; fi
+    if owned_executable "${dir##*/}" "$owner" /usr/bin/gnome-shell; then return 0; fi
   done
   return 1
 }
 
+shell_store() {
+  [[ /proc/$1/root/nix -ef /var/home/nix ]]
+}
+
 desktop_running() {
-  local properties field result
+  local properties field result shell_pid
+  step=seat
   properties=$(active_wayland) || return
+  step=login-account
   for field in Class=user Name=finite-desktop "User=$uid"; do
     grep -Fxq "$field" <<< "$properties" || return
   done
-  # Initial Setup may hand off via GDM autologin. On the connected boot
-  # the host must actually log in to the existing account with its password.
-  if ! grep -Fxq Service=gdm-password <<< "$properties"; then
-    [[ $phase == begin ]] || return
-    grep -Fxq Service=gdm-autologin <<< "$properties" || return
-  fi
+  step=login-service
+  grep -Fxq Service=gdm-password <<< "$properties" || return
+  step=session-target
   session systemctl --user is-active --quiet graphical-session.target || return
   session systemctl --user is-active --quiet gnome-session.target || return
+  step=shell
   result=$(session busctl --user call org.freedesktop.DBus /org/freedesktop/DBus \
     org.freedesktop.DBus GetConnectionUnixProcessID s org.gnome.Shell) || return
   [[ $result =~ ^u\ ([1-9][0-9]*)$ ]] || return
-  owned_executable "${BASH_REMATCH[1]}" "$uid" /usr/bin/gnome-shell
+  step=ownership
+  shell_pid=${BASH_REMATCH[1]}
+  owned_executable "$shell_pid" "$uid" /usr/bin/gnome-shell || return
+  step=shell-store
+  shell_store "$shell_pid"
 }
 
 if [[ ${BASH_SOURCE[0]} != "$0" ]]; then return; fi
@@ -92,33 +127,19 @@ trap 'printf "Dakota Foundation %s failed during %s at line %s\n" "$phase" "$ste
 [[ $EUID == 0 && $(systemd-detect-virt --vm) =~ ^(qemu|kvm)$ ]]
 [[ $(< /sys/class/dmi/id/product_name) == 'Finite Dakota Qualification' ]]
 [[ $(< /sys/class/dmi/id/product_serial) == "finite-dakota-iso-$phase" ]]
-[[ ! -e /nix && ! -L /nix && " $(< /proc/cmdline) " != *" dakota.live "* ]]
+[[ " $(< /proc/cmdline) " != *" dakota.live "* ]]
+step=cleanup
+check_live_cleanup /
+step=identity
+generator=/etc/systemd/user-environment-generators/90-finite-nix
+[[ -x $generator && $generator -ef /etc/finite-nix/90-finite-nix ]]
+check_native_store /nix /var/home/nix
 revision=$(< "${CREDENTIALS_DIRECTORY:?}/finite-foundation-revision")
 provider=$(< /var/home/nix/.finite-provider)
 [[ $revision =~ ^[0-9a-f]{40}$ && $provider =~ ^(determinate|community)$ ]]
 
 step=account
 account="finite-desktop"
-if [[ $phase == begin ]]; then
-  step=setup
-  no_desktop_users < /etc/passwd
-  [[ ! -e /var/home/$account && ! -L /var/home/$account ]]
-  for ((attempt=0; attempt<600; attempt++)); do
-    if setup_running 2>/dev/null; then break; fi
-    sleep 1
-  done
-  setup_running
-  no_desktop_users < /etc/passwd
-  # The host sends no setup input until the real wizard is on seat0.
-  printf '\nFINITE_DAKOTA_BOOT_STAGE graphical-setup-ready\n' >&2
-  for ((attempt=0; attempt<1200; attempt++)); do
-    # useradd can publish the passwd record before it finishes the home.
-    if [[ -d /var/home/$account ]] && getent passwd "$account" >/dev/null &&
-       [[ $(stat -c %u -- "/var/home/$account") == "$(id -u "$account")" ]]; then break; fi
-    sleep 1
-  done
-fi
-step=account
 uid=$(id -u "$account")
 gid=$(id -g "$account")
 home=$(getent passwd "$account" | cut -d: -f6)
@@ -128,7 +149,7 @@ home=$(getent passwd "$account" | cut -d: -f6)
 [[ $home == /home/$account || $home == /var/home/$account ]]
 [[ $home -ef /var/home/$account && ! -L $home && $(stat -c %u -- "$home") == "$uid" ]]
 
-# The launcher stays outside the manager's mount namespace. Do not pass
+# Use the installed system's native /nix mount everywhere. Do not pass
 # credentials, serial descriptors or the journal stream through to the test.
 session() {
   setpriv --reuid="$uid" --regid="$gid" --init-groups \
@@ -162,6 +183,8 @@ check_home() {
   for file in nix foundation finite-configure nh; do
     [[ -x $(type -P "$file") ]]
   done
+  [[ $NIX_REMOTE == daemon && $NIX_CONF_DIR == /var/lib/finite-nix/control/config ]]
+  [[ $(type -P nix) -ef /var/lib/finite-nix/runtime-bin/nix ]]
   foundation home --help
   finite-configure --help
   nh --version
@@ -203,11 +226,22 @@ check_home() {
 
 manager=user@$uid.service
 if [[ $phase == begin || $phase == desktop ]]; then
-  step=session
-  # The desktop boot includes the host's wait for GDM and password entry.
+  for ((attempt=0; attempt<600; attempt++)); do
+    if greeter_running 2>/dev/null; then break; fi
+    sleep 1
+  done
+  greeter_running
+  printf '\nFINITE_DAKOTA_BOOT_STAGE gdm-login-ready\n' >&2
+  # Each interactive boot includes the host's wait for GDM and password entry.
   # Its separate post-login deadline still bounds GNOME startup.
+  last_check=''
   for ((attempt=0; attempt<960; attempt++)); do
     if desktop_running 2>/dev/null; then break; fi
+    if [[ $last_check != "$step" ]]; then
+      # Only fixed step names, never logind output or the account's data.
+      printf '\nFINITE_DAKOTA_BOOT_STAGE login-%s\n' "${step#login-}" >&2
+      last_check=$step
+    fi
     sleep 1
   done
   desktop_running
@@ -221,7 +255,7 @@ step=manager
 pid=$(systemctl show -P MainPID "$manager")
 [[ $pid =~ ^[1-9][0-9]*$ && /proc/$pid/exe -ef /usr/lib/systemd/systemd ]]
 grep -qxE "Uid:[[:space:]]+$uid([[:space:]]+$uid){3}" "/proc/$pid/status"
-[[ /proc/$pid/root/nix -ef /var/home/nix && ! /proc/$pid/ns/mnt -ef /proc/1/ns/mnt ]]
+[[ /proc/$pid/root/nix -ef /var/home/nix && /proc/$pid/root -ef / ]]
 step=seed
 # Only default.target is responsible for starting the offline seeder.
 for ((attempt=0; attempt<120; attempt++)); do
@@ -258,7 +292,7 @@ fi
 
 step=verification
 as_user /usr/bin/bash -peuo pipefail -c "$(declare -f check_consumer check_home)"$'\ncheck_home "$@"' check "$uid" "$revision" "$phase" "$home"
-[[ ! -e /nix && ! -L /nix ]]
+[[ /nix -ef /var/home/nix && ! -L /nix && ! -L /var/home/nix ]]
 receipt=$(jq -cn --arg revision "$revision" --argjson activated "$activated" \
   '{revision:$revision, preset:"bluefin-gnomeos", user:"finite-desktop", seeded:true, sessionStore:true, activated:$activated}')
 if [[ $phase == desktop ]]; then

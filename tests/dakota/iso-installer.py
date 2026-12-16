@@ -77,7 +77,7 @@ touch "$control/ready"
         self.ready = self.state / 'control/foundation.json'
         self.dropin = tree / 'etc/systemd/system/user@.service.d/50-finite-nix.conf'
         self.desktop = [tree / 'etc' / relative for relative in (
-            'profile.d/finite-nix.sh', 'environment.d/90-finite-nix.conf',
+            'profile.d/finite-nix.sh', 'systemd/user-environment-generators/90-finite-nix',
             'systemd/user/finite-home-seed.service', 'systemd/user/finite-home-first-login.service',
             'systemd/user/default.target.wants/finite-home-seed.service',
             'systemd/user/graphical-session.target.wants/finite-home-first-login.service',
@@ -99,6 +99,8 @@ touch "$control/ready"
 
         def installed_path(path):
             # The real runtime seed creates this directory under /var/home/nix.
+            if Path(path) in (Path('/nix'), Path('/var/home/nix')):
+                return self.seed.parent if fail == 'other-store' and path == '/nix' else self.roots.parents[3]
             return self.roots if Path(path) == GC_ROOTS else Path(path)
 
         # Run tar, the stand-in provisioner and gzip. Stub only operations
@@ -132,9 +134,9 @@ touch "$control/ready"
             elif args == [*namespace, '/usr/bin/cat', TOOLS + '/share/finite/foundation-source.json']:
                 operation = 'metadata'
                 output = json.dumps({'rev': 'f' * 40 if fail == 'revision' else REVISION}).encode()
-            elif args == ['/usr/bin/systemctl', 'daemon-reload']:
-                operation = 'reload'
-                self.assertEqual(os.readlink(self.dropin), '/etc/finite-nix/50-finite-nix.conf')
+            elif args == ['/usr/bin/systemctl', 'is-active', '--quiet', 'nix.mount']:
+                operation = 'mount'
+                self.assertFalse(os.path.lexists(self.dropin))
                 self.assertFalse(os.path.lexists(self.ready))
             else:
                 self.fail(f'Unexpected installer command: {args}')
@@ -183,7 +185,7 @@ touch "$control/ready"
                          dict(revision=REVISION, archiveSha256=self.archive_digest, tools=TOOLS))
         for path in (self.receipt, self.foundation):
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-        for name in ('finite-home-command', 'home-first-login', '50-finite-nix.conf'):
+        for name in ('finite-home-command', 'home-first-login', '90-finite-nix'):
             self.assertEqual((self.config / name).read_bytes(), (ASSETS / name).read_bytes())
         self.assertEqual((self.config / 'finite-home-command').stat().st_mode & 0o777, 0o755)
         for link in self.desktop:
@@ -249,13 +251,13 @@ touch "$control/ready"
 
     def test_refuses_tampered_session_inputs_and_writable_parent(self):
         tree = self.assemble()
-        for name in {link.name for link in self.desktop} | {'50-finite-nix.conf'}:
+        for name in {link.name for link in self.desktop}:
             staged = self.config / name
             staged.chmod(0o666)
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'Unsafe'):
                 self.first_boot()
-            staged.chmod(0o644)
-        (tree / 'etc/environment.d').chmod(0o777)
+            staged.chmod(0o755 if name == '90-finite-nix' else 0o644)
+        (tree / 'etc/systemd/user-environment-generators').chmod(0o777)
         with self.assertRaisesRegex(ValueError, 'Unsafe'):
             self.first_boot()
         self.assertFalse(any(os.path.lexists(p) for p in self.desktop + [self.dropin, self.ready]))
@@ -311,14 +313,15 @@ touch "$control/ready"
         self.assertEqual((self.state / 'xps9350-webcam/README.md').read_text(), 'hardware')
 
     def assert_installed(self, provider):
-        self.assertEqual(self.operations, ['import', 'query', 'verify', 'metadata', 'reload'])
+        self.assertEqual(self.operations, ['import', 'query', 'verify', 'metadata', 'mount'])
         for link in self.desktop:
             self.assertTrue(link.is_symlink())
             self.assertTrue(link.samefile(self.config / link.name))
-            self.assertEqual(link.stat().st_mode & 0o777, 0o644)
+            self.assertEqual(link.stat().st_mode & 0o777, 0o755 if link.name == '90-finite-nix' else 0o644)
             self.assertEqual(link.parent.stat().st_mode & 0o777, 0o755)
             if link.parent.name.endswith('.wants'):
                 self.assertEqual(os.readlink(link), '../' + link.name)
+        self.assertFalse(os.path.lexists(self.dropin))
         self.assertFalse(self.embedded.exists())
         self.assertFalse(self.foundation.exists())
         self.assertFalse(self.ready.is_symlink())
@@ -345,7 +348,7 @@ touch "$control/ready"
 
     def test_foundation_failures_keep_both_payloads_and_support_retry(self):
         self.assemble()
-        for stage in ('import', 'incomplete', 'query', 'missing', 'verify', 'metadata', 'revision', 'reload'):
+        for stage in ('import', 'incomplete', 'query', 'missing', 'verify', 'metadata', 'revision', 'mount'):
             with self.subTest(stage=stage):
                 error = ValueError if stage in ('incomplete', 'missing', 'revision') else subprocess.CalledProcessError
                 with self.assertRaises(error):
@@ -370,6 +373,13 @@ touch "$control/ready"
         self.assertEqual(self.operations, [])
         self.first_boot()
         self.assert_installed('determinate')
+
+    def test_wrong_native_store_prevents_desktop_hooks(self):
+        self.assemble()
+        with self.assertRaisesRegex(ValueError, 'Native Nix mount'):
+            self.first_boot('other-store')
+        self.assertFalse(any(os.path.lexists(p) for p in self.desktop + [self.ready, self.dropin]))
+        self.assertTrue(self.embedded.exists() and self.foundation.exists())
 
     def test_rejects_existing_gc_root_or_manager_override_with_wrong_target(self):
         self.assemble()

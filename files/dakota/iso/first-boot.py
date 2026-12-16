@@ -57,11 +57,16 @@ def enable_sessions():
     etc = trusted(CONFIG.parent, directory=True)
     systemd = trusted(etc / 'systemd', directory=True)
     system = trusted(systemd / 'system', directory=True)
-    dropins = session_directory(system, 'user@.service.d')
+    if os.path.lexists(system / 'user@.service.d/50-finite-nix.conf'):
+        raise ValueError('Unexpected user-manager override on a native installation')
+    subprocess.run(['/usr/bin/systemctl', 'is-active', '--quiet', 'nix.mount'], check=True)
+    if not trusted(Path('/nix'), directory=True).samefile(trusted(Path('/var/home/nix'), directory=True)):
+        raise ValueError('Native Nix mount differs from the provisioned store')
     users = session_directory(systemd, 'user')
     links = {}
-    for folder, name in (('profile.d', 'finite-nix.sh'), ('environment.d', '90-finite-nix.conf')):
-        links[session_directory(etc, folder) / name] = '../finite-nix/' + name
+    links[session_directory(etc, 'profile.d') / 'finite-nix.sh'] = '../finite-nix/finite-nix.sh'
+    generators = session_directory(systemd, 'user-environment-generators')
+    links[generators / '90-finite-nix'] = '../../finite-nix/90-finite-nix'
     for unit, target in (('finite-home-seed.service', 'default.target'),
                          ('finite-home-first-login.service', 'graphical-session.target')):
         links[users / unit] = '../../finite-nix/' + unit
@@ -71,11 +76,8 @@ def enable_sessions():
         if os.path.lexists(path) and (not path.is_symlink() or os.readlink(path) != target):
             raise ValueError(f'Unexpected desktop configuration at {path}')
 
-    # Load the user-manager mount configuration before exposing the
-    # commands that require /nix. The first-boot unit precedes GDM.
-    trusted(CONFIG / '50-finite-nix.conf')
-    same_link(dropins / '50-finite-nix.conf', '/etc/finite-nix/50-finite-nix.conf')
-    subprocess.run(['/usr/bin/systemctl', 'daemon-reload'], check=True)
+    # The native store is already mounted. Do not change the root or
+    # mount namespace of GDM, system services or the desktop manager.
     for path, target in links.items():
         same_link(path, target)
 

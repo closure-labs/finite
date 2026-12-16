@@ -1,6 +1,7 @@
-# Keep the signed OS unchanged. Desktop units share a /nix mount, while
-# sessions outside the user manager reach the same store via the wrappers.
-if [ -x /var/lib/finite-nix/bin/nix ]; then
+# Interactive login shells use the same native store as the desktop.
+if [ -f /var/lib/finite-nix/control/foundation.json ] && [ /nix -ef /var/home/nix ] &&
+    /etc/finite-nix/90-finite-nix --check-user &&
+    [ -x /var/lib/finite-nix/bin/nix ]; then
     if [ -x /var/lib/finite-nix/runtime-bin/nix ]; then
         case ":${PATH-}:" in
             *:/var/lib/finite-nix/runtime-bin:*) ;;

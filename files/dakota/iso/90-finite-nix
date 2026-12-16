@@ -1,0 +1,40 @@
+#!/usr/bin/python3 -I
+"""Expose the installed tools only to real desktop users."""
+import os
+import pwd
+import re
+import sys
+from pathlib import Path
+
+
+def desktop_account(account):
+    return (1000 <= account.pw_uid < 60000
+            and account.pw_name not in ('live', 'gdm')
+            and not re.fullmatch(r'(?:gdm-greeter|gnome-initial-setup)(?:-?[0-9]+)?', account.pw_name)
+            and not account.pw_name.startswith('nixbld-')
+            and Path(account.pw_shell).name not in ('false', 'nologin')
+            and account.pw_dir.startswith(('/home/', '/var/home/'))
+            and not any(c in account.pw_dir for c in '\r\n:'))
+
+
+def environment(account, path):
+    if not desktop_account(account) or any(c in path for c in '\r\n'):
+        return {}
+    return {
+        'PATH': ':'.join((path or '/usr/local/bin:/usr/bin', '/var/lib/finite-nix/runtime-bin',
+                          account.pw_dir + '/.nix-profile/bin', '/var/lib/finite-nix/home-tools/bin',
+                          '/var/lib/finite-nix/bin')),
+        'NIX_CONF_DIR': '/var/lib/finite-nix/control/config',
+        'NIX_REMOTE': 'daemon',
+        'FINITE_RUNNING_PROFILE_PATH': '/var/lib/finite-nix/home-tools/share/finite/profile.json',
+    }
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['--check-user']:
+        sys.exit(0 if desktop_account(pwd.getpwuid(os.getuid())) else 1)
+    if (Path('/var/lib/finite-nix/control/foundation.json').is_file()
+            and 'dakota.live' not in Path('/proc/cmdline').read_text().split()
+            and Path('/nix').is_dir() and Path('/nix').samefile('/var/home/nix')):
+        for key, value in environment(pwd.getpwuid(os.getuid()), os.getenv('PATH', '')).items():
+            print(f'{key}={value}')

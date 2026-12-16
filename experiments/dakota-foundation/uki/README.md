@@ -151,7 +151,7 @@ Finite public certificate. The temporary file holds a public certificate.
 
 Look for `SecureBoot enabled` and `already enrolled` for each certificate.
 Dakota's enrollment helper can also refresh the ESP and create a firmware
-entry. [Dakota Secure Boot helper](https://github.com/projectbluefin/dakota/blob/a1d710dc4462bb57483be21404d64c51c9961b43/files/secure-boot/dakota-secure-boot#L615-L630)
+entry. [Dakota Secure Boot helper](https://github.com/projectbluefin/dakota/blob/6fa94a3d92def77aed4399b71bed0a1d50131c0c/files/secure-boot/dakota-secure-boot#L615-L630)
 
 ## Testing an archive
 
@@ -205,8 +205,8 @@ places the Dakota shim and signed loader on the new disk's ESP. Preserve
 access to the original disk and the verified LUKS recovery credential.
 The upstream installer selects PCR 7 under Secure Boot. Binding disk unlock
 to UKI measurements such as PCR 11 needs its own update and recovery design.
-[Dakota installer boot configuration](https://github.com/projectbluefin/dakota/blob/a1d710dc4462bb57483be21404d64c51c9961b43/files/live-iso/installer/daemon.py#L675-L688)
-· [Dakota TPM enrollment](https://github.com/projectbluefin/dakota/blob/a1d710dc4462bb57483be21404d64c51c9961b43/files/live-iso/installer/daemon.py#L559-L570)
+[Dakota installer boot configuration](https://github.com/projectbluefin/dakota/blob/6fa94a3d92def77aed4399b71bed0a1d50131c0c/files/live-iso/installer/daemon.py#L896-L911)
+· [Dakota TPM enrollment](https://github.com/projectbluefin/dakota/blob/6fa94a3d92def77aed4399b71bed0a1d50131c0c/files/live-iso/installer/daemon.py#L747-L761)
 
 Provision Nix and verify ordinary-user daemon access on the first installed
 version before testing an OS update. Finite writes its socket units and build

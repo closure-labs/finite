@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import pwd
 import re
+import runpy
 import socket
 import stat
 import subprocess
@@ -14,6 +15,7 @@ import sys
 import tempfile
 
 
+desktop_account = runpy.run_path(str(Path(__file__).with_name('90-finite-nix')))['desktop_account']
 STATE = Path('/var/lib/finite-nix')
 STORE = Path('/nix')
 TOOLS = STATE / 'home-tools/bin'
@@ -189,9 +191,11 @@ def activate(root, saved, work):
 
 
 def main(operation):
-    if not 1000 <= os.getuid() < 60000 or 'dakota.live' in Path('/proc/cmdline').read_text().split():
+    if 'dakota.live' in Path('/proc/cmdline').read_text().split():
         return
     account = pwd.getpwuid(os.getuid())
+    if not desktop_account(account):
+        return
     if not Path.home().samefile(account.pw_dir):
         raise ValueError('Desktop home differs from the current account')
     # Foundation compares the resolved home to the profile, while Dakota

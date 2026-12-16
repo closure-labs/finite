@@ -45,8 +45,9 @@ def fixture():
                       seeded=True, sessionStore=True, activated=False)
     certificate = b'test der certificate bytes'
     pin['bootCertificateDerSha256'] = candidate.descriptor(certificate)['sha256']
-    base, update = ({'schema': 1, 'variant': role, 'bootType': 'Bls', 'image': pin['image'],
-                     'manifestDigest': selected['digest'], 'release': selected['release'],
+    base, update = ({'schema': 1, 'variant': role, 'bootType': 'Bls', 'image': pin['nativeImage'],
+                     'vendorManifestDigest': selected['digest'],
+                     'manifestDigest': selected['nativeDigest'], 'release': selected['release'],
                      'sourceRevision': selected['revision'],
                      'workflowRevision': selected.get('workflowRevision', selected['revision']),
                      'certificateDerSha256': pin['bootCertificateDerSha256'], 'bootableRootDigest': root * 128,
@@ -57,8 +58,8 @@ def fixture():
                                    'usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed': '3' * 64}}
                     for role, selected, root, archive in (('base', pin, 'a', 'c'), ('update', pin['update'], 'b', 'd')))
     inputs = {'schema': 1, 'sourceRevision': ORIGIN.revision, 'runId': str(ORIGIN.run),
-              'runAttempt': str(ORIGIN.attempt), 'baseManifest': pin['digest'], 'updateManifest': pin['update']['digest']}
-    media = {'manifest_digest': pin['digest'], 'image_reference': pin['image'] + ':stable',
+              'runAttempt': str(ORIGIN.attempt), 'baseManifest': pin['nativeDigest'], 'updateManifest': pin['update']['nativeDigest']}
+    media = {'manifest_digest': pin['nativeDigest'], 'image_reference': pin['nativeImage'] + '@' + pin['nativeDigest'],
              'image_id': base['bootableRootDigest']}
     cert = pin['bootCertificateDerSha256']
     iso = candidate.descriptor(ISO_BYTES)
@@ -70,14 +71,14 @@ def fixture():
     hashes = lambda name: candidate.descriptor(pilot[name])['sha256']
     pilot['iso/iso-integrity.json'] = encoded({
         'schema': 1, 'kind': 'dakota-type1-live', 'bootType': 'Bls', 'validationOnly': True,
-        'imageOrigin': media['image_reference'], 'manifestDigest': pin['digest'], 'sourceRevision': pin['revision'],
+        'imageOrigin': media['image_reference'], 'manifestDigest': pin['nativeDigest'], 'sourceRevision': pin['revision'],
         'bootableRootDigest': base['bootableRootDigest'], 'archiveSha256': base['archiveSha256'],
         'certificateDerSha256': cert, 'type1IntegritySha256': hashes('integrity.json'),
         'metadataSha256': hashes('iso/dakota-live.json'), 'repartSha256': hashes('iso/dakota-live.repart.json'),
         'isoSha256': iso['sha256'], 'isoBytes': iso['bytes'], 'nixPayloadSha256': kit,
         'foundationRevision': foundation['revision'], 'foundationArchiveSha256': '4' * 64,
         'upstream': {'image': pin['image'], 'repository': pin['repository'], 'release': pin['release'], 'revision': pin['revision'],
-                     'workflowRevision': base['workflowRevision'], 'baseDigest': pin['digest'],
+                     'workflowRevision': base['workflowRevision'], 'installerRevision': pin['installerRevision'], 'baseDigest': pin['digest'],
                      'buildStreamImage': 'registry.gitlab.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2@sha256:' + '7'*64},
     })
     update_bytes = encoded(update)
@@ -101,15 +102,16 @@ def fixture():
                         'rollbackRootVerity': {'updated': base['bootableRootDigest'], 'rolled-back': update['bootableRootDigest']}.get(phase, ''),
                         'rollbackQueued': phase == 'updated',
                         'nix': {'payloadSha256': kit, 'ordinaryUsers': 2, 'daemonActive': True,
-                                'hostNixAbsent': True, 'rootReadOnly': True, 'foundation': foundation.copy(),
+                                'nativeNixMount': True, 'rootReadOnly': True, 'foundation': foundation.copy(),
                                 'privateNixMount': True, 'witness': '/nix/store/' + 'e' * 32 + '-witness'},
                         'bootFiles': {'kernelSha256': '1'*64, 'initrdSha256': '2'*64, 'loaderSha256': '3'*64, 'shimSha256': '4'*64,
                                       'certificateDerSha256': cert, 'entry': 'bootc_bluefin_dakota-test.conf',
                                       'shimPath': '/EFI/dakota/shimx64.efi', 'loaderPath': '/EFI/dakota/grubx64.efi'}}
     qualification = dict(schema=2, isoSha256=iso['sha256'], kitSha256=kit, providers={})
     for index, provider in enumerate(('determinate', 'community')):
-        result = dict(schema=2, isoSha256=iso['sha256'], bootTests=deepcopy(boots), updateTransport='verified-local-oci-archive',
-                      graphical=dict(installer=True, recoveryPage=True, initialSetup=True, gdmLogin=True, waylandSession=True))
+        result = dict(schema=3, isoSha256=iso['sha256'], bootTests=deepcopy(boots), updateTransport='verified-local-oci-archive',
+                      graphical=dict(installer=True, recoveryPage=True, initialSetup=True, gdmLogin=True, waylandSession=True,
+                                     displayHandover=True, liveAccount=True, firstBootLogin=True))
         result['desktop'] = dict(bootID=f'abcdef0{index}-1111-2222-3333-444444444444', isoSha256=iso['sha256'],
                                  provider=provider, foundation=dict(foundation, activated=True))
         for boot in result['bootTests'].values():

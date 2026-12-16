@@ -26,22 +26,39 @@ class PreparedInputs(unittest.TestCase):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(name)
-        base = "sha256:" + "b" * 64
-        update = "sha256:" + "d" * 64
+        pin = json.loads((ROOT / "sources/dakota.json").read_bytes())
+        base = pin["nativeDigest"]
+        update = pin["update"]["nativeDigest"]
         self.write_json("pilot/inputs.json", {"schema": 1, "sourceRevision": CONTEXT["GITHUB_SHA"],
                                              "runId": "42", "runAttempt": "2",
                                              "baseManifest": base, "updateManifest": update})
-        self.write_json("pilot/integrity.json", {"manifestDigest": base})
-        self.write_json("iso-update-integrity.json", {"manifestDigest": update,
+        self.write_json("pilot/integrity.json", {"manifestDigest": base, "vendorManifestDigest": pin["digest"]})
+        self.write_json("iso-update-integrity.json", {"manifestDigest": update, "vendorManifestDigest": pin["update"]["digest"],
                                                      "archiveSha256": sha256(self.root / "update.oci.tar")})
         iso = self.root / "pilot/iso/dakota-live.iso"
         self.write_json("pilot/iso/iso-integrity.json", {
             "nixPayloadSha256": sha256(self.root / "nix-provisioning.tar.gz"),
             "foundationRevision": json.loads((ROOT / "sources/foundation.json").read_bytes())["rev"],
             "foundationArchiveSha256": "a" * 64,
+            "imageOrigin": pin["nativeImage"] + "@" + pin["nativeDigest"],
+            "upstream": {"installerRevision": pin["installerRevision"], "baseDigest": pin["digest"]},
             "validationOnly": True, "manifestDigest": base, "isoSha256": sha256(iso),
             "isoBytes": iso.stat().st_size, "type1IntegritySha256": sha256(self.root / "pilot/integrity.json"),
         })
+
+    def test_requires_pinned_native_origin_and_installer_before_sealing(self):
+        name = "pilot/iso/iso-integrity.json"
+        receipt = json.loads((self.root / name).read_text())
+        upstream = receipt["upstream"]
+        image = receipt["imageOrigin"].split("@")[0]
+        for fields in ({"imageOrigin": image + ":stable"},
+                       {"imageOrigin": image + "@" + upstream["baseDigest"]},
+                       {"upstream": upstream | {"installerRevision": "0" * 40}},
+                       {"upstream": upstream | {"baseDigest": receipt["manifestDigest"]}}):
+            with self.subTest(fields=fields):
+                self.write_json(name, receipt | fields)
+                with self.assertRaises(ValueError):
+                    self.seal()
 
     def test_embedded_nix_must_match_uki_input_before_sealing(self):
         name = "pilot/iso/iso-integrity.json"

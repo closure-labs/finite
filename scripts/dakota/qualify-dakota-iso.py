@@ -29,6 +29,8 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 VERITY = re.compile(r"[0-9a-f]{128}")
 
 INSTALL_GUEST = HERE / "qualify-iso-install.py"
+TARGET_MARKER = "FINITE_DAKOTA_GRAPHICAL_READY"
+SETUP_MARKER = "FINITE_DAKOTA_SETUP_READY"
 INSTALL_MARKER = "FINITE_DAKOTA_ISO_INSTALLED"
 BOOT_MARKER = "FINITE_DAKOTA_ISO_BOOT"
 INSTALL_SIGNALS = runpy.run_path(str(INSTALL_GUEST))
@@ -46,7 +48,8 @@ QEMU_FAILURES = (
     ("qemu-argument", rb"invalid (?:option|parameter)|unsupported option|parameter .* is unexpected"),
 )
 BOOT_STAGES = frozenset((
-    "checking-vm", "graphical-setup-ready", "graphical-session-ready",
+    "checking-vm", "gdm-login-ready", "graphical-session-ready",
+    "login-seat", "login-account", "login-service", "login-session-target", "login-shell", "login-ownership", "login-shell-store",
     "service-started", "observer-started", "secure-boot-verified", "first-boot-services-verified",
     "installed-entry-verified", "encrypted-root-verified", "observer-passed", "nix-first-boot-verified",
     "nix-accounts-ready", "nix-users-verified", "nix-witness-verified",
@@ -60,7 +63,8 @@ BOOT_SCRIPT_FAILURE = re.compile(
 )
 FOUNDATION_FAILURE = re.compile(
     rb"(?m)^Dakota Foundation ([a-z-]{1,20}) failed during "
-    rb"(identity|account|manager|seed|network|activation|verification|setup|session) at line ([1-9][0-9]{0,3})\r?\n"
+    rb"(identity|account|manager|seed|network|activation|verification|cleanup|seat|greeter|shell|login-account|"
+    rb"session|login-service|session-target|ownership|shell-store) at line ([1-9][0-9]{0,3})\r?\n"
 )
 BOOT_SCREEN_TEXT = (
     ("security violation", "security-violation-text"),
@@ -125,15 +129,15 @@ class InstallerGuest(ISO["Guest"]):
             raise self.diagnostic(code)
         super().check_failure()
 
-    def installer_receipt(self):
+    def installer_receipt(self, marker=INSTALL_MARKER, *, timeout=None):
         try:
-            return self.record(INSTALL_MARKER)
+            return self.record(marker, timeout=timeout)
         except InstallerFailure:
             raise
         except (KeyError, OSError, RuntimeError, TypeError, ValueError) as error:
-            if str(error) == f"Timed out waiting for VM evidence: {INSTALL_MARKER}":
+            if str(error) == f"Timed out waiting for VM evidence: {marker}":
                 code = "receipt-timeout"
-            elif str(error) == f"QEMU exited while waiting for VM evidence: {INSTALL_MARKER}":
+            elif str(error) == f"QEMU exited while waiting for VM evidence: {marker}":
                 code = "qemu-exited-before-receipt"
             else:
                 code = "receipt-read-failed"
@@ -324,11 +328,34 @@ def firmware_mode(source, destination, secure):
     replacement.replace(destination)
 
 
-def acceptance_state(path):
+def acceptance_state(path, pin, variant):
+    source = pin if variant == "base" else pin["update"]
     value = json.loads(path.read_text())
-    if not DIGEST.fullmatch(value.get("manifestDigest", "")) or not VERITY.fullmatch(value.get("bootableRootDigest", "")):
-        raise ValueError("Expected exact Dakota manifest and composefs identity")
+    # Both deployments need the persistent Nix mountpoint. The original
+    # Dakota digest identifies the signed parent, never the installed image.
+    if (not isinstance(value, dict) or value.get("variant") != variant
+            or value.get("image") != pin["nativeImage"]
+            or not DIGEST.fullmatch(source["nativeDigest"]) or source["nativeDigest"] == source["digest"]
+            or value.get("manifestDigest") != source["nativeDigest"]
+            or value.get("vendorManifestDigest") != source["digest"]
+            or value.get("sourceRevision") != source["revision"]
+            or value.get("certificateDerSha256") != pin["bootCertificateDerSha256"]
+            or not isinstance(value.get("bootableRootDigest"), str)
+            or not VERITY.fullmatch(value["bootableRootDigest"])):
+        raise ValueError(f"Expected exact native Dakota {variant} manifest and composefs identity")
     return value
+
+
+def validate_media(image, base, pin, iso_sha256, integrity_sha256):
+    vendor = image.get("upstream")
+    if (type(image.get("schema")) is not int or image["schema"] != 1 or image.get("isoSha256") != iso_sha256
+            or image.get("manifestDigest") != base["manifestDigest"]
+            or image.get("bootableRootDigest") != base["bootableRootDigest"]
+            or image.get("imageOrigin") != pin["nativeImage"] + "@" + pin["nativeDigest"]
+            or not isinstance(vendor, dict) or vendor.get("baseDigest") != pin["digest"]
+            or vendor.get("installerRevision") != pin["installerRevision"]
+            or image.get("type1IntegritySha256") != integrity_sha256):
+        raise ValueError("The Dakota ISO differs from the verified builder receipt")
 
 
 def media(archive, receipt, work):
@@ -444,8 +471,10 @@ def validate(receipt, expected):
 
 
 def private_recovery(install):
+    if install.keys() != {"accountCreated", "recoveryKey"} or install["accountCreated"] is not True:
+        raise ValueError("Missing evidence for account creation during the Dakota installation")
     value = install.get("recoveryKey", "")
-    if not re.fullmatch(r"(?:[cbdefghijklnrtuv]{8}-){7}[cbdefghijklnrtuv]{8}", value):
+    if not isinstance(value, str) or not re.fullmatch(r"(?:[cbdefghijklnrtuv]{8}-){7}[cbdefghijklnrtuv]{8}", value):
         raise ValueError("Installer returned no valid Dakota recovery key")
     return value
 
@@ -462,7 +491,7 @@ def validate_nix(nix, provider, payload_sha256, receipts):
             or nix.get("payloadSha256") != payload_sha256
             or nix.get("daemonActive") is not True or nix.get("ordinaryUsers") != 2
             or any(nix.get(field) is not True for field in
-                   ("hostNixAbsent", "rootReadOnly", "privateNixMount"))
+                   ("nativeNixMount", "rootReadOnly", "privateNixMount"))
             or not isinstance(nix.get("witness"), str)
             or not re.fullmatch(r"/nix/store/[0-9a-z]{32}-witness", nix["witness"])):
         raise ValueError("Missing evidence for the requested embedded Nix provider")
@@ -484,28 +513,45 @@ def desktop_arguments(command, revision):
     return result
 
 
-class DesktopGuest(ISO["Guest"]):
-    def check_failure(self):
-        super().check_failure()
-        # Report only fixed diagnostic labels, never the user's configuration.
-        if failure := foundation_failure(self.output, "desktop"):
-            raise RuntimeError("Desktop " + failure)
+def graphical_install(guest, monitor, console, installer, gnome, password):
+    ready = guest.installer_receipt(TARGET_MARKER, timeout=600)
+    with console["open_console"](guest, monitor, installer=True) as ui:
+        installer["install"](ui, ready)
+        # The vendor transfers the seat to GNOME Initial Setup while the
+        # disk is migrating. Require the independent observer's proof before
+        # sending any account input to the new display.
+        setup = guest.installer_receipt(SETUP_MARKER, timeout=600)
+        if setup.keys() != {"displayHandover"} or setup["displayHandover"] is not True:
+            raise ValueError("Missing evidence for the Dakota graphical handover")
+        gnome["initial_setup"](ui, password)
+        recovery = private_recovery(guest.installer_receipt())
+        installer["restart"](ui)
+    # -no-reboot stops the guest at the requested firmware reset.
+    guest.shutdown()
+    return recovery
+
+
+def graphical_login(guest, monitor, console, gnome, password):
+    # Require the real greeter on both the first installed boot and the
+    # connected boot. A successful GIS login on the live ISO proves neither.
+    guest.expect(rb"(?m)^FINITE_DAKOTA_BOOT_STAGE gdm-login-ready\r?$", filter_kernel_messages=True, timeout=1050)
+    with console["open_console"](guest, monitor) as ui:
+        gnome["login"](ui, password)
+    guest.expect(rb"(?m)^FINITE_DAKOTA_BOOT_STAGE graphical-session-ready\r?$", filter_kernel_messages=True, timeout=240)
 
 
 def qualify(args, work):
     if ISO["available_mib"]() < MEMORY_MIB + ISO["RESERVE_MIB"]:
         raise RuntimeError("Host lacks memory for the Dakota ISO plus its reserves")
-    base = acceptance_state(args.integrity)
-    update = acceptance_state(args.update_integrity)
+    pin = json.loads((HERE.parents[1] / "sources/dakota.json").read_text())
+    base = acceptance_state(args.integrity, pin, "base")
+    update = acceptance_state(args.update_integrity, pin, "update")
     image = json.loads(args.iso_integrity.read_text())
     payload_sha256 = payload_digest(image)
     revision = PROOF["foundation_revision"]()
     PROOF["validate_foundation_media"](image, revision)
     iso_sha256 = ISO["file_sha256"](args.iso)
-    if (image.get("schema") != 1 or image.get("isoSha256") != iso_sha256
-            or image.get("manifestDigest") != base["manifestDigest"]
-            or image.get("type1IntegritySha256") != ISO["file_sha256"](args.integrity)):
-        raise ValueError("The Dakota ISO differs from the verified builder receipt")
+    validate_media(image, base, pin, iso_sha256, ISO["file_sha256"](args.integrity))
     if base["manifestDigest"] == update["manifestDigest"] or base["bootableRootDigest"] == update["bootableRootDigest"]:
         raise ValueError("The update must be a distinct bootc deployment")
     firmware = Path(os.environ["FINITE_VM_FIRMWARE_DIR"])
@@ -532,7 +578,6 @@ def qualify(args, work):
     # Per-run, memory-only input for this disposable GNOME user. Never put
     # it on the command line, serial port, artifact or runner log.
     password = secrets.token_hex(12)
-    graphical = {}
     with tpm(state) as device, (work / "install.log").open("xb") as log:
         command = qemu("Finite Dakota ISO Installer", "finite-dakota-iso-install")
         command.extend(ISO["install_media"](args.iso))
@@ -542,18 +587,12 @@ def qualify(args, work):
                                    f"/usr/bin/python3 %d/finite-dakota-qa {args.provider} {payload_sha256} "
                                    + image["foundationArchiveSha256"], graphical=True))
         print("Starting the first Dakota installer VM", flush=True)
-        with InstallerGuest([*command, *device], log, 3000) as guest:
+        with InstallerGuest([*command, *device], log, 3600) as guest:
             check_installed_media(guest, monitor, native["qmp_command"], "install", firmware, work,
                                   separate_kit=False, installer_iso=args.iso)
-            ready = guest.record("FINITE_DAKOTA_GRAPHICAL_READY", timeout=600)
-            with console["open_console"](guest, monitor, installer=True) as ui:
-                installer["install"](ui, ready)
-                recovery = private_recovery(guest.installer_receipt())
-                graphical["installer"] = True
-                installer["restart"](ui)
-                graphical["recoveryPage"] = True
-            # -no-reboot stops the guest at the requested firmware reset.
-            guest.shutdown()
+            recovery = graphical_install(guest, monitor, console, installer, gnome, password)
+            graphical = dict(installer=True, displayHandover=True, initialSetup=True, liveAccount=True,
+                             recoveryPage=True)
 
     print("Starting Dakota MokManager enrollment", flush=True)
     monitor = work / "mok.sock"
@@ -602,11 +641,8 @@ def qualify(args, work):
             with InstalledGuest([*command, *device], log, timeout, phase) as guest:
                 check_installed_media(guest, monitor, native["qmp_command"], phase, firmware, work, separate_kit=False)
                 if phase == "begin":
-                    guest.expect(rb"(?m)^FINITE_DAKOTA_BOOT_STAGE graphical-setup-ready\r?$", timeout=1050)
-                    with console["open_console"](guest, monitor) as ui:
-                        gnome["initial_setup"](ui, password)
-                    guest.expect(rb"(?m)^FINITE_DAKOTA_BOOT_STAGE graphical-session-ready\r?$", timeout=240)
-                    graphical["initialSetup"] = True
+                    graphical_login(guest, monitor, console, gnome, password)
+                    graphical["firstBootLogin"] = True
                 if phase == "recovery":
                     native["unlock"](guest, monitor, phase_work / "unlock.ppm", recovery)
                 observed = guest.installed_receipt(monitor, mok, native)
@@ -638,11 +674,9 @@ def qualify(args, work):
     monitor = boots / "desktop.sock"
     command.extend(installed_devices("desktop", monitor, update_media))
     with tpm(state) as device, (boots / "desktop.log").open("xb") as log:
-        with DesktopGuest([*command, *device], log, 4200) as guest:
+        with InstalledGuest([*command, *device], log, 4200, "desktop") as guest:
             check_installed_media(guest, monitor, native["qmp_command"], "desktop", firmware, work, separate_kit=False)
-            with console["open_console"](guest, monitor) as ui:
-                gnome["login"](ui, password)
-            guest.expect(rb"(?m)^FINITE_DAKOTA_BOOT_STAGE graphical-session-ready\r?$", timeout=240)
+            graphical_login(guest, monitor, console, gnome, password)
             graphical["gdmLogin"] = True
             desktop = guest.record("FINITE_DAKOTA_DESKTOP")
             graphical["waylandSession"] = True
@@ -651,7 +685,7 @@ def qualify(args, work):
             guest.shutdown()
     if ISO["file_sha256"](args.iso) != iso_sha256:
         raise ValueError("Dakota ISO changed during qualification")
-    result = {"schema": 2, "isoSha256": iso_sha256, "bootTests": receipts, "graphical": graphical,
+    result = {"schema": 3, "isoSha256": iso_sha256, "bootTests": receipts, "graphical": graphical,
               "desktop": {**desktop, "isoSha256": iso_sha256},
               "updateTransport": "verified-local-oci-archive"}
     PROOF["validate_stock"](result, args.provider, iso_sha256, payload_sha256, revision)

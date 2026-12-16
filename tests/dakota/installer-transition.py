@@ -1,105 +1,120 @@
-"""Check the patched, pinned Dakota installer before building the ISO.
+"""Exercise the exact vendor display transition before building an ISO.
 
-Run the actual callbacks with stand-ins for GTK, D-Bus and disk operations.
-The graphical VM test separately exercises the compiled resources and logind.
+No display, D-Bus, credentials or device access. The VM independently
+requires the successful order, a usable seat, and a real account.
 """
-from pathlib import Path
+import ast
+import hashlib
+import os
 import runpy
+import shutil
+import stat
+from pathlib import Path
+from types import SimpleNamespace
 import sys
 import unittest
-from unittest.mock import Mock, patch
-import xml.etree.ElementTree as ET
 
 
-def decorator(*args, **kwargs):
-    return lambda function: function
+def method(path, name):
+    tree = ast.parse(path.read_text())
+    found, = (node for node in ast.walk(tree)
+              if isinstance(node, ast.FunctionDef) and node.name == name)
+    return found
+
+
+def simulate(accept_display, ready_at):
+    events = []
+    now = 0
+
+    def sleep(delay):
+        nonlocal now
+        now += delay
+        if now > 60:
+            raise AssertionError('Unbounded vendor wait')
+
+    def command(*args):
+        if args[0] == 'busctl' and args[-1] == 'CreateTransientDisplay':
+            events.append('request')
+            return SimpleNamespace(returncode=int(not accept_display), stderr='test', stdout='')
+        if args == ('pgrep', '-f', 'libexec/gnome-initial-setup'):
+            if now >= ready_at:
+                events.append('setup')
+                return SimpleNamespace(returncode=0)
+            return SimpleNamespace(returncode=1)
+        if args == ('loginctl', 'terminate-user', 'live'):
+            events.append('logout')
+            return
+        raise AssertionError('Unexpected handover action')
+
+    daemon = INSTALLER / 'daemon.py'
+    env = {'__builtins__': {}, 'quiet': command, 'log': lambda _: None,
+           'time': SimpleNamespace(sleep=sleep, monotonic=lambda: now)}
+    for node in ast.parse(daemon.read_text()).body:
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+            key = node.targets[0].id
+            if key in ('LIVE_USER', 'SETUP_PROCESS', 'SETUP_WAIT_SECONDS', 'SETUP_SETTLE_SECONDS'):
+                env[key] = ast.literal_eval(node.value)
+    fragment = ast.Module(body=[method(daemon, '_hand_over')], type_ignores=[])
+    exec(compile(fragment, str(daemon), 'exec'), env)
+    env['_hand_over'](None)
+    return events
 
 
 class Transition(unittest.TestCase):
-    def setUp(self):
-        self.glib = Mock()
-        gtk = Mock(Button=object, Box=object, Template=Mock(side_effect=decorator, Callback=decorator))
-        adw = Mock(AlertDialog=object, Application=object, ApplicationWindow=object,
-                   NavigationPage=object, ActionRow=object)
-        service = Mock(Object=object, method=decorator, signal=decorator)
-        self.dbus = Mock(DBusException=Exception, service=service)
-        with patch.dict(sys.modules, {
-            'dbus': self.dbus, 'dbus.service': service, 'dbus.mainloop': Mock(),
-            'dbus.mainloop.glib': Mock(), 'disks': Mock(), 'origin': Mock(),
-            'gi': Mock(), 'gi.repository': Mock(GLib=self.glib, Gtk=gtk, Adw=adw),
-        }):
-            self.daemon = runpy.run_path(str(SOURCE / 'daemon.py'))['Installer']
-            self.ui = runpy.run_path(str(SOURCE / 'ui/installer.py'))
+    def test_embedded_media_preserves_vendor_session(self):
+        # Compare the exact pinned live-session builder twice in temporary
+        # trees. The two archives are tiny offline fixtures, never real disks.
+        vendor = runpy.run_path(str(INSTALLER.parent / 'build.py'))
+        fixture = runpy.run_path(str(Path(__file__).with_name('iso-installer.py')))['Installer']()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        for source in ('daemon.py', 'ui/installer.py'):
+            shutil.copyfile(INSTALLER / source, fixture.cleanup.parent / Path(source).name)
+        sudoers = fixture.vendor / 'etc/sudoers.d'
+        sudoers.mkdir()
+        (sudoers / 'zz-dakota-live').write_text('# vendor mode fixture\n')
 
-    def test_no_handover_during_progress(self):
-        self.assertFalse(hasattr(self.daemon, 'HandOver'))
-        for name in ('daemon.py', 'ui/installer.py'):
-            source = (SOURCE / name).read_text()
-            self.assertNotIn('terminate-user', source)
-            self.assertNotIn('HandOver', source)
-        app = Mock()
-        application = self.ui['InstallerApp']
-        app._on_progress = lambda *args: application._on_progress(app, *args)
-        application.start_install(app, Mock())
-        for step, progress in [('Preparing', 0.1), ('Moving', 0.6), ('Done', 1.0)]:
-            app.installer.on_progress(step, progress)
-            app._status_content.StepLabel.set_label.assert_called_with(step)
-        self.glib.timeout_add_seconds.assert_not_called()
-        app.win.RestartBar.set_visible.assert_not_called()
-        app.installer.restart.assert_not_called()
+        def assemble(name, tree):
+            root = fixture.root / name
+            etc = root / 'etc'
+            etc.mkdir(parents=True)
+            for path in ('passwd', 'group', 'shadow', 'gshadow'):
+                (etc / path).write_text('wheel:x:10:\n' if path == 'group' else '')
+            vendor['live_session'](etc, root / 'var', tree)
+            return {path.relative_to(root): os.readlink(path) if path.is_symlink() else
+                    (stat.S_IMODE(path.stat().st_mode), hashlib.sha256(path.read_bytes()).hexdigest())
+                    for path in root.rglob('*') if path.is_symlink() or path.is_file()}
 
-    def test_explicit_restart_and_optional_key(self):
-        window = ET.parse(SOURCE / 'ui/installer-window.ui')
-        bar = window.find(".//child[@type='bottom']/object[@id='RestartBar']")
-        self.assertEqual(bar.findtext("property[@name='visible']"), 'False')
-        self.assertEqual(bar.findtext(".//property[@name='label']"), 'Restart Now')
-        self.assertEqual(bar.find(".//signal[@name='clicked']").get('handler'), 'clicked_restart')
-        self.assertNotIn('Keep Using Bluefin', (SOURCE / 'ui/status-display.ui').read_text())
-        for key, queued, warning in [('example', True, ''), ('', False, ''), ('', False, 'MOK failed')]:
-            app = Mock()
-            app.installer.status.return_value = ('finished', 'Done', 1.0, key, queued, warning)
-            self.ui['InstallerApp']._on_finished(app)
-            page = app._status_content
-            page.RecoveryKey.set_label.assert_called_once_with(key)
-            page.RecoveryKeyDisplay.set_visible.assert_called_once_with(bool(key))
-            if queued or warning:
-                page.SecureBootNote.set_visible.assert_called_once_with(True)
-            app.win.RestartBar.set_visible.assert_called_once_with(True)
-            app.installer.restart.assert_not_called()
-            app.win.get_application.return_value = app
-            self.ui['InstallerWindow'].clicked_restart(app.win)
-            app.installer.restart.assert_called_once_with()
+        original = assemble('original', fixture.vendor)
+        extension = fixture.assemble()
+        embedded = assemble('embedded', extension)
+        listing = fixture.cleanup.relative_to(fixture.vendor)
+        self.assertEqual([p for p in original if original[p] != embedded.get(p)], [listing])
+        self.assertEqual((fixture.root / 'embedded' / listing).read_bytes(),
+                         fixture.cleanup.read_bytes() + b'/etc/sudoers.d/zz-finite-nix\n')
+        for hook in [*fixture.desktop, fixture.dropin]:
+            self.assertNotIn(hook.relative_to(extension), embedded)
+        seed = Path('var/lib/finite-installer')
+        self.assertEqual(embedded[seed / 'nix-provisioning.tar.gz'], (0o600, fixture.digest))
+        self.assertEqual(embedded[seed / 'foundation.export.gz'], (0o600, fixture.archive_digest))
 
-    def test_inhibitor_lifetime(self):
-        for failure in ('inhibit', 'prepare', 'move', None):
-            with self.subTest(failure=failure):
-                installer = Mock(_state='preparing')
-                installer._prepare.return_value = ('esp', 'root', 'target')
-                manager = Mock()
-                manager.Inhibit.return_value.take.return_value = 37
-                self.dbus.Interface.return_value = manager
-                if failure == 'inhibit':
-                    manager.Inhibit.side_effect = OSError()
-                elif failure == 'prepare':
-                    installer._prepare.side_effect = OSError()
-                elif failure == 'move':
-                    installer._move.side_effect = OSError()
-                worker = self.daemon._install
-                with patch.dict(worker.__globals__, os=Mock(), log=Mock(), start_flatpak_preinstall=Mock()) as env:
-                    worker(installer, 'disk', True, True)
-                    if failure == 'inhibit':
-                        installer._prepare.assert_not_called()
-                        env['os'].close.assert_not_called()
-                    else:
-                        env['os'].close.assert_called_once_with(37)
-                if failure:
-                    self.assertEqual(installer._failed.call_args.kwargs, {'can_retry': failure != 'move'})
-                else:
-                    installer._failed.assert_not_called()
-                    installer._move.assert_called_once_with('esp', 'root', 'target', True)
-                    self.assertEqual(installer._state, 'finished')
+    def test_live_session_survives_until_setup(self):
+        self.assertEqual(simulate(True, 4), ['request', 'setup', 'logout'])
+
+    def test_fallback_is_not_evidence_of_handover(self):
+        # Neither fallback may count as successful order in the guest.
+        self.assertEqual(simulate(False, 4), ['request', 'logout'])
+        self.assertEqual(simulate(True, 300), ['request', 'logout'])
+
+    def test_gtk_requests_handover_during_migration(self):
+        func = method(INSTALLER / 'ui/installer.py', '_maybe_hand_over')
+        text = ast.unparse(func)
+        self.assertIn("self.installer.status()[0] != 'installing'", text)
+        self.assertIn('self._cover.present()', text)
+        self.assertIn('GLib.timeout_add(COVER_LEAD_MS, self._hand_over)', text)
+        self.assertIn('self.installer.hand_over()', ast.unparse(method(INSTALLER / 'ui/installer.py', '_hand_over')))
 
 
 if __name__ == '__main__':
-    SOURCE = Path(sys.argv.pop(1))
+    INSTALLER = Path(sys.argv.pop(1))
     unittest.main()

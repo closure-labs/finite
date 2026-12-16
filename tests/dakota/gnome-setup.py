@@ -93,6 +93,18 @@ class SetupTests(unittest.TestCase):
                     SETUP['initial_setup'](ui, self.password)
                 self.assertNotIn('private', ui.actions)
 
+    def test_no_password_when_installer_overlaps_or_reports_failed_handover(self):
+        for overlay in ('Starting account setup', 'Installing Bluefin', 'Recovery Key', 'Restart Now'):
+            ui = Console(*PAGES, PASSWORD + ' ' + overlay)
+            with self.assertRaises(TimeoutError):
+                SETUP['initial_setup'](ui, self.password)
+            self.assertNotIn('private', ui.actions)
+        for error in ('Account Setup Could Not Start', 'Installation Failed'):
+            ui = Console(*PAGES, error)
+            with self.assertRaisesRegex(RuntimeError, 'graphical handover'):
+                SETUP['initial_setup'](ui, self.password)
+            self.assertNotIn('private', ui.actions)
+
     def test_failed_or_stuck_summary_is_not_login(self):
         for outcome in (['Setup Failed'], [COMPLETE, 'Setup Failed'], [COMPLETE] * 64):
             with self.assertRaises((TimeoutError, RuntimeError)):

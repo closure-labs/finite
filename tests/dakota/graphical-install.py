@@ -21,7 +21,7 @@ def page(*labels):
 
 WELCOME = page(("Install Bluefin", 640, 60), ("Try Bluefin", 520, 480), ("Install Bluefin", 750, 480))
 DISKS = [("Install", 1000, 60), ("Destination", 300, 120), ("Disk Encryption", 400, 340),
-         ("Secure Boot", 340, 465)]
+         ("Unlock at Startup", 400, 400), ("Automatically", 760, 400), ("Secure Boot", 340, 465)]
 DEST = page(*DISKS, ("64GB · vda", 400, 200))
 DIALOG = [("Erase Disk?", 640, 320), ("Cancel", 550, 470), ("Erase and Install", 720, 470)]
 DISK = ("Installing Bluefin erases everything on Disk (64GB, vda).", 640, 390)
@@ -29,6 +29,8 @@ CONFIRM = page(*DIALOG, DISK)
 PROGRESS = page(("Installing Bluefin", 640, 260))
 SUCCESS = [("Bluefin Is Installed", 640, 190), ("Restart Now", 640, 680)]
 RECOVERY = page(*SUCCESS, ("Recovery Key", 640, 320))
+TOUR = [("Welcome to Bluefin", 640, 340), ("Skip", 520, 485), ("Take Tour", 760, 485)]
+OVERVIEW = ("Type to search", 640, 35)
 
 
 class Console:
@@ -37,6 +39,7 @@ class Console:
         self.clicks = []
         self.events = []
         self.scrolls = []
+        self.keystrokes = []
 
     def wait(self, label, predicate, timeout=120):
         frame = next(self.frames, None)
@@ -56,6 +59,9 @@ class Console:
     def scroll(self, direction, point):
         self.scrolls.append((direction, point))
 
+    def keys(self, *keys):
+        self.keystrokes.append(keys)
+
 
 class TestGraphicalInstall(unittest.TestCase):
     def test_clicks_only_the_lower_welcome_action_then_the_selected_disk_and_explicit_confirmation(self):
@@ -63,9 +69,68 @@ class TestGraphicalInstall(unittest.TestCase):
         DRIVER["install"](ui, READY)
         self.assertEqual(ui.clicks, [(750, 480), (400, 200), (1000, 60), (720, 470)])
         DRIVER["restart"](ui)
-        self.assertEqual(ui.events[-2:], ["installation-started", "recovery-page-visible"])
+        self.assertEqual(ui.events[-3:], ["installation-started", "installer-completion", "recovery-page-visible"])
         self.assertFalse(ui.scrolls)
         self.assertEqual(ui.clicks[-1], (640, 680))
+        self.assertFalse(ui.keystrokes)
+
+    def test_vendor_cover_can_follow_erase_but_a_completion_cannot_replace_handover(self):
+        cover = page(("Starting account setup", 640, 370),
+                     ("Bluefin keeps installing in the background", 640, 425))
+        ui = Console(WELCOME, DEST, DEST, CONFIRM, cover)
+        DRIVER["install"](ui, READY)
+        self.assertEqual(ui.clicks.count((720, 470)), 1)
+        for stale in (CONFIRM, RECOVERY, page(("Starting account setup", 640, 370))):
+            ui = Console(WELCOME, DEST, DEST, CONFIRM, stale)
+            with self.assertRaises(TimeoutError):
+                DRIVER["install"](ui, READY)
+            self.assertEqual(ui.clicks.count((720, 470)), 1)
+
+    def test_refuse_passphrase_or_missing_automatic_unlock_before_selecting_disk(self):
+        rows = [*DISKS[:4], DISKS[-1], ("64GB · vda", 400, 200)]
+        for frame in (page(*rows), page(*rows, ("With a Passphrase", 740, 400)),
+                      page(*rows, DISKS[4], ("Confirm Passphrase", 600, 430))):
+            ui = Console(WELCOME, frame, frame)
+            with self.assertRaises(TimeoutError):
+                DRIVER["install"](ui, READY)
+            self.assertEqual(ui.clicks, [(750, 480)])
+
+    def test_skip_the_tour_once_and_reacquire_the_actual_completion_page(self):
+        modal = page(*TOUR, *SUCCESS, ("Recovery Key", 640, 320))
+        moved = page(("Bluefin Is Installed", 600, 160), ("Recovery Key", 600, 300),
+                     ("Restart Now", 590, 610))
+        ui = Console(modal, moved)
+        DRIVER["restart"](ui)
+        self.assertEqual(ui.keystrokes, [("esc",)])
+        self.assertEqual(ui.clicks, [(590, 610)])
+        for wrong in (PROGRESS, DEST, page()):
+            ui = Console(modal, wrong)
+            with self.assertRaises(TimeoutError):
+                DRIVER["restart"](ui)
+            self.assertEqual(ui.keystrokes, [("esc",)])
+            self.assertFalse(ui.clicks)
+        ui = Console(page(*TOUR[:-1]))
+        with self.assertRaises(TimeoutError):
+            DRIVER["restart"](ui)
+        self.assertFalse(ui.keystrokes)
+        self.assertFalse(ui.clicks)
+
+    def test_never_click_overview_previews_or_send_repeated_escape_to_a_stuck_dialog(self):
+        preview = page(OVERVIEW, ("Try Bluefin", 530, 360), ("Install Bluefin", 700, 360))
+        ui = Console(preview, WELCOME, DEST, DEST, CONFIRM, PROGRESS)
+        DRIVER["install"](ui, READY)
+        self.assertEqual(ui.keystrokes, [("esc",)])
+        self.assertEqual(ui.clicks[0], (750, 480))
+        ui = Console(page(*TOUR, OVERVIEW), page(OVERVIEW, *SUCCESS), RECOVERY)
+        DRIVER["restart"](ui)
+        self.assertEqual(ui.keystrokes, [("esc",), ("esc",)])
+        self.assertEqual(ui.clicks, [(640, 680)])
+        for stuck in (page(*TOUR), page(OVERVIEW, *SUCCESS)):
+            ui = Console(stuck, stuck, RECOVERY)
+            with self.assertRaisesRegex(RuntimeError, "still obscures"):
+                DRIVER["restart"](ui)
+            self.assertEqual(ui.keystrokes, [("esc",)])
+            self.assertFalse(ui.clicks)
 
     def test_focus_click_rechecks_the_current_welcome_button_once(self):
         moved = page(("Try Bluefin", 500, 400), ("Install Bluefin", 710, 400))
@@ -76,6 +141,19 @@ class TestGraphicalInstall(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             DRIVER["install"](ui, READY)
         self.assertEqual(ui.clicks, [(750, 480), (710, 400)])
+
+    def test_short_welcome_still_requires_the_real_pair_of_actions(self):
+        clipped = page(("Install Bluefin", 640, 60), ("Welcome to Bluefin", 640, 215),
+                       ("Try it for as long as you like, or install it now.", 640, 295))
+        ui = Console(clipped, WELCOME, DEST, DEST, CONFIRM, PROGRESS)
+        DRIVER["install"](ui, READY)
+        self.assertEqual(ui.scrolls, [("down", (640, 215))])
+        self.assertEqual(ui.clicks[0], (750, 480))
+        for bad in (clipped, CONFIRM, DEST, page()):
+            ui = Console(clipped, bad)
+            with self.assertRaises(TimeoutError):
+                DRIVER["install"](ui, READY)
+            self.assertFalse(ui.clicks)
 
     def test_scrolling_rechecks_the_target_before_input(self):
         top = page(*DISKS[:-1], ("64GB · vda", 400, 200))
@@ -111,7 +189,7 @@ class TestGraphicalInstall(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             DRIVER["restart"](ui)
         self.assertFalse(ui.clicks)
-        self.assertFalse(ui.events)
+        self.assertNotIn("recovery-page-visible", ui.events)
 
     def test_unverified_device_has_no_input(self):
         for value in ({}, {**READY, "serial": "other"}, {**READY, "disk": "nvme0n1"}):

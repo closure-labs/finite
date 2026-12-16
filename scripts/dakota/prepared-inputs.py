@@ -82,6 +82,14 @@ def describe(root, environment, verifying=False):
     validate_foundation_media(iso, foundation_revision())
     base_manifest = base.get("manifestDigest", "")
     update_manifest = update.get("manifestDigest", "")
+    pin = read_json(Path(__file__).resolve().parents[2] / "sources/dakota.json")
+    if (base_manifest != pin["nativeDigest"] or update_manifest != pin["update"]["nativeDigest"]
+            or base.get("vendorManifestDigest") != pin["digest"]
+            or update.get("vendorManifestDigest") != pin["update"]["digest"]
+            or iso.get("imageOrigin") != pin["nativeImage"] + "@" + pin["nativeDigest"]
+            or iso.get("upstream", {}).get("installerRevision") != pin["installerRevision"]
+            or iso.get("upstream", {}).get("baseDigest") != pin["digest"]):
+        raise ValueError("Dakota installer, source image or native derivation differs from reviewed inputs")
     expected_inputs = {"schema": 1, "baseManifest": base_manifest, "updateManifest": update_manifest,
                        **{name: context[name] for name in ("sourceRevision", "runId", "runAttempt")}}
     kit_hash = files["nix-provisioning.tar.gz"]["sha256"]

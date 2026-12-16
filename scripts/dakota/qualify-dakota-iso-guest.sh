@@ -119,6 +119,17 @@ type1_boot_identity() {
      rootVerity: .composefs.verity, manifestDigest: .image.imageDigest}' <<< "$1"
 }
 
+check_native_origin() {
+  # Only the temporary offline update boots from an OCI archive. Base
+  # boots and rollback must retain the immutable Finite update origin.
+  jq -e '
+    .status.booted.image
+    | .image.transport == "registry"
+      and (.imageDigest | strings | test("^sha256:[0-9a-f]{64}$"))
+      and .image.image == ("ghcr.io/closure-labs/finite-gnome@" + .imageDigest)
+  ' <<< "$1" >/dev/null
+}
+
 check_root_args() {
   local expected=$1 args=$2 arg seen=false
   local -a words=()
@@ -184,6 +195,7 @@ fi
 
 status=$(bootc status --json)
 boot=$(type1_boot_identity "$status")
+if [[ $phase != updated ]]; then check_native_origin "$status"; fi
 root_arg="composefs.digest=v1-sha512-12:$(jq -er .rootVerity <<< "$boot")"
 check_root_args "$root_arg" "$(< /proc/cmdline)"
 
