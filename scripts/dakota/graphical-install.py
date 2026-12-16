@@ -21,18 +21,61 @@ def row_point(screen, disk):
     return screen.point(disk) or screen.point("64gb") or screen.point("64 gb")
 
 
+def welcome_button(screen):
+    # GNOME may use the first click to focus the window. Never repeat
+    # input at a stale coordinate or click the identically named title.
+    if any(screen.has(label) for label in ("destination", "erase disk", "disk encryption", "cancel")):
+        return None
+    for trial in screen.points("try bluefin"):
+        for button in screen.points("install bluefin"):
+            if button[0] > trial[0] and abs(button[1] - trial[1]) <= 16:
+                return button
+    return None
+
+
+def destination(ui, disk):
+    seen = set()
+
+    def disk_page(screen):
+        if screen.has("erase disk") or screen.has("cancel"):
+            raise RuntimeError("Unexpected confirmation before disk selection")
+        # Only fixed labels leave the VM. Never print captured text, disk
+        # contents or a screenshot, even when a layout is unrecognized.
+        row = row_point(screen, disk)
+        for label, found in (("destination-heading", screen.has("destination")), ("target-row", row),
+                             ("encryption-row", screen.has("disk encryption")),
+                             ("secure-boot-row", screen.has("secure boot"))):
+            if found and label not in seen:
+                ui.step("installer-" + label)
+                seen.add(label)
+        return screen.has("destination") and row
+
+    screen = ui.wait("installer-welcome", welcome_button, timeout=240)
+    ui.click(*welcome_button(screen))
+    ui.pause(2)
+    screen = ui.wait("installer-navigation", lambda s: disk_page(s) or welcome_button(s))
+    if welcome_button(screen):
+        ui.step("installer-welcome-still-visible")
+        ui.click(*welcome_button(screen))
+        ui.pause(1)
+        screen = ui.wait("installer-destination", disk_page)
+    else:
+        ui.step("installer-destination")
+
+    # The security group can be below the fold. Verify both settings
+    # before selecting the disk, then re-locate the row after scrolling.
+    if not screen.has("disk encryption", "secure boot"):
+        ui.scroll("down", screen.point("destination"))
+        settings = ui.wait("installer-security", lambda s: s.has("disk encryption", "secure boot")
+                           and not s.has("erase disk") and not s.has("cancel"))
+        ui.scroll("up", settings.point("secure boot"))
+        screen = ui.wait("installer-target-after-scroll", disk_page)
+    return row_point(screen, disk)
+
+
 def install(ui, ready):
     disk = validate_ready(ready)
-    def choice(screen):
-        trial, button = screen.point("try bluefin"), screen.point("install bluefin")
-        return trial and button and button[0] > trial[0] and abs(button[1] - trial[1]) <= 16
-
-    welcome = ui.wait("installer-welcome", choice, timeout=240)
-    ui.click(*welcome.point("install bluefin"))
-    ui.pause(1)
-    destination = ui.wait("installer-destination", lambda s: s.has("destination", "disk encryption",
-                                                                   "secure boot") and row_point(s, disk))
-    ui.click(*row_point(destination, disk))
+    ui.click(*destination(ui, disk))
     ui.pause(1)
     # The header action is above the disk list. Never use a matching word in
     # a subtitle, or send a blind Return to a destructive confirmation.
@@ -54,13 +97,16 @@ def install(ui, ready):
 
 
 def restart(ui):
-    # The observer must first verify that installation finished, that the
-    # key is valid and the exact MOK was queued. Require the live window to
-    # survive the transfer. A login prompt or a black screen fails here.
-    screen = ui.wait("installer-completion", lambda s: s.has("bluefin is installed", "recovery key")
-                     and not s.has("destination") and not s.has("disk encryption"))
+    # The observer has already verified the key and queued MOK. The fixed
+    # restart bar stays visible even when the key is below the fold.
+    def completion(screen):
+        return (not screen.has("destination") and not screen.has("disk encryption")
+                and screen.has("bluefin is installed", "restart now"))
+
+    screen = ui.wait("installer-completion", completion)
+    if not screen.has("recovery key"):
+        ui.scroll("down", screen.point("bluefin is installed"))
+        screen = ui.wait("installer-recovery", lambda s: s.has("recovery key", "restart now")
+                         and not s.has("destination") and not s.has("disk encryption"))
     ui.step("recovery-page-visible")
-    if not screen.point("restart now"):
-        ui.scroll_down()
-        screen = ui.wait("installer-restart", lambda s: s.point("restart now"))
     ui.click(*screen.point("restart now"))

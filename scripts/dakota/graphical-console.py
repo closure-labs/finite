@@ -14,6 +14,9 @@ import time
 HEADER = re.compile(rb'P6\n([1-9][0-9]{0,4}) ([1-9][0-9]{0,4})\n255\n')
 MAX_BYTES = 32 * 1024 * 1024
 CONTRAST = bytes(max(0, min(255, (225 - value) * 3)) for value in range(256))
+# The light-background pass above collapses most dark GTK surfaces to
+# white. Keep midtones and text edges for the installer's switch rows.
+MIDTONES = bytes(max(0, min(255, (value - 50) * 255 // 150)) for value in range(256))
 BUTTON = bytes(max(0, min(255, (248 - value) * 2)) for value in range(256))
 BUTTON_EDGE = re.compile(rb'([\x10-\x96])\1{7,}')
 PUNCTUATION = {' ': 'spc', '-': 'minus', ',': 'comma'}
@@ -141,11 +144,12 @@ def check_label(label):
 
 
 class Console:
-    def __init__(self, guest, channel, path):
+    def __init__(self, guest, channel, path, *, installer=False):
         self.guest = guest
         self.channel = channel
         self.path = path
         self.size = None
+        self.installer = installer
 
     def pause(self, seconds):
         until = time.monotonic() + seconds
@@ -199,6 +203,11 @@ class Console:
         self.pause(0.02)
         lines.extend(recognize(width, height, button_view(width, green)))
         self.pause(0.02)
+        if self.installer:
+            # Same private frame. Preserve separate word boxes for every
+            # pass so two partial labels can never prove a single phrase.
+            lines.extend(recognize(width, height, green.translate(MIDTONES)))
+            self.pause(0.02)
         return Screen(width, height, lines, green)
 
     def wait(self, label, predicate, timeout=120):
@@ -244,16 +253,21 @@ class Console:
         self.move(x, y)
         self.button('left')
 
-    def scroll_down(self):
+    def scroll(self, direction, point):
+        if direction not in ('up', 'down'):
+            raise ValueError('Invalid graphical VM scroll direction')
         if not self.size:
             raise RuntimeError('Cannot scroll before graphical VM display detection')
-        self.move(self.size[0] // 2, self.size[1] // 2)
+        # The dialog need not be centred. Wheel events must land in
+        # the scrolled content, never over a fixed header or footer.
+        self.move(*point)
         for _ in range(4):
-            self.button('wheel-down')
+            self.button('wheel-' + direction)
+        self.pause(0.6)
 
 
 @contextmanager
-def open_console(guest, monitor):
+def open_console(guest, monitor, *, installer=False):
     monitor = Path(monitor).resolve()
     with tempfile.TemporaryDirectory(prefix='gui-', dir=monitor.parent) as directory, \
             socket.socket(socket.AF_UNIX) as connection:
@@ -267,7 +281,7 @@ def open_console(guest, monitor):
             raise RuntimeError('Missing graphical VM monitor')
         connection.connect(str(monitor))
         with connection.makefile('rwb') as channel:
-            ui = Console(guest, channel, Path(directory) / 'screen.ppm')
+            ui = Console(guest, channel, Path(directory) / 'screen.ppm', installer=installer)
             if 'QMP' not in ui.message():
                 raise RuntimeError('Invalid graphical VM greeting')
             ui.command('qmp_capabilities')

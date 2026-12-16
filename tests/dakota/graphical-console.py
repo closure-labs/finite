@@ -86,6 +86,22 @@ class GraphicalConsoleTests(unittest.TestCase):
             self.assertEqual(GUI["button_view"](len(row), row[:-8] + b"\x38" * 8), b"\xff" * len(row))
             self.assertEqual(GUI["button_view"](10, row), b"\xff" * len(row))
 
+    def test_installer_reads_midtone_rows_in_the_same_frame(self):
+        self.ui.installer = True
+        self.path.write_bytes(b"P6\n16 8\n255\n" + b"\x00\x32\x00\x00\xc8\x00" * 64)
+        self.channel.readline.return_value = response({"return": {}})
+        with patch("subprocess.check_output") as ocr:
+            ocr.side_effect = [token("Destination", 0, 0), token("Install", 0, 0),
+                               token("Disk", 0, 0) + token("Encryption", 12, 0)]
+            frame = self.ui.screen()
+        self.assertTrue(frame.has("destination", "disk encryption", "install"))
+        self.assertFalse(frame.has("install disk"))
+        self.assertEqual(len(self.messages()), 1)
+        self.assertFalse(self.path.exists())
+        self.assertEqual(ocr.call_count, 3)
+        self.assertTrue(ocr.call_args_list[2].kwargs["input"].startswith(
+            b"P5\n32 16\n255\n\x00\x00\xff\xff"))
+
     def test_ocr_geometry_and_lines(self):
         with patch("subprocess.check_output") as ocr:
             ocr.return_value = (
@@ -126,17 +142,21 @@ class GraphicalConsoleTests(unittest.TestCase):
         self.ui.keys("alt", "n")
         self.ui.type_text("F-8, x")
         self.ui.click(639, 399)
-        self.ui.scroll_down()
+        self.ui.scroll("down", (320, 200))
+        self.ui.scroll("up", (100, 100))
+        with self.assertRaises(ValueError):
+            self.ui.scroll("left", (0, 0))
         messages = self.messages()
         self.assertEqual([[k["data"] for k in msg["arguments"]["keys"]] for msg in messages[:7]],
                          [["alt", "n"], ["shift", "f"], ["minus"], ["8"], ["comma"], ["spc"], ["x"]])
         events = [msg["arguments"]["events"] for msg in messages[7:]]
         self.assertEqual([event["data"]["value"] for event in events[0]], [16371, 16363])
-        self.assertEqual([event["data"]["value"] for event in events[3]], [16396, 16404])
+        self.assertEqual([event["data"]["value"] for event in events[3]], [8204, 8212])
         self.assertEqual([(e["data"]["button"], e["data"]["down"])
                           for batch in events for e in batch if e["type"] == "btn"],
                          [("left", True), ("left", False)]
-                         + [("wheel-down", True), ("wheel-down", False)] * 4)
+                         + [("wheel-down", True), ("wheel-down", False)] * 4
+                         + [("wheel-up", True), ("wheel-up", False)] * 4)
 
     def test_guest_and_clock_fail_closed(self):
         self.guest.read_console.return_value = False

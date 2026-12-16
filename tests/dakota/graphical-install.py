@@ -36,10 +36,11 @@ class Console:
         self.frames = iter(frames)
         self.clicks = []
         self.events = []
+        self.scrolls = []
 
     def wait(self, label, predicate, timeout=120):
-        frame = next(self.frames)
-        if not predicate(frame):
+        frame = next(self.frames, None)
+        if frame is None or not predicate(frame):
             raise TimeoutError(label)
         return frame
 
@@ -52,6 +53,9 @@ class Console:
     def pause(self, _):
         pass
 
+    def scroll(self, direction, point):
+        self.scrolls.append((direction, point))
+
 
 class TestGraphicalInstall(unittest.TestCase):
     def test_clicks_only_the_lower_welcome_action_then_the_selected_disk_and_explicit_confirmation(self):
@@ -59,8 +63,55 @@ class TestGraphicalInstall(unittest.TestCase):
         DRIVER["install"](ui, READY)
         self.assertEqual(ui.clicks, [(750, 480), (400, 200), (1000, 60), (720, 470)])
         DRIVER["restart"](ui)
-        self.assertEqual(ui.events, ["installation-started", "recovery-page-visible"])
+        self.assertEqual(ui.events[-2:], ["installation-started", "recovery-page-visible"])
+        self.assertFalse(ui.scrolls)
         self.assertEqual(ui.clicks[-1], (640, 680))
+
+    def test_focus_click_rechecks_the_current_welcome_button_once(self):
+        moved = page(("Try Bluefin", 500, 400), ("Install Bluefin", 710, 400))
+        ui = Console(WELCOME, moved, DEST, DEST, CONFIRM, PROGRESS)
+        DRIVER["install"](ui, READY)
+        self.assertEqual(ui.clicks, [(750, 480), (710, 400), (400, 200), (1000, 60), (720, 470)])
+        ui = Console(WELCOME, moved, WELCOME)
+        with self.assertRaises(TimeoutError):
+            DRIVER["install"](ui, READY)
+        self.assertEqual(ui.clicks, [(750, 480), (710, 400)])
+
+    def test_scrolling_rechecks_the_target_before_input(self):
+        top = page(*DISKS[:-1], ("64GB · vda", 400, 200))
+        security = page(*DISKS[2:])
+        moved = page(*DISKS[:2], ("vda", 385, 188))
+        ui = Console(WELCOME, top, security, moved, moved, CONFIRM, PROGRESS)
+        DRIVER["install"](ui, READY)
+        self.assertEqual(ui.scrolls, [("down", (300, 120)), ("up", (340, 465))])
+        self.assertEqual(ui.clicks[1], (385, 188))
+        for invalid in (page(*DISKS[:2], ("64GB · vdb", 385, 188)), page()):
+            ui = Console(WELCOME, top, security, invalid)
+            with self.assertRaises(TimeoutError):
+                DRIVER["install"](ui, READY)
+            self.assertEqual(ui.clicks, [(750, 480)])
+
+    def test_no_input_when_confirmation_appears_early_or_security_is_incomplete(self):
+        ui = Console(WELCOME, CONFIRM)
+        with self.assertRaises(RuntimeError):
+            DRIVER["install"](ui, READY)
+        self.assertEqual(ui.clicks, [(750, 480)])
+        for setting in DISKS[2:]:
+            ui = Console(WELCOME, page(*DISKS[:2], ("vda", 400, 200)), page(setting))
+            with self.assertRaises(TimeoutError):
+                DRIVER["install"](ui, READY)
+            self.assertEqual(ui.clicks, [(750, 480)])
+
+    def test_recovery_key_below_the_fold_is_required_before_restart(self):
+        ui = Console(page(*SUCCESS), page(("Recovery Key", 600, 300), ("Restart Now", 600, 650)))
+        DRIVER["restart"](ui)
+        self.assertEqual(ui.scrolls, [("down", (640, 190))])
+        self.assertEqual(ui.clicks, [(600, 650)])
+        ui = Console(page(*SUCCESS), page(*SUCCESS))
+        with self.assertRaises(TimeoutError):
+            DRIVER["restart"](ui)
+        self.assertFalse(ui.clicks)
+        self.assertFalse(ui.events)
 
     def test_unverified_device_has_no_input(self):
         for value in ({}, {**READY, "serial": "other"}, {**READY, "disk": "nvme0n1"}):

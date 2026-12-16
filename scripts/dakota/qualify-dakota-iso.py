@@ -546,7 +546,7 @@ def qualify(args, work):
             check_installed_media(guest, monitor, native["qmp_command"], "install", firmware, work,
                                   separate_kit=False, installer_iso=args.iso)
             ready = guest.record("FINITE_DAKOTA_GRAPHICAL_READY", timeout=600)
-            with console["open_console"](guest, monitor) as ui:
+            with console["open_console"](guest, monitor, installer=True) as ui:
                 installer["install"](ui, ready)
                 recovery = private_recovery(guest.installer_receipt())
                 graphical["installer"] = True
