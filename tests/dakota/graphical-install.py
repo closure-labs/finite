@@ -41,12 +41,14 @@ class Console:
         self.events = []
         self.scrolls = []
         self.keystrokes = []
+        self.waits = []
 
     def wait(self, label, predicate, timeout=120):
-        frame = next(self.frames, None)
-        if frame is None or not predicate(frame):
-            raise TimeoutError(label)
-        return frame
+        self.waits.append((label, timeout))
+        for frame in self.frames:
+            if predicate(frame):
+                return frame
+        raise TimeoutError(label)
 
     def click(self, x, y):
         self.clicks.append((x, y))
@@ -117,10 +119,12 @@ class TestGraphicalInstall(unittest.TestCase):
         modal = page(*TOUR, *SUCCESS, ("Recovery Key", 640, 320))
         moved = page(("Finite Is Installed", 600, 160), ("Recovery Key", 600, 300),
                      ("Restart Now", 590, 610))
-        ui = Console(modal, moved)
-        DRIVER["restart"](ui)
-        self.assertEqual(ui.keystrokes, [("esc",)])
-        self.assertEqual(ui.clicks, [(590, 610)])
+        for delay in ((), (modal, modal), (modal, page())):
+            ui = Console(modal, *delay, moved)
+            DRIVER["restart"](ui)
+            self.assertEqual(ui.keystrokes, [("esc",)])
+            self.assertEqual(ui.clicks, [(590, 610)])
+            self.assertIn(("installer-dismissed-tour", 15), ui.waits)
         for wrong in (PROGRESS, DEST, page()):
             ui = Console(modal, wrong)
             with self.assertRaises(TimeoutError):
@@ -135,7 +139,7 @@ class TestGraphicalInstall(unittest.TestCase):
 
     def test_never_click_overview_previews_or_send_repeated_escape_to_a_stuck_dialog(self):
         preview = page(OVERVIEW, ("Try Finite", 530, 360), ("Install Finite", 700, 360))
-        ui = Console(preview, WELCOME, DEST, DEST, CONFIRM)
+        ui = Console(preview, preview, WELCOME, DEST, DEST, CONFIRM)
         DRIVER["install"](ui, READY)
         self.assertEqual(ui.keystrokes, [("esc",)])
         self.assertEqual(ui.clicks[0], (750, 480))
@@ -143,12 +147,33 @@ class TestGraphicalInstall(unittest.TestCase):
         DRIVER["restart"](ui)
         self.assertEqual(ui.keystrokes, [("esc",), ("esc",)])
         self.assertEqual(ui.clicks, [(640, 680)])
-        for stuck in (page(*TOUR), page(OVERVIEW, *SUCCESS)):
-            ui = Console(stuck, stuck, RECOVERY)
+        for stuck in (page(*TOUR, *SUCCESS), page(OVERVIEW, *SUCCESS)):
+            ui = Console(stuck, stuck, stuck)
+            with self.assertRaisesRegex(TimeoutError, "installer-dismissed-"):
+                DRIVER["restart"](ui)
+            self.assertEqual(ui.keystrokes, [("esc",)])
+            self.assertFalse(ui.clicks)
+            ui = Console(stuck, page(), stuck, RECOVERY)
             with self.assertRaisesRegex(RuntimeError, "still obscures"):
                 DRIVER["restart"](ui)
             self.assertEqual(ui.keystrokes, [("esc",)])
             self.assertFalse(ui.clicks)
+
+    def test_overlay_returning_during_recovery_or_confirmation_stops_input(self):
+        modal = page(*TOUR, *SUCCESS, ("Recovery Key", 640, 320))
+        ui = Console(modal, page(*SUCCESS), modal, RECOVERY)
+        with self.assertRaisesRegex(RuntimeError, "obscures the active installer"):
+            DRIVER["restart"](ui)
+        self.assertEqual(ui.keystrokes, [("esc",)])
+        self.assertFalse(ui.clicks)
+        self.assertNotIn("recovery-page-visible", ui.events)
+        preview = page(OVERVIEW, *DIALOG, DISK)
+        ui = Console(WELCOME, DEST, DEST, preview, CONFIRM)
+        with self.assertRaisesRegex(RuntimeError, "obscures the active installer"):
+            DRIVER["install"](ui, READY)
+        self.assertFalse(ui.keystrokes)
+        self.assertEqual(ui.clicks, [(750, 480), (400, 200), (1000, 60)])
+        self.assertNotIn("installer-erase-submitted", ui.events)
 
     def test_focus_click_rechecks_the_current_welcome_button_once(self):
         moved = page(("Try Finite", 500, 400), ("Install Finite", 710, 400))
