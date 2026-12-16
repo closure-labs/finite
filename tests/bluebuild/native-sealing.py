@@ -160,6 +160,73 @@ class DakotaProfile(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'differs from the pinned Dakota image'):
                 module.check_boot_files(root, pin, root)
 
+    def test_dakota_checks_installed_branding_before_and_after_sealing(self):
+        import branding
+        module = sealer.dakota
+        pin = module.verifier_pin(module.PROFILE)
+        self.assertEqual(pin['bootFiles'][branding.INITRD], module.source_pin()['vendorInitrdSha256'])
+        for sealed in (False, True):
+            with self.subTest(sealed=sealed), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory) / 'root'
+                branding.stage(root)
+                expected = (ROOT / json.loads((ROOT / 'sources/boot-signing.json').read_text())['certificate'])
+                for relative in ('usr/bin/bootc', module.CERT, *pin['bootFiles']):
+                    path = root / (relative.replace('usr/lib/modules/', 'kernel/') if sealed else relative)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(expected.read_bytes() if relative == module.CERT else b'fixture')
+                digest = hashlib.sha256(b'fixture').hexdigest()
+                lock = {**pin, 'bootcSha256': digest, 'bootFiles': dict.fromkeys(pin['bootFiles'], digest)}
+                with patch.object(module.subprocess, 'run'):
+                    module.check_boot_files(root, lock, root.parent, sealed=sealed)
+                    (root / 'usr/lib/os-release').write_text('PRETTY_NAME="Bluefin"\n')
+                    with self.assertRaisesRegex(ValueError, 'os-release'):
+                        module.check_boot_files(root, lock, root.parent, sealed=sealed)
+
+    def test_dakota_signed_sections_bind_branding_and_original_vendor_bytes(self):
+        import branding
+        kernel = b'pinned kernel'
+        vendor = b'pinned initramfs fixture'
+        selected = dict(vendorInitrdSha256=hashlib.sha256(vendor).hexdigest(),
+                        nativeInitrdSha256=hashlib.sha256(branding.append_watermark(vendor)).hexdigest())
+        with tempfile.TemporaryDirectory() as directory, patch.object(sealer.dakota, 'source_pin', return_value=selected):
+            root = Path(directory)
+            initrd = root / 'kernel/release/initramfs.img'
+            initrd.parent.mkdir(parents=True)
+            initrd.write_bytes(vendor)
+            pin = {'kernelRelease': 'release', 'bootFiles': {
+                'usr/lib/modules/release/vmlinuz': hashlib.sha256(kernel).hexdigest(),
+                'usr/lib/modules/release/initramfs.img': selected['vendorInitrdSha256']}}
+            release = root / 'usr/lib/os-release'
+            release.parent.mkdir(parents=True)
+            release.write_text('PRETTY_NAME="Finite"\n')
+            branded = sealer.dakota.branded_initrd(initrd, pin)
+            self.assertEqual(initrd.read_bytes(), vendor)
+            self.assertTrue(branded.startswith(vendor))
+            self.assertIn((ROOT / 'files/dakota/branding/watermark.png').read_bytes(), branded[len(vendor):])
+            sections = {'.linux': kernel, '.osrel': release.read_bytes(), '.initrd': branded}
+
+            def extract(command):
+                section = command[3].removeprefix('--only-section=')
+                command[-1].write_bytes(sections[section])
+
+            def verify():
+                sealer.verification.verify_dakota_sections(root / 'fixture.efi', root, pin, root)
+
+            with patch.object(sealer.verification, 'run', side_effect=extract):
+                verify()
+                for section, wrong in (('.linux', b'other kernel'), ('.osrel', b'PRETTY_NAME="Bluefin"\n'),
+                                       ('.initrd', vendor), ('.initrd', branded + b'extra'),
+                                       ('.initrd', b'X' + branded[1:])):
+                    with self.subTest(section=section), patch.dict(sections, {section: wrong}), \
+                            self.assertRaisesRegex(ValueError, 'unexpected Dakota ' + section):
+                        verify()
+                for key in selected:
+                    with self.subTest(pin=key), patch.dict(selected, {key: '0' * 64}), self.assertRaises(ValueError):
+                        verify()
+                initrd.write_bytes(branded)
+                with self.assertRaisesRegex(ValueError, 'vendor initramfs'):
+                    verify()
+
     def test_failed_final_verification_leaves_no_candidate_archive(self):
         def fail(args, secret, output):
             output.write_bytes(b'unverified')

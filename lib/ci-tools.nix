@@ -18,7 +18,7 @@ in {
   scanner-tools = shells.scannerTools;
   native-boot-tools = pkgs.buildEnv {
     name = "finite-native-boot-tools";
-    paths = with pkgs; [systemdUkify sbsigntool libfaketime binutils openssl skopeo umoci python3];
+    paths = with pkgs; [systemdUkify sbsigntool libfaketime binutils openssl skopeo umoci python3 zstd];
     pathsToLink = ["/bin"];
   };
   native-bootc = import ./native-bootc.nix {inherit system;};

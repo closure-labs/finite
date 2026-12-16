@@ -20,6 +20,6 @@ in {
     pathsToLink = ["/bin"];
   };
   release = pkgs.mkShell {
-    packages = scannerPackages ++ [pkgs.curl];
+    packages = scannerPackages ++ [pkgs.curl pkgs.zstd];
   };
 }

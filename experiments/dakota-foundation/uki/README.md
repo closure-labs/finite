@@ -2,13 +2,29 @@
 
 This x86-64 candidate adds a Unified Kernel Image (UKI) to the Dakota
 Foundation desktop. It keeps Dakota's shim, MokManager and signed systemd-boot.
-Finite signs the UKI containing Dakota's kernel, initrd, systemd stub and
-command line. The signed command line commits to the SHA-512 composefs digest
-of the operating system. Each candidate is imported again from its finished
+Finite signs the UKI containing Dakota's kernel and systemd stub, the
+branded initramfs, OS identity and command line. The signed command line
+commits to the SHA-512 composefs digest of the operating system.
+Each candidate is imported again from its finished
 OCI archive and checked against that digest and the expected public signing
 certificate. The authenticated root and UKI cover the OS. User data and Nix
 state have their own storage and recovery requirements.
 [bootc sealed images](https://github.com/bootc-dev/bootc/blob/v1.17.5/docs/src/building/bootc-sealed-images.7.md)
+
+## Boot identity
+
+The desktop and boot menu share Finite's `/usr/lib/os-release`. The signer
+embeds that file in the UKI's `.osrel` section. bootc reads it to generate
+the systemd-boot entry. The pinned Dakota initramfs remains intact in the
+image. For the signed `.initrd` section, Finite appends a small CPIO archive
+that replaces Plymouth's watermark. The firmware logo and disk unlock
+prompt still use Dakota's theme.
+
+The verifier reopens the completed OCI archive and checks the OS identity
+and artwork against the repository inputs. It verifies the retained vendor
+initramfs against the Dakota pin, reconstructs the branded bytes and checks
+the entire `.initrd` section. It also compares `.osrel` with the installed
+file and checks the kernel against its original pin.
 
 ## AppArmor on the Foundation UKI
 

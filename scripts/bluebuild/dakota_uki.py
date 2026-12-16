@@ -4,19 +4,25 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 import native_oci as oci
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'scripts/dakota'))
 PROFILE = 'finite-dakota-foundation'
 CERT = 'usr/share/finite/secure-boot/finite-boot.pem'
+
+
+def source_pin(root=ROOT):
+    return json.loads((root / 'sources/dakota.json').read_bytes())
 
 
 def verifier_pin(profile, root=ROOT):
     if profile != PROFILE:
         return json.loads((root / 'sources/native-composefs-verifier.json').read_text())
     lock = json.loads((root / 'sources/dakota-uki-verifier.json').read_text())
-    upstream = json.loads((root / 'sources/dakota.json').read_text())
+    upstream = source_pin(root)
     if (lock['sourceImage'] != upstream['image'] or lock['sourceDigest'] != upstream['digest']
             or lock['sourceRevision'] != upstream['revision']
             or lock['bootFiles']['usr/lib/dakota/secure-boot/dakota-secure-boot.der'] != upstream['bootCertificateDerSha256']):
@@ -75,6 +81,8 @@ def check_boot_files(root, lock, work, sealed=False):
         path = root / relative
         if path.resolve() != path or not path.is_file() or oci.sha256(path) != digest:
             raise ValueError('Boot input differs from the pinned Dakota image: ' + relative)
+    import branding
+    branding.check_root(root, source_pin())
     path = root / CERT
     production = ROOT / json.loads((ROOT / 'sources/boot-signing.json').read_text())['certificate']
     if (path.resolve() != path or not path.is_file() or path.stat().st_size != production.stat().st_size
@@ -84,6 +92,16 @@ def check_boot_files(root, lock, work, sealed=False):
     subprocess.run(['openssl', 'x509', '-inform', 'DER', '-in', root / 'usr/lib/dakota/secure-boot/dakota-secure-boot.der',
                     '-out', pem], check=True)
     subprocess.run(['sbverify', '--cert', pem, root / 'usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed'], check=True)
+
+
+def branded_initrd(path, lock):
+    """Keep the reviewed image intact and overlay only the early Plymouth watermark."""
+    import branding
+    selected = source_pin()
+    vendor = lock['bootFiles'][f'usr/lib/modules/{lock["kernelRelease"]}/initramfs.img']
+    if vendor != selected['vendorInitrdSha256']:
+        raise ValueError('Dakota UKI and Type 1 initramfs pins differ')
+    return branding.branded_initrd(path.read_bytes(), selected)
 
 
 def podman_command(lock, executable, mounts=()):

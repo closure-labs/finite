@@ -25,12 +25,16 @@ if [[ $# == 4 ]]; then
     camera_inputs+=(scripts/dakota/xps9350-webcam/softisp/ov02c10.yaml)
 fi
 git -C "$repo" diff --quiet HEAD -- experiments/dakota-foundation "${camera_inputs[@]}" \
+    scripts/dakota/branding.py files/dakota/branding/ files/system/usr/share/finite/finite-logo.png \
     .tack/ lib/project-policy.nix sources/{foundation,boot-signing,dakota,dakota-determinate-successor,dakota-community-nix}.json \
     flake.nix flake.lock scripts/dakota/provisioning-payload.nix lib/{native,community}-nix-backport.nix \
     patches/nix/ "$certificate" || {
     echo 'Commit the image inputs before building a revision-labeled UKI root.' >&2
     exit 1
 }
+# Both UKI roots use the same display identity as the installed pilot. A
+# caller may use umask 077 for its signing key, so stage public paths separately.
+(umask 022 && python3 "$repo/scripts/dakota/branding.py" stage "$context/branding")
 # Stage only the two files exported by the pinned Foundation aspect. Keep
 # the base image directory modes and do not copy a Nix closure into /usr.
 overlay=$(nix build --impure --no-update-lock-file --no-write-lock-file --no-link --print-out-paths \

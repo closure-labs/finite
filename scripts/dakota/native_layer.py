@@ -5,12 +5,14 @@ original vendor config and manifest in this build archive so verification can
 reconstruct the addition from the pinned source without a registry lookup.
 """
 import argparse
+import binascii
 from contextlib import closing
-import gzip
+import hashlib
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import struct
 import sys
 import tarfile
 import tempfile
@@ -18,54 +20,109 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import branding
 import vendor_oci as oci
 from native_oci import CONFIG, LAYER, blob_name, descriptor
 
 MOUNT = ROOT / "experiments/dakota-foundation/native/nix.mount"
 SYSTEM = "usr/lib/systemd/system"
 PROJECT = "https://github.com/closure-labs/finite"
+IDENTITY = {
+    "org.opencontainers.image.source": PROJECT,
+    "org.opencontainers.image.title": "Finite",
+    "org.opencontainers.image.url": PROJECT,
+    "org.opencontainers.image.vendor": "Closure Labs",
+}
 
 
-def mount_layer():
-    """Add three root-owned paths. Keep the vendor parent directory metadata."""
+class LayerWriter:
+    """Stream a reproducible gzip member of stored DEFLATE blocks.
+
+    The initramfs is already compressed. Even at level zero, gzip.GzipFile
+    splits large writes differently on Python 3.12 and 3.14. Use fixed blocks
+    instead (RFC 1951 §3.2.4 and RFC 1952 §2.3.1), with no timestamp or name.
+    """
+
+    BLOCK = 0xffff
+
+    def __init__(self):
+        self.stream = io.BytesIO()
+        self.stream.write(bytes.fromhex("1f 8b 08 00 00 00 00 00 00 ff"))
+        self.digest = hashlib.sha256()
+        self.size = self.crc = 0
+
+    def write(self, chunk):
+        length = len(chunk)
+        self.digest.update(chunk)
+        self.size += length
+        self.crc = binascii.crc32(chunk, self.crc)
+        # Non-final stored block, with LEN and its one's complement.
+        self.stream.write(struct.pack("<BHH", 0, length, length ^ self.BLOCK))
+        self.stream.write(chunk)
+        return length
+
+    def finish(self):
+        # Empty final block, then the gzip CRC32 and uncompressed size.
+        self.stream.write(struct.pack("<BHHII", 1, 0, self.BLOCK, self.crc, self.size % (1 << 32)))
+        return self.stream.getvalue()
+
+
+def write_layer(tar, files):
+    """Install the mount and reviewed branding without replacing parent metadata."""
     if MOUNT.is_symlink() or not MOUNT.is_file():
         raise ValueError("Expected the reviewed native nix.mount unit")
-    data = MOUNT.read_bytes()
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as tar:
-        directory = tarfile.TarInfo("nix")
+    # These two parent directories are absent from both vendor deployments.
+    # Composefs must see their metadata before the artwork file is imported.
+    directories = ["nix"]
+    if "usr/share/finite/branding/finite.png" in files:
+        directories.extend(("usr/share/finite", "usr/share/finite/branding"))
+    for name in directories:
+        directory = tarfile.TarInfo(name)
         directory.type, directory.mode = tarfile.DIRTYPE, 0o755
         tar.addfile(directory)
-        unit = tarfile.TarInfo(f"{SYSTEM}/nix.mount")
-        unit.size, unit.mode = len(data), 0o644
-        tar.addfile(unit, io.BytesIO(data))
-        link = tarfile.TarInfo(f"{SYSTEM}/local-fs.target.wants/nix.mount")
-        link.type, link.mode, link.linkname = tarfile.SYMTYPE, 0o777, "../nix.mount"
-        tar.addfile(link)
-    return buf.getvalue()
+    unit = f"{SYSTEM}/nix.mount"
+    data = MOUNT.read_bytes()
+    add(tar, unit, len(data), io.BytesIO(data))
+    link = tarfile.TarInfo(f"{SYSTEM}/local-fs.target.wants/nix.mount")
+    link.type, link.mode, link.linkname = tarfile.SYMTYPE, 0o777, "../nix.mount"
+    tar.addfile(link)
+    if not all(isinstance(name, str) for name in files):
+        raise ValueError("Invalid native branding path")
+    names = {unit, link.name, *files}
+    if any(str(parent) in names for name in names for parent in PurePosixPath(name).parents):
+        raise ValueError("Conflicting native branding paths")
+    for name, content in sorted(files.items()):
+        path = PurePosixPath(name)
+        if (str(path) != name or not name.startswith("usr/") or "\0" in name
+                or any(part == ".." or part.startswith(".wh.") for part in path.parts)
+                or name in (unit, link.name)
+                or not isinstance(content, bytes) or not content):
+            raise ValueError("Invalid native branding entry")
+        add(tar, name, len(content), io.BytesIO(content))
 
 
-def derive(manifest, config, source_digest):
-    """Construct only the new bytes from already authenticated inputs."""
-    raw = mount_layer()
-    # Registry transports can otherwise recompress and reidentify this layer.
-    # A stored DEFLATE block avoids implementation-dependent compression.
-    buf = io.BytesIO()
-    with gzip.GzipFile(fileobj=buf, filename="", mode="wb", mtime=0, compresslevel=0) as gz:
-        gz.write(raw)
-    layer = buf.getvalue()
+def derive(manifest, config, source_digest, branded_files=None):
+    """Derive an OCI delta from verified vendor metadata and the staged files."""
+    writer = LayerWriter()
+    with tarfile.open(fileobj=writer, mode="w|", bufsize=writer.BLOCK, copybufsize=writer.BLOCK,
+                      format=tarfile.USTAR_FORMAT) as tar:
+        write_layer(tar, {} if branded_files is None else branded_files)
+    layer = writer.finish()
     layer_desc = descriptor(layer, LAYER + "+gzip")
-    rootfs = {**config["rootfs"], "diff_ids": [*config["rootfs"]["diff_ids"], descriptor(raw, LAYER)["digest"]]}
-    history = [*config.get("history", []), {"created_by": "Finite Dakota native Nix mount"}]
-    labels = {**config["config"]["Labels"], "org.opencontainers.image.source": PROJECT}
+    diff_id = "sha256:" + writer.digest.hexdigest()
+    rootfs = {**config["rootfs"], "diff_ids": [*config["rootfs"]["diff_ids"], diff_id]}
+    history = [*config.get("history", []), {"created_by": "Finite Dakota desktop and native Nix mount"}]
+    vendor_labels = config["config"]["Labels"]
+    labels = {**vendor_labels, **IDENTITY}
     config_data = oci.encoded({**config, "rootfs": rootfs, "history": history,
                                "config": {**config["config"], "Labels": labels}})
     config_desc = descriptor(config_data, CONFIG)
     annotations = {**manifest.get("annotations", {}),
                    "org.opencontainers.image.base.digest": source_digest,
                    "org.opencontainers.image.base.name": "ghcr.io/projectbluefin/dakota@" + source_digest,
-                   "org.opencontainers.image.source": PROJECT,
-                   "io.closure-labs.finite.base.source": config["config"]["Labels"]["org.opencontainers.image.source"]}
+                   "io.closure-labs.finite.base.source": vendor_labels["org.opencontainers.image.source"],
+                   "io.closure-labs.finite.base.revision": vendor_labels["org.opencontainers.image.revision"],
+                   **IDENTITY}
     manifest_data = oci.encoded({
         **manifest, "mediaType": oci.MANIFEST, "config": config_desc, "annotations": annotations,
         "layers": [*manifest["layers"], layer_desc],
@@ -104,9 +161,12 @@ def source_and_delta(image, pin, variant, *, derived):
             or labels.get("org.opencontainers.image.source") != pin["repository"]
             or labels.get("org.opencontainers.image.revision") != selected["revision"]):
         raise ValueError("Expected the pinned bootable Dakota source")
-    digest, added = derive(vendor, config, source["digest"])
+    files = branding.image_files(image, vendor, selected)
+    if not isinstance(files, dict) or not files:
+        raise ValueError("Expected the reviewed native branding files")
+    digest, added = derive(vendor, config, source["digest"], files)
     if digest != selected["nativeDigest"] or digest == source["digest"]:
-        raise ValueError("Native mount derivation differs from the reviewed pin")
+        raise ValueError("Native image derivation differs from the reviewed pin")
 
     blobs = {blob_name(d): d for d in [source, vendor["config"], *vendor["layers"]]}
     expected = set(added) if derived else {"index.json", "oci-layout"}
@@ -144,8 +204,13 @@ def verify(archive, pin, variant):
         digest, blobs, added = source_and_delta(image, pin, variant, derived=True)
         for name, data in added.items():
             member = image.members[name]
-            if member.size != len(data) or image.archive.extractfile(member).read() != data:
-                raise ValueError("Unexpected native mount layer or OCI metadata")
+            if member.size != len(data):
+                raise ValueError("Native layer or OCI metadata size differs")
+            view = memoryview(data)
+            with image.archive.extractfile(member) as stream:
+                for offset in range(0, len(view), 1024**2):
+                    if stream.read(1024**2) != view[offset:offset + 1024**2]:
+                        raise ValueError("Unexpected native layer or OCI metadata")
         check_blobs(image, blobs)
     return digest
 

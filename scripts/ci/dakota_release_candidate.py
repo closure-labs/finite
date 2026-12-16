@@ -35,7 +35,7 @@ INPUT_ROOTS = ('.github/actions/', '.tack/', 'experiments/dakota-foundation/', '
                'scripts/dakota/', 'scripts/native-installer/', 'sources/', 'tests/dakota/')
 INPUTS = {WORKFLOW, '.github/workflows/dakota-community-nix.yml', 'scripts/ci/dakota_provider_evidence.py',
           'tests/nix/completed-resume-416.py', 'tests/nix/community-resume-416.py',
-          'files/system/usr/share/finite/secure-boot/finite-boot.pem',
+          'files/system/usr/share/finite/secure-boot/finite-boot.pem', 'files/system/usr/share/finite/finite-logo.png',
           'flake.lock', 'devenv.lock', 'secretspec.toml',
           *('scripts/bluebuild/' + name for name in ('seal-native.py', 'dakota_uki.py', 'native_oci.py',
                                                      'verify-native-oci.py', 'check-native-nix-nars.py')),
@@ -373,6 +373,8 @@ def exact_type1(receipt, pin, importer, variant):
     require(set(hashes) == {kernel, kernel.removesuffix('vmlinuz') + 'initramfs.img',
                             'usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed'}
             and receipt.get('schema') == 1 and receipt.get('variant') == variant
+            and hashes[kernel.removesuffix('vmlinuz') + 'initramfs.img'] == source['nativeInitrdSha256']
+            and source['nativeInitrdSha256'] != source['vendorInitrdSha256']
             and receipt.get('bootType') == 'Bls' and receipt.get('image') == pin['nativeImage'] == 'ghcr.io/closure-labs/finite-gnome'
             and receipt.get('vendorManifestDigest') == source['digest']
             and receipt.get('manifestDigest') == source['nativeDigest'] != source['digest'] and receipt.get('release') == source['release']

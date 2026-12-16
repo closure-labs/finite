@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import vendor_oci as oci
 import native_layer
+import branding
 
 
 def boot_inputs(rootfs):
@@ -63,6 +64,9 @@ def verify(archive, receipt, certificate, scratch, variant):
                         work / "bundle"], check=True)
         rootfs = work / "bundle/rootfs"
         kernel, initrd, loader, der = boot_inputs(rootfs)
+        branding.check_root(rootfs, selected)
+        if oci.sha256(initrd) != selected["nativeInitrdSha256"]:
+            raise ValueError("Type 1 initramfs differs from the pinned Finite image")
         mountpoint = rootfs / "nix"
         unit = rootfs / "usr/lib/systemd/system/nix.mount"
         link = unit.parent / "local-fs.target.wants/nix.mount"
