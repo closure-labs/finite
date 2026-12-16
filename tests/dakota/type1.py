@@ -15,36 +15,6 @@ from native_oci import CONFIG, descriptor, encoded
 
 
 class Type1BootTests(unittest.TestCase):
-    def test_unpacked_password_manager_files_require_exact_modes_contents_and_paths(self):
-        check = EVIDENCE["native_layer"].check_password_manager
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            files = {"usr/libexec/finite/password-manager-setup": 0o755, "usr/lib/tmpfiles.d/finite-state.conf": 0o644}
-            for name, mode in files.items():
-                target = root / name
-                target.parent.mkdir(parents=True)
-                target.write_bytes((ROOT / "files/system" / name).read_bytes())
-                target.chmod(mode)
-            check(root)
-            for name, mode in files.items():
-                with self.subTest(name=name):
-                    target = root / name
-                    original = target.read_bytes()
-                    target.chmod(mode | 0o002)
-                    with self.assertRaisesRegex(ValueError, "password-manager"):
-                        check(root)
-                    target.chmod(mode)
-                    target.write_bytes(b"changed")
-                    with self.assertRaisesRegex(ValueError, "password-manager"):
-                        check(root)
-                    target.unlink()
-                    target.symlink_to(ROOT / "files/system" / name)
-                    with self.assertRaisesRegex(ValueError, "password-manager"):
-                        check(root)
-                    target.unlink()
-                    target.write_bytes(original)
-                    target.chmod(mode)
-
     def test_boot_inputs_reject_a_uki_or_missing_initramfs(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

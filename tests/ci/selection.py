@@ -72,11 +72,6 @@ class Selection(unittest.TestCase):
                 self.assertEqual(impact.product_plan([path]), {'checks': True, 'nix': True, 'profiles': []})
         webcam = 'scripts/dakota/xps9350-webcam/install.sh'
         self.assertEqual(impact.product_plan([webcam]), {'checks': True, 'nix': True, 'profiles': []})
-        for shared in ('files/system/usr/libexec/finite/password-manager-setup',
-                       'files/system/usr/lib/tmpfiles.d/finite-state.conf'):
-            with self.subTest(shared=shared):
-                self.assertEqual(impact.product_plan([pilot, shared]),
-                                 {'checks': True, 'nix': True, 'profiles': sorted(image_identity.PRODUCTS)})
         for path in ('scripts/dakota/unknown-helper.sh', 'files/system/usr/lib/finite/nix',
                      'scripts/bluebuild/seal-native.py', 'lib/image-payload.nix',
                      'sources/determinate-nix.json', 'recipes/finite-dev.yml'):

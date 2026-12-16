@@ -191,8 +191,7 @@ def seal_and_verify(args, secret, output):
         shutil.rmtree(work / 'oci')
     root = work / 'bundle/rootfs'
     if is_dakota:
-        dakota.check_boot_files(root, pin, work, installer_trial=(
-            args.validation_only and labels.get('io.finite.nix-mode') == 'community-installer'))
+        dakota.check_boot_files(root, pin, work)
     else:
         regular(root, 'usr/lib/composefs/setup-root-conf.toml')
         if any((root / name).exists() for name in ('usr/lib/ostree/prepare-root.conf', 'etc/ostree/prepare-root.conf', 'usr/bin/bootupctl')):

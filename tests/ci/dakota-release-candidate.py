@@ -501,23 +501,6 @@ class DakotaCandidate(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Incomplete Git tree'):
             candidate.checkout_tree(self.client, {'tree': {'sha': sha}})
 
-    def test_shared_password_manager_inputs_are_bound_to_the_qualified_tree(self):
-        # These Classic inputs are outside the Dakota directory prefixes.
-        sha = 'a' * 40
-        files = {'files/system/usr/libexec/finite/password-manager-setup': '100755',
-                 'files/system/usr/lib/tmpfiles.d/finite-state.conf': '100644',
-                 'tests/workstation/password-manager-setup.py': '100644'}
-        self.client.api.return_value = {
-            'sha': sha, 'truncated': False,
-            'tree': [{'path': path, 'type': 'blob', 'mode': mode, 'sha': sha} for path, mode in files.items()],
-        }
-        self.assertEqual(candidate.checkout_tree(self.client, {'tree': {'sha': sha}}),
-                         {path: (mode, sha) for path, mode in files.items()})
-        pilot = yaml.safe_load((ROOT / candidate.WORKFLOW).read_text())
-        steps = pilot['jobs']['prepare']['steps']
-        contracts = next(step for step in steps if step.get('name') == 'Check stock ISO and Nix provisioning contracts')
-        self.assertIn('python3 tests/workstation/password-manager-setup.py', contracts['run'].splitlines())
-
     def test_a_resumed_publisher_requires_exact_forward_ancestry(self):
         original, current = 'a' * 40, 'b' * 40
         self.client.api.return_value = {'status': 'ahead', 'merge_base_commit': {'sha': original}}

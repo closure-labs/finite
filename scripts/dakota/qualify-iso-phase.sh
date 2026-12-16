@@ -87,16 +87,6 @@ for account in "${accounts[@]}"; do
       exec nix store ping --store daemon' >&2
 done
 boot_stage nix-users-verified
-boot_stage password-helper-check
-tool=/usr/libexec/finite/password-manager-setup
-[[ -f $tool && ! -L $tool && $(stat -c %u:%g:%a "$tool") == 0:0:755 ]]
-[[ -d /var/lib/finite && ! -L /var/lib/finite && $(stat -c %u:%g:%a /var/lib/finite) == 0:0:711 ]]
-"$tool" --help >/dev/null
-if [[ $phase == begin ]]; then
-  # Exercise only our identity reporter in this disconnected VM.
-  gzip -dc "$CREDENTIALS_DIRECTORY/finite-qa-helper" | /usr/bin/python3 -I -
-fi
-boot_stage password-helper-verified
 if [[ $phase == begin ]]; then
   witness=$(nix_as "${accounts[0]}" nix-store --add "$state/witness")
   [[ $witness =~ ^/nix/store/[0-9a-z]{32}-witness$ ]]

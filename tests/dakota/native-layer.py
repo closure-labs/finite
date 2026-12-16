@@ -22,8 +22,6 @@ from native_oci import CONFIG, LAYER, MANIFEST, blob_name, descriptor, encoded
 BRANDING = {"usr/share/pixmaps/finite.png": b"logo", "usr/share/finite/branding/finite.png": b"logo",
             "usr/lib/os-release": b"NAME=Finite\n",
             "usr/lib/modules/7.3.8/initramfs.img": bytes(range(256)) * 517}
-HELPER = "usr/libexec/finite/password-manager-setup"
-STATE = "usr/lib/tmpfiles.d/finite-state.conf"
 
 
 def fixture(revision):
@@ -31,7 +29,7 @@ def fixture(revision):
     # test. Neither a kernel nor a private signing key belongs in this fixture.
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as layer:
-        for path in ("usr", "usr/lib", "usr/libexec", "usr/lib/tmpfiles.d", "usr/lib/systemd", "usr/lib/systemd/system",
+        for path in ("usr", "usr/lib", "usr/lib/systemd", "usr/lib/systemd/system",
                      "usr/lib/systemd/system/local-fs.target.wants"):
             entry = tarfile.TarInfo(path)
             entry.type, entry.mode = tarfile.DIRTYPE, 0o755
@@ -132,18 +130,14 @@ class NativeLayer(unittest.TestCase):
                 with tarfile.open(fileobj=io.BytesIO(raw)) as tar:
                     entries = tar.getmembers()
                     self.assertEqual([m.name for m in entries], [
-                        "nix", "usr/libexec/finite", "usr/share/finite", "usr/share/finite/branding",
-                        "usr/lib/systemd/system/nix.mount", "usr/lib/systemd/system/local-fs.target.wants/nix.mount",
-                        HELPER, STATE, *sorted(BRANDING)])
+                        "nix", "usr/share/finite", "usr/share/finite/branding", "usr/lib/systemd/system/nix.mount",
+                        "usr/lib/systemd/system/local-fs.target.wants/nix.mount", *sorted(BRANDING)])
                     self.assertTrue(all((m.uid, m.gid, m.mtime) == (0, 0, 0) for m in entries))
-                    unit, link, helper, state, *assets = entries[4:]
-                    for member, mode in ((helper, 0o755), (state, 0o644)):
-                        self.assertTrue(member.isreg() and member.mode == mode)
-                        self.assertEqual(tar.extractfile(member).read(), (ROOT / "files/system" / member.name).read_bytes())
+                    unit, link, *assets = entries[3:]
                     for asset in assets:
                         self.assertTrue(asset.isreg() and asset.mode == 0o644)
                         self.assertEqual(tar.extractfile(asset).read(), BRANDING[asset.name])
-                    self.assertTrue(all(d.isdir() and d.mode == 0o755 for d in entries[:4]))
+                    self.assertTrue(all(d.isdir() and d.mode == 0o755 for d in entries[:3]))
                     self.assertTrue(unit.isreg() and unit.mode == 0o644)
                     self.assertEqual(tar.extractfile(unit).read(), native.MOUNT.read_bytes())
                     self.assertTrue(link.issym() and link.linkname == "../nix.mount")
@@ -156,33 +150,9 @@ class NativeLayer(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "derivation"):
             native.build(self.archive, self.tmp / "bad", self.pin, "base")
 
-    def test_changed_or_redirected_classic_inputs_are_rejected(self):
-        native.build(self.archive, self.output, self.pin, "base")
-        classic = self.tmp / "classic"
-        for name in (HELPER, STATE):
-            target = classic / name
-            target.parent.mkdir(parents=True)
-            target.write_bytes((native.CLASSIC / name).read_bytes())
-        with patch.object(native, "CLASSIC", classic):
-            native.verify(self.output, self.pin, "base")
-            for name in (HELPER, STATE):
-                with self.subTest(name=name):
-                    target = classic / name
-                    original = target.read_bytes()
-                    target.write_bytes(original + b"# changed\n")
-                    with self.assertRaisesRegex(ValueError, "derivation"):
-                        native.verify(self.output, self.pin, "base")
-                    target.unlink()
-                    target.symlink_to(ROOT / "files/system" / name)
-                    with self.assertRaisesRegex(ValueError, "regular Finite"):
-                        native.verify(self.output, self.pin, "base")
-                    target.unlink()
-                    target.write_bytes(original)
-
     def test_invalid_branding_or_oci_whiteouts_never_enter_layer(self):
         for path in ("/usr/lib/os-release", "usr/../etc/passwd", "var/lib/logo", "usr/lib/.wh.os-release",
                      "usr/./logo", "usr//logo", "usr/lib", "usr/lib/os-release/child", "usr/lib/logo\0x",
-                     HELPER, STATE, HELPER + "/child", "usr/libexec", "usr/libexec/finite", "usr/lib/tmpfiles.d",
                      "usr/lib/systemd/system/nix.mount", "usr/lib/systemd/system/local-fs.target.wants/nix.mount"):
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, "branding"):
                 self.files.return_value = {**BRANDING, path: b"invalid"}

@@ -142,9 +142,7 @@ def verify(args, validation_sha=None):
         try:
             if image.config.get('architecture') != 'amd64' or image.config.get('os') != 'linux':
                 raise ValueError('Dakota UKI requires the Linux x86_64 image')
-            labels = image.config.get('config', {}).get('Labels', {})
-            dakota.check_labels(labels, lock)
-            installer_trial = validation_only and labels.get('io.finite.nix-mode') == 'community-installer'
+            dakota.check_labels(image.config.get('config', {}).get('Labels', {}), lock)
         finally:
             image.close()
     # A new repository for every final image prevents cached roots from masking
@@ -163,7 +161,7 @@ def verify(args, validation_sha=None):
         if not ukis or uki_dir.resolve() != uki_dir:
             raise ValueError('Completed image has no independent UKI directory')
         if profile == dakota.PROFILE:
-            dakota.check_boot_files(rootfs, lock, work, sealed=True, installer_trial=installer_trial)
+            dakota.check_boot_files(rootfs, lock, work, sealed=True)
             if ukis != [uki_dir / (lock['kernelRelease'] + '.efi')]:
                 raise ValueError('Dakota final image must contain exactly its pinned Type 2 UKI')
         verified = []

@@ -12,7 +12,6 @@ import io
 import json
 import os
 from pathlib import Path, PurePosixPath
-import stat
 import struct
 import sys
 import tarfile
@@ -27,11 +26,6 @@ from native_oci import CONFIG, LAYER, blob_name, descriptor
 
 MOUNT = ROOT / "experiments/dakota-foundation/native/nix.mount"
 SYSTEM = "usr/lib/systemd/system"
-CLASSIC = ROOT / "files/system"
-PASSWORD_MANAGER_FILES = {
-    "usr/libexec/finite/password-manager-setup": 0o755,
-    "usr/lib/tmpfiles.d/finite-state.conf": 0o644,
-}
 PROJECT = "https://github.com/closure-labs/finite"
 IDENTITY = {
     "org.opencontainers.image.source": PROJECT,
@@ -73,31 +67,13 @@ class LayerWriter:
         return self.stream.getvalue()
 
 
-def password_manager_files():
-    # Only the administrator tool and parent directory rule ship in the
-    # image. No setgid binary or user-selected package belongs here.
-    for name, mode in PASSWORD_MANAGER_FILES.items():
-        path = CLASSIC / name
-        if path.resolve() != path or not path.is_file() or not path.stat().st_size:
-            raise ValueError(f"Expected a regular Finite password-manager input: {name}")
-        yield name, mode, path.read_bytes()
-
-
-def check_password_manager(root):
-    for name, mode, data in password_manager_files():
-        path = root / name
-        if (path.resolve() != path or not path.is_file() or stat.S_IMODE(path.stat().st_mode) != mode
-                or path.read_bytes() != data):
-            raise ValueError(f"Native password-manager file differs from the reviewed image: {name}")
-
-
 def write_layer(tar, files):
-    """Install the mount, administrator tool and branding in the native image."""
+    """Install the mount and reviewed branding without replacing parent metadata."""
     if MOUNT.is_symlink() or not MOUNT.is_file():
         raise ValueError("Expected the reviewed native nix.mount unit")
-    # These parent directories are absent from both vendor deployments.
+    # These two parent directories are absent from both vendor deployments.
     # Composefs must see their metadata before the artwork file is imported.
-    directories = ["nix", "usr/libexec/finite"]
+    directories = ["nix"]
     if "usr/share/finite/branding/finite.png" in files:
         directories.extend(("usr/share/finite", "usr/share/finite/branding"))
     for name in directories:
@@ -110,19 +86,16 @@ def write_layer(tar, files):
     link = tarfile.TarInfo(f"{SYSTEM}/local-fs.target.wants/nix.mount")
     link.type, link.mode, link.linkname = tarfile.SYMTYPE, 0o777, "../nix.mount"
     tar.addfile(link)
-    for name, mode, data in password_manager_files():
-        add(tar, name, len(data), io.BytesIO(data), mode=mode)
     if not all(isinstance(name, str) for name in files):
         raise ValueError("Invalid native branding path")
-    reserved = {unit, link.name, *PASSWORD_MANAGER_FILES}
-    names = reserved | files.keys()
+    names = {unit, link.name, *files}
     if any(str(parent) in names for name in names for parent in PurePosixPath(name).parents):
         raise ValueError("Conflicting native branding paths")
     for name, content in sorted(files.items()):
         path = PurePosixPath(name)
         if (str(path) != name or not name.startswith("usr/") or "\0" in name
                 or any(part == ".." or part.startswith(".wh.") for part in path.parts)
-                or name in reserved or name in directories
+                or name in (unit, link.name)
                 or not isinstance(content, bytes) or not content):
             raise ValueError("Invalid native branding entry")
         add(tar, name, len(content), io.BytesIO(content))
@@ -202,9 +175,9 @@ def source_and_delta(image, pin, variant, *, derived):
     return digest, blobs, added
 
 
-def add(tar, name, size, stream, *, mode=0o644):
+def add(tar, name, size, stream):
     member = tarfile.TarInfo(name)
-    member.size, member.mode = size, mode
+    member.size, member.mode = size, 0o644
     tar.addfile(member, stream)
 
 
