@@ -194,6 +194,15 @@ removes the archives after successful setup.
    Wait for the first activation before editing the flake. The automatic
    setup stops if it detects personal changes.
 
+### Optional 1Password browser integration
+
+Selecting the **1Password** desktop app can pause activation for
+[administrator review of the browser helper](password-manager-host.md).
+The image supplies `/usr/libexec/finite/password-manager-setup`. Each new
+helper requires approval of the exact package and both hashes. After setup,
+run `foundation home configure` again to reselect any unsaved choices.
+**1Password CLI** alone needs no helper.
+
 ## Verify Nix after installation
 
 In a GNOME terminal, run these commands as the desktop user. Check the
@@ -227,8 +236,9 @@ service root and receipts under `/var/lib/finite-nix`. Back up both trees.
 
 Finite verifies the vendor signature and provenance, then adds a small OCI
 layer before sealing the Type 1 deployment. It contains the Finite image
-identity and artwork, a branded initramfs, an empty `/nix` directory, the
-`nix.mount` unit and its enablement link. The unit binds the provisioned store
+identity and artwork, a branded initramfs, the password-manager administrator
+tool and its tmpfiles rule, an empty `/nix` directory, the `nix.mount` unit
+and its enablement link. The unit binds the provisioned store
 system-wide. GNOME, terminals and user services retain the normal system root.
 The Nix daemon still runs in its own private service root. Finite signs the
 derived image separately. Dakota's signature covers the original base only.
@@ -280,6 +290,10 @@ first-install payload to an older stock Dakota system.
 
 ## Existing installations
 
+Installations from PR #710 keep their existing deployment. That image lacks
+the administrator tool. See [1Password recovery](troubleshooting.md#1password-browser-helper)
+for the supported opt-out.
+
 The live selector applies to fresh installations only. Changing the provider
 of an existing installation is blocked. Switching is tested only on disposable
 VM disk snapshots. An unsuccessful upstream trial, including the
@@ -323,6 +337,9 @@ preview moves, then close and reopen it to verify that capture resumes.
 - Verify that each desktop account has its own editable flake and an active
   Home Manager generation. Open an app you selected and confirm it launches
   again after signing out and back in.
+- If you opted into 1Password browser integration, restart the app and
+  browser and check that the extension connects on the test machine. Record
+  the browser and outcome only. Keep vault and account data private.
 
 The ISO boots the Finite derivative of Bluefin Dakota stable-20261215.
 Hosted qualification stages the corresponding December 10 derivative from an
@@ -352,6 +369,11 @@ manager and a login shell. These paths must exist in the environment even
 before the first profile is created. After activation, CI checks that the
 login shell finds Nix Software Center and GIO discovers its visible launcher
 from the active generation.
+
+On each provider's installed system, the VM test exercises the host
+installer with a synthetic wrapper. A small C program reports real and
+effective user and group IDs so the test can verify setgid behavior.
+Actual browser pairing still needs the hardware check above.
 
 At both interactive logins the desktop user also builds a unique
 fixed-output derivation with substitution disabled.

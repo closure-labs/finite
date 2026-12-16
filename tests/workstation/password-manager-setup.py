@@ -61,17 +61,12 @@ class SetupTests(unittest.TestCase):
         self.extra_roots = ''
         self.referrers = ''
         self.group_exists = True
-        self.group_gid = os.getgid() or 1000
-        # File ownership tests use the caller's real group without privileges.
-        # Production-boundary tests below explicitly restore the real threshold.
-        threshold = patch.object(setup, 'MIN_GID', min(1000, self.group_gid - 1))
-        threshold.start()
-        self.addCleanup(threshold.stop)
-        self.installer = setup.Installer(store_root=self.store, state_root=self.state,
-            state_anchor=self.base, trusted_uid=os.getuid(), effective_uid=lambda: 0,
-            run=self.run_command, group_lookup=self.group_lookup)
-        # Nix deliberately forbids special-mode chmod syscalls. Model only
-        # those bits; file types, ordinary permissions and ownership stay real.
+        self.group_gid = 1001
+        self.group_members = []
+        self.installer = self.make_installer()
+        # Never change ownership or set special bits in the test host. Keep
+        # ordinary permissions, file types, and the caller's UID real.
+        self.groups = {}
         self.special_modes = {}
         self.real_stat, self.real_lstat, self.real_fstat = os.stat, os.lstat, os.fstat
         self.real_chmod, self.real_fchmod = os.chmod, os.fchmod
@@ -79,18 +74,48 @@ class SetupTests(unittest.TestCase):
                 ('stat', lambda *a, **kw: self.mode_info(self.real_stat(*a, **kw))),
                 ('lstat', lambda *a, **kw: self.mode_info(self.real_lstat(*a, **kw))),
                 ('fstat', lambda *a, **kw: self.mode_info(self.real_fstat(*a, **kw))),
-                ('chmod', self.chmod), ('fchmod', self.fchmod)):
+                ('chmod', self.chmod), ('fchmod', self.fchmod), ('fchown', self.fchown)):
             mock = patch.object(os, name, replacement)
             mock.start()
             self.addCleanup(mock.stop)
 
+    def make_installer(self, *, dakota=False):
+        return setup.Installer(store_root=self.store, state_root=self.state,
+            state_anchor=self.base, trusted_uid=os.getuid(), effective_uid=lambda: 0,
+            run=self.run_command, group_lookup=self.group_lookup, dakota=dakota)
+
+    def use_dakota(self):
+        self.installer = self.make_installer(dakota=True)
+        self.reverse_group = self.enterContext(patch.object(grp, 'getgrgid',
+            return_value=types.SimpleNamespace(gr_name='onepassword')))
+        self.group_entries = self.enterContext(patch.object(grp, 'getgrall', return_value=[]))
+        self.users = self.enterContext(patch.object(setup.pwd, 'getpwall',
+            return_value=[types.SimpleNamespace(pw_gid=1000)]))
+        self.mount = self.enterContext(patch.object(os, 'statvfs',
+            return_value=types.SimpleNamespace(f_flag=0)))
+        self.enforce = self.base / 'enforce'
+        self.lsm = self.base / 'lsm'
+        self.current = self.base / 'current'
+        self.lsm.write_text('capability,landlock,selinux,bpf\n')
+        self.current.write_bytes(b'kernel\0\n')
+        paths = {'/sys/fs/selinux/enforce': self.enforce, '/sys/kernel/security/lsm': self.lsm,
+                 '/proc/self/attr/current': self.current}
+        self.enterContext(patch.object(setup, 'Path', lambda path: paths.get(path, Path(path))))
+
     def mode_info(self, info):
-        special = self.special_modes.get((info.st_dev, info.st_ino))
-        if special is None:
+        key = info.st_dev, info.st_ino
+        if key not in self.special_modes and key not in self.groups:
             return info
         fields = list(info)
-        fields[0] = (info.st_mode & ~0o7000) | special
+        if key in self.special_modes:
+            fields[stat.ST_MODE] = (info.st_mode & ~0o7000) | self.special_modes[key]
+        fields[stat.ST_GID] = self.groups.get(key, info.st_gid)
         return os.stat_result(fields)
+
+    def fchown(self, fd, uid, gid):
+        self.assertEqual((uid, gid), (os.getuid(), self.group_gid))
+        info = self.real_fstat(fd)
+        self.groups[info.st_dev, info.st_ino] = gid
 
     def chmod(self, path, mode, **kwargs):
         self.real_chmod(path, mode & ~0o7000, **kwargs)
@@ -116,7 +141,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(name, 'onepassword')
         if not self.group_exists:
             raise KeyError(name)
-        return types.SimpleNamespace(gr_gid=self.group_gid)
+        return types.SimpleNamespace(gr_gid=self.group_gid, gr_mem=self.group_members)
 
     def run_command(self, command, **kwargs):
         self.calls.append(command)
@@ -124,12 +149,19 @@ class SetupTests(unittest.TestCase):
             'HOME': '/root', 'LANG': 'C', 'LC_ALL': 'C'})
         self.assertTrue(kwargs['check'])
         self.assertEqual(kwargs['timeout'], 60)
-        self.assertIn(command[0], (setup.NIX_STORE, setup.RESTORECON, setup.GROUPADD))
+        self.assertEqual(kwargs['cwd'], '/')
+        if self.installer.dakota:
+            nix_store = '/var/lib/finite-nix/bin/nix-store'
+            groupadd = ['/usr/bin/groupadd', '-K', 'GID_MIN=1001', 'onepassword']
+        else:
+            nix_store = '/nix/var/nix/profiles/default/bin/nix-store'
+            groupadd = ['/usr/sbin/groupadd', 'onepassword']
+        self.assertIn(command[0], (nix_store, setup.RESTORECON, groupadd[0]))
         if self.fail and self.fail(command):
             raise subprocess.CalledProcessError(9, command)
         output = ''
-        if command[0] == setup.GROUPADD:
-            self.assertEqual(command, [setup.GROUPADD, 'onepassword'])
+        if command[0] == groupadd[0]:
+            self.assertEqual(command, groupadd)
             self.group_exists = True
         elif '--add-root' in command:
             self.assertEqual(command[3:5], ['--indirect', '--realise'])
@@ -169,6 +201,100 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(self.calls, before)
         self.assertEqual(sum('--add-root' in command for command in self.calls), 3)
         self.assertEqual(self.calls[-1], [setup.RESTORECON, '-RF', str(destination.parent)])
+
+    def test_cli_selects_dakota_only_from_immutable_finite_identity(self):
+        release = self.base / 'os-release'
+        for contents, expected in ((None, False), ('IMAGE_ID="dakota"\nIMAGE_NAME="bluefin"', False),
+                ('IMAGE_ID="classic"\nIMAGE_NAME="finite"', False),
+                ('NAME=Finite\nIMAGE_NAME="finite"\nIMAGE_ID="dakota"\n', True)):
+            with self.subTest(contents=contents), patch.object(setup, 'Path', return_value=release) as path, \
+                    patch.dict(os.environ, IMAGE_NAME='finite', IMAGE_ID='dakota'), \
+                    patch.object(setup, 'Installer') as installer, patch.object(os, 'umask') as mask, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                if contents is not None:
+                    release.write_text(contents)
+                installer.return_value.install.return_value = {'installed': True}
+                self.assertEqual(setup.main(['install', '--requirement', str(self.requirement_path),
+                    '--approve-package', str(self.package), '--approve-helper-sha256', self.value['helperSha256'],
+                    '--approve-wrapper-sha256', self.value['wrapperSha256']]), 0)
+                path.assert_called_once_with('/usr/lib/os-release')
+                installer.assert_called_once_with(dakota=expected)
+                mask.assert_called_once_with(0o022)
+
+    def test_stock_dakota_uses_native_store_and_initial_kernel_sid_without_policy(self):
+        self.use_dakota()
+        self.group_exists = False
+        self.assertTrue(self.install()['installed'])
+        self.assertEqual(self.calls[0], ['/usr/bin/groupadd', '-K', 'GID_MIN=1001', 'onepassword'])
+        self.reverse_group.assert_called_with(1001)
+        self.assertEqual(Path(self.value['hostPath']).stat().st_gid, 1001)
+        self.assertFalse(self.installer.remove(self.value,
+            approve_wrapper_sha256=self.value['wrapperSha256'])['installed'])
+        self.assertEqual(sum('--add-root' in command for command in self.calls), 3)
+        self.assertEqual(sum('--query' in command for command in self.calls), 6)
+        self.assertTrue(all(command[0] == '/var/lib/finite-nix/bin/nix-store' for command in self.calls[1:]))
+
+    def test_dakota_rejects_unsafe_new_groups_aliases_and_user_memberships(self):
+        self.use_dakota()
+        self.group_exists = False
+        self.group_gid = 1000
+        with self.assertRaisesRegex(setup.SetupError, 'larger than 1000'):
+            self.install()
+        self.group_gid = 1001
+        for alias, members, primary in [('staff', [], 1000), ('onepassword', ['user'], 1000),
+                                         ('onepassword', [], 1001)]:
+            with self.subTest(alias=alias, members=members, primary=primary):
+                self.reverse_group.return_value.gr_name = alias
+                self.group_members = members
+                self.users.return_value = [types.SimpleNamespace(pw_gid=primary)]
+                with self.assertRaisesRegex(setup.SetupError, 'dedicated'):
+                    self.install()
+        self.users.return_value = []
+        self.group_entries.return_value = [types.SimpleNamespace(gr_gid=1001, gr_name='alias')]
+        with self.assertRaisesRegex(setup.SetupError, 'dedicated'):
+            self.install()
+        self.assertEqual(self.calls, [['/usr/bin/groupadd', '-K', 'GID_MIN=1001', 'onepassword']])
+        self.assertFalse((self.state / '.roots').exists())
+
+    def test_dakota_rejects_nosuid_or_noexec_before_install_and_on_status(self):
+        self.use_dakota()
+        self.group_exists = False
+        for installed in (False, True):
+            if installed:
+                self.mount.return_value.f_flag = 0
+                self.install()
+            before = list(self.calls)
+            for flag in (os.ST_NOSUID, os.ST_NOEXEC):
+                with self.subTest(installed=installed, flag=flag):
+                    self.mount.return_value.f_flag = flag
+                    with self.assertRaisesRegex(setup.SetupError, 'supports setgid'):
+                        self.install()
+                    self.mount.assert_called_with(Path(self.value['hostPath']) if installed else self.state)
+                    self.assertEqual(self.calls, before)
+
+    def test_dakota_rolls_back_on_failed_relabel_or_unknown_policy(self):
+        self.use_dakota()
+        self.fail = lambda command: command[0] == setup.RESTORECON
+        version = Path(self.value['hostPath']).parent
+        for policy in ('enforce-file', 'non-kernel-context', 'unreadable-context'):
+            with self.subTest(policy=policy):
+                if policy == 'enforce-file':
+                    self.enforce.write_text('0')
+                elif policy == 'non-kernel-context':
+                    self.enforce.unlink()
+                    self.current.write_bytes(b'system_u:system_r:kernel_t:s0\0')
+                else:
+                    self.current.unlink()
+                if policy == 'unreadable-context':
+                    with self.assertRaises(FileNotFoundError):
+                        self.install()
+                else:
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        self.install()
+                    self.assertEqual(self.calls[-1], [setup.RESTORECON, '-RF', str(version)])
+                self.assertFalse(version.exists())
+                self.assertFalse((self.state / '.roots' / version.name).exists())
+                self.assertEqual(list(self.state.glob('.install-*')), [])
 
     def test_read_only_inspect_and_missing_status_do_not_create_state(self):
         requirement = self.read_requirement()

@@ -66,6 +66,7 @@ jobs:
           bash tests/dakota/community-payload.sh
           bash tests/dakota/provider-storage.sh
           bash tests/dakota/provider-switch.sh
+          python3 tests/workstation/password-manager-setup.py
           python3 tests/dakota/native-layer.py
           python3 tests/dakota/branding.py
           python3 tests/dakota/type1.py
@@ -142,7 +143,7 @@ jobs:
           version=$(jq -er .version sources/dakota-determinate-successor.json)
           nix --version | grep -F "Determinate Nix $version)"
           sudo apt-get update
-          sudo apt-get install -y swtpm tesseract-ocr tesseract-ocr-eng
+          sudo apt-get install -y gcc libc6-dev swtpm tesseract-ocr tesseract-ocr-eng
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
           test -r /dev/kvm && test -w /dev/kvm
       - name: Qualify stock Dakota and post-install Nix

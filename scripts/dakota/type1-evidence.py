@@ -65,6 +65,7 @@ def verify(archive, receipt, certificate, scratch, variant):
         rootfs = work / "bundle/rootfs"
         kernel, initrd, loader, der = boot_inputs(rootfs)
         branding.check_root(rootfs, selected)
+        native_layer.check_password_manager(rootfs)
         if oci.sha256(initrd) != selected["nativeInitrdSha256"]:
             raise ValueError("Type 1 initramfs differs from the pinned Finite image")
         mountpoint = rootfs / "nix"

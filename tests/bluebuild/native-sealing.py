@@ -177,6 +177,17 @@ class DakotaProfile(unittest.TestCase):
                 digest = hashlib.sha256(b'fixture').hexdigest()
                 lock = {**pin, 'bootcSha256': digest, 'bootFiles': dict.fromkeys(pin['bootFiles'], digest)}
                 with patch.object(module.subprocess, 'run'):
+                    module.check_boot_files(root, lock, root.parent, sealed=sealed, installer_trial=True)
+                    with self.assertRaisesRegex(ValueError, 'password-manager'):
+                        module.check_boot_files(root, lock, root.parent, sealed=sealed)
+                    import native_layer
+                    for relative, mode, content in native_layer.password_manager_files():
+                        target = root / relative
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_bytes(content)
+                        target.chmod(mode)
+                    with self.assertRaisesRegex(ValueError, 'clean upstream'):
+                        module.check_boot_files(root, lock, root.parent, sealed=sealed, installer_trial=True)
                     module.check_boot_files(root, lock, root.parent, sealed=sealed)
                     (root / 'usr/lib/os-release').write_text('PRETTY_NAME="Bluefin"\n')
                     with self.assertRaisesRegex(ValueError, 'os-release'):

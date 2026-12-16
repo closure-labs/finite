@@ -62,7 +62,7 @@ def check_apparmor(cmdline):
         raise ValueError('Dakota UKI requires exactly one unambiguous AppArmor selection')
 
 
-def check_boot_files(root, lock, work, sealed=False):
+def check_boot_files(root, lock, work, sealed=False, *, installer_trial=False):
     importer = root / 'usr/bin/bootc'
     if importer.resolve() != importer or not importer.is_file() or oci.sha256(importer) != lock['bootcSha256']:
         raise ValueError('Image bootc differs from the pinned Dakota importer')
@@ -83,6 +83,12 @@ def check_boot_files(root, lock, work, sealed=False):
             raise ValueError('Boot input differs from the pinned Dakota image: ' + relative)
     import branding
     branding.check_root(root, source_pin())
+    import native_layer
+    if installer_trial:
+        if any(os.path.lexists(root / name) for name in native_layer.PASSWORD_MANAGER_FILES):
+            raise ValueError('The clean upstream trial must not include Finite password-manager files')
+    else:
+        native_layer.check_password_manager(root)
     path = root / CERT
     production = ROOT / json.loads((ROOT / 'sources/boot-signing.json').read_text())['certificate']
     if (path.resolve() != path or not path.is_file() or path.stat().st_size != production.stat().st_size

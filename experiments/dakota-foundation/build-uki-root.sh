@@ -26,6 +26,7 @@ if [[ $# == 4 ]]; then
 fi
 git -C "$repo" diff --quiet HEAD -- experiments/dakota-foundation "${camera_inputs[@]}" \
     scripts/dakota/branding.py files/dakota/branding/ files/system/usr/share/finite/finite-logo.png \
+    files/system/usr/libexec/finite/password-manager-setup files/system/usr/lib/tmpfiles.d/finite-state.conf \
     .tack/ lib/project-policy.nix sources/{foundation,boot-signing,dakota,dakota-determinate-successor,dakota-community-nix}.json \
     flake.nix flake.lock scripts/dakota/provisioning-payload.nix lib/{native,community}-nix-backport.nix \
     patches/nix/ "$certificate" || {
@@ -73,6 +74,13 @@ else
     [[ $community =~ ^/nix/store/[0-9a-z]{32}-nix-([0-9]+\.[0-9]+\.[0-9]+)$ ]]
     [[ ${BASH_REMATCH[1]} == "$(jq -er .version "$community_pin")" ]]
     podman build --tag localhost/finite-dakota-foundation:20261215 "$here/native"
+    # Keep the standalone upstream installation trial free of Finite's
+    # privileged host tooling. Ship the same administrator utility as Type 1.
+    (umask 022
+     install -Dm0755 "$repo/files/system/usr/libexec/finite/password-manager-setup" \
+         "$context/branding/usr/libexec/finite/password-manager-setup"
+     install -Dm0644 "$repo/files/system/usr/lib/tmpfiles.d/finite-state.conf" \
+         "$context/branding/usr/lib/tmpfiles.d/finite-state.conf")
 fi
 podman build --pull=never --network=none --build-arg "REVISION=$revision" \
     --build-arg "DAKOTA_DIGEST=$digest" "${variant[@]}" --tag "$tag" "$context"

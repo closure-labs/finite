@@ -159,6 +159,9 @@ if [[ -b $media ]]; then
 fi
 if [[ -e $control/ready ]]; then
     systemctl is-active --quiet nix.mount
+    setup=/usr/libexec/finite/password-manager-setup
+    [[ -f $setup && ! -L $setup && $(stat -c %u:%g:%a "$setup") == 0:0:755 ]]
+    "$setup" --help >/dev/null
     # Unprivileged daemon access and host-visible Nix are Foundation prerequisites.
     info=$(setpriv --reuid=nobody --regid="$(id -g nobody)" --clear-groups \
         env HOME=/ /usr/bin/nix store info --store daemon --json)

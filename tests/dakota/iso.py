@@ -1,6 +1,7 @@
 """Validate receipts and guest delivery for Dakota ISO qualification."""
 import base64
 import contextlib
+import gzip
 import hashlib
 import io
 import json
@@ -323,6 +324,36 @@ systemctl() {
             HARNESS["validate"]({**boot, "bootFiles": {**boot["bootFiles"], "initrdSha256": "0" * 64}}, expected)
         with self.assertRaisesRegex(ValueError, "Secure Boot"):
             HARNESS["validate"]({**boot, "shimValidated": False}, expected)
+
+    def test_password_helper_trial_reaches_first_boot_within_smbios_limit(self):
+        scripts = ROOT / "scripts/dakota"
+        phase = (scripts / "qualify-iso-phase.sh").read_text()
+        with tempfile.TemporaryDirectory() as directory, patch.object(subprocess, "run"):
+            work = Path(directory)
+            # Model a stripped reporter with more compressed bytes than the
+            # real build. The harness bounds the actual payload independently.
+            data = bytes.fromhex("7f454c46") + os.urandom(2400)
+            (work / "qa-identity").write_bytes(data)
+            fixture = HARNESS["helper_fixture"](work)
+        args = HARNESS["credentials"](phase, "/usr/bin/bash %d/finite-dakota-qa begin determinate", {
+            "finite-dakota-observer": (scripts / "qualify-dakota-iso-guest.sh").read_text(),
+            "finite-dakota-home": (scripts / "qualify-iso-home.sh").read_text(),
+            "finite-foundation-revision": HARNESS["PROOF"]["foundation_revision"](),
+            **fixture,
+        }, stock_installed=True, graphical=True)
+        credentials = {}
+        for arg in args[1::2]:
+            name, encoded = arg.split("binary:")[1].split("=", 1)
+            credentials[name] = base64.b64decode(encoded, validate=True)
+        self.assertEqual(gzip.decompress(credentials["finite-qa-identity"]), data)
+        self.assertEqual(gzip.decompress(credentials["finite-qa-helper"]),
+                         (scripts / "qualify-password-helper.py").read_bytes())
+        for name in fixture:
+            self.assertIn(f"LoadCredential={name}\n".encode(), credentials["systemd.extra-unit.finite-dakota-iso.service"])
+        self.assertLess(phase.index("password-manager-setup"), phase.index("finite-qa-helper"))
+        self.assertLess(phase.index("finite-qa-helper"), phase.index("boot_stage password-helper-verified"))
+        with self.assertRaisesRegex(ValueError, "SMBIOS Type 11"):
+            HARNESS["credentials"]("x" * 65535, "test")
 
     def test_guest_programs_and_long_systemd_ids_round_trip_through_smbios(self):
         scripts = ROOT / "scripts/dakota"
@@ -729,7 +760,7 @@ systemctl() {
     def test_installed_diagnostics_parse_only_complete_known_stages_and_matching_failure(self):
         inspect = HARNESS["installed_diagnostics"]
         progress = ("nix-first-boot-verified", "nix-accounts-ready", "nix-users-verified",
-                    "nix-witness-verified", "nix-runtime-check")
+                    "password-helper-check", "password-helper-verified", "nix-witness-verified", "nix-runtime-check")
         markers = b"".join(f"FINITE_DAKOTA_BOOT_STAGE {stage}\n".encode() for stage in progress)
         self.assertEqual(inspect(markers + b"Dakota ISO boot phase begin failed at line 98\n", "begin"),
                          (progress, "phase-script-failed at line 98"))

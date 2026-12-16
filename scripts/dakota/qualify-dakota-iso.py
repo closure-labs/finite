@@ -3,6 +3,7 @@
 import argparse
 import base64
 from contextlib import contextmanager
+import gzip
 import json
 import os
 from pathlib import Path
@@ -54,7 +55,8 @@ BOOT_STAGES = frozenset((
     "login-seat", "login-account", "login-service", "login-session-target", "login-shell", "login-ownership", "login-shell-store",
     "service-started", "observer-started", "secure-boot-verified", "first-boot-services-verified",
     "installed-entry-verified", "encrypted-root-verified", "observer-passed", "nix-first-boot-verified",
-    "nix-accounts-ready", "nix-users-verified", "nix-witness-verified",
+    "nix-accounts-ready", "nix-users-verified", "password-helper-check", "password-helper-verified",
+    "nix-witness-verified",
     "nix-runtime-check", "nix-daemon-verified", "receipt-ready",
 ))
 BOOT_STAGE = re.compile(rb"(?m)^FINITE_DAKOTA_BOOT_STAGE ([a-z-]{1,40})\r?$")
@@ -295,6 +297,17 @@ def tpm(state, enabled=True):
             socket.unlink(missing_ok=True)
 
 
+def helper_fixture(work):
+    # Keep the reporter and the test program off the ISO. Never make a
+    # multi-call system binary setgid, even in a disposable VM.
+    reporter = work / "qa-identity"
+    run("gcc", "-Os", "-s", HERE / "qualify-password-identity.c", "-o", reporter)
+    return {
+        "finite-qa-identity": gzip.compress(reporter.read_bytes(), mtime=0),
+        "finite-qa-helper": gzip.compress((HERE / "qualify-password-helper.py").read_bytes(), mtime=0),
+    }
+
+
 def credentials(program, command, extras=None, *, stock_installed=False, graphical=False):
     """Pass systemd credentials through SMBIOS, as Dakota's smoke test does."""
     # Wait for normal first-boot activation without pulling the service in.
@@ -321,8 +334,11 @@ def credentials(program, command, extras=None, *, stock_installed=False, graphic
     }
     result = []
     for name, text in values.items():
-        encoded = base64.b64encode(text.encode("utf-8")).decode("ascii")
+        encoded = base64.b64encode(text if isinstance(text, bytes) else text.encode("utf-8")).decode("ascii")
         result.extend(["-smbios", f"type=11,value=io.systemd.credential.binary:{name}={encoded}"])
+    # One SMBIOS Type 11 structure contains all strings and their NULs.
+    if 6 + sum(len(arg.removeprefix("type=11,value=")) + 1 for arg in result[1::2]) > 65535:
+        raise ValueError("Dakota QA credentials exceed the SMBIOS Type 11 limit")
     return result
 
 
@@ -557,6 +573,7 @@ def qualify(args, work):
     PROOF["validate_foundation_media"](image, revision)
     iso_sha256 = ISO["file_sha256"](args.iso)
     validate_media(image, base, pin, iso_sha256, ISO["file_sha256"](args.integrity))
+    fixture = helper_fixture(work)
     if base["manifestDigest"] == update["manifestDigest"] or base["bootableRootDigest"] == update["bootableRootDigest"]:
         raise ValueError("The update must be a distinct bootc deployment")
     firmware = Path(os.environ["FINITE_VM_FIRMWARE_DIR"])
@@ -634,7 +651,8 @@ def qualify(args, work):
             f"/usr/bin/bash %d/finite-dakota-qa {phase} {args.provider}",
             {"finite-dakota-observer": (HERE / "qualify-dakota-iso-guest.sh").read_text(),
              "finite-dakota-home": (HERE / "qualify-iso-home.sh").read_text(),
-             "finite-foundation-revision": revision},
+             "finite-foundation-revision": revision,
+             **(fixture if phase == "begin" else {})},
             stock_installed=True, graphical=phase == "begin",
         ))
         if phase == "begin":

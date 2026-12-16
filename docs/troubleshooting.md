@@ -147,6 +147,31 @@ systemd-resolved stub through the daemon's read-only `/run` mount.
 A rejected cache signature is a separate warning. Keep signature verification
 and sandboxing enabled.
 
+### 1Password browser helper
+
+If Foundation reports a missing `onepassword` group or browser helper,
+the build can finish while activation remains blocked. Check whether your
+installed image provides the administrator tool.
+
+```bash
+if test -x /usr/libexec/finite/password-manager-setup; then
+  echo 'Setup tool present'
+else
+  echo 'Setup tool unavailable'
+fi
+```
+
+If present, follow the [review and installation steps](password-manager-host.md)
+for this generation. Never add the desktop user to the `onepassword` group
+or change permissions in the Nix store.
+
+The PR #710 image lacks this tool. To keep the desktop app and CLI without
+Foundation's browser integration, add `foundation.passwordManagers.enable = false;`
+just below `in {` in the default `~/.config/home-manager/customize.nix`.
+Preserve your other settings. Alternatively, select only **1Password CLI**.
+Rerun `foundation home configure`, reselect any unsaved choices and choose
+**Build and apply**.
+
 ### Missing apps after a failed build
 
 If **Build and apply** failed before activation, your new choices may never
