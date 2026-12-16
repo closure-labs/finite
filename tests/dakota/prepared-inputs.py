@@ -36,11 +36,44 @@ class PreparedInputs(unittest.TestCase):
                                                      "archiveSha256": sha256(self.root / "update.oci.tar")})
         iso = self.root / "pilot/iso/dakota-live.iso"
         self.write_json("pilot/iso/iso-integrity.json", {
+            "nixPayloadSha256": sha256(self.root / "nix-provisioning.tar.gz"),
+            "foundationRevision": json.loads((ROOT / "sources/foundation.json").read_bytes())["rev"],
+            "foundationArchiveSha256": "a" * 64,
             "validationOnly": True, "manifestDigest": base, "isoSha256": sha256(iso),
             "isoBytes": iso.stat().st_size, "type1IntegritySha256": sha256(self.root / "pilot/integrity.json"),
         })
-        kit = self.root / "pilot/nix-provisioning.tar.gz"
-        (self.root / "pilot/nix-provisioning.sha256").write_text(f"{sha256(kit)}  nix-provisioning.tar.gz\n")
+
+    def test_embedded_nix_must_match_uki_input_before_sealing(self):
+        name = "pilot/iso/iso-integrity.json"
+        receipt = json.loads((self.root / name).read_text())
+        del receipt["nixPayloadSha256"]
+        for fields in ({}, {"nixPayloadSha256": "a" * 64}):
+            self.write_json(name, receipt | fields)
+            with self.assertRaisesRegex(ValueError, "provisioning receipts"):
+                self.seal()
+
+    def test_requires_pinned_foundation_and_archive_before_sealing(self):
+        name = "pilot/iso/iso-integrity.json"
+        receipt = json.loads((self.root / name).read_text())
+        for key, value in (("foundationRevision", "0" * 40), ("foundationRevision", None),
+                           ("foundationArchiveSha256", None), ("foundationArchiveSha256", False),
+                           ("foundationArchiveSha256", "0" * 63), ("foundationArchiveSha256", "z" * 64)):
+            bad = dict(receipt)
+            if value is None:
+                del bad[key]
+            else:
+                bad[key] = value
+            self.write_json(name, bad)
+            with self.subTest(field=key, value=value), self.assertRaisesRegex(ValueError, "Foundation"):
+                self.seal()
+
+    def test_archive_digest_cannot_change_after_preparation(self):
+        self.seal()
+        name = "pilot/iso/iso-integrity.json"
+        receipt = json.loads((self.root / name).read_text())
+        self.write_json(name, receipt | {"foundationArchiveSha256": "b" * 64})
+        with self.assertRaisesRegex(ValueError, "differs"):
+            self.verify()
 
     def write_json(self, name, value):
         (self.root / name).write_text(json.dumps(value))
@@ -89,7 +122,7 @@ class PreparedInputs(unittest.TestCase):
 
     def test_rejects_inputs_changed_after_preparation(self):
         self.seal()
-        for name in ["update.oci.tar", "pilot/nix-provisioning.tar.gz", "pilot/iso/dakota-live.iso",
+        for name in ["update.oci.tar", "nix-provisioning.tar.gz", "pilot/iso/dakota-live.iso",
                      "pilot/pilot.pem"]:
             with self.subTest(name=name):
                 path = self.root / name

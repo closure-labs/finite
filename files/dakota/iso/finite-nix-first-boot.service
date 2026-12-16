@@ -1,0 +1,17 @@
+[Unit]
+Description=Install the selected Finite Nix runtime from the Dakota ISO
+ConditionKernelCommandLine=!dakota.live
+ConditionPathExists=/var/lib/finite-installer/nix-provisioning.tar.gz
+After=dakota-live-cleanup.service
+RequiresMountsFor=/var/lib /var/home
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=15min
+UMask=0077
+ExecStart=/usr/bin/python3 -I /etc/finite-nix/first-boot.py
+
+[Install]
+WantedBy=multi-user.target

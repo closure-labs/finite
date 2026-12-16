@@ -44,7 +44,7 @@ Determinate's shared build verifies its own pair of hashes in
 `lib/native-nix-backport.nix`. The Foundation UKI sets
 `FINITE_DAKOTA_NO_KVM=1` for both providers' daemons and native clients.
 This skips the early device probe that would advertise KVM to builds
-before Nix reads its configuration. The stock private CLI and standard
+before Nix reads its configuration. The stock ISO and standard
 images retain automatic feature detection. This change is independent of the
 transfer fix and must be evaluated separately when retiring that fix.
 
@@ -56,7 +56,7 @@ account mapping in the sandbox and still requires the private store,
 host configuration and KVM device to be absent. The stock CLI keeps
 the upstream namespace detection code.
 
-Run the same runtime fixtures as kit preparation and the trusted cache writer.
+Run the same runtime fixtures as ISO preparation and the trusted cache writer.
 
 ```bash
 nix build --impure --no-link --file scripts/dakota/provisioning-payload.nix 'runtime^out' 'communityRuntime^out'
@@ -67,7 +67,7 @@ bash scripts/dakota/check-provider-runtime.sh community
 The checks reject a runtime closure containing oneTBB, verify a 1 MiB
 BLAKE3 test vector and exercise the KVM opt-out. The transfer fixtures
 use disposable local stores and cover range parsing, interrupted
-downloads, signatures and hash rejection. Kit preparation also compares
+downloads, signatures and hash rejection. ISO preparation also compares
 the realized executable and library against the staged receipts. It rejects
 a hash mismatch even if the Nix store paths agree. The UKI tests check
 the active daemon's mapped library, systemd service, mount namespace and

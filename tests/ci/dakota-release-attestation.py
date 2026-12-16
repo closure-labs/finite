@@ -32,6 +32,17 @@ PUBLICATION = {
 
 
 class DakotaReleaseAttestationTests(unittest.TestCase):
+    def test_embedded_payload_receipt_still_requires_protected_attestation(self):
+        current = {**PUBLICATION, 'schema': 2, 'assets': PUBLICATION['assets'][:-1]}
+        with tempfile.TemporaryDirectory() as directory, patch.object(attestation.subprocess, 'run') as run:
+            path = Path(directory) / attestation.PUBLICATION_ASSET
+            path.write_bytes(attestation.publication_bytes(current))
+            run.return_value.returncode = 0
+            self.assertEqual(attestation.verified_receipt(path), current)
+            run.return_value.returncode = 1
+            with self.assertRaisesRegex(ValueError, 'lacks verified protected-main provenance'):
+                attestation.verified_receipt(path)
+
     def test_only_canonical_bytes_with_the_protected_hosted_signer_are_accepted(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(attestation.subprocess, 'run') as run:
             path = Path(directory) / attestation.PUBLICATION_ASSET

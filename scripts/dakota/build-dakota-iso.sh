@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-    printf '%s\n' 'Usage: build-dakota-iso.sh --archive DAKOTA_BASE_OCI_TAR --integrity TYPE1_JSON --output NEW_DIRECTORY'
+    printf '%s\n' 'Usage: build-dakota-iso.sh --archive DAKOTA_BASE_OCI_TAR --integrity TYPE1_JSON --output NEW_DIRECTORY [--nix-payload TAR_GZ]'
 }
 
 die() {
@@ -23,11 +23,12 @@ check_hash() {
     [[ $actual == "$2" ]] || die "SHA-256 differs for $1"
 }
 
-archive= integrity= origin= output=
+archive='' integrity='' origin='' output='' payload=''
 while (($#)); do
     case "$1" in
         --archive) archive=${2:?}; shift 2 ;;
         --integrity) integrity=${2:?}; shift 2 ;;
+        --nix-payload) payload=${2:?}; shift 2 ;;
         --origin) origin=${2:?}; shift 2 ;;
         --output) output=${2:?}; shift 2 ;;
         --help) usage; exit 0 ;;
@@ -96,7 +97,23 @@ done
 
 umask 077
 work=$(mktemp -d -- "$output_parent/.finite-dakota-iso.XXXXXXXX")
-trap 'rm -rf -- "$work"' EXIT
+cleanup() {
+    # A locally built payload retains read-only store directory modes.
+    if [[ -d $work/nix-provisioning ]]; then
+        find "$work/nix-provisioning" -type d -exec chmod u+w -- {} +
+    fi
+    rm -rf --one-file-system -- "$work"
+}
+trap cleanup EXIT
+# CI reuses the identical tarball for the independent UKI checks. A local
+# ISO build needs no separate preparation or manual provider packaging.
+if [[ -z $payload ]]; then
+    bash "$root/scripts/dakota/prepare-kit.sh" "$work/nix-provisioning"
+    payload=$work/nix-provisioning.tar.gz
+    tar -C "$work" -czf "$payload" nix-provisioning
+fi
+[[ -f $payload && ! -L $payload && -s $payload ]] || die 'Expected a regular offline Nix payload'
+payload_sha=$(hash_file "$payload")
 source=$work/upstream
 git init --quiet --template= "$source"
 git -C "$source" fetch --quiet --depth=1 --no-tags "$repository.git" "$revision"
@@ -106,6 +123,15 @@ git -C "$source" -c advice.detachedHead=false checkout --quiet --detach FETCH_HE
 
 build=$source/.build-iso
 mkdir -p -- "$build/work" "$build/out"
+install -m 0600 "$payload" "$build/work/nix-provisioning.tar.gz"
+install -m 0644 "$root/scripts/dakota/iso-installer.py" "$build/work/iso-installer.py"
+mkdir -- "$build/work/finite-assets"
+bash "$root/scripts/dakota/export-foundation.sh" "$build/work"
+foundation_sha=$(hash_file "$build/work/foundation.export.gz")
+foundation_rev=$(jq -er '.rev | select(test("^[0-9a-f]{40}$"))' "$root/sources/foundation.json")
+install -m 0644 "$root"/files/dakota/iso/{finite-nix-first-boot.service,first-boot.py,select-provider,zz-finite-nix,finite-nix.sh,90-finite-nix.conf} \
+    "$root"/files/dakota/iso/{50-finite-nix.conf,home-first-login,finite-home-command,finite-home-seed.service,finite-home-first-login.service} \
+    "$build/work/finite-assets/"
 # This extracts each verified blob once and suppresses outer tar ownership.
 # It only changes the OCI index annotation, which does not rebind the manifest.
 python3 "$root/scripts/dakota/vendor_oci.py" "$archive" "$build/image" >/dev/null
@@ -128,7 +154,7 @@ jq -e --arg repository "$repository" --arg revision "$revision" '
     cd -- "$source"
     unset BST_RUNNER BST_FLAGS BST_FLAGS_OVERRIDE BST_PODMAN_EXTRA_ARGS
     export BST2_IMAGE="$bst_image" BUILD_GAMING=false BUILD_SECURE_BOOT_SIGNING=false
-    python3 - "$origin" <<'PYTHON'
+    python3 - "$origin" "$payload_sha" "$foundation_sha" "$foundation_rev" <<'PYTHON'
 from pathlib import Path
 import sys
 
@@ -136,7 +162,12 @@ sys.path.insert(0, str(Path.cwd() / "scripts"))
 import live_iso
 
 live_iso.run(["just", "bst", "build", "iso/tools.bst"])
-live_iso.run(live_iso.sandbox_command(sys.argv[1]))
+command = live_iso.sandbox_command(sys.argv[1])
+if command[-5:] != ["python3", "/usr/libexec/dakota-live-iso/build.py", "/image", "/out", sys.argv[1]]:
+    raise SystemExit("Unexpected Dakota BuildStream entry point")
+# Use the vendor's INSTALLER_TREE extension point inside the sandbox.
+command[-4:-4] = ["/build/iso-installer.py", *sys.argv[2:]]
+live_iso.run(command)
 PYTHON
 )
 
@@ -176,13 +207,15 @@ jq -n --arg manifest "$manifest" --arg archive_sha "$archive_sha" --arg receipt_
     --arg origin "$origin" --arg verity "$verity" --arg repo "$repository" --arg revision "$revision" \
     --arg release "$release" --arg workflow "$workflow_revision" --arg image "$image" --arg bst "$bst_image" \
     --arg certificate_sha "$certificate_sha" --arg iso_sha "$iso_sha" --argjson iso_size "$iso_size" \
-    --arg metadata_sha "$metadata_sha" --arg repart_sha "$repart_sha" '
+    --arg foundation_sha "$foundation_sha" --arg foundation_rev "$foundation_rev" \
+    --arg payload_sha "$payload_sha" --arg metadata_sha "$metadata_sha" --arg repart_sha "$repart_sha" '
     {schema: 1, kind: "dakota-type1-live", bootType: "Bls", validationOnly: true,
      sourceRevision: $revision, manifestDigest: $manifest, archiveSha256: $archive_sha,
      type1IntegritySha256: $receipt_sha, bootableRootDigest: $verity, certificateDerSha256: $certificate_sha,
      imageOrigin: $origin, upstream: {image: $image, release: $release, repository: $repo, revision: $revision,
        workflowRevision: $workflow, baseDigest: $manifest, buildStreamImage: $bst},
-     isoSha256: $iso_sha, isoBytes: $iso_size, metadataSha256: $metadata_sha, repartSha256: $repart_sha}
+     foundationRevision: $foundation_rev, foundationArchiveSha256: $foundation_sha,
+     nixPayloadSha256: $payload_sha, isoSha256: $iso_sha, isoBytes: $iso_size, metadataSha256: $metadata_sha, repartSha256: $repart_sha}
 ' >"$media/iso-integrity.json"
 mv -nT -- "$media" "$output"
 [[ ! -e $media ]] || die 'The output destination was created during the build'

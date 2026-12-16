@@ -21,28 +21,36 @@ boot_stage service-started
 observed=$(bash "${CREDENTIALS_DIRECTORY:?}/finite-dakota-observer" "$phase")
 boot_stage observer-passed
 # The booted Dakota filesystem is still the original read-only image.
-# Only the first installed boot receives the separate Nix provisioning kit.
 [[ ! -e /nix && ! -L /nix ]]
 [[ ,$(findmnt -n -o OPTIONS --mountpoint /), == *,ro,* ]]
+# The host verified the exact attached images via QMP. The observer checked
+# the ESP and encrypted root against the install target's virtio serial.
+[[ ! -e /dev/disk/by-id/virtio-finite-dakota-nix && ! -e /dev/disk/by-label/DAKOTANIX ]]
+control=/var/lib/finite-nix/control
+[[ ! -e /etc/sudoers.d/zz-finite-nix && ! -L /etc/sudoers.d/zz-finite-nix ]]
+for payload in /var/lib/finite-installer/{nix-provisioning.tar.gz,foundation.export.gz}; do
+  [[ ! -e $payload && ! -L $payload ]]
+done
+[[ -f $control/payload.sha256 && ! -L $control/payload.sha256 ]]
+IFS= read -r payload_sha256 < "$control/payload.sha256"
+[[ $payload_sha256 =~ ^[0-9a-f]{64}$ && $(stat -c %s "$control/payload.sha256") == 65 ]]
+# Observe automatic provisioning. A skipped oneshot can also report
+# Result=success, so require a real execution on the first boot only.
+first_boot=finite-nix-first-boot.service
+started=$(systemctl show -P ExecMainStartTimestampMonotonic "$first_boot")
+if [[ $phase == begin ]]; then
+  systemctl is-active --quiet "$first_boot"
+  [[ $(systemctl show -P Result "$first_boot") == success && $started =~ ^[1-9][0-9]*$ ]]
+else
+  [[ $started == 0 ]]
+fi
+boot_stage nix-first-boot-verified
 state=/var/lib/finite-dakota-qa
 accounts=(finite-nix-a finite-nix-b)
 if [[ $phase == begin ]]; then
-  media=/dev/disk/by-id/virtio-finite-dakota-nix
-  [[ -b $media && $media -ef /dev/disk/by-label/DAKOTANIX && $(blockdev --getro "$media") == 1 ]]
-  kit=$(mktemp -d /run/dakota-nix.XXXXXXXX)
-  mount -t ext4 -o ro,noload,nodev,nosuid,noexec "$media" "$kit"
-  trap 'umount "$kit"; rmdir "$kit"' EXIT
-  boot_stage nix-kit-mounted
-  bash "$kit/provision-nix.sh" "$kit" --provider "$provider" >&2
-  boot_stage nix-kit-provisioned
-  # Subsequent boots have no provisioning disk. Keep the verified helper
-  # and the first receipt in the disposable guest for the rollback check.
+  # Keep the first receipt in the disposable guest for the rollback check.
   install -d -m 0755 "$state"
-  install -m 0400 "$kit/provision-nix.sh" "$state/provision-nix.sh"
-  install -m 0400 /var/lib/finite-nix/control/runtime.json "$state/runtime.json"
-  umount "$kit"
-  rmdir "$kit"
-  trap - EXIT
+  install -m 0400 "$control/runtime.json" "$state/runtime.json"
   printf '%s
 ' 'Finite Dakota provisioning and rollback witness' > "$state/witness"
   chmod 0644 "$state/witness"
@@ -50,8 +58,6 @@ if [[ $phase == begin ]]; then
     useradd --create-home --home-dir "$state/$account" --user-group --shell /usr/bin/bash "$account"
   done
   boot_stage nix-accounts-ready
-else
-  [[ ! -e /dev/disk/by-id/virtio-finite-dakota-nix ]]
 fi
 
 nix_as() {
@@ -65,7 +71,11 @@ for account in "${accounts[@]}"; do
   uid=$(id -u "$account")
   [[ $uid -ne 0 && $(nix_as "$account" finite-nix namespace /usr/bin/id -u) == "$uid" ]]
   [[ $(nix_as "$account" finite-nix namespace /usr/bin/findmnt -n -o TARGET --mountpoint /nix) == /nix ]]
-  nix_as "$account" nix store ping --store daemon >&2
+  # A regular login must discover the installed wrapper without the test
+  # harness passing its path or invoking any provisioning code.
+  systemd-run --quiet --wait --pipe --collect --expand-environment=no --uid="$account" \
+    --setenv="HOME=$state/$account" --setenv=PATH=/usr/bin /usr/bin/bash --login -c \
+    'type -P nix | grep -Fxq /var/lib/finite-nix/bin/nix && exec nix store ping --store daemon' >&2
 done
 boot_stage nix-users-verified
 if [[ $phase == begin ]]; then
@@ -85,21 +95,22 @@ for account in "${accounts[@]}"; do
 done
 boot_stage nix-witness-verified
 [[ $(< /var/home/nix/.finite-provider) == "$provider" ]]
-jq -e --arg provider "$provider" '.provider == $provider' /var/lib/finite-nix/control/runtime.json >/dev/null
+jq -e --arg provider "$provider" '.provider == $provider' "$control/runtime.json" >/dev/null
 if [[ $provider == community ]]; then
-  [[ ! -e /etc/systemd/system/finite-nix-companion.socket && ! -e /var/lib/finite-nix/control/determinate-nixd ]]
+  [[ ! -e /etc/systemd/system/finite-nix-companion.socket && ! -e $control/determinate-nixd ]]
 else
   systemctl is-active --quiet finite-nix-companion.socket
 fi
 systemctl is-active --quiet finite-nix-daemon.service
-cmp "$state/runtime.json" /var/lib/finite-nix/control/runtime.json
-source "$state/provision-nix.sh"
+cmp "$state/runtime.json" "$control/runtime.json"
+source "$control/provision-nix.sh"
 boot_stage nix-runtime-check
 # A helper can call die (exit 1). Run it in a subshell so the phase ERR trap
 # reports the failure immediately without exposing guest output to the host.
 (check_provider_runtime "$(systemctl show --property=MainPID --value finite-nix-daemon.service)" "$state/runtime.json")
 [[ ! -e /nix && ! -L /nix ]]
 boot_stage nix-daemon-verified
+foundation=$(/usr/bin/bash "$CREDENTIALS_DIRECTORY/finite-dakota-home" "$phase")
 boot_manifest=$(bootc status --json | jq -er .status.booted.image.imageDigest)
 [[ $boot_manifest == "$(jq -er .manifestDigest <<< "$observed")" ]]
 
@@ -148,12 +159,12 @@ fi
 boot_stage receipt-ready
 jq -cn --arg phase "$phase" --arg staged "$staged_manifest" --arg verity "$staged_verity" \
   --arg rollback "$rollback_verity" --argjson queued "$rollback_queued" --argjson boot "$observed" \
-  --arg witness "$witness" --arg provider "$provider" '
+  --argjson foundation "$foundation" --arg witness "$witness" --arg provider "$provider" --arg payload "$payload_sha256" '
   {marker:"FINITE_DAKOTA_ISO_BOOT",value:($boot + {
     phase:$phase, stagedManifestDigest:$staged,stagedRootVerity:$verity,
     rollbackRootVerity:$rollback,rollbackQueued:$queued,
-    nix:{provider:$provider,daemonActive:true,ordinaryUsers:2,hostNixAbsent:true,rootReadOnly:true,
-         privateNixMount:true,witness:$witness}
+    nix:{provider:$provider,payloadSha256:$payload,daemonActive:true,ordinaryUsers:2,hostNixAbsent:true,rootReadOnly:true,
+         privateNixMount:true,witness:$witness,foundation:$foundation}
   })}' > /dev/virtio-ports/org.finite.qualification
 sync
 systemctl poweroff

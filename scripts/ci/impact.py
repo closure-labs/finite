@@ -143,7 +143,7 @@ QUALIFICATION_ONLY |= IMAGE_QUALIFICATION_ONLY
 # images. Changes exercise the native media workflow on the protected checkout.
 NATIVE_MEDIA = 'scripts/native-installer/'
 
-# These inputs stage a stock Dakota pilot and a post-install kit. None is
+# These inputs stage a Dakota pilot with built-in Nix. None is
 # consumed by the Finite image producers. Keep their normal source checks.
 DAKOTA_PILOT_ONLY = {
     '.github/workflows/dakota-pilot.yml', '.github/workflows/dakota-community-nix.yml',
@@ -164,7 +164,15 @@ DAKOTA_PILOT_ONLY = {
     'files/dakota/common/usr/lib/finite/dakota-nix/host.conf',
     'files/dakota/common/usr/lib/sysusers.d/finite-dakota-nix.conf',
     'files/dakota/common/usr/libexec/finite/dakota-nix-runtime',
-    'scripts/dakota/build-dakota-iso.sh',
+    'scripts/dakota/build-dakota-iso.sh', 'scripts/dakota/iso-installer.py',
+    'files/dakota/iso/finite-nix-first-boot.service', 'files/dakota/iso/first-boot.py',
+    'files/dakota/iso/zz-finite-nix',
+    'files/dakota/iso/50-finite-nix.conf', 'files/dakota/iso/finite-home-command',
+    'files/dakota/iso/finite-home-first-login.service', 'files/dakota/iso/finite-home-seed.service',
+    'files/dakota/iso/home-first-login',
+    'scripts/dakota/export-foundation.sh', 'scripts/dakota/home-tools.nix',
+    'scripts/dakota/qualify-iso-home.sh',
+    'files/dakota/iso/select-provider', 'files/dakota/iso/finite-nix.sh', 'files/dakota/iso/90-finite-nix.conf',
     'scripts/dakota/dakota-mok-console.py',
     'scripts/dakota/prepared-inputs.py',
     'scripts/dakota/provision-nix-namespace.sh',

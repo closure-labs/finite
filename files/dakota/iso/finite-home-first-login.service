@@ -1,0 +1,17 @@
+[Unit]
+Description=Activate the Finite GNOME desktop with Foundation
+ConditionUser=!@system
+ConditionKernelCommandLine=!dakota.live
+ConditionPathExists=/var/lib/finite-nix/control/foundation.json
+Requires=finite-home-seed.service
+After=finite-home-seed.service graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=infinity
+ExecStart=/usr/bin/python3 -I /etc/finite-nix/home-first-login activate
+
+[Install]
+WantedBy=graphical-session.target

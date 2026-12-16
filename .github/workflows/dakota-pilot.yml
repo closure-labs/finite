@@ -68,6 +68,9 @@ jobs:
           bash tests/dakota/provider-switch.sh
           python3 tests/dakota/type1.py
           python3 tests/dakota/iso.py
+          python3 tests/dakota/iso-installer.py
+          python3 tests/dakota/session-mount.py
+          bash tests/dakota/home-first-login.sh
           python3 tests/dakota/prepared-inputs.py
           python3 tests/dakota/package-qualification.py
           bash tests/dakota/iso-guest.sh
@@ -103,7 +106,7 @@ jobs:
       matrix:
         provider: [determinate, community]
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 225
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -208,6 +211,35 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+      # The release publisher splits this image later. Upload the original
+      # bytes now, with a unique basename because raw uploads ignore "name".
+      - name: Stage the complete qualified ISO
+        run: |
+          image="$RUNNER_TEMP/finite-dakota-pilot/iso/dakota-live.iso"
+          [[ -f $image && ! -L $image ]]
+          ln -T -- "$image" "$RUNNER_TEMP/finite-gnome-dakota-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.iso"
+      - name: Retain the complete qualified ISO
+        id: complete-iso
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ runner.temp }}/finite-gnome-dakota-${{ github.run_id }}-${{ github.run_attempt }}.iso
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+      - name: Verify and link the complete qualified ISO
+        env:
+          ISO_SHA256: ${{ steps.complete-iso.outputs.artifact-digest }}
+          ISO_URL: ${{ steps.complete-iso.outputs.artifact-url }}
+        run: |
+          [[ $ISO_SHA256 =~ ^[0-9a-f]{64}$ && -n $ISO_URL ]]
+          jq -e --arg sha "$ISO_SHA256" '.isoSha256 == $sha' \
+            "$RUNNER_TEMP/finite-dakota-evidence/dakota-iso-qualification.json" >/dev/null
+          {
+            echo '### Finite GNOME qualification image'
+            printf '[Download the complete Dakota ISO](%s) (GitHub sign-in required, available for seven days).\n\n' "$ISO_URL"
+            printf 'SHA-256 %s\n\n' "$ISO_SHA256"
+            echo 'This CI download precedes the signed publication receipt. Use the immutable prerelease for attested distribution.'
+          } >>"$GITHUB_STEP_SUMMARY"
       - name: Record the ISO publication inputs
         if: github.event_name == 'push'
         run: |

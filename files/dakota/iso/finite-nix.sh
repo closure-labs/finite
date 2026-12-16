@@ -1,0 +1,17 @@
+# Keep the signed OS unchanged. Desktop units share a /nix mount, while
+# sessions outside the user manager reach the same store via the wrappers.
+if [ -x /var/lib/finite-nix/bin/nix ]; then
+    if [ -x /var/lib/finite-nix/runtime-bin/nix ]; then
+        case ":${PATH-}:" in
+            *:/var/lib/finite-nix/runtime-bin:*) ;;
+            *) PATH="${PATH:+$PATH:}/var/lib/finite-nix/runtime-bin${HOME:+:$HOME/.nix-profile/bin}:/var/lib/finite-nix/home-tools/bin" ;;
+        esac
+        export NIX_CONF_DIR=/var/lib/finite-nix/control/config NIX_REMOTE=daemon
+        export FINITE_RUNNING_PROFILE_PATH=/var/lib/finite-nix/home-tools/share/finite/profile.json
+    fi
+    case ":${PATH-}:" in
+        *:/var/lib/finite-nix/bin:*) ;;
+        *) PATH="${PATH:+$PATH:}/var/lib/finite-nix/bin" ;;
+    esac
+    export PATH
+fi

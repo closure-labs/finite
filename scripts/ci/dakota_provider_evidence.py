@@ -1,4 +1,4 @@
-"""Bind independent stock ISO and Foundation UKI trials to the same Nix kit."""
+"""Bind independent stock ISO and Foundation UKI trials to the same embedded Nix payload."""
 import argparse
 import json
 import os
@@ -9,11 +9,65 @@ PROVIDERS = ('determinate', 'community')
 TARGETS = ('stock', 'uki')
 PHASES = ('begin', 'tpm', 'recovery', 'stage', 'updated', 'rolled-back')
 UKI_CHECKS = ('roundTrip', 'signedNar', 'transferResume', 'serviceIsolation', 'liveGc', 'appArmorEnforcing')
+UUID = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+
+
+def foundation_revision():
+    pin = json.loads((Path(__file__).resolve().parents[2] / 'sources/foundation.json').read_bytes())
+    revision = pin.get('rev') if isinstance(pin, dict) else None
+    if not isinstance(revision, str) or not re.fullmatch(r'[0-9a-f]{40}', revision):
+        raise ValueError('Invalid Foundation revision pin')
+    return revision
+
+
+def validate_foundation_media(media, revision):
+    if (not isinstance(media, dict) or media.get('foundationRevision') != revision
+            or not isinstance(media.get('foundationArchiveSha256'), str)
+            or not re.fullmatch(r'[0-9a-f]{64}', media['foundationArchiveSha256'])):
+        raise ValueError('Dakota ISO lacks the pinned Foundation revision or archive digest')
+
+
+def validate_foundation(receipt, revision, activated, phase):
+    if (not isinstance(receipt, dict)
+            or receipt.keys() != {'revision', 'preset', 'user', 'seeded', 'sessionStore', 'activated'}
+            or receipt['revision'] != revision or receipt['preset'] != 'bluefin-gnomeos'
+            or receipt['user'] != 'finite-desktop' or receipt['seeded'] is not True
+            or receipt['sessionStore'] is not True or receipt['activated'] is not activated):
+        raise ValueError(f'Dakota Foundation session differs in {phase}')
+
+
+def validate_stock(stock, provider, iso, kit, revision):
+    if (not isinstance(stock, dict) or stock.get('isoSha256') != iso or not isinstance(stock.get('bootTests'), dict)
+            or stock['bootTests'].keys() != set(PHASES)):
+        raise ValueError(f'{provider} stock qualification lacks the exact ISO and six boot receipts')
+    if (stock.keys() != {'schema', 'isoSha256', 'bootTests', 'updateTransport', 'desktop'}
+            or type(stock['schema']) is not int or stock['schema'] != 1
+            or stock['updateTransport'] != 'verified-local-oci-archive'):
+        raise ValueError(f'{provider} qualification lacks the required stock boot and desktop receipts')
+    ids = set()
+    for phase, boot in stock['bootTests'].items():
+        if (not isinstance(boot, dict) or not isinstance(boot.get('nix'), dict)
+                or boot['nix'].get('provider') != provider or boot['nix'].get('payloadSha256') != kit):
+            raise ValueError(f'{provider} stock Nix selection differs in {phase}')
+        if (not isinstance(boot.get('bootID'), str) or not re.fullmatch(UUID, boot['bootID'])
+                or boot['bootID'] in ids):
+            raise ValueError(f'{provider} stock boot identity differs in {phase}')
+        ids.add(boot['bootID'])
+        validate_foundation(boot['nix'].get('foundation'), revision, False, phase)
+    # A seeded offline installation is not proof that a fresh desktop login activated it.
+    desktop = stock.get('desktop')
+    if (not isinstance(desktop, dict) or desktop.keys() != {'bootID', 'provider', 'isoSha256', 'foundation'}
+            or desktop['provider'] != provider or desktop['isoSha256'] != iso
+            or not isinstance(desktop['bootID'], str) or not re.fullmatch(UUID, desktop['bootID'])
+            or desktop['bootID'] in ids):
+        raise ValueError(f'{provider} stock desktop qualification lacks a distinct boot of the exact ISO')
+    validate_foundation(desktop['foundation'], revision, True, 'desktop')
 
 
 def validate(receipt, checkpoint, attempt):
+    revision = foundation_revision()
     files = checkpoint['files']
-    kit = files['pilot/nix-provisioning.tar.gz']['sha256']
+    kit = files['nix-provisioning.tar.gz']['sha256']
     iso = files['pilot/iso/dakota-live.iso']['sha256']
     if (not isinstance(receipt, dict) or set(receipt) != {'schema', 'kitSha256', 'isoSha256', 'providers'}
             or receipt['schema'] != 2 or receipt['kitSha256'] != kit or receipt['isoSha256'] != iso
@@ -33,14 +87,7 @@ def validate(receipt, checkpoint, attempt):
                 raise ValueError(f'{provider} {target} qualification used a different kit, run, attempt or revision')
         if any(targets['uki'][check] is not True for check in UKI_CHECKS):
             raise ValueError(f'{provider} UKI AppArmor, isolation, GC, switch or download qualification failed')
-        stock = targets['stock']['result']
-        if (not isinstance(stock, dict) or stock.get('isoSha256') != iso or not isinstance(stock.get('bootTests'), dict)
-                or stock['bootTests'].keys() != set(PHASES)):
-            raise ValueError(f'{provider} stock qualification lacks the exact ISO and six boot receipts')
-        for phase, boot in stock['bootTests'].items():
-            if (not isinstance(boot, dict) or not isinstance(boot.get('nix'), dict)
-                    or boot['nix'].get('provider') != provider):
-                raise ValueError(f'{provider} stock Nix selection differs in {phase}')
+        validate_stock(targets['stock']['result'], provider, iso, kit, revision)
 
 
 def latest(root, target, provider, checkpoint, attempt):
@@ -63,7 +110,7 @@ def latest(root, target, provider, checkpoint, attempt):
 
 def combine(root, checkpoint, attempt):
     files = checkpoint['files']
-    receipt = dict(schema=2, kitSha256=files['pilot/nix-provisioning.tar.gz']['sha256'],
+    receipt = dict(schema=2, kitSha256=files['nix-provisioning.tar.gz']['sha256'],
                    isoSha256=files['pilot/iso/dakota-live.iso']['sha256'],
                    providers={provider: {target: latest(root, target, provider, checkpoint, attempt)
                                          for target in TARGETS} for provider in PROVIDERS})
@@ -79,6 +126,8 @@ if __name__ == '__main__':
     args = parser.parse_args()
     # qualify-hosted.sh has just verified this inventory against the prepare job's digest.
     context = json.loads((args.prepared / 'prepared-inputs.json').read_bytes())
+    validate_foundation_media(json.loads((args.prepared / 'pilot/iso/iso-integrity.json').read_bytes()),
+                              foundation_revision())
     result = combine(args.receipts, context, int(os.environ['GITHUB_RUN_ATTEMPT']))
     with args.output.open('x') as output:
         json.dump(result, output, sort_keys=True, indent=2, allow_nan=False)

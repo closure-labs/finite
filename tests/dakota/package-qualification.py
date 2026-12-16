@@ -11,8 +11,10 @@ sys.path.insert(0, str(ROOT / 'scripts/ci'))
 import dakota_provider_evidence as evidence
 
 KIT, ISO = 'a' * 64, 'b' * 64
+FOUNDATION = dict(revision=json.loads((ROOT / 'sources/foundation.json').read_bytes())['rev'],
+                  preset='bluefin-gnomeos', user='finite-desktop', seeded=True, sessionStore=True, activated=False)
 CHECKPOINT = dict(sourceRevision='c' * 40, runId='1234', runAttempt='2', files={
-    'pilot/nix-provisioning.tar.gz': {'sha256': KIT}, 'pilot/iso/dakota-live.iso': {'sha256': ISO},
+    'nix-provisioning.tar.gz': {'sha256': KIT}, 'pilot/iso/dakota-live.iso': {'sha256': ISO},
 })
 
 
@@ -29,9 +31,15 @@ class Qualification(unittest.TestCase):
         record = dict(schema=1, provider=provider, kitSha256=KIT, runId='1234',
                       runAttempt=attempt, sourceRevision=CHECKPOINT['sourceRevision'])
         if target == 'stock':
-            record['result'] = dict(isoSha256=ISO, bootTests={
-                phase: {'nix': {'provider': provider}} for phase in evidence.PHASES
-            })
+            desktop = dict(bootID='aaaaaaaa-1111-2222-3333-444444444444', provider=provider,
+                           isoSha256=ISO, foundation=dict(FOUNDATION, activated=True))
+            boots = {
+                phase: {'bootID': f'{index:08d}-1111-2222-3333-444444444444',
+                        'nix': {'provider': provider, 'payloadSha256': KIT, 'foundation': FOUNDATION}}
+                for index, phase in enumerate(evidence.PHASES)
+            }
+            record['result'] = dict(schema=1, updateTransport='verified-local-oci-archive', isoSha256=ISO,
+                                    desktop=desktop, bootTests=boots)
         else:
             record.update(roundTrip=True, signedNar=True, transferResume=True, serviceIsolation=True, liveGc=True,
                           appArmorEnforcing=True)
@@ -75,6 +83,17 @@ class Qualification(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'both Nix providers'):
             evidence.validate(result, CHECKPOINT, 2)
 
+    def test_each_boot_identifies_the_embedded_payload(self):
+        for phase in evidence.PHASES:
+            for value in (None, '0' * 64):
+                result = evidence.combine(self.root, CHECKPOINT, 2)
+                nix = result['providers']['determinate']['stock']['result']['bootTests'][phase]['nix']
+                del nix['payloadSha256']
+                if value:
+                    nix['payloadSha256'] = value
+                with self.subTest(phase=phase, value=value), self.assertRaisesRegex(ValueError, phase):
+                    evidence.validate(result, CHECKPOINT, 2)
+
     def test_boot_on_wrong_provider_or_iso_is_not_qualification(self):
         result = evidence.combine(self.root, CHECKPOINT, 2)
         stock = result['providers']['community']['stock']['result']
@@ -83,6 +102,51 @@ class Qualification(unittest.TestCase):
             evidence.validate(result, CHECKPOINT, 2)
         stock['isoSha256'] = 'd' * 64
         with self.assertRaisesRegex(ValueError, 'exact ISO'):
+            evidence.validate(result, CHECKPOINT, 2)
+
+    def test_both_providers_require_exact_seed_and_separate_login_activation(self):
+        result = evidence.combine(self.root, CHECKPOINT, 2)
+        for provider in evidence.PROVIDERS:
+            for phase in (*evidence.PHASES, 'desktop'):
+                activated = phase == 'desktop'
+                for key, value in (('revision', '0' * 40), ('preset', 'bluefin'), ('user', 'root'),
+                                   ('seeded', False), ('sessionStore', False), ('activated', not activated),
+                                   ('seeded', 1), ('sessionStore', 1), ('activated', int(activated)),
+                                   ('extra', True), ('foundation', None)):
+                    with self.subTest(provider=provider, phase=phase, key=key, value=value):
+                        bad = deepcopy(result)
+                        stock = bad['providers'][provider]['stock']['result']
+                        receipt = stock['desktop'] if activated else stock['bootTests'][phase]['nix']
+                        if key == 'foundation':
+                            del receipt['foundation']
+                        else:
+                            receipt['foundation'][key] = value
+                        with self.assertRaisesRegex(ValueError, phase):
+                            evidence.validate(bad, CHECKPOINT, 2)
+
+    def test_desktop_must_match_its_provider_iso_and_a_fresh_boot(self):
+        result = evidence.combine(self.root, CHECKPOINT, 2)
+        stock = result['providers']['community']['stock']['result']
+        desktop = stock.pop('desktop')
+        with self.assertRaisesRegex(ValueError, 'desktop'):
+            evidence.validate(result, CHECKPOINT, 2)
+        for key, value in (('provider', 'determinate'), ('isoSha256', 'e' * 64), ('extra', True),
+                           ('bootID', 'invalid'), ('bootID', None),
+                           *(('bootID', boot['bootID']) for boot in stock['bootTests'].values())):
+            stock['desktop'] = {**desktop, key: value}
+            with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, 'desktop'):
+                evidence.validate(result, CHECKPOINT, 2)
+
+    def test_rejects_duplicate_offline_boot_and_stale_stock_job(self):
+        result = evidence.combine(self.root, CHECKPOINT, 2)
+        stock = result['providers']['community']['stock']
+        stock['runId'] = '9000'
+        with self.assertRaisesRegex(ValueError, 'different kit, run'):
+            evidence.validate(result, CHECKPOINT, 2)
+        stock['runId'] = CHECKPOINT['runId']
+        boots = stock['result']['bootTests']
+        boots['updated']['bootID'] = boots['stage']['bootID']
+        with self.assertRaisesRegex(ValueError, 'boot identity'):
             evidence.validate(result, CHECKPOINT, 2)
 
 

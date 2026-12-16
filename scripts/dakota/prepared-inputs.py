@@ -6,6 +6,10 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
+from dakota_provider_evidence import foundation_revision, validate_foundation_media
 
 
 RECEIPT = "prepared-inputs.json"
@@ -17,8 +21,7 @@ FILES = frozenset({
     "pilot/iso/dakota-live.json",
     "pilot/iso/dakota-live.repart.json",
     "pilot/iso/iso-integrity.json",
-    "pilot/nix-provisioning.sha256",
-    "pilot/nix-provisioning.tar.gz",
+    "nix-provisioning.tar.gz",
     "pilot/pilot.cer",
     "pilot/pilot.pem",
     "update.oci.tar",
@@ -76,12 +79,12 @@ def describe(root, environment, verifying=False):
     base = read_json(root / "pilot/integrity.json")
     update = read_json(root / "iso-update-integrity.json")
     iso = read_json(root / "pilot/iso/iso-integrity.json")
+    validate_foundation_media(iso, foundation_revision())
     base_manifest = base.get("manifestDigest", "")
     update_manifest = update.get("manifestDigest", "")
     expected_inputs = {"schema": 1, "baseManifest": base_manifest, "updateManifest": update_manifest,
                        **{name: context[name] for name in ("sourceRevision", "runId", "runAttempt")}}
-    kit_hash = files["pilot/nix-provisioning.tar.gz"]["sha256"]
-    kit_checksum = f"{kit_hash}  nix-provisioning.tar.gz\n".encode()
+    kit_hash = files["nix-provisioning.tar.gz"]["sha256"]
     iso_file = files["pilot/iso/dakota-live.iso"]
     if (not all(isinstance(value, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", value)
                 for value in (base_manifest, update_manifest)) or base_manifest == update_manifest
@@ -90,8 +93,7 @@ def describe(root, environment, verifying=False):
             or iso.get("manifestDigest") != base_manifest or iso.get("validationOnly") is not True
             or iso.get("type1IntegritySha256") != files["pilot/integrity.json"]["sha256"]
             or update.get("archiveSha256") != files["update.oci.tar"]["sha256"]
-            or files["pilot/nix-provisioning.sha256"]["bytes"] != len(kit_checksum)
-            or (root / "pilot/nix-provisioning.sha256").read_bytes() != kit_checksum):
+            or iso.get("nixPayloadSha256") != kit_hash):
         raise ValueError("Dakota prepared inputs differ from their ISO, update, or provisioning receipts")
     return {"schema": 1, "kind": "finite-dakota-prepared-inputs", "validationOnly": True,
             **context, "baseManifest": base_manifest, "updateManifest": update_manifest, "files": files}

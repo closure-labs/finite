@@ -9,15 +9,20 @@ Build the native-store derivative from the repository root.
 podman build --tag localhost/finite-dakota-foundation:20261210 experiments/dakota-foundation/native
 ```
 
-On a workstation provisioned with the matching Dakota pilot Nix kit, the
-derivative bind-mounts `/var/home/nix` at `/nix` before the desktop starts
-and adds native Nix clients. The kit selects Determinate by default or
-community Nix with `--provider community`. Both use the same store layout,
+On a workstation provisioned by Finite, the derivative bind-mounts
+`/var/home/nix` at `/nix` before the desktop starts and adds native Nix
+clients. Both Determinate and community Nix use the same store layout,
 build users and trust settings. The Finite control files remain in
 `/var/lib/finite-nix/control`. The image only mounts a directory claimed
-by a kit. It never moves a legacy installation or changes its provider.
-See the [physical pilot guide](../../docs/dakota-physical-pilot.md) before
-using an existing disk.
+by Finite. It never moves a legacy installation or changes its provider.
+
+The [Finite GNOME ISO](../../docs/dakota-physical-pilot.md) installs a
+Type 1 deployment with both provider choices and the pinned Foundation
+tools. Its user manager mounts the store for GNOME and seeds an editable
+flake offline. Home Manager activates at first desktop login with network
+access. The separate UKI experiment mounts the store system-wide. Follow the
+[UKI installation guidance](uki/README.md#moving-from-the-split-kernel-deployment)
+before testing a Foundation UKI on a separate disk.
 
 Confirm that both paths refer to the same directory.
 

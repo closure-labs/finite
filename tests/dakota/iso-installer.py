@@ -1,0 +1,351 @@
+"""Exercise the real Dakota installer extension and first boot offline."""
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+ROOT = Path(__file__).resolve().parents[2]
+INSTALL = runpy.run_path(str(ROOT / 'scripts/dakota/iso-installer.py'))
+ASSETS = ROOT / 'files/dakota/iso'
+REVISION = json.loads((ROOT / 'sources/foundation.json').read_bytes())['rev']
+TOOLS = '/nix/store/' + 'a' * 32 + '-finite-dakota-home-tools'
+DEPENDENCY = '/nix/store/' + 'b' * 32 + '-foundation'
+GC_ROOTS = Path('/var/home/nix/var/nix/gcroots/finite-dakota-runtimes')
+RUNTIMES = {'determinate': '/nix/store/' + 'c' * 32 + '-determinate-nix-3.25.0',
+            'community': '/nix/store/' + 'd' * 32 + '-nix-2.34.1'}
+EXPORT = b'offline Foundation closure'
+
+
+class Installer(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.vendor = self.root / 'vendor'
+        self.work = self.root / 'build'
+        self.work.mkdir()
+        shutil.copytree(ASSETS, self.work / 'finite-assets')
+        self.cleanup = self.vendor / 'var/opt/dakota-installer/cleanup-paths'
+        self.cleanup.parent.mkdir(parents=True)
+        self.cleanup.write_text('/var/home/live\n/var/opt/dakota-installer\n')
+        self.units = self.vendor / 'etc/systemd/system'
+        self.wants = self.units / 'multi-user.target.wants'
+        self.wants.mkdir(parents=True)
+        (self.wants / 'dakota-live-cleanup.service').symlink_to('../dakota-live-cleanup.service')
+        kit = self.root / 'nix-provisioning'
+        (kit / 'xps9350-webcam').mkdir(parents=True)
+        (kit / 'xps9350-webcam/README.md').write_text('hardware')
+        # A tiny stand-in for the independently tested Nix provisioner. Use
+        # the real tar, verify the restored link and return a provider receipt.
+        (kit / 'provision-nix.sh').write_text(r"""set -eu
+[[ $# == 3 && $2 == --provider && $1/bin -ef $1/linked ]]
+[[ ! -f "$1/../../fail" ]] || exit 19
+control=$1/../../../finite-nix/control
+mkdir -p "$control" "$control/../bin"
+cp "$1/$3-runtime" "$control/runtime"
+printf '{"provider":"%s","runtime":"%s"}' "$3" "$(< "$control/runtime")" > "$control/runtime.json"
+touch "$control/ready"
+""")
+        for provider, runtime in RUNTIMES.items():
+            (kit / f'{provider}-runtime').write_text(runtime + '\n')
+        (kit / 'bin').write_text('cli')
+        (kit / 'linked').hardlink_to(kit / 'bin')
+        self.archive = self.work / INSTALL['PAYLOAD']
+        with tarfile.open(self.archive, 'w:gz') as tar:
+            tar.add(kit, 'nix-provisioning')
+        self.digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        self.export = self.work / INSTALL['FOUNDATION']
+        self.export.write_bytes(gzip.compress(EXPORT))
+        self.archive_digest = hashlib.sha256(self.export.read_bytes()).hexdigest()
+        (self.work / 'foundation.root').write_text(TOOLS + '\n')
+
+    def assemble(self, revision=REVISION):
+        tree = INSTALL['installer_tree'](self.vendor, self.work, self.digest, self.archive_digest, revision)
+        self.seed = tree / 'var/lib/finite-installer'
+        self.config = tree / 'etc/finite-nix'
+        self.state = tree / 'var/lib/finite-nix'
+        self.embedded = self.seed / INSTALL['PAYLOAD']
+        self.foundation = self.seed / INSTALL['FOUNDATION']
+        self.receipt = self.config / 'foundation.json'
+        self.ready = self.state / 'control/foundation.json'
+        self.dropin = tree / 'etc/systemd/system/user@.service.d/50-finite-nix.conf'
+        self.roots = tree / GC_ROOTS.relative_to('/')
+        return tree
+
+    def first_boot(self, fail=None):
+        boot = runpy.run_path(str(self.config / 'first-boot.py'))['provision']
+        # Keep production paths and root-only semantics in the installed
+        # code. Emulate root ownership only for this test's temporary tree.
+        original = Path.lstat
+
+        def stat(path):
+            info = list(original(path))
+            if path.is_relative_to(self.root):
+                info[4:6] = [0, 0]
+            return os.stat_result(info)
+
+        def installed_path(path):
+            # The real runtime seed creates this directory under /var/home/nix.
+            return self.roots if Path(path) == GC_ROOTS else Path(path)
+
+        # Run tar, the stand-in provisioner and gzip. Stub only operations
+        # that need the installed store namespace or running system manager.
+        run = subprocess.run
+        self.operations = []
+
+        def command(args, **kwargs):
+            self.assertIs(kwargs.get('check'), True)
+            if args[0] in ('/usr/bin/tar', '/usr/bin/bash'):
+                result = run(args, **kwargs)
+                if args[0] == '/usr/bin/bash':
+                    self.roots.mkdir(parents=True, exist_ok=True)
+                    if fail == 'runtime':
+                        (self.state / 'control/runtime').write_text(RUNTIMES['community'] + '\n')
+                return result
+            provider = (self.seed / 'provider').read_text().strip()
+            namespace = [self.state / 'bin/finite-nix', 'namespace']
+            store = [*namespace, '/usr/bin/env', 'NIX_REMOTE=local', RUNTIMES[provider] + '/bin/nix-store']
+            output = None
+            if args == [*store, '--import']:
+                operation = 'import'
+                self.assertEqual(kwargs['stdin'].read(), EXPORT)
+                output = DEPENDENCY + '\n' + ('' if fail == 'incomplete' else TOOLS + '\n')
+            elif args == [*store, '--query', '--requisites', TOOLS]:
+                operation = 'query'
+                self.assertEqual(os.readlink(self.roots / Path(TOOLS).name), TOOLS)
+                output = DEPENDENCY + '\n' + ('' if fail == 'missing' else TOOLS + '\n')
+            elif args == [*store, '--verify-path', DEPENDENCY, TOOLS]:
+                operation = 'verify'
+            elif args == [*namespace, '/usr/bin/cat', TOOLS + '/share/finite/foundation-source.json']:
+                operation = 'metadata'
+                output = json.dumps({'rev': 'f' * 40 if fail == 'revision' else REVISION}).encode()
+            elif args == ['/usr/bin/systemctl', 'daemon-reload']:
+                operation = 'reload'
+                self.assertEqual(os.readlink(self.dropin), '/etc/finite-nix/50-finite-nix.conf')
+                self.assertFalse(os.path.lexists(self.ready))
+            else:
+                self.fail(f'Unexpected installer command: {args}')
+            self.operations.append(operation)
+            if operation == fail:
+                raise subprocess.CalledProcessError(42, args)
+            return subprocess.CompletedProcess(args, 0, output)
+
+        self.addCleanup(os.umask, os.umask(0o077))
+        with patch.dict(boot.__globals__, SEED=self.seed, CONFIG=self.config, STATE=self.state, Path=installed_path), \
+                patch.object(subprocess, 'run', command), \
+                patch.object(Path, 'lstat', stat), patch.object(os, 'geteuid', return_value=0), \
+                patch.object(os, 'getegid', return_value=0):
+            boot()
+
+    def test_vendor_cleanup_and_live_boot(self):
+        tree = self.assemble()
+        self.assertEqual((tree / self.cleanup.relative_to(self.vendor)).read_bytes(),
+                         self.cleanup.read_bytes() + b'/etc/sudoers.d/zz-finite-nix\n')
+        grant = tree / 'etc/sudoers.d/zz-finite-nix'
+        self.assertEqual(grant.stat().st_mode & 0o777, 0o440)
+        self.assertEqual([s for s in grant.read_text().splitlines() if s and not s.startswith('#')],
+                         ['live ALL=(root) NOPASSWD: /etc/finite-nix/select-provider community, '
+                          '/etc/finite-nix/select-provider determinate'])
+        self.assertEqual((self.config / 'select-provider').stat().st_mode & 0o777, 0o755)
+        units = tree / 'etc/systemd/system'
+        wants = units / 'multi-user.target.wants'
+        self.assertTrue((wants / 'dakota-live-cleanup.service').is_symlink())
+        unit = units / INSTALL['UNIT']
+        self.assertTrue((wants / unit.name).samefile(unit))
+        self.assertFalse((self.units / unit.name).exists())
+        self.assertIn('ConditionKernelCommandLine=!dakota.live', unit.read_text())
+        self.assertIn('ConditionPathExists=/' + str(self.embedded.relative_to(tree)), unit.read_text())
+        self.assertIn('After=dakota-live-cleanup.service', unit.read_text())
+        self.assertIn('Before=display-manager.service', unit.read_text())
+        self.assertEqual(self.seed.stat().st_mode & 0o777, 0o700)
+        with patch.object(Path, 'read_text', return_value='ro dakota.live quiet'), self.assertRaises(PermissionError):
+            self.first_boot()
+        self.assertTrue(self.embedded.exists())
+        self.assertTrue(self.foundation.exists())
+
+    def test_installer_wires_in_the_pinned_template_and_user_services(self):
+        tree = self.assemble()
+        self.assertEqual(self.foundation.read_bytes(), self.export.read_bytes())
+        self.assertEqual(json.loads(self.receipt.read_bytes()),
+                         dict(revision=REVISION, archiveSha256=self.archive_digest, tools=TOOLS))
+        for path in (self.receipt, self.foundation):
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        for name in ('finite-home-command', 'home-first-login', '50-finite-nix.conf'):
+            self.assertEqual((self.config / name).read_bytes(), (ASSETS / name).read_bytes())
+        self.assertEqual((self.config / 'finite-home-command').stat().st_mode & 0o777, 0o755)
+        users = tree / 'etc/systemd/user'
+        for name, target, action in [('finite-home-seed.service', 'default', 'seed'),
+                                     ('finite-home-first-login.service', 'graphical-session', 'activate')]:
+            unit = users / name
+            self.assertTrue((users / f'{target}.target.wants' / name).samefile(unit))
+            self.assertIn('ConditionKernelCommandLine=!dakota.live', unit.read_text())
+            self.assertIn('ConditionPathExists=/var/lib/finite-nix/control/foundation.json', unit.read_text())
+            self.assertIn(f'ExecStart=/usr/bin/python3 -I /etc/finite-nix/home-first-login {action}', unit.read_text())
+        self.assertFalse(os.path.lexists(self.dropin))
+        self.assertFalse(os.path.lexists(self.ready))
+
+    def test_build_rejects_substitution(self):
+        self.archive.write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'embedded'):
+            self.assemble()
+
+    def test_build_rejects_wrong_foundation_archive_or_pin(self):
+        tree = self.work / 'finite-installer'
+        with self.assertRaisesRegex(ValueError, 'Foundation closure'):
+            self.assemble('wrong')
+        shutil.rmtree(tree)
+        (self.work / 'foundation.root').write_text(DEPENDENCY)
+        with self.assertRaisesRegex(ValueError, 'Foundation closure'):
+            self.assemble()
+        shutil.rmtree(tree)
+        self.export.write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'embedded'):
+            self.assemble()
+
+    def test_rejects_user_unit_link_escape(self):
+        (self.units.parent / 'user').symlink_to(self.root)
+        with self.assertRaisesRegex(ValueError, 'link'):
+            self.assemble()
+        self.assertFalse((self.root / 'finite-home-seed.service').exists())
+
+    def test_build_requires_a_regular_vendor_cleanup_list(self):
+        self.cleanup.unlink()
+        self.cleanup.symlink_to(self.archive)
+        with self.assertRaisesRegex(ValueError, 'cleanup list'):
+            self.assemble()
+        self.assertEqual(hashlib.sha256(self.archive.read_bytes()).hexdigest(), self.digest)
+
+    def test_build_rejects_links_and_collisions(self):
+        (self.vendor / 'var/lib').symlink_to(self.root)
+        with self.assertRaisesRegex(ValueError, 'link'):
+            self.assemble()
+        self.assertFalse((self.root / 'finite-installer').exists())
+        shutil.rmtree(self.work / 'finite-installer')
+        (self.vendor / 'var/lib').unlink()
+        (self.units / INSTALL['UNIT']).write_text('vendor')
+        with self.assertRaises(FileExistsError):
+            self.assemble()
+
+    def test_default_and_retry(self):
+        self.assemble()
+        fail = self.seed / 'fail'
+        fail.touch()
+        with self.assertRaises(subprocess.CalledProcessError) as error:
+            self.first_boot()
+        self.assertEqual(error.exception.returncode, 19)
+        fail.unlink()
+        self.assertEqual(set(self.seed.iterdir()), {self.seed / 'provider', self.embedded, self.foundation})
+        self.first_boot()
+        self.assert_installed('determinate')
+        self.assertEqual((self.state / 'control/payload.sha256').read_text(), self.digest + '\n')
+        self.assertTrue((self.state / 'control/provision-nix.sh').is_file())
+        self.assertEqual((self.state / 'xps9350-webcam/README.md').read_text(), 'hardware')
+
+    def assert_installed(self, provider):
+        self.assertEqual(self.operations, ['import', 'query', 'verify', 'metadata', 'reload'])
+        self.assertFalse(self.embedded.exists())
+        self.assertFalse(self.foundation.exists())
+        self.assertFalse(self.ready.is_symlink())
+        self.assertEqual(self.ready.stat().st_mode & 0o777, 0o444)
+        self.assertEqual(json.loads(self.ready.read_bytes())['rev'], REVISION)
+        self.assertEqual(json.loads((self.state / 'control/runtime.json').read_bytes()),
+                         {'provider': provider, 'runtime': RUNTIMES[provider]})
+        self.assertEqual(os.readlink(self.state / 'home-tools'), TOOLS)
+        self.assertEqual(os.readlink(self.state / 'runtime-bin'), RUNTIMES[provider] + '/bin')
+        for tool in ('foundation', 'finite-configure', 'finite-home-update', 'nh'):
+            self.assertEqual(os.readlink(self.state / 'bin' / tool), '/etc/finite-nix/finite-home-command')
+        self.assertEqual(os.readlink(self.roots / Path(TOOLS).name), TOOLS)
+
+    def test_community_and_malformed_selection(self):
+        self.assemble()
+        for value in ('', 'other\n', 'community\ndeterminate\n', 'community'):
+            (self.seed / 'provider').write_text(value)
+            with self.assertRaisesRegex(ValueError, 'selection'):
+                self.first_boot()
+            self.assertFalse(self.state.exists())
+        (self.seed / 'provider').write_text('community\n')
+        self.first_boot()
+        self.assert_installed('community')
+
+    def test_foundation_failures_keep_both_payloads_and_support_retry(self):
+        self.assemble()
+        for stage in ('import', 'incomplete', 'query', 'missing', 'verify', 'metadata', 'revision', 'reload'):
+            with self.subTest(stage=stage):
+                error = ValueError if stage in ('incomplete', 'missing', 'revision') else subprocess.CalledProcessError
+                with self.assertRaises(error):
+                    self.first_boot(stage)
+                self.assertFalse(os.path.lexists(self.ready))
+                self.assertEqual(self.embedded.read_bytes(), self.archive.read_bytes())
+                self.assertEqual(self.foundation.read_bytes(), self.export.read_bytes())
+        self.first_boot()
+        self.assert_installed('determinate')
+
+    def test_cannot_publish_readiness_after_failed_copy_or_mismatched_runtime(self):
+        self.assemble()
+        with patch.object(shutil, 'copytree', side_effect=OSError('copy failed')):
+            with self.assertRaisesRegex(OSError, 'copy failed'):
+                self.first_boot()
+        self.assertFalse(os.path.lexists(self.ready))
+        with self.assertRaisesRegex(ValueError, 'runtime'):
+            self.first_boot('runtime')
+        self.assertFalse(os.path.lexists(self.ready))
+        self.assertFalse(os.path.lexists(self.dropin))
+        self.assertEqual(self.operations, [])
+        self.first_boot()
+        self.assert_installed('determinate')
+
+    def test_rejects_existing_gc_root_or_manager_override_with_wrong_target(self):
+        self.assemble()
+        for link in (self.roots / Path(TOOLS).name, self.dropin):
+            with self.subTest(link=link):
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to('/unexpected')
+                with self.assertRaisesRegex(ValueError, 'Unexpected'):
+                    self.first_boot()
+                self.assertEqual(os.readlink(link), '/unexpected')
+                self.assertFalse(os.path.lexists(self.ready))
+                link.unlink()
+
+    def test_foundation_receipt_and_archive_checked_before_nix_setup(self):
+        self.assemble()
+        original = json.loads(self.receipt.read_bytes())
+        for key, value in (('revision', 'main'), ('tools', DEPENDENCY), ('archiveSha256', '1' * 64)):
+            self.receipt.write_text(json.dumps({**original, key: value}))
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'Foundation'):
+                self.first_boot()
+        self.receipt.write_text(json.dumps(original))
+        self.foundation.unlink()
+        self.foundation.symlink_to(self.export)
+        with self.assertRaisesRegex(ValueError, 'Unsafe'):
+            self.first_boot()
+        self.foundation.unlink()
+        self.foundation.write_bytes(b'corrupt')
+        with self.assertRaisesRegex(ValueError, 'Foundation'):
+            self.first_boot()
+        self.assertFalse(self.state.exists())
+
+    def test_refuses_tampered_linked_or_writable_payload_before_extraction(self):
+        self.assemble()
+        self.embedded.chmod(0o666)
+        with self.assertRaisesRegex(ValueError, 'Unsafe'):
+            self.first_boot()
+        self.embedded.unlink()
+        self.embedded.symlink_to(self.archive)
+        with self.assertRaisesRegex(ValueError, 'Unsafe'):
+            self.first_boot()
+        self.embedded.unlink()
+        self.embedded.write_bytes(b'corrupt')
+        with self.assertRaisesRegex(ValueError, 'digest'):
+            self.first_boot()
+        self.assertFalse(self.state.exists())
+
+
+if __name__ == '__main__':
+    unittest.main()
