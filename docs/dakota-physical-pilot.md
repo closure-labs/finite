@@ -141,7 +141,10 @@ jq -e --arg iso "$iso_sha" --slurpfile image iso-integrity.json '
 ' dakota-iso-qualification.json
 ```
 
-Write the verified ISO to the installation media and boot it. For
+Write the verified ISO to the installation media and choose **Finite Live**
+or **Finite Live (basic graphics)**. The Finite fin appears at the bottom
+of the Plymouth splash on supported displays. A firmware logo, such as
+Dell's, can remain in the center. For
 **Determinate Nix**, proceed directly to installation. For **community Nix**,
 open a terminal in the live session and run this before starting the install.
 
@@ -156,7 +159,7 @@ Select the blank disk and keep encryption and Secure Boot enrollment selected.
 After **Erase and Install**, keep the machine on power with the lid open.
 Dakota starts GNOME Initial Setup on a second display while the installer
 copies the system. Create your account there. Reserve the login name `nix`
-for the store at `/var/home/nix`. Wait for **Bluefin Is Installed** in the
+for the store at `/var/home/nix`. Wait for **Finite Is Installed** in the
 new session. Save the recovery key securely off the machine. Do not include
 the key or a screenshot of that page in a bug report.
 
@@ -221,11 +224,21 @@ roots. Reserve this path for Nix. Finite keeps the client wrappers,
 service root and receipts under `/var/lib/finite-nix`. Back up both trees.
 
 Finite verifies the vendor signature and provenance, then adds a small OCI
-layer before sealing the Type 1 deployment. It contains an empty `/nix`, the
+layer before sealing the Type 1 deployment. It contains the Finite image
+identity and artwork, a branded initramfs, an empty `/nix` directory, the
 `nix.mount` unit and its enablement link. The unit binds the provisioned store
 system-wide. GNOME, terminals and user services retain the normal system root.
 The Nix daemon still runs in its own private service root. Finite signs the
 derived image separately. Dakota's signature covers the original base only.
+
+The display name is **Finite** and the image name is `finite`. The internal
+Dakota IDs stay the same for bootc, as do the Bluefin Secure Boot key and
+the `bluefin-gnomeos` Foundation preset. The installer keeps the original
+handover logic. The build changes its labels and icon paths after checking
+the pinned vendor source. Both the December 15 image and the rollback
+image keep their original early boot archives and add one Plymouth watermark
+before sealing. CI verifies both archive hashes, the boot menu titles
+and the installed identity.
 
 Only the separate [Foundation UKI](../experiments/dakota-foundation/README.md)
 [selects AppArmor by default](../experiments/dakota-foundation/uki/README.md#apparmor-on-the-foundation-uki).

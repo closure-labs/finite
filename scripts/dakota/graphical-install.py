@@ -55,8 +55,8 @@ def welcome_button(screen):
     if shell_overlay(screen) or any(screen.has(label) for label in (
             "destination", "erase disk", "disk encryption", "cancel")):
         return None
-    for trial in screen.points("try bluefin"):
-        for button in screen.points("install bluefin"):
+    for trial in screen.points("try finite"):
+        for button in screen.points("install finite"):
             if button[0] > trial[0] and abs(button[1] - trial[1]) <= 16:
                 return button
     return None
@@ -91,9 +91,9 @@ def destination(ui, disk):
     # At small heights the welcome actions can be below the fold. Only
     # scroll over vendor welcome content and still require the paired buttons.
     screen = foreground(ui, "installer-launch", lambda s: welcome_button(s) or s.has(
-        "welcome to bluefin", "try it for as long"), timeout=240)
+        "welcome to finite", "try it for as long"), timeout=240)
     if not welcome_button(screen):
-        ui.scroll("down", screen.point("welcome to bluefin"))
+        ui.scroll("down", screen.point("welcome to finite"))
         screen = ui.wait("installer-welcome", welcome_button)
     else:
         ui.step("installer-welcome")
@@ -137,24 +137,22 @@ def install(ui, ready):
     if confirm.has("contains data") or confirm.has("will not be encrypted"):
         raise RuntimeError("Unexpected installer confirmation")
     ui.click(*confirm.point("erase and install"))
-    # The installer hands the seat to GNOME after a short progress page.
-    # Its cover may already be visible by the time we sample the display.
-    ui.wait("installer-progress", lambda s: not s.has("erase disk") and not s.has("destination") and (
-        s.has("installing bluefin") or s.has("starting account setup", "bluefin keeps installing")))
-    ui.step("installation-started")
+    # No second click or wait on the fleeting migration cover. The host
+    # must get the observer's proof of installation and GDM handover next.
+    ui.step("installer-erase-submitted")
 
 
 def restart(ui):
     # The observer has verified the new user's session, key and queued MOK.
     def completion(screen):
         return (not screen.has("destination") and not screen.has("disk encryption")
-                and screen.has("bluefin is installed", "restart now"))
+                and screen.has("finite is installed", "restart now"))
 
     screen = foreground(ui, "installer-resumed", completion)
     ui.step("installer-completion")
     # The fixed restart bar stays visible even when the key is below the fold.
     if not screen.has("recovery key"):
-        ui.scroll("down", screen.point("bluefin is installed"))
+        ui.scroll("down", screen.point("finite is installed"))
         screen = ui.wait("installer-recovery", lambda s: s.has("recovery key", "restart now")
                          and not shell_overlay(s) and not s.has("destination") and not s.has("disk encryption"))
     ui.step("recovery-page-visible")

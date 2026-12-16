@@ -9,14 +9,14 @@ import unittest
 
 SETUP = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'scripts/dakota/gnome-setup.py'))
 PAGES = (
-    'Welcome English Español',
+    'English United States Deutsch',
     'Typing Select your keyboard layout or an input method.',
     'Privacy Location Services',
     'Time Zone You can also search for a city to set it yourself.',
     'About You Set up parental controls for this user',
 )
 PASSWORD = 'Set a Password for finite-desktop'
-COMPLETE = 'Setup Complete All done! Bluefin is ready to be used.'
+COMPLETE = 'Setup Complete All done! Finite is ready to be used.'
 LOGIN = 'finite-desktop Not listed?'
 PROMPT = 'finite-desktop Password'
 
@@ -85,6 +85,17 @@ class SetupTests(unittest.TestCase):
             ('alt', 's'), ('alt', 's'), 'gis-start-submitted',
         ])
 
+    def test_gis_language_uses_the_chooser_during_a_rotating_greeting(self):
+        for chooser in ('Willkommen Deutsch English', 'Bienvenue English United States'):
+            ui = Console(chooser, *PAGES[1:], PASSWORD, PASSWORD, COMPLETE, COMPLETE, '')
+            SETUP['initial_setup'](ui, self.password)
+            self.assertEqual(ui.actions[:3], ['gis-language', ('alt', 'n'), 'gis-keyboard'])
+        for wrong in ('Welcome English', 'Typing English United States', 'Starting account setup ' + PAGES[0]):
+            ui = Console(wrong)
+            with self.assertRaisesRegex(TimeoutError, 'gis-language'):
+                SETUP['initial_setup'](ui, self.password)
+            self.assertFalse(ui.actions)
+
     def test_no_password_on_unexpected_page_or_other_account(self):
         for wrong in ('', 'Set a Password for live', 'Password', PASSWORD + ' Enterprise Login'):
             with self.subTest(page=wrong):
@@ -94,7 +105,7 @@ class SetupTests(unittest.TestCase):
                 self.assertNotIn('private', ui.actions)
 
     def test_no_password_when_installer_overlaps_or_reports_failed_handover(self):
-        for overlay in ('Starting account setup', 'Installing Bluefin', 'Recovery Key', 'Restart Now'):
+        for overlay in ('Starting account setup', 'Installing Finite', 'Recovery Key', 'Restart Now'):
             ui = Console(*PAGES, PASSWORD + ' ' + overlay)
             with self.assertRaises(TimeoutError):
                 SETUP['initial_setup'](ui, self.password)

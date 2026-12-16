@@ -132,6 +132,9 @@ git -C "$source" -c advice.detachedHead=false checkout --quiet --detach FETCH_HE
     die 'Review the pinned Dakota vendor handover before updating the installer'
 python3 -IB "$root/tests/dakota/installer-transition.py" "$source/files/live-iso/installer"
 git -C "$source" diff --exit-code HEAD -- files/live-iso elements/iso
+# Restrict the source changes to reviewed UI text, live display name and
+# artwork paths. The vendor daemon and its security key remain untouched.
+python3 -IB "$root/scripts/dakota/installer-branding.py" "$source/files/live-iso/installer"
 
 build=$source/.build-iso
 mkdir -p -- "$build/work" "$build/out"
@@ -156,6 +159,7 @@ jq -e --arg repository https://github.com/closure-labs/finite --arg revision "$r
     select(.os == "linux" and .architecture == "amd64") | .config.Labels
     | .["containers.bootc"] == "1"
         and .["org.opencontainers.image.source"] == $repository
+        and .["org.opencontainers.image.title"] == "Finite"
         and .["org.opencontainers.image.revision"] == $revision
 ' "$build/image/blobs/sha256/${image_config#sha256:}" >/dev/null
 
@@ -203,6 +207,15 @@ check_hash "$esp/EFI/BOOT/grubx64.efi" "$loader_sha"
 check_hash "$esp/Enroll Dakota Secure Boot key.cer" "$certificate_sha"
 check_hash "$boot_dir/vmlinuz" "$kernel_sha"
 check_hash "$boot_dir/initrd" "$initrd_sha"
+check_hash "$boot_dir/initrd" "$(jq -er .nativeInitrdSha256 "$pin")"
+normal=$esp/loader/entries/dakota-live.conf
+basic=$esp/loader/entries/dakota-live-basic-graphics.conf
+grep -Fxq 'title Finite Live' "$normal"
+grep -Fxq 'title Finite Live (basic graphics)' "$basic"
+grep -Eq '^options .* nomodeset( |$)' "$basic"
+if grep -Eq '^options .* nomodeset( |$)' "$normal"; then
+    die 'Basic graphics mode cannot be the default'
+fi
 for file in "$esp/EFI/BOOT/BOOTX64.EFI" "$esp/EFI/BOOT/mmx64.efi" "$boot_dir/live.cpio"; do
     [[ -f $file && ! -L $file && -s $file ]] || die "Missing live boot component: $file"
 done

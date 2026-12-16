@@ -34,7 +34,7 @@ def _page(ui, name, predicate, timeout=120):
             raise RuntimeError('GNOME Initial Setup rejected the account')
         # Setup can start while the live screen is still transitioning.
         # Only enter data on a wizard page free of the installer or cover.
-        if any(frame.has(label) for label in ('starting account setup', 'installing bluefin',
+        if any(frame.has(label) for label in ('starting account setup', 'installing finite',
                                               'disk encryption', 'recovery key', 'restart now')):
             return False
         return predicate(frame)
@@ -59,7 +59,10 @@ def _summary(frame):
 
 def initial_setup(ui, password):
     """Create the account during Dakota's offline handover to GNOME 51.1."""
-    _page(ui, 'gis-language', lambda s: s.has('welcome', 'english'), timeout=600)
+    # GIS rotates its greeting every five seconds. Identify the persistent
+    # language chooser instead, after the observer verified the active seat.
+    _page(ui, 'gis-language', lambda s: s.has('english') and (
+        s.has('united states') or s.has('deutsch')) and not s.has('typing'), timeout=600)
     _next(ui)
     _page(ui, 'gis-keyboard', lambda s: s.has('typing', 'keyboard layout'))
     _next(ui)

@@ -1,5 +1,6 @@
 """Drive the same OCR geometry and state transitions as the QMP host."""
 import base64
+import contextlib
 from pathlib import Path
 import runpy
 import unittest
@@ -19,17 +20,17 @@ def page(*labels):
         for label, x, y in labels])
 
 
-WELCOME = page(("Install Bluefin", 640, 60), ("Try Bluefin", 520, 480), ("Install Bluefin", 750, 480))
+WELCOME = page(("Install Finite", 640, 60), ("Try Finite", 520, 480), ("Install Finite", 750, 480))
 DISKS = [("Install", 1000, 60), ("Destination", 300, 120), ("Disk Encryption", 400, 340),
          ("Unlock at Startup", 400, 400), ("Automatically", 760, 400), ("Secure Boot", 340, 465)]
 DEST = page(*DISKS, ("64GB · vda", 400, 200))
 DIALOG = [("Erase Disk?", 640, 320), ("Cancel", 550, 470), ("Erase and Install", 720, 470)]
-DISK = ("Installing Bluefin erases everything on Disk (64GB, vda).", 640, 390)
+DISK = ("Installing Finite erases everything on Disk (64GB, vda).", 640, 390)
 CONFIRM = page(*DIALOG, DISK)
-PROGRESS = page(("Installing Bluefin", 640, 260))
-SUCCESS = [("Bluefin Is Installed", 640, 190), ("Restart Now", 640, 680)]
+PROGRESS = page(("Installing Finite", 640, 260))
+SUCCESS = [("Finite Is Installed", 640, 190), ("Restart Now", 640, 680)]
 RECOVERY = page(*SUCCESS, ("Recovery Key", 640, 320))
-TOUR = [("Welcome to Bluefin", 640, 340), ("Skip", 520, 485), ("Take Tour", 760, 485)]
+TOUR = [("Welcome to Finite", 640, 340), ("Skip", 520, 485), ("Take Tour", 760, 485)]
 OVERVIEW = ("Type to search", 640, 35)
 
 
@@ -65,26 +66,43 @@ class Console:
 
 class TestGraphicalInstall(unittest.TestCase):
     def test_clicks_only_the_lower_welcome_action_then_the_selected_disk_and_explicit_confirmation(self):
-        ui = Console(WELCOME, DEST, DEST, CONFIRM, PROGRESS, RECOVERY)
+        ui = Console(WELCOME, DEST, DEST, CONFIRM, RECOVERY)
         DRIVER["install"](ui, READY)
         self.assertEqual(ui.clicks, [(750, 480), (400, 200), (1000, 60), (720, 470)])
         DRIVER["restart"](ui)
-        self.assertEqual(ui.events[-3:], ["installation-started", "installer-completion", "recovery-page-visible"])
+        self.assertEqual(ui.events[-3:], ["installer-erase-submitted", "installer-completion", "recovery-page-visible"])
         self.assertFalse(ui.scrolls)
         self.assertEqual(ui.clicks[-1], (640, 680))
         self.assertFalse(ui.keystrokes)
 
-    def test_vendor_cover_can_follow_erase_but_a_completion_cannot_replace_handover(self):
-        cover = page(("Starting account setup", 640, 370),
-                     ("Bluefin keeps installing in the background", 640, 425))
-        ui = Console(WELCOME, DEST, DEST, CONFIRM, cover)
-        DRIVER["install"](ui, READY)
-        self.assertEqual(ui.clicks.count((720, 470)), 1)
-        for stale in (CONFIRM, RECOVERY, page(("Starting account setup", 640, 370))):
+    def test_fast_migration_requires_observer_evidence_before_setup(self):
+        # No progress or cover frame between confirmation and the wizard.
+        # A stale confirmation, blank screen or completion cannot supply the
+        # handover proof or cause a second erase attempt.
+        for stale in (CONFIRM, page(), RECOVERY, PROGRESS):
             ui = Console(WELCOME, DEST, DEST, CONFIRM, stale)
-            with self.assertRaises(TimeoutError):
-                DRIVER["install"](ui, READY)
+            guest = Mock()
+            guest.installer_receipt.side_effect = [READY, {"displayHandover": False}]
+            console = {"open_console": lambda *a, **kw: contextlib.nullcontext(ui)}
+            setup = Mock()
+            with self.assertRaisesRegex(ValueError, "graphical handover"):
+                HARNESS["graphical_install"](guest, None, console, DRIVER, {"initial_setup": setup}, object())
+            guest.installer_receipt.assert_called_with("FINITE_DAKOTA_SETUP_READY", timeout=600)
+            setup.assert_not_called()
+            self.assertIs(next(ui.frames), stale)
             self.assertEqual(ui.clicks.count((720, 470)), 1)
+            self.assertFalse(ui.keystrokes)
+
+    def test_unbranded_installer_is_not_the_finite_installer(self):
+        ui = Console(page(("Try Bluefin", 520, 480), ("Install Bluefin", 750, 480)))
+        with self.assertRaises(TimeoutError):
+            DRIVER["install"](ui, READY)
+        self.assertFalse(ui.clicks)
+        ui = Console(page(("Bluefin Is Installed", 640, 190),
+                          ("Recovery Key", 640, 320), ("Restart Now", 640, 680)))
+        with self.assertRaises(TimeoutError):
+            DRIVER["restart"](ui)
+        self.assertFalse(ui.clicks)
 
     def test_refuse_passphrase_or_missing_automatic_unlock_before_selecting_disk(self):
         rows = [*DISKS[:4], DISKS[-1], ("64GB · vda", 400, 200)]
@@ -97,7 +115,7 @@ class TestGraphicalInstall(unittest.TestCase):
 
     def test_skip_the_tour_once_and_reacquire_the_actual_completion_page(self):
         modal = page(*TOUR, *SUCCESS, ("Recovery Key", 640, 320))
-        moved = page(("Bluefin Is Installed", 600, 160), ("Recovery Key", 600, 300),
+        moved = page(("Finite Is Installed", 600, 160), ("Recovery Key", 600, 300),
                      ("Restart Now", 590, 610))
         ui = Console(modal, moved)
         DRIVER["restart"](ui)
@@ -116,8 +134,8 @@ class TestGraphicalInstall(unittest.TestCase):
         self.assertFalse(ui.clicks)
 
     def test_never_click_overview_previews_or_send_repeated_escape_to_a_stuck_dialog(self):
-        preview = page(OVERVIEW, ("Try Bluefin", 530, 360), ("Install Bluefin", 700, 360))
-        ui = Console(preview, WELCOME, DEST, DEST, CONFIRM, PROGRESS)
+        preview = page(OVERVIEW, ("Try Finite", 530, 360), ("Install Finite", 700, 360))
+        ui = Console(preview, WELCOME, DEST, DEST, CONFIRM)
         DRIVER["install"](ui, READY)
         self.assertEqual(ui.keystrokes, [("esc",)])
         self.assertEqual(ui.clicks[0], (750, 480))
@@ -133,8 +151,8 @@ class TestGraphicalInstall(unittest.TestCase):
             self.assertFalse(ui.clicks)
 
     def test_focus_click_rechecks_the_current_welcome_button_once(self):
-        moved = page(("Try Bluefin", 500, 400), ("Install Bluefin", 710, 400))
-        ui = Console(WELCOME, moved, DEST, DEST, CONFIRM, PROGRESS)
+        moved = page(("Try Finite", 500, 400), ("Install Finite", 710, 400))
+        ui = Console(WELCOME, moved, DEST, DEST, CONFIRM)
         DRIVER["install"](ui, READY)
         self.assertEqual(ui.clicks, [(750, 480), (710, 400), (400, 200), (1000, 60), (720, 470)])
         ui = Console(WELCOME, moved, WELCOME)
@@ -143,9 +161,9 @@ class TestGraphicalInstall(unittest.TestCase):
         self.assertEqual(ui.clicks, [(750, 480), (710, 400)])
 
     def test_short_welcome_still_requires_the_real_pair_of_actions(self):
-        clipped = page(("Install Bluefin", 640, 60), ("Welcome to Bluefin", 640, 215),
+        clipped = page(("Install Finite", 640, 60), ("Welcome to Finite", 640, 215),
                        ("Try it for as long as you like, or install it now.", 640, 295))
-        ui = Console(clipped, WELCOME, DEST, DEST, CONFIRM, PROGRESS)
+        ui = Console(clipped, WELCOME, DEST, DEST, CONFIRM)
         DRIVER["install"](ui, READY)
         self.assertEqual(ui.scrolls, [("down", (640, 215))])
         self.assertEqual(ui.clicks[0], (750, 480))
@@ -159,7 +177,7 @@ class TestGraphicalInstall(unittest.TestCase):
         top = page(*DISKS[:-1], ("64GB · vda", 400, 200))
         security = page(*DISKS[2:])
         moved = page(*DISKS[:2], ("vda", 385, 188))
-        ui = Console(WELCOME, top, security, moved, moved, CONFIRM, PROGRESS)
+        ui = Console(WELCOME, top, security, moved, moved, CONFIRM)
         DRIVER["install"](ui, READY)
         self.assertEqual(ui.scrolls, [("down", (300, 120)), ("up", (340, 465))])
         self.assertEqual(ui.clicks[1], (385, 188))
@@ -199,7 +217,7 @@ class TestGraphicalInstall(unittest.TestCase):
             self.assertFalse(ui.clicks)
 
     def test_fail_closed_on_title_only_wrong_disk_and_missing_security_rows(self):
-        for ui in (Console(page(("Try Bluefin", 520, 480), ("Install Bluefin", 640, 60))),
+        for ui in (Console(page(("Try Finite", 520, 480), ("Install Finite", 640, 60))),
                    Console(WELCOME, page(*DISKS, ("64GB · vdb", 400, 200))),
                    Console(WELCOME, page(*DISKS[:-1], ("vda", 400, 200)))):
             with self.assertRaises(TimeoutError):
@@ -216,8 +234,8 @@ class TestGraphicalInstall(unittest.TestCase):
             self.assertEqual(len(ui.clicks), 3)
 
     def test_missing_completion_or_key_stops_before_restart(self):
-        for frame in (page(), page(("Bluefin login", 100, 70)), PROGRESS, page(*SUCCESS),
-                      page(*DISKS, ("Bluefin is installed on the disk you choose", 550, 260),
+        for frame in (page(), page(("Finite login", 100, 70)), PROGRESS, page(*SUCCESS),
+                      page(*DISKS, ("Finite is installed on the disk you choose", 550, 260),
                            ("Recovery key", 450, 360))):
             ui = Console(frame)
             with self.assertRaises(TimeoutError):

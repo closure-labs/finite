@@ -143,6 +143,15 @@ check_root_args() {
   [[ $seen == true ]]
 }
 
+check_finite_identity() {
+  local release=$1 entry=$2
+  [[ $(grep '^NAME=' "$release") == 'NAME="Finite"' &&
+     $(grep '^PRETTY_NAME=' "$release") == 'PRETTY_NAME="Finite"' &&
+     $(grep '^IMAGE_NAME=' "$release") == 'IMAGE_NAME="finite"' ]] || return 1
+  # bootc can append version information to the primary title on switch.
+  awk '$1 == "title" { count++; if ($2 != "Finite") exit 1 } END { if (count != 1) exit 1 }' "$entry"
+}
+
 # Local fixtures source these predicates without touching any device.
 if [[ ${BASH_SOURCE[0]} != "$0" ]]; then
   return
@@ -240,6 +249,9 @@ entry_id=$(efi_string LoaderEntrySelected)
 [[ $entry_id =~ ^bootc_[a-z0-9._-]+\.conf$ ]]
 entry="$esp/loader/entries/$entry_id"
 [[ -f $entry && ! -L $entry ]]
+check_finite_identity /etc/os-release "$entry"
+[[ /etc/os-release -ef /usr/lib/os-release ]]
+cmp --silent /usr/share/plymouth/themes/spinner/watermark.png /usr/share/pixmaps/bluefin-boot-logo.png
 kernel=$(awk '$1 == "linux" { print $2 }' "$entry")
 initrd=$(awk '$1 == "initrd" { print $2 }' "$entry")
 options=$(sed -n 's/^options[[:blank:]]\+//p' "$entry")

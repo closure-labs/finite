@@ -165,6 +165,8 @@ DAKOTA_PILOT_ONLY = {
     'files/dakota/common/usr/lib/sysusers.d/finite-dakota-nix.conf',
     'files/dakota/common/usr/libexec/finite/dakota-nix-runtime',
     'scripts/dakota/build-dakota-iso.sh', 'scripts/dakota/iso-installer.py',
+    'scripts/dakota/installer-branding.py', 'scripts/dakota/branding.py',
+    'files/dakota/branding/os-release.in', 'files/dakota/branding/watermark.png',
     'files/dakota/iso/finite-nix-first-boot.service', 'files/dakota/iso/first-boot.py',
     'files/dakota/iso/zz-finite-nix',
     'files/dakota/iso/finite-home-command',

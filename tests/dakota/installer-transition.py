@@ -12,7 +12,59 @@ import stat
 from pathlib import Path
 from types import SimpleNamespace
 import sys
+import tempfile
 import unittest
+
+
+BRAND = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'scripts/dakota/installer-branding.py'))['brand']
+
+
+class Branding(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.build = Path(temp.name) / 'build.py'
+        shutil.copy(INSTALLER.parent / 'build.py', self.build)
+        self.installer = shutil.copytree(INSTALLER, Path(temp.name) / 'installer', symlinks=True)
+
+    def test_only_changes_display_names_and_icon_source(self):
+        BRAND(self.installer)
+        original = (INSTALLER.parent / 'build.py').read_bytes()
+        self.assertEqual(self.build.read_bytes(), original.replace(b':Bluefin Live:', b':Finite Live:'))
+        self.assertEqual(self.build.read_bytes().count(b':Finite Live:'), 1)
+        counts = {'data/org.projectbluefin.Installer.desktop': 2, 'ui/disk-selector.ui': 2,
+                  'ui/install-or-live.ui': 3, 'ui/installer-window.ui': 1,
+                  'ui/status-display.ui': 2, 'ui/installer.py': 7}
+        for source in INSTALLER.rglob('*'):
+            if not source.is_file():
+                continue
+            name = source.relative_to(INSTALLER).as_posix()
+            original = source.read_bytes()
+            actual = (self.installer / name).read_bytes()
+            if name == 'icon.py':
+                self.assertEqual(actual, original.replace(b'/usr/share/ublue-os/bluefin-logos',
+                                                         b'/usr/share/finite/branding')
+                                 .replace(b'"chicken.png"', b'"finite.png"'))
+            elif name in counts:
+                self.assertEqual(actual.count(b'Finite'), counts.pop(name))
+                self.assertEqual(actual.replace(b'Finite', b'Bluefin'), original)
+            else:
+                self.assertEqual(actual, original)
+        self.assertFalse(counts)
+        ui = self.installer / 'ui/installer.py'
+        self.assertIn("Bluefin's key", ui.read_text())
+        self.assertEqual(ast.dump(method(ui, '_maybe_hand_over')),
+                         ast.dump(method(INSTALLER / 'ui/installer.py', '_maybe_hand_over')))
+
+    def test_source_drift_is_rejected_before_any_edits(self):
+        path = self.installer / 'ui/installer.py'
+        original = path.read_bytes()
+        for altered in (original.replace(b'Bluefin Is Installed', b'Installed'), original * 2):
+            path.write_bytes(altered)
+            with self.assertRaisesRegex(ValueError, 'display strings'):
+                BRAND(self.installer)
+            self.assertEqual(path.read_bytes(), altered)
+            self.assertEqual(self.build.read_bytes(), (INSTALLER.parent / 'build.py').read_bytes())
 
 
 def method(path, name):

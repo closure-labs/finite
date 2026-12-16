@@ -6,6 +6,22 @@ source scripts/dakota/qualify-dakota-iso-guest.sh
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
+release=$scratch/os-release
+menu=$scratch/entry.conf
+sed 's/@VERSION@/20261212/g' files/dakota/branding/os-release.in > "$release"
+printf 'title Finite\n' > "$menu"
+check_finite_identity "$release" "$menu"
+printf 'title Finite 20261212\n' > "$menu"
+check_finite_identity "$release" "$menu"
+for field in NAME PRETTY_NAME IMAGE_NAME; do
+  sed "/^$field=/s/=.*/=Bluefin/" "$release" > "$scratch/bad"
+  if check_finite_identity "$scratch/bad" "$menu"; then exit 1; fi
+done
+for title in 'title Bluefin' 'title FiniteX' 'version 123' $'title Finite\ntitle Bluefin'; do
+  printf '%s\n' "$title" > "$menu"
+  if check_finite_identity "$release" "$menu"; then exit 1; fi
+done
+
 /usr/bin/python3 - "$scratch" <<'PY'
 from pathlib import Path
 import sys
