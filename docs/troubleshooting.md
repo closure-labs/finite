@@ -140,19 +140,35 @@ and run `foundation home apply` yourself.
 On older Finite GNOME media, a network change can leave the running Nix
 daemon with a stale copy of the resolver. If a build fails binding
 `/etc/resolv.conf` into a `.drv.chroot` with “No such file or directory”,
-connect to the network and wait for other Nix jobs to finish. Restart
-the daemon and retry the saved profile as your desktop user.
+connect to the network and wait for other Nix jobs to finish. Run
+`sudo systemctl restart finite-nix-daemon.service`. The restart only lasts
+until another resolver replacement. New installations follow the live
+systemd-resolved stub through the daemon's read-only `/run` mount.
+A rejected cache signature is a separate warning. Keep signature verification
+and sandboxing enabled.
+
+### Missing apps after a failed build
+
+If **Build and apply** failed before activation, your new choices may never
+have been saved. As your desktop user, run `foundation home configure`,
+reselect the missing apps, review the preview and choose **Build and apply**.
+Use `foundation home apply` only to retry the saved configuration.
+
+After a successful activation, check the commands and launchers in the
+active profile. The default desktop includes Nix Software Center.
 
 ```bash
-sudo systemctl restart finite-nix-daemon.service
-foundation home apply
+hash -r
+command -v nix home-manager nix-software-center
+ls ~/.nix-profile/bin
+ls ~/.nix-profile/share/applications
+printf '%s\n' "${XDG_DATA_DIRS-}" | tr ':' '\n'
 ```
 
-If the failed configuration was never saved, repeat `foundation home configure`.
-The restart only lasts until another resolver replacement. New installations
-follow the live systemd-resolved stub through the daemon's read-only
-`/run` mount. A rejected cache signature is a separate warning. Keep
-signature verification and sandboxing enabled.
+If a launcher exists but is missing from GNOME, sign out of GNOME and back
+in. The new session should include `$HOME/.nix-profile/share` in
+`XDG_DATA_DIRS`. Opening another terminal alone cannot refresh GNOME Shell's
+environment. Signing in again cannot restore packages absent from the profile.
 
 ### Other deployments and recovery
 

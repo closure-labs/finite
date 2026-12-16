@@ -146,7 +146,7 @@ shell_store() {
 }
 
 desktop_running() {
-  local properties field result shell_pid
+  local properties field result
   step=seat
   properties=$(active_wayland) || return
   step=login-account
@@ -167,6 +167,65 @@ desktop_running() {
   owned_executable "$shell_pid" "$uid" /usr/bin/gnome-shell || return
   step=shell-store
   shell_store "$shell_pid"
+}
+
+check_desktop_paths() {
+  local base=$1 commands=:$2: data=:$3:
+  [[ $commands == *:/var/lib/finite-nix/runtime-bin:* && $commands == *:"$base/.nix-profile/bin":* &&
+     $data == *:"$base/.nix-profile/share":* ]]
+}
+
+# The manager can reload its environment during activation. Check the
+# environment inherited by the actual Shell at exec as well. Never source,
+# print or export the contents of /proc/*/environ.
+check_shell_paths() {
+  local entry commands='' data=''
+  while IFS= read -r -d '' entry; do
+    case "$entry" in
+      PATH=*) commands=${entry#PATH=} ;;
+      XDG_DATA_DIRS=*) data=${entry#XDG_DATA_DIRS=} ;;
+    esac
+  done < "$2"
+  check_desktop_paths "$1" "$commands" "$data"
+}
+
+check_login_shell() {
+  local expected_uid=$1 phase=$2 profile=$HOME/.local/state/home-manager/gcroots/current-home/home-path
+  [[ $UID == "$expected_uid" && $EUID == "$expected_uid" && $UID != 0 ]]
+  shopt -q login_shell
+  check_desktop_paths "$HOME" "$PATH" "$XDG_DATA_DIRS"
+  [[ $(type -P nix) -ef /var/lib/finite-nix/runtime-bin/nix && $NIX_REMOTE == daemon ]]
+  nix --version
+  if [[ $phase == desktop ]]; then
+    [[ $(type -P home-manager) -ef $profile/bin/home-manager &&
+       $(type -P nix-software-center) -ef $profile/bin/nix-software-center ]]
+    home-manager --version
+  fi
+}
+
+# The default desktop-tools capability installs Xinux. Require a visible
+# GIO entry from this generation that resolves to its executable, not a
+# same-named host application. Do not run a GUI installer or change PATH.
+check_profile_launcher() {
+  as_user /usr/bin/python3 -I -c "$(cat <<'PY'
+from pathlib import Path
+import shutil
+import sys
+from gi.repository import Gio
+
+profile = Path.home() / ".local/state/home-manager/gcroots/current-home/home-path"
+entry = profile / "share/applications/uz.xinux.NixSoftwareCenter.desktop"
+binary = profile / "bin/nix-software-center"
+for app in Gio.AppInfo.get_all():
+    if app.get_id() != entry.name or not app.should_show() or not entry.samefile(app.get_filename()):
+        continue
+    command = shutil.which(app.get_executable() or "")
+    if command and binary.samefile(command):
+        break
+else:
+    sys.exit(1)
+PY
+)"
 }
 
 # Both units are oneshots with RemainAfterExit. A failed is-active alone
@@ -380,6 +439,20 @@ if [[ $phase == begin || $phase == desktop ]]; then
   fi
   printf '\nFINITE_DAKOTA_BOOT_STAGE foundation-login-finished\n' >&2
   desktop_running
+  step='shell-environment'
+  check_shell_paths "$home" "/proc/$shell_pid/environ"
+  step='manager-environment'
+  as_user /usr/bin/bash -peuo pipefail -c \
+    "$(declare -f check_desktop_paths)"$'\ncheck_desktop_paths "$HOME" "$PATH" "$XDG_DATA_DIRS"'
+  step='login-shell'
+  as_user /usr/bin/bash --login -c \
+    "$(declare -f check_desktop_paths check_login_shell)"$'\nset -euo pipefail\ncheck_login_shell "$@"' check "$uid" "$phase"
+  printf '\nFINITE_DAKOTA_BOOT_STAGE session-paths-verified\n' >&2
+  if [[ $phase == desktop ]]; then
+    step='profile-launcher'
+    check_profile_launcher
+    printf '\nFINITE_DAKOTA_BOOT_STAGE profile-launcher-verified\n' >&2
+  fi
   step='resolver-sandbox'
   as_user /usr/bin/bash -peuo pipefail -c "$(declare -f check_resolver_build)"$'\ncheck_resolver_build "$@"' check "$uid"
   step='resolver-mount'

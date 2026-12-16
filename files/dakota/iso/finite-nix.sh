@@ -3,10 +3,22 @@ if [ -f /var/lib/finite-nix/control/foundation.json ] && [ /nix -ef /var/home/ni
     /etc/finite-nix/90-finite-nix --check-user &&
     [ -x /var/lib/finite-nix/bin/nix ]; then
     if [ -x /var/lib/finite-nix/runtime-bin/nix ]; then
-        case ":${PATH-}:" in
-            *:/var/lib/finite-nix/runtime-bin:*) ;;
-            *) PATH="${PATH:+$PATH:}/var/lib/finite-nix/runtime-bin${HOME:+:$HOME/.nix-profile/bin}:/var/lib/finite-nix/home-tools/bin" ;;
-        esac
+        # A login shell can inherit only part of the manager's environment.
+        for finite_bin in /var/lib/finite-nix/runtime-bin "${HOME:+$HOME/.nix-profile/bin}" /var/lib/finite-nix/home-tools/bin; do
+            [ -n "$finite_bin" ] || continue
+            case ":${PATH-}:" in
+                *:"$finite_bin":*) ;;
+                *) PATH="${PATH:+$PATH:}$finite_bin" ;;
+            esac
+        done
+        unset finite_bin
+        if [ -n "${HOME-}" ]; then
+            case ":${XDG_DATA_DIRS-}:" in
+                *:"$HOME/.nix-profile/share":*) ;;
+                *) XDG_DATA_DIRS="$HOME/.nix-profile/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}" ;;
+            esac
+            export XDG_DATA_DIRS
+        fi
         export NIX_CONF_DIR=/var/lib/finite-nix/control/config NIX_REMOTE=daemon
         export FINITE_RUNNING_PROFILE_PATH=/var/lib/finite-nix/home-tools/share/finite/profile.json
     fi
