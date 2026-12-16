@@ -559,15 +559,23 @@ systemctl() {
                 drive("pflash1", work / "OVMF_VARS.fd", ro=False),
                 {"device": "ide2-cd0", "removable": True}, target]
 
-        for phase in (*HARNESS["PHASES"], "desktop"):
+        installer = work / "finite.iso"
+        media = drive("media", installer)
+        for phase in (*HARNESS["PHASES"], "desktop", "install"):
             for separate in (False, True):
                 with self.subTest(phase=phase, separate=separate):
                     def verify(blocks):
                         HARNESS["validate_installed_media"](blocks, phase, firmware, work,
-                                                           separate_kit=separate)
+                                                           separate_kit=separate, installer_iso=installer)
 
                     blocks = base.copy()
-                    if phase == "stage":
+                    if phase == "install":
+                        blocks.append(media)
+                        if separate:
+                            with self.assertRaisesRegex(ValueError, "embedded installer"):
+                                verify(blocks)
+                            continue
+                    elif phase == "stage":
                         blocks.append(update)
                     elif phase == "begin" and separate:
                         blocks.append(kit)
@@ -576,7 +584,7 @@ systemctl() {
                         if "inserted" in blocks[i]:
                             with self.assertRaisesRegex(ValueError, "Missing"):
                                 verify(blocks[:i] + blocks[i + 1:])
-                    for extra in (kit, update, target, drive("ide2-cd0", "/private/live.iso"),
+                    for extra in (kit, update, target, media, drive("ide2-cd0", "/private/live.iso"),
                                   drive("other", "/private/disk"), {"device": "other"}):
                         with self.assertRaisesRegex(ValueError, "Unexpected") as error:
                             verify([*blocks, extra])

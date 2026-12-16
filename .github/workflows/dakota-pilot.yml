@@ -68,6 +68,9 @@ jobs:
           bash tests/dakota/provider-switch.sh
           python3 tests/dakota/type1.py
           python3 tests/dakota/iso.py
+          python3 tests/dakota/graphical-console.py
+          python3 tests/dakota/gnome-setup.py
+          python3 tests/dakota/graphical-install.py
           python3 tests/dakota/iso-installer.py
           python3 tests/dakota/session-mount.py
           bash tests/dakota/home-first-login.sh

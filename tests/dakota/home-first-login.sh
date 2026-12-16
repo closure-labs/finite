@@ -27,6 +27,7 @@ seed = seed_dir / 'finite-desktop.yaml'
 bin_dir = base / 'bin'
 bin_dir.mkdir()
 mod['NOTIFY'] = bin_dir / 'notify-send'
+mod['SYSTEMD_RUN'] = bin_dir / 'systemd-run'
 os.environ.update(HOME=str(home), XDG_CONFIG_HOME=str(config), PATH=f'{bin_dir}:' + os.environ['PATH'])
 os.environ.pop('DISPLAY', None)
 os.environ.pop('WAYLAND_DISPLAY', None)
@@ -74,6 +75,12 @@ program('notify-send', """
 echo "$2" >> "$HOME/notifications"
 exit 1
 """)
+program('systemd-run', """
+[[ $* == '--user --quiet --collect --service-type=exec --expand-environment=no --property=PartOf=graphical-session.target '* ]]
+[[ $* == *'--property=UnsetEnvironment=FINITE_HOME_FLAKE_PATH '* ]]
+[[ $* != *'--wait'* && ${!#} == */foundation-configure ]]
+exec "${!#}"
+""")
 program('foundation-configure', """
 [[ ! -e $XDG_CONFIG_HOME/home-manager/.finite-activation-pending ]]
 echo configure >> "$HOME/events"
@@ -102,7 +109,8 @@ def events():
     return (home / 'events').read_text().splitlines()
 
 
-with patch('os.getuid', return_value=1001), patch('pwd.getpwuid', return_value=account):
+with (patch('os.getuid', return_value=1001), patch('pwd.getpwuid', return_value=account),
+      patch('socket.if_nameindex', return_value=[(1, 'lo'), (2, 'eth0')])):
     fresh()
     main('seed')
     assert marker.is_file() and not events()
@@ -117,6 +125,12 @@ with patch('os.getuid', return_value=1001), patch('pwd.getpwuid', return_value=a
     assert profile['identity']['homeDirectory'] == account.pw_dir
     assert not (home / 'notifications').exists()
     os.environ['WAYLAND_DISPLAY'] = 'wayland-0'
+    with patch('socket.if_nameindex', return_value=[(1, 'lo')]):
+        pending = marker.read_bytes()
+        main('activate')
+        assert marker.read_bytes() == pending and not events()
+        assert (home / 'notifications').read_text().splitlines() == ['Finite setup is pending']
+        (home / 'notifications').unlink()
     (home / 'fail').touch()
     rejects('activate')
     assert marker.is_file() and events() == ['apply']

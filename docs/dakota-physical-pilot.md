@@ -115,12 +115,14 @@ jq -e --arg iso "$iso_sha" --slurpfile image iso-integrity.json '
   ($image[0].foundationArchiveSha256 | test("^[0-9a-f]{64}$")) and
   (.providers | keys == ["community", "determinate"]) and
   all(.providers | to_entries[];
-    .key as $provider | .value.stock.result.desktop |
-    .isoSha256 == $iso and .provider == $provider and
+    .key as $provider | .value.stock.result |
+    .schema == 2 and .graphical == {installer:true, recoveryPage:true,
+      initialSetup:true, gdmLogin:true, waylandSession:true} and
+    (.desktop | .isoSha256 == $iso and .provider == $provider and
     .foundation.revision == $image[0].foundationRevision and
     .foundation.preset == "bluefin-gnomeos" and
     .foundation.seeded == true and .foundation.sessionStore == true and
-    .foundation.activated == true)
+    .foundation.activated == true))
 ' dakota-iso-qualification.json
 ```
 
@@ -135,11 +137,17 @@ sudo /etc/finite-nix/select-provider community
 To restore the default in the same live session, run
 `sudo /etc/finite-nix/select-provider determinate`.
 
-Install to the blank disk with encryption and Secure Boot enrollment selected.
-Save the recovery key securely. Choose a login name other than `nix` so
-`/var/home/nix` remains available for the shared store.
-Use Dakota's instructions for the installer,
-MokManager, and enabling Secure Boot. Dakota owns shim, its signing certificate,
+Select the blank disk and keep encryption and Secure Boot enrollment selected.
+After **Erase and Install**, keep the machine on power with the lid open.
+Finite keeps the live installer open during the disk transfer. Wait for
+**Bluefin Is Installed** and save the recovery key securely off the machine.
+Do not include the key or a screenshot of that page in a bug report.
+
+Choose **Restart Now** and remove the USB when the machine restarts.
+Follow the displayed MokManager instructions for the expected Dakota key.
+GNOME account creation happens on the installed disk after restart. Choose a
+login name other than `nix` so `/var/home/nix` remains available for the store.
+Dakota owns shim, its signing certificate,
 the `dakota:stable` update origin, and its bootloader refresh service.
 
 - [Dakota live installer and media documentation](https://github.com/projectbluefin/dakota/blob/a1d710dc4462bb57483be21404d64c51c9961b43/docs/live-iso.md)
@@ -147,8 +155,7 @@ the `dakota:stable` update origin, and its bootloader refresh service.
 
 ## First desktop login
 
-Restart into the installed system even if Dakota took you straight to the
-desktop after account setup. On first boot, `finite-nix-first-boot.service`
+On first boot, before GNOME Initial Setup, `finite-nix-first-boot.service`
 verifies the embedded Nix and Foundation archives, installs the tools and
 removes the archives after successful setup.
 
@@ -266,15 +273,21 @@ distinct deployment. Rollback restores the exact release shipped on the ISO.
 This exercises deployment changes in both directions without installing a
 testing image or requiring a downgrade on physical hardware. The stock jobs
 check that first boot provisions the selected provider without a second
-disk for Nix. On every installed boot, CI checks the attached images,
+disk for Nix. The host verifies the blank VM target and live ISO, then drives
+the actual GTK installer on a private QEMU display. It requires the recovery
+page and uses the restart button. A separate guest observer verifies the
+embedded payloads and enrollment request. On every installed boot, CI checks the attached images,
 formats and access modes through QEMU's monitor. Only the staging boot
 may attach the read-only update drive. The guest verifies that the EFI
 partition and encrypted root share the writable install target.
-Six offline boots check the shared store, the desktop user's
-Foundation flake and persistence of a personal edit. A seventh boot connects
-to the network, runs the first-login service as that user and verifies the
-active Home Manager generation. The VM tests leave graphical interaction
-and hardware checks to the physical pilot.
+On the first installed boot, GNOME Initial Setup creates the desktop account.
+Six offline boots check the shared store, the desktop user's Foundation
+flake and persistence of a personal edit. On a seventh boot with networking,
+the host signs in to that same account through GDM. The guest checks the
+active GNOME Shell Wayland session, automatic Foundation activation and the
+installed Home Manager generation. Both stock receipts must include the
+graphical checks. Physical display, firmware and input compatibility still
+require a hardware test.
 
 Both Foundation UKI trials must also prove live AppArmor enforcement,
 service isolation and GC safety. Each successful UKI boot must pass

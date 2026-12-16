@@ -148,6 +148,63 @@ done
 # Exercise the real account's generated flake, pin and ownership checks
 # separately from the VM. A valid CLI alone cannot qualify a stock desktop.
 source scripts/dakota/qualify-iso-home.sh
+# A running user manager by itself must not stand in for Initial Setup
+# or a login. Drive the real guest predicates with logind and bus fixtures.
+(
+  no_desktop_users <<< 'nixbld-1:x:30001:30000::/var/empty:/usr/bin/false'
+  for invalid in 'nixbld-1:x:30001:30000::/var/empty:/usr/bin/bash' \
+    'finite-desktop:x:1000:1000::/home/finite-desktop:/usr/bin/bash' \
+    'another:x:1001:1001::/home/another:/usr/bin/bash'; do
+    if no_desktop_users <<< "$invalid"; then exit 1; fi
+  done
+  uid=1000
+  phase=begin
+  common=$'Seat=seat0\nType=wayland\nActive=yes\nRemote=no\n'
+  setup=$common$'Class=greeter\nUser=61142\nService=gdm-launch-environment'
+  desktop=$common$'Class=user\nName=finite-desktop\nUser=1000\nService=gdm-password'
+  loginctl() {
+    case "$*" in
+      'show-seat seat0 -P ActiveSession') echo c3 ;;
+      'show-session c3 '*) printf '%s\n' "$fixture" ;;
+      *) return 1 ;;
+    esac
+  }
+  session() {
+    case "$*" in
+      'systemctl --user is-active --quiet graphical-session.target') [[ ${missing:-} != graphical ]] ;;
+      'systemctl --user is-active --quiet gnome-session.target') [[ ${missing:-} != gnome ]] ;;
+      'busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus GetConnectionUnixProcessID s org.gnome.Shell')
+        printf '%s\n' "${bus:-u 7654}" ;;
+      *) return 1 ;;
+    esac
+  }
+  owned_executable() {
+    case "$*" in
+      '7654 1000 /usr/bin/gnome-shell') [[ ${missing:-} != shell ]] ;;
+      *' 61142 /usr/libexec/gnome-initial-setup') [[ ${missing:-} != setup ]] ;;
+      *) return 1 ;;
+    esac
+  }
+  fixture=$setup setup_running
+  if fixture=$setup missing=setup setup_running || fixture=$desktop setup_running; then exit 1; fi
+  fixture=$desktop desktop_running
+  fixture=${desktop/password/autologin} desktop_running
+  phase=desktop
+  fixture=$desktop desktop_running
+  for fixture in "$setup" "${desktop/Active=yes/Active=no}" "${desktop/seat0/seat1}" \
+    "${desktop/Remote=no/Remote=yes}" "${desktop/wayland/tty}" "${desktop/1000/1001}" \
+    "${desktop/finite-desktop/another}" "${desktop/password/autologin}" "${desktop/gdm-password/login}"; do
+    if desktop_running; then exit 1; fi
+  done
+  fixture=$desktop
+  for missing in graphical gnome shell; do
+    if desktop_running; then exit 1; fi
+  done
+  unset missing
+  for bus in 'u 7655' 'u 0' 'u 7654 extra'; do
+    if desktop_running; then exit 1; fi
+  done
+)
 share=$scratch/share
 template=$share/home-manager-template
 consumer=$scratch/home-manager
@@ -164,9 +221,14 @@ jq '{root:"r",nodes:{r:{inputs:{foundation:"source"}},source:{locked:(. + {owner
 cp -r "$template" "$consumer"
 verify_consumer() {
   bash -peuo pipefail -c "$(declare -f check_consumer)"$'\ncheck_consumer "$@"' \
-    check "$consumer" "$share" "$1" >/dev/null
+    check "$consumer" "$share" "$1" "${2:-/var/home/finite-desktop}" >/dev/null
 }
 verify_consumer "$rev"
+if verify_consumer "$rev" /home/finite-desktop; then exit 1; fi
+jq '.identity.homeDirectory = "/home/finite-desktop"' "$template/profile.json" > "$consumer/profile.json"
+verify_consumer "$rev" /home/finite-desktop
+if verify_consumer "$rev"; then exit 1; fi
+cp "$template/profile.json" "$consumer/profile.json"
 if verify_consumer "${rev//0/a}"; then exit 1; fi
 for invalid in '.identity.username="root"' '.identity.homeDirectory="/root"' '.foundation="wrong"'; do
   jq "$invalid" "$template/profile.json" > "$consumer/profile.json"
