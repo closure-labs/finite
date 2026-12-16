@@ -48,7 +48,7 @@ jobs:
           version=$(jq -er .version sources/dakota-determinate-successor.json)
           nix --version | grep -F "Determinate Nix $version)"
           sudo apt-get update
-          sudo apt-get install -y podman fuse-overlayfs uidmap
+          sudo apt-get install -y podman fuse-overlayfs uidmap zstd
           sudo modprobe fuse
           sudo setfacl -m "u:$(id -un):rw" /dev/fuse
           test -r /dev/fuse && test -w /dev/fuse
@@ -66,8 +66,14 @@ jobs:
           bash tests/dakota/community-payload.sh
           bash tests/dakota/provider-storage.sh
           bash tests/dakota/provider-switch.sh
+          python3 tests/dakota/native-layer.py
+          python3 tests/dakota/branding.py
           python3 tests/dakota/type1.py
           python3 tests/dakota/iso.py
+          python3 tests/dakota/iso-handover.py
+          python3 tests/dakota/graphical-console.py
+          python3 tests/dakota/gnome-setup.py
+          python3 tests/dakota/graphical-install.py
           python3 tests/dakota/iso-installer.py
           python3 tests/dakota/session-mount.py
           bash tests/dakota/home-first-login.sh

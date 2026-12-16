@@ -78,9 +78,9 @@ It has no automatic Foundation setup.
 
 The [Finite GNOME installer with Foundation](dakota-physical-pilot.md)
 sets up Nix and the Foundation tools offline on first boot. Inspect the
-service log before updating the OS. Use a host text console for privileged
-system commands. Inside the desktop's private mount namespace, a root
-`systemctl` command can detect a chroot and skip the requested action.
+service log before updating the OS. On the native image, check
+`systemctl status nix.mount` and `findmnt --mountpoint /nix`. The mount
+must refer to the same directory as `/var/home/nix`.
 
 ```bash
 sudo journalctl -b -u finite-nix-first-boot.service
@@ -103,8 +103,9 @@ journalctl -b -u finite-nix-daemon
 /var/lib/finite-nix/bin/finite-nix namespace /usr/bin/findmnt --mountpoint /nix
 ```
 
-The stock ISO mounts `/nix` for the desktop and Nix clients. A host text
-console can use the wrappers even when `/nix` is absent there.
+If the native mount fails, check the provider marker and runtime receipt
+before restarting services. Keep the store intact. Older images using a
+private desktop mount may require a host text console for system commands.
 
 ### Check your desktop account
 
@@ -118,8 +119,11 @@ ls -la ~/.config/home-manager/
 readlink -e ~/.local/state/home-manager/gcroots/current-home
 ```
 
-The seed service creates the editable flake offline. The first-login
-service downloads packages and activates Home Manager. If
+The seed service creates the editable flake offline. At first login,
+Finite checks the local routing table for up to 15 seconds. Without an
+outbound route it leaves setup pending. With a route it tries to download
+packages and activate Home Manager. DNS, cache or activation errors still
+fail the service and appear in its journal. If
 `~/.config/home-manager/.finite-activation-pending` remains after a network
 failure, reconnect and sign out and back in. To retry immediately with the
 unchanged configuration, run

@@ -63,13 +63,13 @@ def installer_tree(vendor, work, digest, archive_digest, revision):
         'revision': revision, 'archiveSha256': archive_digest, 'tools': tools,
     }) + '\n')
     (config / 'foundation.json').chmod(0o600)
-    for name in ('home-first-login', '50-finite-nix.conf', 'finite-home-command'):
-        install(assets / name, config / name, 0o755 if name == 'finite-home-command' else 0o644)
-    users = directory(tree, 'etc/systemd/user')
-    for unit, target in (('finite-home-seed.service', 'default.target'),
-                         ('finite-home-first-login.service', 'graphical-session.target')):
-        install(assets / unit, users / unit)
-        (directory(users, target + '.wants') / unit).symlink_to('../' + unit)
+    # Keep the live user on Dakota's own environment and user unit graph.
+    # The installed first boot enables these files only
+    # after verifying the imported Foundation closure.
+    for name in ('home-first-login', 'finite-home-command',
+                 'finite-nix.sh', '90-finite-nix', 'finite-home-seed.service',
+                 'finite-home-first-login.service'):
+        install(assets / name, config / name, 0o755 if name in ('finite-home-command', '90-finite-nix') else 0o644)
     for path, value in ((config / 'payload.sha256', digest), (seed / 'provider', 'determinate')):
         with path.open('x') as output:
             output.write(value + '\n')
@@ -86,8 +86,6 @@ def installer_tree(vendor, work, digest, archive_digest, revision):
     listing.chmod(0o644)
     with listing.open('a') as cleanup:
         cleanup.write(f'/{grant.relative_to(tree)}\n')
-    for folder, name in (('profile.d', 'finite-nix.sh'), ('environment.d', '90-finite-nix.conf')):
-        install(assets / name, directory(tree, f'etc/{folder}') / name)
     units = directory(tree, 'etc/systemd/system')
     install(assets / UNIT, units / UNIT)
     wants = directory(units, 'multi-user.target.wants')

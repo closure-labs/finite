@@ -119,6 +119,17 @@ type1_boot_identity() {
      rootVerity: .composefs.verity, manifestDigest: .image.imageDigest}' <<< "$1"
 }
 
+check_native_origin() {
+  # Only the temporary offline update boots from an OCI archive. Base
+  # boots and rollback must retain the immutable Finite update origin.
+  jq -e '
+    .status.booted.image
+    | .image.transport == "registry"
+      and (.imageDigest | strings | test("^sha256:[0-9a-f]{64}$"))
+      and .image.image == ("ghcr.io/closure-labs/finite-gnome@" + .imageDigest)
+  ' <<< "$1" >/dev/null
+}
+
 check_root_args() {
   local expected=$1 args=$2 arg seen=false
   local -a words=()
@@ -130,6 +141,15 @@ check_root_args() {
     seen=true
   done
   [[ $seen == true ]]
+}
+
+check_finite_identity() {
+  local release=$1 entry=$2
+  [[ $(grep '^NAME=' "$release") == 'NAME="Finite"' &&
+     $(grep '^PRETTY_NAME=' "$release") == 'PRETTY_NAME="Finite"' &&
+     $(grep '^IMAGE_NAME=' "$release") == 'IMAGE_NAME="finite"' ]] || return 1
+  # bootc can append version information to the primary title on switch.
+  awk '$1 == "title" { count++; if ($2 != "Finite") exit 1 } END { if (count != 1) exit 1 }' "$entry"
 }
 
 # Local fixtures source these predicates without touching any device.
@@ -184,6 +204,7 @@ fi
 
 status=$(bootc status --json)
 boot=$(type1_boot_identity "$status")
+if [[ $phase != updated ]]; then check_native_origin "$status"; fi
 root_arg="composefs.digest=v1-sha512-12:$(jq -er .rootVerity <<< "$boot")"
 check_root_args "$root_arg" "$(< /proc/cmdline)"
 
@@ -228,6 +249,9 @@ entry_id=$(efi_string LoaderEntrySelected)
 [[ $entry_id =~ ^bootc_[a-z0-9._-]+\.conf$ ]]
 entry="$esp/loader/entries/$entry_id"
 [[ -f $entry && ! -L $entry ]]
+check_finite_identity /etc/os-release "$entry"
+[[ /etc/os-release -ef /usr/lib/os-release ]]
+cmp --silent /usr/share/plymouth/themes/spinner/watermark.png /usr/share/pixmaps/bluefin-boot-logo.png
 kernel=$(awk '$1 == "linux" { print $2 }' "$entry")
 initrd=$(awk '$1 == "initrd" { print $2 }' "$entry")
 options=$(sed -n 's/^options[[:blank:]]\+//p' "$entry")

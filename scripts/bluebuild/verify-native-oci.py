@@ -94,6 +94,22 @@ def importer_identity(bootc, lock, container, validation_sha):
     return check_importer(bootc, lock, validation_sha)
 
 
+def verify_dakota_sections(uki, root, lock, work):
+    """Reconstruct the expected signed sections from the independently unpacked root."""
+    release = lock['kernelRelease']
+    initrd = root / 'kernel' / release / 'initramfs.img'
+    expected = {
+        '.linux': lock['bootFiles'][f'usr/lib/modules/{release}/vmlinuz'],
+        '.initrd': hashlib.sha256(dakota.branded_initrd(initrd, lock)).hexdigest(),
+        '.osrel': sha256(root / 'usr/lib/os-release'),
+    }
+    for section, digest in expected.items():
+        extracted = work / ('uki' + section)
+        run(['objcopy', '-O', 'binary', '--only-section=' + section, uki, extracted])
+        if sha256(extracted) != digest:
+            raise ValueError('Signed UKI contains an unexpected Dakota ' + section)
+
+
 def verify(args, validation_sha=None):
     profile = getattr(args, 'profile', 'finite-native')
     container = getattr(args, 'dakota_importer_container', False)
@@ -158,11 +174,7 @@ def verify(args, validation_sha=None):
             if digest_arguments(section.read_text(), profile=profile) != imported:
                 raise ValueError('Signed UKI root digest differs from the independently imported final OCI')
             if profile == dakota.PROFILE:
-                for section_name, file in (('.linux', 'vmlinuz'), ('.initrd', 'initramfs.img')):
-                    extracted = work / file
-                    run(['objcopy', '-O', 'binary', '--only-section=' + section_name, uki, extracted])
-                    if sha256(extracted) != lock['bootFiles'][f'usr/lib/modules/{lock["kernelRelease"]}/{file}']:
-                        raise ValueError('Signed UKI contains an unexpected Dakota ' + section_name)
+                verify_dakota_sections(uki, rootfs, lock, work)
             verified.append({'path': str(uki.relative_to(rootfs)), 'sha256': sha256(uki)})
         if sha256(archive) != archive_hash:
             raise ValueError('OCI archive changed during verification')

@@ -243,11 +243,18 @@ def seal_and_verify(args, secret, output):
             shutil.rmtree(work / name)
     cmdline = work / 'cmdline'
     cmdline.write_text(kernel_arguments(root, digest, profile=args.profile) + '\n')
+    if is_dakota:
+        # Leave the pinned initramfs in the composefs root for independent verification.
+        branded = work / 'tmp/finite-initramfs.img'
+        branded.write_bytes(dakota.branded_initrd(initrd, pin))
+        initrd = branded
     unsigned_uki = work / 'unsigned.efi'
     run(['ukify', '--config=/dev/null', 'build', '--linux=' + str(kernel), '--initrd=' + str(initrd),
          '--stub=' + str(stub), '--uname=' + release, '--os-release=@' + str(regular(root, 'usr/lib/os-release')),
          '--cmdline=@' + str(cmdline), '--output=' + str(unsigned_uki)],
         env=dict(os.environ, SOURCE_DATE_EPOCH=str(args.epoch)))
+    if is_dakota and not args.keep_work:
+        branded.unlink()
     sign_efi(unsigned_uki, signed_uki, key_data, certificate, args.epoch)
     uki_files = [oci.File(f'boot/EFI/Linux/{release}.efi', signed_uki)]
     oci.append(unsigned_root, output, uki_files, existing_directories=existing_parents(root, uki_files))

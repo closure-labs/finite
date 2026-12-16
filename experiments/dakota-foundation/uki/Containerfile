@@ -1,15 +1,18 @@
-ARG ROOT_IMAGE=localhost/finite-dakota-foundation:20261210
+ARG ROOT_IMAGE=localhost/finite-dakota-foundation:20261215
 FROM ${ROOT_IMAGE}
 ARG REVISION
 ARG DAKOTA_DIGEST
 ARG NIX_MODE=kit
 LABEL org.opencontainers.image.source="https://github.com/closure-labs/finite" \
-      org.opencontainers.image.title="Finite Dakota Foundation UKI candidate" \
+      org.opencontainers.image.title="Finite" \
+      org.opencontainers.image.url="https://github.com/closure-labs/finite" \
+      org.opencontainers.image.vendor="Closure Labs" \
       org.opencontainers.image.revision="$REVISION" \
       io.finite.profile="finite-dakota-foundation" \
       io.finite.nix-mode="$NIX_MODE" \
       io.finite.boot-architecture="native-composefs" \
       io.finite.dakota.base-digest="$DAKOTA_DIGEST"
+COPY branding/usr/ /usr/
 COPY finite-boot.pem /usr/share/finite/secure-boot/finite-boot.pem
 COPY 10-dakota-uki.toml /usr/lib/bootc/kargs.d/10-dakota-uki.toml
 COPY 20-foundation-apparmor.toml /usr/lib/bootc/kargs.d/20-foundation-apparmor.toml

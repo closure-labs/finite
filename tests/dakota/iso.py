@@ -130,20 +130,25 @@ class DakotaIsoTests(unittest.TestCase):
                 HARNESS["payload_digest"]({"nixPayloadSha256": value})
         verify = HARNESS["validate_nix"]
         nix = dict(provider="community", payloadSha256=digest, daemonActive=True, ordinaryUsers=2,
-                   hostNixAbsent=True, rootReadOnly=True, privateNixMount=True,
+                   nativeNixMount=True, rootReadOnly=True, privateNixMount=True,
                    witness="/nix/store/" + "0" * 32 + "-witness")
         receipts = {}
         for phase in HARNESS["PHASES"]:
             with self.subTest(phase=phase):
                 verify(nix, "community", digest, receipts)
                 for changed in (dict(payloadSha256="b" * 64), dict(provider="determinate"),
-                                dict(ordinaryUsers=1), dict(rootReadOnly=False)):
+                                dict(ordinaryUsers=1), dict(rootReadOnly=False), dict(privateNixMount=False),
+                                dict(nativeNixMount=False), dict(nativeNixMount=1)):
                     with self.assertRaisesRegex(ValueError, "embedded Nix"):
                         verify({**nix, **changed}, "community", digest, receipts)
                 without_digest = nix.copy()
                 del without_digest["payloadSha256"]
                 with self.assertRaisesRegex(ValueError, "embedded Nix"):
                     verify(without_digest, "community", digest, receipts)
+                legacy = nix.copy()
+                legacy["hostNixAbsent"] = legacy.pop("nativeNixMount")
+                with self.assertRaisesRegex(ValueError, "embedded Nix"):
+                    verify(legacy, "community", digest, receipts)
                 receipts[phase] = {"nix": nix}
         with self.assertRaisesRegex(ValueError, "witness changed"):
             verify({**nix, "witness": "/nix/store/" + "1" * 32 + "-witness"}, "community", digest, receipts)
@@ -219,6 +224,43 @@ systemctl() {
                 source = (ROOT / ".github/workflows" / workflow).read_text()
                 self.assertIn("upstream=$(bash scripts/dakota/upstream.sh base)", source)
                 self.assertNotIn("scripts/dakota/upstream.sh update", source)
+
+    def test_both_type1_deployments_require_native_layer_and_their_own_vendor(self):
+        pin = json.loads((ROOT / "sources/dakota.json").read_bytes())
+        for variant, source in (("base", pin), ("update", pin["update"])):
+            receipt = dict(variant=variant, sourceRevision=source["revision"], image=pin["nativeImage"],
+                           certificateDerSha256=pin["bootCertificateDerSha256"], bootableRootDigest="a" * 128,
+                           manifestDigest=source["nativeDigest"], vendorManifestDigest=source["digest"])
+
+            def read(value):
+                return HARNESS["acceptance_state"](Mock(read_text=Mock(return_value=json.dumps(value))), pin, variant)
+
+            self.assertEqual(read(receipt), receipt)
+            for field, value in (("manifestDigest", source["digest"]), ("vendorManifestDigest", source["nativeDigest"]),
+                                 ("sourceRevision", "0" * 40), ("image", pin["image"]), ("bootableRootDigest", "bad"),
+                                 ("certificateDerSha256", "0" * 64), ("variant", "base" if variant == "update" else "update")):
+                with self.subTest(variant=variant, field=field), self.assertRaisesRegex(ValueError, "native Dakota"):
+                    read({**receipt, field: value})
+
+    def test_image_binds_installer_native_root_and_update_origin(self):
+        pin = json.loads((ROOT / "sources/dakota.json").read_bytes())
+        iso, integrity = "f" * 64, "b" * 64
+        base = dict(bootableRootDigest="a" * 128, manifestDigest=pin["nativeDigest"])
+        vendor = dict(installerRevision=pin["installerRevision"], baseDigest=pin["digest"])
+        image = dict(**base, schema=1, isoSha256=iso, upstream=vendor,
+                     imageOrigin=pin["nativeImage"] + "@" + pin["nativeDigest"],
+                     type1IntegritySha256=integrity)
+        verify = HARNESS["validate_media"]
+        verify(image, base, pin, iso, integrity)
+        for change in (dict(manifestDigest=pin["digest"]), dict(bootableRootDigest="b" * 128),
+                       dict(imageOrigin=pin["nativeImage"] + ":stable"),
+                       dict(imageOrigin=pin["nativeImage"] + "@" + pin["update"]["nativeDigest"]),
+                       dict(imageOrigin=pin["image"] + "@" + pin["digest"]), dict(isoSha256=integrity), dict(schema=True),
+                       dict(type1IntegritySha256=iso), dict(upstream=None),
+                       dict(upstream=dict(vendor, baseDigest=pin["nativeDigest"])),
+                       dict(upstream=dict(vendor, installerRevision=pin["update"]["revision"]))):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "builder receipt"):
+                verify({**image, **change}, base, pin, iso, integrity)
 
     def test_secure_boot_refresh_is_required_on_both_post_switch_boots(self):
         program = (ROOT / "scripts/dakota/qualify-iso-phase.sh").read_text()
@@ -340,17 +382,119 @@ systemctl() {
                 HARNESS["desktop_arguments"](unsafe, revision)
 
     def test_desktop_errors_do_not_disclose_guest_data(self):
-        guest_type = HARNESS["DesktopGuest"]
+        guest_type = HARNESS["InstalledGuest"]
         guest = guest_type.__new__(guest_type)
+        guest.phase, guest.stages = "desktop", []
         guest.output = b"personal data\nDakota Foundation desktop failed during activation at line 128\r\n"
-        with self.assertRaisesRegex(RuntimeError, "^Desktop failed during activation at line 128$"):
+        with self.assertRaisesRegex(RuntimeError, r"^Dakota installed boot desktop failed \(Foundation failed "
+                                                  r"during activation at line 128, last stage no-guest-signal\)$"):
             guest.check_failure()
+
+    def test_login_unit_diagnostics_accept_only_complete_fixed_labels(self):
+        decode = HARNESS["installed_diagnostics"]
+        checkpoints = ("foundation-seed-ready", "foundation-login-started", "foundation-login-finished")
+        stages = "".join(f"FINITE_DAKOTA_BOOT_STAGE {name}\r\n" for name in checkpoints).encode()
+        self.assertEqual(decode(stages, "begin"), (checkpoints, None))
+        for name in ("seed-not-started", "seed-inactive", "activation-query", "activation-apply",
+                     "activation-configure", "activation-command", "activation-busy", "activation-invalid",
+                     "activation-io", "activation-exit", "activation-unit", "activation-pending",
+                     "activation-missing-pending"):
+            failure = f"Dakota Foundation begin failed during {name} at line 123".encode()
+            self.assertEqual(decode(stages + failure + b"\r\n", "begin"),
+                             (checkpoints, f"Foundation failed during {name} at line 123"))
+            self.assertEqual(decode(failure + b"\n", "desktop"), ((), None))
+            self.assertEqual(decode(failure, "begin"), ((), None))
+            self.assertEqual(decode(failure + b" private data\n", "begin"), ((), None))
+        self.assertEqual(decode(b"Dakota Foundation begin failed during activation-private at line 123\n"
+                                b"FINITE_DAKOTA_BOOT_STAGE foundation-private\n", "begin"), ((), None))
 
     def test_requires_the_stock_recovery_key_format(self):
         key = "-".join(["cbdefghi"] * 8)
-        self.assertEqual(HARNESS["private_recovery"]({"recoveryKey": key}), key)
-        with self.assertRaisesRegex(ValueError, "valid Dakota recovery"):
-            HARNESS["private_recovery"]({"recoveryKey": "placeholder"})
+        self.assertEqual(HARNESS["private_recovery"]({"accountCreated": True, "recoveryKey": key}), key)
+        for bad_key in ("placeholder", key + "\n", None):
+            with self.assertRaisesRegex(ValueError, "valid Dakota recovery"):
+                HARNESS["private_recovery"]({"accountCreated": True, "recoveryKey": bad_key})
+
+    def test_live_handover_and_account_must_precede_recovery_and_restart(self):
+        run = HARNESS["graphical_install"]
+        ready = {"disk": "vda", "serial": "finite-dakota-target"}
+        handover = {"displayHandover": True}
+        key = "-".join(["cbdefghi"] * 8)
+        receipt = {"accountCreated": True, "recoveryKey": key}
+        password = object()
+        ui, monitor = object(), object()
+        console = {"open_console": Mock(return_value=contextlib.nullcontext(ui))}
+        flow = Mock()
+        installer = {"install": flow.install, "restart": flow.restart}
+        gnome = {"initial_setup": flow.setup}
+        flow.installer_receipt.side_effect = [ready, handover, receipt]
+        self.assertEqual(run(flow, monitor, console, installer, gnome, password), key)
+        console["open_console"].assert_called_once_with(flow, monitor, installer=True)
+        self.assertEqual(flow.mock_calls, [
+            call.installer_receipt("FINITE_DAKOTA_GRAPHICAL_READY", timeout=600),
+            call.install(ui, ready),
+            call.installer_receipt("FINITE_DAKOTA_SETUP_READY", timeout=600),
+            call.setup(ui, password),
+            call.installer_receipt(),
+            call.restart(ui),
+            call.shutdown(),
+        ])
+        for invalid in ({}, {"displayHandover": False}, {"displayHandover": 1}, {**handover, "other": True}):
+            flow.reset_mock()
+            flow.installer_receipt.side_effect = [ready, invalid]
+            with self.assertRaisesRegex(ValueError, "graphical handover"):
+                run(flow, monitor, console, installer, gnome, password)
+            flow.setup.assert_not_called()
+            flow.restart.assert_not_called()
+        for invalid in ({"recoveryKey": key}, {**receipt, "accountCreated": False},
+                        {**receipt, "accountCreated": 1}, {**receipt, "other": True}):
+            flow.reset_mock()
+            flow.installer_receipt.side_effect = [ready, handover, invalid]
+            with self.assertRaisesRegex(ValueError, "account creation") as failure:
+                run(flow, monitor, console, installer, gnome, password)
+            self.assertNotIn(key, str(failure.exception))
+            flow.restart.assert_not_called()
+
+    def test_installed_login_requires_greeter_then_gdm_then_verified_user_session(self):
+        login = HARNESS["graphical_login"]
+        ui, monitor, password = object(), object(), object()
+        console = {"open_console": Mock(return_value=contextlib.nullcontext(ui))}
+        guest = Mock()
+        gnome = {"login": guest.login}
+        login(guest, monitor, console, gnome, password)
+        self.assertEqual(guest.mock_calls, [
+            call.expect(rb"(?m)^FINITE_DAKOTA_BOOT_STAGE gdm-login-ready\r?$", filter_kernel_messages=True, timeout=1050),
+            call.login(ui, password),
+            call.expect(rb"(?m)^FINITE_DAKOTA_BOOT_STAGE graphical-session-ready\r?$",
+                        filter_kernel_messages=True, timeout=240),
+        ])
+        for expected in (0, 1):
+            guest.reset_mock()
+            guest.expect.side_effect = [None] * expected + [RuntimeError("missing stage")]
+            with self.assertRaisesRegex(RuntimeError, "missing stage"):
+                login(guest, monitor, console, gnome, password)
+            self.assertEqual(guest.login.call_count, expected)
+
+    def test_private_handover_rejects_prior_receipt_order_before_account_entry(self):
+        # Feed a complete old-protocol installation through the real reader.
+        # A receipt queued before the wizard may not cause a login or restart.
+        guest_type = HARNESS["InstallerGuest"]
+        guest = guest_type.__new__(guest_type)
+        guest.process = Mock()
+        guest.process.poll.return_value = None
+        guest.deadline = time.monotonic() + 60
+        guest.records = io.BytesIO(
+            b'{"marker":"FINITE_DAKOTA_GRAPHICAL_READY","value":{"disk":"vda","serial":"finite-dakota-target"}}\n'
+            b'{"marker":"FINITE_DAKOTA_ISO_INSTALLED","value":{"recoveryKey":"private"}}\n')
+        flow = Mock()
+        with self.assertRaisesRegex(HARNESS["InstallerFailure"], "receipt-read-failed") as failure:
+            HARNESS["graphical_install"](guest, Mock(), {"open_console": lambda *a, **kw: contextlib.nullcontext()},
+                                          {"install": flow.install, "restart": flow.restart}, {"initial_setup": flow.setup},
+                                          object())
+        self.assertNotIn("private", str(failure.exception))
+        flow.install.assert_called_once()
+        flow.setup.assert_not_called()
+        flow.restart.assert_not_called()
 
     def test_selects_blank_disk_by_exact_virtual_serial_and_matching_devno(self):
         row = ("vda", "17|preserve-this-identity|disk|68719476736", "disk", "", 68719476736, False, "")
@@ -389,6 +533,9 @@ systemctl() {
     def test_installer_diagnostics_require_complete_allowlisted_signals(self):
         inspect = HARNESS["installer_diagnostics"]
         prefix = b"FINITE_DAKOTA_INSTALL"
+        for code in INSTALL["INSTALL_PHASES"]:
+            with self.subTest(phase=code):
+                self.assertEqual(inspect(prefix + b"_PHASE " + code.encode() + b"\r\n"), (code, None))
         for code in INSTALL["INSTALL_FAILURES"]:
             with self.subTest(code=code):
                 self.assertEqual(inspect(prefix + b"_FAILURE " + code.encode() + b"\r\n"), (None, code))
@@ -474,6 +621,16 @@ systemctl() {
 
     def test_installed_foundation_diagnostic_is_phase_specific_and_bounded(self):
         inspect = HARNESS["installed_diagnostics"]
+        stages = ("gdm-login-ready", "login-seat", "login-account", "login-service", "login-session-target",
+                  "login-shell", "login-ownership", "graphical-session-ready")
+        console = b"".join(f"FINITE_DAKOTA_BOOT_STAGE {stage}\r\n".encode() for stage in stages)
+        self.assertEqual(inspect(console, "begin"), (stages, None))
+        self.assertEqual(inspect(console, "desktop"), (stages, None))
+        for stage in ("cleanup", "seat", "greeter", "shell", "login-account", "session", "login-service",
+                      "session-target", "ownership"):
+            marker = f"FINITE_DAKOTA_BOOT_STAGE gdm-login-ready\nDakota Foundation begin failed during {stage} at line 117\n"
+            self.assertEqual(inspect(marker.encode(), "begin"),
+                             (("gdm-login-ready",), f"Foundation failed during {stage} at line 117"))
         for phase in HARNESS["PHASES"]:
             marker = f"Dakota Foundation {phase} failed during seed at line 117".encode()
             outer = f"Dakota ISO boot phase {phase} failed at line 120\n".encode()
@@ -559,15 +716,23 @@ systemctl() {
                 drive("pflash1", work / "OVMF_VARS.fd", ro=False),
                 {"device": "ide2-cd0", "removable": True}, target]
 
-        for phase in (*HARNESS["PHASES"], "desktop"):
+        installer = work / "finite.iso"
+        media = drive("media", installer)
+        for phase in (*HARNESS["PHASES"], "desktop", "install"):
             for separate in (False, True):
                 with self.subTest(phase=phase, separate=separate):
                     def verify(blocks):
                         HARNESS["validate_installed_media"](blocks, phase, firmware, work,
-                                                           separate_kit=separate)
+                                                           separate_kit=separate, installer_iso=installer)
 
                     blocks = base.copy()
-                    if phase == "stage":
+                    if phase == "install":
+                        blocks.append(media)
+                        if separate:
+                            with self.assertRaisesRegex(ValueError, "embedded installer"):
+                                verify(blocks)
+                            continue
+                    elif phase == "stage":
                         blocks.append(update)
                     elif phase == "begin" and separate:
                         blocks.append(kit)
@@ -576,7 +741,7 @@ systemctl() {
                         if "inserted" in blocks[i]:
                             with self.assertRaisesRegex(ValueError, "Missing"):
                                 verify(blocks[:i] + blocks[i + 1:])
-                    for extra in (kit, update, target, drive("ide2-cd0", "/private/live.iso"),
+                    for extra in (kit, update, target, media, drive("ide2-cd0", "/private/live.iso"),
                                   drive("other", "/private/disk"), {"device": "other"}):
                         with self.assertRaisesRegex(ValueError, "Unexpected") as error:
                             verify([*blocks, extra])

@@ -8,6 +8,8 @@ import re
 PROVIDERS = ('determinate', 'community')
 TARGETS = ('stock', 'uki')
 PHASES = ('begin', 'tpm', 'recovery', 'stage', 'updated', 'rolled-back')
+GRAPHICAL_CHECKS = ('installer', 'recoveryPage', 'initialSetup', 'gdmLogin', 'waylandSession',
+                    'displayHandover', 'liveAccount', 'firstBootLogin')
 UKI_CHECKS = ('roundTrip', 'signedNar', 'transferResume', 'serviceIsolation', 'liveGc', 'appArmorEnforcing')
 UUID = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
 
@@ -40,15 +42,21 @@ def validate_stock(stock, provider, iso, kit, revision):
     if (not isinstance(stock, dict) or stock.get('isoSha256') != iso or not isinstance(stock.get('bootTests'), dict)
             or stock['bootTests'].keys() != set(PHASES)):
         raise ValueError(f'{provider} stock qualification lacks the exact ISO and six boot receipts')
-    if (stock.keys() != {'schema', 'isoSha256', 'bootTests', 'updateTransport', 'desktop'}
-            or type(stock['schema']) is not int or stock['schema'] != 1
+    if (stock.keys() != {'schema', 'isoSha256', 'bootTests', 'updateTransport', 'desktop', 'graphical'}
+            or type(stock['schema']) is not int or stock['schema'] != 3
             or stock['updateTransport'] != 'verified-local-oci-archive'):
-        raise ValueError(f'{provider} qualification lacks the required stock boot and desktop receipts')
+        raise ValueError(f'{provider} qualification lacks the required boot, desktop and graphical receipts')
+    graphical = stock['graphical']
+    if (not isinstance(graphical, dict) or graphical.keys() != set(GRAPHICAL_CHECKS)
+            or any(graphical[check] is not True for check in GRAPHICAL_CHECKS)):
+        raise ValueError(f'{provider} stock graphical installer and login qualification failed')
     ids = set()
     for phase, boot in stock['bootTests'].items():
         if (not isinstance(boot, dict) or not isinstance(boot.get('nix'), dict)
                 or boot['nix'].get('provider') != provider or boot['nix'].get('payloadSha256') != kit):
             raise ValueError(f'{provider} stock Nix selection differs in {phase}')
+        if any(boot['nix'].get(key) is not True for key in ('nativeNixMount', 'rootReadOnly', 'privateNixMount')):
+            raise ValueError(f'{provider} native store or private daemon mount missing in {phase}')
         if (not isinstance(boot.get('bootID'), str) or not re.fullmatch(UUID, boot['bootID'])
                 or boot['bootID'] in ids):
             raise ValueError(f'{provider} stock boot identity differs in {phase}')

@@ -57,16 +57,21 @@ fi
 
 [[ ! -e $prepared && ! -L $prepared ]]
 mkdir -- "$evidence"
-# The installation and update archives are the exact vendor-published
-# images. Nix is embedded in installer state outside the signed OS.
+# Verify the two signed vendor archives before adding the exact same
+# reviewed native mount layer. Never send a derived root to the UKI build.
 tools=$(nix build "${nix_args[@]}" --file lib/ci-tools.nix native-boot-tools)
 importer=$(nix build "${nix_args[@]}" --file lib/ci-tools.nix native-bootc)
 export PATH="$importer/bin:$tools/bin:$PATH"
 bundle="$work/prepared"
 pilot="$bundle/pilot"
 mkdir -p -- "$pilot"
-bash scripts/dakota/upstream.sh base --archive "$work/base.oci.tar"
-bash scripts/dakota/upstream.sh update --archive "$bundle/update.oci.tar"
+for variant in base update; do
+	bash scripts/dakota/upstream.sh "$variant" --archive "$work/vendor.oci.tar"
+	output="$work/base.oci.tar"
+	if [[ $variant == update ]]; then output="$bundle/update.oci.tar"; fi
+	python3 scripts/dakota/native_layer.py --variant "$variant" --archive "$work/vendor.oci.tar" --output "$output"
+	rm -- "$work/vendor.oci.tar"
+done
 python3 scripts/dakota/type1-evidence.py --variant base --archive "$work/base.oci.tar" \
 	--receipt "$pilot/integrity.json" --certificate "$pilot/pilot.pem" --scratch "$work"
 python3 scripts/dakota/type1-evidence.py --variant update --archive "$bundle/update.oci.tar" \

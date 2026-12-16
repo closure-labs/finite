@@ -97,11 +97,18 @@ efi = Path('/sys/firmware/efi/efivars')
 def variable(name):
     path = efi / (name + '-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f')
     return path.read_bytes()[4:].decode('utf-16-le').rstrip(chr(0))
-facts = {name: variable(name) for name in ('LoaderInfo', 'LoaderImageIdentifier', 'StubInfo', 'StubImageIdentifier', 'StubPcrKernelImage')}
+try:
+    pcr = variable('StubPcrKernelImage')
+except (OSError, UnicodeError):
+    pcr = None
+if pcr != '11':
+    print('FINITE_UKI_VM_PCR11_FAILED', flush=True)
+    raise SystemExit(1)
+facts = {name: variable(name) for name in ('LoaderInfo', 'LoaderImageIdentifier', 'StubInfo', 'StubImageIdentifier')}
+facts['StubPcrKernelImage'] = pcr
 print('Firmware reports', facts, flush=True)
 assert facts['LoaderInfo'].startswith('systemd-boot ') and facts['StubInfo'].startswith('systemd-stub ')
 assert facts['LoaderImageIdentifier'].replace(chr(92), '/').lower() == '/efi/boot/grubx64.efi'
-assert facts['StubPcrKernelImage'] == '11'
 path = Path(facts['StubImageIdentifier'].replace('\\', '/'))
 assert path.as_posix().lower() == '/efi/linux/bootc/bootc_composefs-' + cfs['verity'] + '.efi'
 Path('/run/finite-qa-uki-name').write_text(path.name)

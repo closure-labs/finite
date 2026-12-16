@@ -35,7 +35,7 @@ INPUT_ROOTS = ('.github/actions/', '.tack/', 'experiments/dakota-foundation/', '
                'scripts/dakota/', 'scripts/native-installer/', 'sources/', 'tests/dakota/')
 INPUTS = {WORKFLOW, '.github/workflows/dakota-community-nix.yml', 'scripts/ci/dakota_provider_evidence.py',
           'tests/nix/completed-resume-416.py', 'tests/nix/community-resume-416.py',
-          'files/system/usr/share/finite/secure-boot/finite-boot.pem',
+          'files/system/usr/share/finite/secure-boot/finite-boot.pem', 'files/system/usr/share/finite/finite-logo.png',
           'flake.lock', 'devenv.lock', 'secretspec.toml',
           *('scripts/bluebuild/' + name for name in ('seal-native.py', 'dakota_uki.py', 'native_oci.py',
                                                      'verify-native-oci.py', 'check-native-nix-nars.py')),
@@ -347,7 +347,7 @@ def exact_checkpoint(evidence, pin, origin):
     require(matches(r'[1-9][0-9]{0,2}', preparation) and int(preparation) <= origin.attempt,
             'Dakota evidence identifies an invalid preparation attempt')
     want = {'schema': 1, 'sourceRevision': origin.revision, 'runId': str(origin.run), 'runAttempt': preparation,
-            'baseManifest': pin['digest'], 'updateManifest': pin['update']['digest']}
+            'baseManifest': pin['nativeDigest'], 'updateManifest': pin['update']['nativeDigest']}
     facts = {'kind': 'finite-dakota-prepared-inputs', 'repository': REPOSITORY, 'validationOnly': True, **want}
     files = checkpoint.pop('files', None)
     expected = {'pilot/' + name for name in PILOT_FILES - {'README.md', 'dakota-iso-qualification.json'}}
@@ -373,8 +373,11 @@ def exact_type1(receipt, pin, importer, variant):
     require(set(hashes) == {kernel, kernel.removesuffix('vmlinuz') + 'initramfs.img',
                             'usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed'}
             and receipt.get('schema') == 1 and receipt.get('variant') == variant
-            and receipt.get('bootType') == 'Bls' and receipt.get('image') == pin['image']
-            and receipt.get('manifestDigest') == source['digest'] and receipt.get('release') == source['release']
+            and hashes[kernel.removesuffix('vmlinuz') + 'initramfs.img'] == source['nativeInitrdSha256']
+            and source['nativeInitrdSha256'] != source['vendorInitrdSha256']
+            and receipt.get('bootType') == 'Bls' and receipt.get('image') == pin['nativeImage'] == 'ghcr.io/closure-labs/finite-gnome'
+            and receipt.get('vendorManifestDigest') == source['digest']
+            and receipt.get('manifestDigest') == source['nativeDigest'] != source['digest'] and receipt.get('release') == source['release']
             and receipt.get('sourceRevision') == source['revision']
             and receipt.get('workflowRevision') == source.get('workflowRevision', source['revision'])
             and receipt.get('certificateDerSha256') == pin['bootCertificateDerSha256']
@@ -420,13 +423,13 @@ def exact_boots(qualification, iso_sha, base, update, expected_file_hashes, prov
                     {('/EFI/BOOT/BOOTX64.EFI', '/EFI/BOOT/grubx64.efi'),
                      ('/EFI/dakota/shimx64.efi', '/EFI/dakota/grubx64.efi')}
                 and matches(r'bootc_[A-Za-z0-9_.+-]+\.conf', files['entry']), 'Dakota boot file identity differs: ' + phase)
-        require(isinstance(nix, dict) and nix.keys() == {'ordinaryUsers', 'witness', 'daemonActive', 'hostNixAbsent',
+        require(isinstance(nix, dict) and nix.keys() == {'ordinaryUsers', 'witness', 'daemonActive', 'nativeNixMount',
                                                         'rootReadOnly', 'privateNixMount', 'provider', 'payloadSha256',
                                                         'foundation'}
                 and type(nix['ordinaryUsers']) is int and nix['ordinaryUsers'] == 2
-                and all(nix[key] is True for key in ('daemonActive', 'hostNixAbsent', 'rootReadOnly', 'privateNixMount'))
+                and all(nix[key] is True for key in ('daemonActive', 'nativeNixMount', 'rootReadOnly', 'privateNixMount'))
                 and matches(r'/nix/store/[0-9a-z]{32}-witness', nix['witness'])
-                and (witness is None or nix['witness'] == witness), 'Dakota private Nix witness differs: ' + phase)
+                and (witness is None or nix['witness'] == witness), 'Dakota native Nix witness differs: ' + phase)
         rollback = {'updated': base['bootableRootDigest'], 'rolled-back': update['bootableRootDigest']}.get(phase, '')
         require(boot['stagedManifestDigest'] == (update['manifestDigest'] if phase == 'stage' else '')
                 and boot['stagedRootVerity'] == (update['bootableRootDigest'] if phase == 'stage' else '')
@@ -457,8 +460,8 @@ def exact_media(metadata, evidence, checkpoint, pins):
             'Dakota verified update or boot certificate differs')
     upstream = iso.get('upstream', {})
     require(iso.get('schema') == 1 and iso.get('kind') == 'dakota-type1-live' and iso.get('bootType') == 'Bls'
-            and iso.get('validationOnly') is True and iso.get('imageOrigin') == pin['image'] + ':stable'
-            and iso.get('manifestDigest') == pin['digest'] and iso.get('sourceRevision') == pin['revision']
+            and iso.get('validationOnly') is True and iso.get('imageOrigin') == pin['nativeImage'] + '@' + pin['nativeDigest']
+            and iso.get('manifestDigest') == pin['nativeDigest'] and iso.get('sourceRevision') == pin['revision']
             and iso.get('bootableRootDigest') == base['bootableRootDigest'] and iso.get('archiveSha256') == base['archiveSha256']
             and iso.get('certificateDerSha256') == pin['bootCertificateDerSha256']
             and iso.get('type1IntegritySha256') == descriptor(metadata['integrity.json'])['sha256']
@@ -468,10 +471,11 @@ def exact_media(metadata, evidence, checkpoint, pins):
             and iso.get('isoSha256') == iso_file['sha256'] and iso.get('isoBytes') == iso_file['bytes']
             and all(upstream.get(field) == value for field, value in
                     {'image': pin['image'], 'repository': pin['repository'], 'release': pin['release'],
-                     'revision': pin['revision'], 'workflowRevision': base['workflowRevision'], 'baseDigest': pin['digest']}.items())
+                     'revision': pin['revision'], 'workflowRevision': base['workflowRevision'], 'baseDigest': pin['digest'],
+                     'installerRevision': pin['installerRevision']}.items())
             and matches(r'registry\.gitlab\.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2@' + DIGEST,
                         upstream.get('buildStreamImage'))
-            and data.get('manifest_digest') == pin['digest'] and data.get('image_reference') == iso['imageOrigin']
+            and data.get('manifest_digest') == pin['nativeDigest'] and data.get('image_reference') == iso['imageOrigin']
             and data.get('image_id') == base['bootableRootDigest'], 'Stock Dakota ISO differs from the prepared byte and pin receipts')
     qualification = object_json(evidence['dakota-iso-qualification.json'])
     for provider in providers.PROVIDERS:
@@ -558,7 +562,7 @@ def stage(client, run_id, attempt, pull_request, main_sha, output: Path) -> dict
         raise
     return {'producerRun': run_id, 'producerAttempt': attempt, 'qualificationPr': pull_request,
             'sourceRevision': origin.revision, 'qualificationMerge': origin.merge, 'isoSha256': iso_file['sha256'], 'isoSize': iso_file['bytes'],
-            'baseManifest': pin['digest'], 'updateManifest': pin['update']['digest'], 'baseRelease': pin['release'],
+            'baseManifest': pin['nativeDigest'], 'updateManifest': pin['update']['nativeDigest'], 'baseRelease': pin['release'],
             'pilotArtifactId': pilot['id'], 'pilotArtifactDigest': pilot['digest'],
             'evidenceArtifactId': qualification['id'], 'evidenceArtifactDigest': qualification['digest'],
             'qualificationSha256': digests['dakota-iso-qualification.json']}

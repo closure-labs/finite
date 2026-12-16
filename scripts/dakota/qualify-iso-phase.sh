@@ -20,8 +20,8 @@ boot_stage() {
 boot_stage service-started
 observed=$(bash "${CREDENTIALS_DIRECTORY:?}/finite-dakota-observer" "$phase")
 boot_stage observer-passed
-# The booted Dakota filesystem is still the original read-only image.
-[[ ! -e /nix && ! -L /nix ]]
+# Only the claimed store may be writable at the native mount point.
+[[ /nix -ef /var/home/nix && ! -L /nix && ! -L /var/home/nix ]]
 [[ ,$(findmnt -n -o OPTIONS --mountpoint /), == *,ro,* ]]
 # The host verified the exact attached images via QMP. The observer checked
 # the ESP and encrypted root against the install target's virtio serial.
@@ -45,7 +45,12 @@ else
   [[ $started == 0 ]]
 fi
 boot_stage nix-first-boot-verified
+# Verify the account created by the real installer before adding test accounts.
+foundation=$(/usr/bin/bash "$CREDENTIALS_DIRECTORY/finite-dakota-home" "$phase")
 state=/var/lib/finite-dakota-qa
+# Ordinary accounts need ordinary homes for the production login policy.
+# Keep the root-owned receipts and witness separate from those homes.
+homes=/var/home
 accounts=(finite-nix-a finite-nix-b)
 if [[ $phase == begin ]]; then
   # Keep the first receipt in the disposable guest for the rollback check.
@@ -55,7 +60,8 @@ if [[ $phase == begin ]]; then
 ' 'Finite Dakota provisioning and rollback witness' > "$state/witness"
   chmod 0644 "$state/witness"
   for account in "${accounts[@]}"; do
-    useradd --create-home --home-dir "$state/$account" --user-group --shell /usr/bin/bash "$account"
+    [[ ! -e $homes/$account && ! -L $homes/$account ]]
+    useradd --create-home --home-dir "$homes/$account" --user-group --shell /usr/bin/bash "$account"
   done
   boot_stage nix-accounts-ready
 fi
@@ -64,25 +70,27 @@ nix_as() {
   local account=$1 tool=$2
   shift 2
   systemd-run --quiet --wait --pipe --collect --expand-environment=no --uid="$account" \
-    --setenv="HOME=$state/$account" "/var/lib/finite-nix/bin/$tool" "$@"
+    --setenv="HOME=$homes/$account" "/var/lib/finite-nix/bin/$tool" "$@"
 }
 
 for account in "${accounts[@]}"; do
   uid=$(id -u "$account")
   [[ $uid -ne 0 && $(nix_as "$account" finite-nix namespace /usr/bin/id -u) == "$uid" ]]
   [[ $(nix_as "$account" finite-nix namespace /usr/bin/findmnt -n -o TARGET --mountpoint /nix) == /nix ]]
-  # A regular login must discover the installed wrapper without the test
-  # harness passing its path or invoking any provisioning code.
+  # A regular login must discover the native client without the test
+  # harness supplying its location or setting a Nix configuration.
+  # shellcheck disable=SC2016 # Resolve paths and variables inside the account's shell.
   systemd-run --quiet --wait --pipe --collect --expand-environment=no --uid="$account" \
-    --setenv="HOME=$state/$account" --setenv=PATH=/usr/bin /usr/bin/bash --login -c \
-    'type -P nix | grep -Fxq /var/lib/finite-nix/bin/nix && exec nix store ping --store daemon' >&2
+    --setenv="HOME=$homes/$account" --setenv=PATH=/usr/bin /usr/bin/bash --login -c \
+    '[[ $(type -P nix) -ef /var/lib/finite-nix/runtime-bin/nix &&
+        $NIX_REMOTE == daemon && $NIX_CONF_DIR == /var/lib/finite-nix/control/config ]] &&
+      exec nix store ping --store daemon' >&2
 done
 boot_stage nix-users-verified
 if [[ $phase == begin ]]; then
   witness=$(nix_as "${accounts[0]}" nix-store --add "$state/witness")
   [[ $witness =~ ^/nix/store/[0-9a-z]{32}-witness$ ]]
-  mkdir -p "$state/${accounts[0]}"
-  root_link="$state/${accounts[0]}/store-witness"
+  root_link="$homes/${accounts[0]}/store-witness"
   nix_as "${accounts[0]}" nix-store --add-root "$root_link" --indirect --realise "$witness" >&2
   printf '%s
 ' "$witness" > "$state/witness-path"
@@ -107,10 +115,23 @@ source "$control/provision-nix.sh"
 boot_stage nix-runtime-check
 # A helper can call die (exit 1). Run it in a subshell so the phase ERR trap
 # reports the failure immediately without exposing guest output to the host.
-(check_provider_runtime "$(systemctl show --property=MainPID --value finite-nix-daemon.service)" "$state/runtime.json")
-[[ ! -e /nix && ! -L /nix ]]
+daemon_pid=$(systemctl show --property=MainPID --value finite-nix-daemon.service)
+(check_provider_runtime "$daemon_pid" "$state/runtime.json")
+# The service and its workers must retain their private root and mount
+# namespace while sharing the real store and all live process references.
+verified_workers=0
+runtime=$(jq -er .runtime "$state/runtime.json")
+while read -r pid; do
+  proc=/proc/$pid
+  if [[ $pid == "$daemon_pid" || $proc/exe -ef $proc/root$runtime/bin/nix ]]; then
+    [[ $proc/root -ef /var/lib/finite-nix/rootfs && $proc/root/nix -ef /nix &&
+       $proc/ns/pid -ef /proc/self/ns/pid &&
+       -e $proc/ns/mnt && ! $proc/ns/mnt -ef /proc/self/ns/mnt ]]
+    if [[ $proc/exe -ef $proc/root$runtime/bin/nix ]]; then ((++verified_workers)); fi
+  fi
+done < /sys/fs/cgroup/system.slice/finite-nix-daemon.service/cgroup.procs
+[[ $verified_workers -gt 0 && /proc/$daemon_pid/root/nix -ef /var/home/nix ]]
 boot_stage nix-daemon-verified
-foundation=$(/usr/bin/bash "$CREDENTIALS_DIRECTORY/finite-dakota-home" "$phase")
 boot_manifest=$(bootc status --json | jq -er .status.booted.image.imageDigest)
 [[ $boot_manifest == "$(jq -er .manifestDigest <<< "$observed")" ]]
 
@@ -163,7 +184,7 @@ jq -cn --arg phase "$phase" --arg staged "$staged_manifest" --arg verity "$stage
   {marker:"FINITE_DAKOTA_ISO_BOOT",value:($boot + {
     phase:$phase, stagedManifestDigest:$staged,stagedRootVerity:$verity,
     rollbackRootVerity:$rollback,rollbackQueued:$queued,
-    nix:{provider:$provider,payloadSha256:$payload,daemonActive:true,ordinaryUsers:2,hostNixAbsent:true,rootReadOnly:true,
+    nix:{provider:$provider,payloadSha256:$payload,daemonActive:true,ordinaryUsers:2,nativeNixMount:true,rootReadOnly:true,
          privateNixMount:true,witness:$witness,foundation:$foundation}
   })}' > /dev/virtio-ports/org.finite.qualification
 sync

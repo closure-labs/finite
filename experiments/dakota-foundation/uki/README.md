@@ -2,13 +2,29 @@
 
 This x86-64 candidate adds a Unified Kernel Image (UKI) to the Dakota
 Foundation desktop. It keeps Dakota's shim, MokManager and signed systemd-boot.
-Finite signs the UKI containing Dakota's kernel, initrd, systemd stub and
-command line. The signed command line commits to the SHA-512 composefs digest
-of the operating system. Each candidate is imported again from its finished
+Finite signs the UKI containing Dakota's kernel and systemd stub, the
+branded initramfs, OS identity and command line. The signed command line
+commits to the SHA-512 composefs digest of the operating system.
+Each candidate is imported again from its finished
 OCI archive and checked against that digest and the expected public signing
 certificate. The authenticated root and UKI cover the OS. User data and Nix
 state have their own storage and recovery requirements.
 [bootc sealed images](https://github.com/bootc-dev/bootc/blob/v1.17.5/docs/src/building/bootc-sealed-images.7.md)
+
+## Boot identity
+
+The desktop and boot menu share Finite's `/usr/lib/os-release`. The signer
+embeds that file in the UKI's `.osrel` section. bootc reads it to generate
+the systemd-boot entry. The pinned Dakota initramfs remains intact in the
+image. For the signed `.initrd` section, Finite appends a small CPIO archive
+that replaces Plymouth's watermark. The firmware logo and disk unlock
+prompt still use Dakota's theme.
+
+The verifier reopens the completed OCI archive and checks the OS identity
+and artwork against the repository inputs. It verifies the retained vendor
+initramfs against the Dakota pin, reconstructs the branded bytes and checks
+the entire `.initrd` section. It also compares `.osrel` with the installed
+file and checks the kernel against its original pin.
 
 ## AppArmor on the Foundation UKI
 
@@ -151,12 +167,13 @@ Finite public certificate. The temporary file holds a public certificate.
 
 Look for `SecureBoot enabled` and `already enrolled` for each certificate.
 Dakota's enrollment helper can also refresh the ESP and create a firmware
-entry. [Dakota Secure Boot helper](https://github.com/projectbluefin/dakota/blob/a1d710dc4462bb57483be21404d64c51c9961b43/files/secure-boot/dakota-secure-boot#L615-L630)
+entry. [Dakota Secure Boot helper](https://github.com/projectbluefin/dakota/blob/6fa94a3d92def77aed4399b71bed0a1d50131c0c/files/secure-boot/dakota-secure-boot#L615-L630)
 
 ## Testing an archive
 
-On a Linux x86-64 KVM host with rootless Podman, `swtpm` and `e2fsprogs`,
-run the VM test as a normal user. For a downloaded production candidate, put `dakota-uki.oci.tar` and
+Use a Linux x86-64 KVM host with rootless Podman, `swtpm`, `e2fsprogs`
+and the `seccomp` binding for `/usr/bin/python3` (`python3-seccomp` on Ubuntu).
+Run the VM test as a normal user. For a downloaded production candidate, put `dakota-uki.oci.tar` and
 `sealed.json` in the working directory. For a disposable candidate, supply
 its archive, receipt and public certificate. Choose a fresh work directory
 on a filesystem with space for the extracted OS and guest disks.
@@ -164,6 +181,7 @@ on a filesystem with space for the extracted OS and guest disks.
 ```sh
 vm_tools=$(nix build --no-link --print-out-paths --file lib/ci-tools.nix vm-tools)
 export PATH="$vm_tools/bin:$PATH"
+python3 tests/dakota/uki-qemu.py
 python3 scripts/dakota/qualify-uki-vm.py \
     --archive dakota-uki.oci.tar --receipt sealed.json \
     --certificate files/system/usr/share/finite/secure-boot/finite-boot.pem \
@@ -175,6 +193,12 @@ certificates, checks the running UKI and root against the receipt, and tries
 the same disk with the UKI signer omitted from guest firmware. Pass
 `--update-archive` and `--update-receipt` for a second image signed by the
 same key to exercise an upgrade and rollback.
+
+The first test checks that the UKI launcher starts QEMU with epoll.
+[QEMU's io_uring event loop can stall firmware TPM commands](https://github.com/giantswarm/vm-manager/issues/84).
+The launcher blocks only `io_uring_setup` in the QEMU process on TPM boots.
+The host kernel settings and the installed OS stay unchanged. Both the
+guest and the harness require the boot stub to report PCR 11.
 
 To exercise Nix provisioning in the separate UKI VM, build the payload
 from a committed checkout with
@@ -205,8 +229,8 @@ places the Dakota shim and signed loader on the new disk's ESP. Preserve
 access to the original disk and the verified LUKS recovery credential.
 The upstream installer selects PCR 7 under Secure Boot. Binding disk unlock
 to UKI measurements such as PCR 11 needs its own update and recovery design.
-[Dakota installer boot configuration](https://github.com/projectbluefin/dakota/blob/a1d710dc4462bb57483be21404d64c51c9961b43/files/live-iso/installer/daemon.py#L675-L688)
-· [Dakota TPM enrollment](https://github.com/projectbluefin/dakota/blob/a1d710dc4462bb57483be21404d64c51c9961b43/files/live-iso/installer/daemon.py#L559-L570)
+[Dakota installer boot configuration](https://github.com/projectbluefin/dakota/blob/6fa94a3d92def77aed4399b71bed0a1d50131c0c/files/live-iso/installer/daemon.py#L896-L911)
+· [Dakota TPM enrollment](https://github.com/projectbluefin/dakota/blob/6fa94a3d92def77aed4399b71bed0a1d50131c0c/files/live-iso/installer/daemon.py#L747-L761)
 
 Provision Nix and verify ordinary-user daemon access on the first installed
 version before testing an OS update. Finite writes its socket units and build

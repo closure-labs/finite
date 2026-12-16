@@ -1,17 +1,27 @@
 {
   "schema": 1,
   "image": "ghcr.io/projectbluefin/dakota",
-  "digest": "sha256:9092cb12ef8e134bb29b7a185dd4eb4f61299f5568d75d9c26457a9860a7d8d4",
-  "release": "stable-20261210",
+  "digest": "sha256:516261d51029307b611dd084404b63b6edc969f091dc4ea724e36350d67325a1",
+  "release": "stable-20261215",
   "repository": "https://github.com/projectbluefin/dakota",
-  "revision": "a1d710dc4462bb57483be21404d64c51c9961b43",
-  "workflowRevision": "96f2055dbfc6a1081aa35789291348755b2b84ce",
+  "revision": "6fa94a3d92def77aed4399b71bed0a1d50131c0c",
+  "installerRevision": "6fa94a3d92def77aed4399b71bed0a1d50131c0c",
+  "nativeImage": "ghcr.io/closure-labs/finite-gnome",
   "bootCertificateDerSha256": "b261aa6adf2702563105b6db8234729e4f7ad384a7b5e7f5e32c46c8153b0d7c",
   "certificateIdentity": "https://github.com/projectbluefin/dakota/.github/workflows/publish.yml@refs/heads/testing",
   "issuer": "https://token.actions.githubusercontent.com",
+  "nativeDigest": "sha256:d180d53b9e7c4b331695cedfc5f776958085bc0dc232a8e795762eeb54c0b047",
   "update": {
-    "digest": "sha256:5ff420cfd97c398f03665087e90dd6b66d9e6d271a31c1668c8dac1a7699456c",
-    "release": "stable-20261208",
-    "revision": "4e72c01c2fa12198221a2f5e501c7e6545efec84"
-  }
+    "digest": "sha256:9092cb12ef8e134bb29b7a185dd4eb4f61299f5568d75d9c26457a9860a7d8d4",
+    "release": "stable-20261210",
+    "revision": "a1d710dc4462bb57483be21404d64c51c9961b43",
+    "workflowRevision": "96f2055dbfc6a1081aa35789291348755b2b84ce",
+    "nativeDigest": "sha256:0c71e9e95d1eaf01dd20fe7f0f785655057273e545beb3e9eb8c9c2b0e1cf6c5",
+    "osVersion": "20261210",
+    "vendorInitrdSha256": "b1b52e53dd4d5e3dc6b03014e65fb51b4ca1ca53181e3823cca68cc450c93ccb",
+    "nativeInitrdSha256": "3d8fdb9f8588d94e2a8c4c305b87e28e8755e459ff180629ecb61ac2700bb100"
+  },
+  "osVersion": "20261212",
+  "vendorInitrdSha256": "d9fb9f73d25cc0460c804facc2d34e724db343ac7d6327a8abc3e3df47405541",
+  "nativeInitrdSha256": "8df9508954c686b4c3c46d9306f8df4285a520e3ed1892718b2abb96085f3520"
 }

@@ -6,7 +6,7 @@ documents how to qualify a fresh installation on a separate disk.
 Build the native-store derivative from the repository root.
 
 ```sh
-podman build --tag localhost/finite-dakota-foundation:20261210 experiments/dakota-foundation/native
+podman build --tag localhost/finite-dakota-foundation:20261215 experiments/dakota-foundation/native
 ```
 
 On a workstation provisioned by Finite, the derivative bind-mounts
@@ -18,9 +18,9 @@ by Finite. It never moves a legacy installation or changes its provider.
 
 The [Finite GNOME ISO](../../docs/dakota-physical-pilot.md) installs a
 Type 1 deployment with both provider choices and the pinned Foundation
-tools. Its user manager mounts the store for GNOME and seeds an editable
-flake offline. Home Manager activates at first desktop login with network
-access. The separate UKI experiment mounts the store system-wide. Follow the
+tools. Its image includes the native mount unit. Each regular desktop account
+gets an editable flake offline. Home Manager activates at first desktop login with network
+access. The separate UKI experiment also uses this system-wide mount. Follow the
 [UKI installation guidance](uki/README.md#moving-from-the-split-kernel-deployment)
 before testing a Foundation UKI on a separate disk.
 

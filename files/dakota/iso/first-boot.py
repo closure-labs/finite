@@ -42,6 +42,46 @@ def same_link(path, target):
         raise ValueError(f'Unexpected Nix root at {path}')
 
 
+def session_directory(parent, name):
+    path = parent / name
+    if not os.path.lexists(path):
+        path.mkdir()
+        path.chmod(0o755)
+    return trusted(path, directory=True)
+
+
+def enable_sessions():
+    # The live desktop must never see the installed profile, environment
+    # or user services. Validate every destination
+    # before enabling anything, accepting only our own links on a retry.
+    etc = trusted(CONFIG.parent, directory=True)
+    systemd = trusted(etc / 'systemd', directory=True)
+    system = trusted(systemd / 'system', directory=True)
+    if os.path.lexists(system / 'user@.service.d/50-finite-nix.conf'):
+        raise ValueError('Unexpected user-manager override on a native installation')
+    subprocess.run(['/usr/bin/systemctl', 'is-active', '--quiet', 'nix.mount'], check=True)
+    if not trusted(Path('/nix'), directory=True).samefile(trusted(Path('/var/home/nix'), directory=True)):
+        raise ValueError('Native Nix mount differs from the provisioned store')
+    users = session_directory(systemd, 'user')
+    links = {}
+    links[session_directory(etc, 'profile.d') / 'finite-nix.sh'] = '../finite-nix/finite-nix.sh'
+    generators = session_directory(systemd, 'user-environment-generators')
+    links[generators / '90-finite-nix'] = '../../finite-nix/90-finite-nix'
+    for unit, target in (('finite-home-seed.service', 'default.target'),
+                         ('finite-home-first-login.service', 'graphical-session.target')):
+        links[users / unit] = '../../finite-nix/' + unit
+        links[session_directory(users, target + '.wants') / unit] = '../' + unit
+    for path, target in links.items():
+        trusted(CONFIG / path.name)
+        if os.path.lexists(path) and (not path.is_symlink() or os.readlink(path) != target):
+            raise ValueError(f'Unexpected desktop configuration at {path}')
+
+    # The native store is already mounted. Do not change the root or
+    # mount namespace of GDM, system services or the desktop manager.
+    for path, target in links.items():
+        same_link(path, target)
+
+
 def install_foundation(control, receipt, archive, provider):
     # Only import the verified local ISO export. Retain daemon signature
     # checks and run all per-user configuration outside this root service.
@@ -73,16 +113,7 @@ def install_foundation(control, receipt, archive, provider):
     for name in ('foundation', 'finite-configure', 'finite-home-update', 'nh'):
         same_link(STATE / 'bin' / name, '/etc/finite-nix/finite-home-command')
 
-    # Dakota has no /nix on the signed root. Supply the store to GNOME, user
-    # units and their children only after the persistent store is usable.
-    system = trusted(CONFIG.parent / 'systemd/system', directory=True)
-    dropins = system / 'user@.service.d'
-    if not dropins.exists():
-        dropins.mkdir()
-        dropins.chmod(0o755)
-    trusted(dropins, directory=True)
-    same_link(dropins / '50-finite-nix.conf', '/etc/finite-nix/50-finite-nix.conf')
-    subprocess.run(['/usr/bin/systemctl', 'daemon-reload'], check=True)
+    enable_sessions()
     # Make the receipt readable even from the unmodified host root.
     with tempfile.TemporaryDirectory(dir=control) as staging:
         staged = Path(staging) / 'foundation.json'

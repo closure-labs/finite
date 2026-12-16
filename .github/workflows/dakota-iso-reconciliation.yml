@@ -71,6 +71,8 @@ jobs:
           QUALIFICATION_PR: ${{ inputs.qualification_pr }}
         run: |
           [[ $QUALIFICATION_RUN =~ ^[1-9][0-9]*$ && $QUALIFICATION_ATTEMPT =~ ^[1-9][0-9]*$ && $QUALIFICATION_PR =~ ^[1-9][0-9]*$ ]]
+          nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_native_origin.py verify \
+            --run "$QUALIFICATION_RUN" --attempt "$QUALIFICATION_ATTEMPT" --pr "$QUALIFICATION_PR"
           assets=$(mktemp -d "$RUNNER_TEMP/finite-gnome-release.XXXXXXXX")
           nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_release_attestation.py stage \
             --run "$QUALIFICATION_RUN" --attempt "$QUALIFICATION_ATTEMPT" --pr "$QUALIFICATION_PR" \

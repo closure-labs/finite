@@ -54,13 +54,18 @@ base_digest=$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' "$pin")
 release=$(jq -er '.release | select(test("^stable-[0-9]{8}$"))' "$pin")
 workflow_revision=$(jq -er '(.workflowRevision // .revision) | select(test("^[0-9a-f]{40}$"))' "$pin")
 certificate_sha=$(jq -er '.bootCertificateDerSha256 | select(test("^[0-9a-f]{64}$"))' "$pin")
-origin=${origin:-$image:stable}
-[[ $origin == "$image:stable" ]] || die 'The installed image must follow upstream Dakota stable'
+native_image=$(jq -er '.nativeImage | select(. == "ghcr.io/closure-labs/finite-gnome")' "$pin")
+native_digest=$(jq -er '.nativeDigest | select(test("^sha256:[0-9a-f]{64}$"))' "$pin")
+installer_revision=$(jq -er '.installerRevision | select(test("^[0-9a-f]{40}$"))' "$pin")
+# Dakota records the origin without a registry signature policy. Never
+# give automatic updates a moving tag. A new digest requires promotion.
+origin=${origin:-$native_image@$native_digest}
+[[ $origin == "$native_image@$native_digest" ]] || die 'A vendor-only upgrade would remove the native store mount'
 
-jq -e --arg certificate_sha "$certificate_sha" --arg image "$image" --arg digest "$base_digest" \
+jq -e --arg certificate_sha "$certificate_sha" --arg image "$native_image" --arg digest "$native_digest" --arg vendor "$base_digest" \
     --arg release "$release" --arg revision "$revision" --arg workflow "$workflow_revision" '
     .schema == 1 and .variant == "base" and .bootType == "Bls"
-    and .image == $image and .release == $release and .manifestDigest == $digest
+    and .image == $image and .release == $release and .manifestDigest == $digest and .vendorManifestDigest == $vendor
     and .sourceRevision == $revision and .workflowRevision == $workflow
     and (.archiveSha256 | test("^[0-9a-f]{64}$"))
     and (.bootableRootDigest | test("^[0-9a-f]{128}$"))
@@ -116,10 +121,20 @@ fi
 payload_sha=$(hash_file "$payload")
 source=$work/upstream
 git init --quiet --template= "$source"
-git -C "$source" fetch --quiet --depth=1 --no-tags "$repository.git" "$revision"
+git -C "$source" fetch --quiet --depth=1 --no-tags "$repository.git" "$installer_revision"
 git -C "$source" -c advice.detachedHead=false checkout --quiet --detach FETCH_HEAD
-[[ $(git -C "$source" rev-parse HEAD) == "$revision" ]] ||
+[[ $(git -C "$source" rev-parse HEAD) == "$installer_revision" ]] ||
     die 'Dakota source differs from the pinned commit'
+
+# Dakota's own BuildStream tree controls GTK, account creation, handover
+# and recovery. Keep the installer revision independent of the OCI source.
+[[ $(git -C "$source" rev-parse HEAD:files/live-iso/installer) == e064f6c3f6ab4100dc77222bd312c00d6f612682 ]] ||
+    die 'Review the pinned Dakota vendor handover before updating the installer'
+python3 -IB "$root/tests/dakota/installer-transition.py" "$source/files/live-iso/installer"
+git -C "$source" diff --exit-code HEAD -- files/live-iso elements/iso
+# Restrict the source changes to reviewed UI text, live display name and
+# artwork paths. The vendor daemon and its security key remain untouched.
+python3 -IB "$root/scripts/dakota/installer-branding.py" "$source/files/live-iso/installer"
 
 build=$source/.build-iso
 mkdir -p -- "$build/work" "$build/out"
@@ -129,8 +144,8 @@ mkdir -- "$build/work/finite-assets"
 bash "$root/scripts/dakota/export-foundation.sh" "$build/work"
 foundation_sha=$(hash_file "$build/work/foundation.export.gz")
 foundation_rev=$(jq -er '.rev | select(test("^[0-9a-f]{40}$"))' "$root/sources/foundation.json")
-install -m 0644 "$root"/files/dakota/iso/{finite-nix-first-boot.service,first-boot.py,select-provider,zz-finite-nix,finite-nix.sh,90-finite-nix.conf} \
-    "$root"/files/dakota/iso/{50-finite-nix.conf,home-first-login,finite-home-command,finite-home-seed.service,finite-home-first-login.service} \
+install -m 0644 "$root"/files/dakota/iso/{finite-nix-first-boot.service,first-boot.py,select-provider,zz-finite-nix,finite-nix.sh,90-finite-nix} \
+    "$root"/files/dakota/iso/{home-first-login,finite-home-command,finite-home-seed.service,finite-home-first-login.service} \
     "$build/work/finite-assets/"
 # This extracts each verified blob once and suppresses outer tar ownership.
 # It only changes the OCI index annotation, which does not rebind the manifest.
@@ -140,10 +155,11 @@ check_hash "$archive" "$archive_sha"
     die 'The OCI manifest differs from the Type #1 receipt'
 image_config=$(jq -er '.config.digest | select(test("^sha256:[0-9a-f]{64}$"))' \
     "$build/image/blobs/sha256/${manifest#sha256:}")
-jq -e --arg repository "$repository" --arg revision "$revision" '
+jq -e --arg repository https://github.com/closure-labs/finite --arg revision "$revision" '
     select(.os == "linux" and .architecture == "amd64") | .config.Labels
     | .["containers.bootc"] == "1"
         and .["org.opencontainers.image.source"] == $repository
+        and .["org.opencontainers.image.title"] == "Finite"
         and .["org.opencontainers.image.revision"] == $revision
 ' "$build/image/blobs/sha256/${image_config#sha256:}" >/dev/null
 
@@ -180,7 +196,7 @@ jq -e --arg manifest "$manifest" --arg origin "$origin" --arg verity "$verity" '
     .manifest_digest == $manifest and .image_reference == $origin and .image_id == $verity
     and (.esp_mb | type == "number" and . > 0 and . <= 256)
 ' "$media/dakota-live.json" >/dev/null ||
-    die 'The upstream media does not incorporate the exact qualified OCI manifest and composefs root'
+    die 'The native media does not incorporate the exact qualified OCI manifest and composefs root'
 jq -e 'type == "array" and length > 0' "$media/dakota-live.repart.json" >/dev/null
 
 # Dakota's upstream signed-loader branch is shim -> grubx64.efi (systemd-boot).
@@ -191,6 +207,15 @@ check_hash "$esp/EFI/BOOT/grubx64.efi" "$loader_sha"
 check_hash "$esp/Enroll Dakota Secure Boot key.cer" "$certificate_sha"
 check_hash "$boot_dir/vmlinuz" "$kernel_sha"
 check_hash "$boot_dir/initrd" "$initrd_sha"
+check_hash "$boot_dir/initrd" "$(jq -er .nativeInitrdSha256 "$pin")"
+normal=$esp/loader/entries/dakota-live.conf
+basic=$esp/loader/entries/dakota-live-basic-graphics.conf
+grep -Fxq 'title Finite Live' "$normal"
+grep -Fxq 'title Finite Live (basic graphics)' "$basic"
+grep -Eq '^options .* nomodeset( |$)' "$basic"
+if grep -Eq '^options .* nomodeset( |$)' "$normal"; then
+    die 'Basic graphics mode cannot be the default'
+fi
 for file in "$esp/EFI/BOOT/BOOTX64.EFI" "$esp/EFI/BOOT/mmx64.efi" "$boot_dir/live.cpio"; do
     [[ -f $file && ! -L $file && -s $file ]] || die "Missing live boot component: $file"
 done
@@ -205,6 +230,7 @@ repart_sha=$(hash_file "$media/dakota-live.repart.json")
 iso_size=$(stat -c %s -- "$media/dakota-live.iso")
 jq -n --arg manifest "$manifest" --arg archive_sha "$archive_sha" --arg receipt_sha "$receipt_sha" \
     --arg origin "$origin" --arg verity "$verity" --arg repo "$repository" --arg revision "$revision" \
+    --arg installer "$installer_revision" --arg vendor "$base_digest" \
     --arg release "$release" --arg workflow "$workflow_revision" --arg image "$image" --arg bst "$bst_image" \
     --arg certificate_sha "$certificate_sha" --arg iso_sha "$iso_sha" --argjson iso_size "$iso_size" \
     --arg foundation_sha "$foundation_sha" --arg foundation_rev "$foundation_rev" \
@@ -213,7 +239,7 @@ jq -n --arg manifest "$manifest" --arg archive_sha "$archive_sha" --arg receipt_
      sourceRevision: $revision, manifestDigest: $manifest, archiveSha256: $archive_sha,
      type1IntegritySha256: $receipt_sha, bootableRootDigest: $verity, certificateDerSha256: $certificate_sha,
      imageOrigin: $origin, upstream: {image: $image, release: $release, repository: $repo, revision: $revision,
-       workflowRevision: $workflow, baseDigest: $manifest, buildStreamImage: $bst},
+       workflowRevision: $workflow, installerRevision: $installer, baseDigest: $vendor, buildStreamImage: $bst},
      foundationRevision: $foundation_rev, foundationArchiveSha256: $foundation_sha,
      nixPayloadSha256: $payload_sha, isoSha256: $iso_sha, isoBytes: $iso_size, metadataSha256: $metadata_sha, repartSha256: $repart_sha}
 ' >"$media/iso-integrity.json"

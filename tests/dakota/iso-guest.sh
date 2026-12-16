@@ -6,6 +6,22 @@ source scripts/dakota/qualify-dakota-iso-guest.sh
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
+release=$scratch/os-release
+menu=$scratch/entry.conf
+sed 's/@VERSION@/20261212/g' files/dakota/branding/os-release.in > "$release"
+printf 'title Finite\n' > "$menu"
+check_finite_identity "$release" "$menu"
+printf 'title Finite 20261212\n' > "$menu"
+check_finite_identity "$release" "$menu"
+for field in NAME PRETTY_NAME IMAGE_NAME; do
+  sed "/^$field=/s/=.*/=Bluefin/" "$release" > "$scratch/bad"
+  if check_finite_identity "$scratch/bad" "$menu"; then exit 1; fi
+done
+for title in 'title Bluefin' 'title FiniteX' 'version 123' $'title Finite\ntitle Bluefin'; do
+  printf '%s\n' "$title" > "$menu"
+  if check_finite_identity "$release" "$menu"; then exit 1; fi
+done
+
 /usr/bin/python3 - "$scratch" <<'PY'
 from pathlib import Path
 import sys
@@ -145,9 +161,147 @@ for invalid in \
   fi
 done
 
+digest="sha256:$(printf 'a%.0s' {1..64})"
+status=$(jq -cn --arg digest "$digest" '{
+  status:{booted:{image:{imageDigest:$digest,
+    image:{transport:"registry", image:("ghcr.io/closure-labs/finite-gnome@" + $digest)}}}}}')
+check_native_origin "$status"
+for invalid in '.image.transport="oci-archive"' '.image.image="ghcr.io/closure-labs/finite-gnome:stable"' \
+    '.image.image=("ghcr.io/projectbluefin/dakota@" + .imageDigest)' \
+    '.imageDigest |= sub("a$"; "b")' 'del(.image)' 'del(.imageDigest)'; do
+  if check_native_origin "$(jq ".status.booted.image |= ($invalid)" <<< "$status")"; then
+    printf 'Accepted invalid native update origin\n' >&2
+    exit 1
+  fi
+done
+
 # Exercise the real account's generated flake, pin and ownership checks
 # separately from the VM. A valid CLI alone cannot qualify a stock desktop.
 source scripts/dakota/qualify-iso-home.sh
+(
+  # Retain all three success checks and map only known failure codes.
+  session() {
+    case "$*" in
+      'systemctl --user show -P Result login.service') echo "$outcome" ;;
+      'systemctl --user show -P ExecMainStatus login.service') echo "$exit_fixture" ;;
+      'systemctl --user show -P ExecMainStartTimestampMonotonic login.service') echo "$start_fixture" ;;
+      'systemctl --user is-active --quiet login.service') [[ $login_active == yes ]] ;;
+      *) return 1 ;;
+    esac
+  }
+  outcome=success start_fixture=42 login_active=yes
+  check_home_unit login.service seed
+  [[ $step == seed ]]
+  check_home_unit login.service activation
+  [[ $step == activation ]]
+  if check_home_unit missing.service activation || [[ $step != activation-query ]]; then exit 1; fi
+  if start_fixture=0 check_home_unit login.service seed || [[ $step != seed-not-started ]]; then exit 1; fi
+  if login_active=no check_home_unit login.service activation || [[ $step != activation-inactive ]]; then exit 1; fi
+  if outcome=signal check_home_unit login.service seed || [[ $step != seed-unit ]]; then exit 1; fi
+  outcome=exit-code
+  for expected in 20:apply 21:configure 22:command 23:busy 24:invalid 25:io 1:exit arbitrary:exit; do
+    exit_fixture=${expected%:*}
+    if check_home_unit login.service activation || [[ $step != "activation-${expected#*:}" ]]; then exit 1; fi
+  done
+)
+(
+  root=$scratch/installed
+  mkdir -p "$root/etc/gdm" "$root/nix" "$root/other"
+  getent() {
+    case "$*" in
+      'passwd live') return "${live_status_fixture:-2}" ;;
+      'group wheel') echo "wheel:x:10:${members:-finite-desktop}" ;;
+      *) return 1 ;;
+    esac
+  }
+  check_live_cleanup "$root"
+  for path in /etc/sudoers.d/zz-dakota-live /etc/sudoers.d/zz-finite-nix /etc/polkit-1/rules.d/49-dakota-live.rules \
+    /var/lib/AccountsService/users/live /etc/systemd/system/user@.service.d/50-finite-nix.conf \
+    /etc/systemd/system/multi-user.target.wants/dakota-installer.service; do
+    mkdir -p "$(dirname "$root$path")"
+    ln -s missing "$root$path"
+    if check_live_cleanup "$root"; then exit 1; fi
+    unlink "$root$path"
+  done
+  if live_status_fixture=0 check_live_cleanup "$root" || live_status_fixture=1 check_live_cleanup "$root" ||
+    members=finite-desktop,live check_live_cleanup "$root"; then exit 1; fi
+  for key in AutomaticLogin TimedLoginDelay InitialSetupEnable; do
+    printf '[daemon]\n %s = live\n' "$key" > "$root/etc/gdm/custom.conf"
+    if check_live_cleanup "$root"; then exit 1; fi
+  done
+  echo '#AutomaticLogin=live' > "$root/etc/gdm/custom.conf"
+  check_live_cleanup "$root"
+
+  systemctl() { [[ $* == 'is-active --quiet nix.mount' && ${active:-yes} == yes ]]; }
+  findmnt() { [[ $* == "-n -o OPTIONS --mountpoint $root/nix" ]] && printf '%s\n' "$mount_options"; }
+  mount_options=rw,nosuid,nodev,relatime
+  check_native_store "$root/nix" "$root/nix"
+  ln -s nix "$root/alias"
+  if active=no check_native_store "$root/nix" "$root/nix" ||
+    check_native_store "$root/nix" "$root/alias" || check_native_store "$root/nix" "$root/other"; then exit 1; fi
+  for mount_options in rw,nodev rw,nosuid ro,nosuid,nodev rw,nosuid,nodev,noexec $'rw,nosuid,nodev\nrw'; do
+    if check_native_store "$root/nix" "$root/nix"; then exit 1; fi
+  done
+)
+# A running user manager alone cannot establish a graphical login.
+# Drive the real guest predicates with logind and bus fixtures.
+(
+  uid=1000
+  phase=begin
+  common=$'Seat=seat0\nType=wayland\nActive=yes\nRemote=no\n'
+  greeter=$common$'Class=greeter\nName=gdm-greeter\nUser=61142\nService=gdm-launch-environment'
+  desktop=$common$'Class=user\nName=finite-desktop\nUser=1000\nService=gdm-password'
+  loginctl() {
+    case "$*" in
+      'show-seat seat0 -P ActiveSession') echo c3 ;;
+      'show-session c3 '*) printf '%s\n' "$fixture" ;;
+      *) return 1 ;;
+    esac
+  }
+  session() {
+    case "$*" in
+      'systemctl --user is-active --quiet graphical-session.target') [[ ${missing:-} != graphical ]] ;;
+      'systemctl --user is-active --quiet gnome-session.target') [[ ${missing:-} != gnome ]] ;;
+      'busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus GetConnectionUnixProcessID s org.gnome.Shell')
+        printf '%s\n' "${bus:-u 7654}" ;;
+      *) return 1 ;;
+    esac
+  }
+  shell_store() {
+    [[ $1 == 7654 && ${missing:-} != store ]]
+  }
+  owned_executable() {
+    case "$*" in
+      '7654 1000 /usr/bin/gnome-shell') [[ ${missing:-} != shell ]] ;;
+      *' 61142 /usr/bin/gnome-shell') [[ ${missing:-} != greeter ]] ;;
+      *) return 1 ;;
+    esac
+  }
+  fixture=$greeter greeter_running
+  fixture=${greeter/gdm-greeter/gdm-greeter-2} greeter_running
+  if fixture=$greeter missing=greeter greeter_running || fixture=$desktop greeter_running; then exit 1; fi
+  for fixture in "${greeter/Active=yes/Active=no}" "${greeter/Remote=no/Remote=yes}" "${greeter/wayland/tty}" \
+    "${greeter/greeter/user}" "${greeter/gdm-greeter/gnome-initial-setup}" "${greeter/gdm-launch-environment/gdm-password}" "${greeter/61142/61143}"; do
+    if greeter_running; then exit 1; fi
+  done
+  fixture=$desktop desktop_running
+  if fixture=${desktop/password/autologin} desktop_running || [[ $step != login-service ]]; then exit 1; fi
+  phase=desktop
+  fixture=$desktop desktop_running
+  for fixture in "$greeter" "${desktop/Active=yes/Active=no}" "${desktop/seat0/seat1}" \
+    "${desktop/Remote=no/Remote=yes}" "${desktop/wayland/tty}" "${desktop/1000/1001}" \
+    "${desktop/finite-desktop/another}" "${desktop/password/autologin}" "${desktop/gdm-password/login}"; do
+    if desktop_running; then exit 1; fi
+  done
+  fixture=$desktop
+  for missing in graphical gnome shell store; do
+    if desktop_running; then exit 1; fi
+  done
+  unset missing
+  for bus in 'u 7655' 'u 0' 'u 7654 extra'; do
+    if desktop_running; then exit 1; fi
+  done
+)
 share=$scratch/share
 template=$share/home-manager-template
 consumer=$scratch/home-manager
@@ -164,9 +318,14 @@ jq '{root:"r",nodes:{r:{inputs:{foundation:"source"}},source:{locked:(. + {owner
 cp -r "$template" "$consumer"
 verify_consumer() {
   bash -peuo pipefail -c "$(declare -f check_consumer)"$'\ncheck_consumer "$@"' \
-    check "$consumer" "$share" "$1" >/dev/null
+    check "$consumer" "$share" "$1" "${2:-/var/home/finite-desktop}" >/dev/null
 }
 verify_consumer "$rev"
+if verify_consumer "$rev" /home/finite-desktop; then exit 1; fi
+jq '.identity.homeDirectory = "/home/finite-desktop"' "$template/profile.json" > "$consumer/profile.json"
+verify_consumer "$rev" /home/finite-desktop
+if verify_consumer "$rev"; then exit 1; fi
+cp "$template/profile.json" "$consumer/profile.json"
 if verify_consumer "${rev//0/a}"; then exit 1; fi
 for invalid in '.identity.username="root"' '.identity.homeDirectory="/root"' '.foundation="wrong"'; do
   jq "$invalid" "$template/profile.json" > "$consumer/profile.json"
