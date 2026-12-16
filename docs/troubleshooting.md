@@ -119,8 +119,11 @@ ls -la ~/.config/home-manager/
 readlink -e ~/.local/state/home-manager/gcroots/current-home
 ```
 
-The seed service creates the editable flake offline. The first-login
-service downloads packages and activates Home Manager. If
+The seed service creates the editable flake offline. At first login,
+Finite checks the local routing table for up to 15 seconds. Without an
+outbound route it leaves setup pending. With a route it tries to download
+packages and activate Home Manager. DNS, cache or activation errors still
+fail the service and appear in its journal. If
 `~/.config/home-manager/.finite-activation-pending` remains after a network
 failure, reconnect and sign out and back in. To retry immediately with the
 unchanged configuration, run

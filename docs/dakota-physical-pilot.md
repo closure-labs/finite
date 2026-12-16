@@ -188,7 +188,9 @@ removes the archives after successful setup.
    select roles and optional packages after the default profile activates.
    Run `finite-configure` to change those choices later. Sign out and back
    in to refresh GNOME's application list.
-3. If you logged in offline, connect and sign out and back in to retry.
+3. At first login, Finite waits up to 15 seconds for an IPv4 or IPv6 route.
+   A disconnected adapter or a local VPN interface alone leaves setup pending.
+   If you logged in offline, connect and sign out and back in to retry.
    Wait for the first activation before editing the flake. The automatic
    setup stops if it detects personal changes.
 

@@ -1,5 +1,6 @@
 #!/usr/bin/python3 -I
 """Seed an editable Foundation consumer offline, then activate in the desktop."""
+import errno
 import fcntl
 import hashlib
 import json
@@ -13,6 +14,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 
 desktop_account = runpy.run_path(str(Path(__file__).with_name('90-finite-nix')))['desktop_account']
@@ -154,17 +156,45 @@ def notify(title, message):
         pass
 
 
+def has_route():
+    # A VPN, bridge or unplugged NIC can exist on an offline machine. Ask
+    # Linux to select a route to off-link documentation addresses. Connecting
+    # a UDP socket without sending data performs no DNS lookup or network I/O.
+    for family, address in ((socket.AF_INET, '198.51.100.1'), (socket.AF_INET6, '2001:db8::1')):
+        try:
+            with socket.socket(family, socket.SOCK_DGRAM) as probe:
+                probe.connect((address, 443))
+                return True
+        except OSError as error:
+            if error.errno not in (errno.EAFNOSUPPORT, errno.EPROTONOSUPPORT, errno.EADDRNOTAVAIL,
+                                   errno.ENETDOWN, errno.ENETUNREACH, errno.EHOSTUNREACH):
+                raise
+    return False
+
+
+def wait_for_route():
+    # A graphical login can precede DHCP or IPv6 router discovery.
+    for _ in range(15):
+        if has_route():
+            return True
+        time.sleep(1)
+    return has_route()
+
+
 def activate(root, saved, work):
     marker = root / MARKER
     if root.is_symlink() or not os.path.lexists(marker):
         return False
     original = marker.lstat()
     receipt = json.loads(read(marker))
+    online = wait_for_route()
+    # Recheck the personal files after waiting, before taking the snapshot.
     files = pending_files(root)
     if files is None or receipt['hashes'] != fingerprint(files, saved_selection(saved)):
         print('Personal settings changed. Review and run foundation home apply.')
         return False
-    if not any(name != 'lo' for _, name in socket.if_nameindex()):
+    if not online:
+        print('No network route. Foundation setup is pending for the next login.')
         notify('Finite setup is pending', 'Connect to the internet and sign in again to activate your profile.')
         return False
     # Never evaluate a concurrent edit or let activation replace a live
@@ -226,7 +256,27 @@ def main(operation):
                         '--setenv=FINITE_RUNNING_PROFILE_PATH', TOOLS / 'foundation-configure'], check=True)
 
 
+def failure_status(error):
+    # Keep the traceback in the local journal. The VM observer reads only
+    # systemd's exit status and translates it to a fixed diagnostic label.
+    if isinstance(error, subprocess.CalledProcessError):
+        if error.cmd[0] == TOOLS / 'foundation':
+            return 20
+        if error.cmd[0] == SYSTEMD_RUN:
+            return 21
+        return 22
+    if isinstance(error, BlockingIOError):
+        return 23
+    if isinstance(error, ValueError):
+        return 24
+    return 25
+
+
 if __name__ == '__main__':
     if sys.argv[1:] not in (['seed'], ['activate']):
         raise SystemExit('Expected seed or activate')
-    main(sys.argv[1])
+    try:
+        main(sys.argv[1])
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        sys.excepthook(*sys.exc_info())
+        sys.exit(failure_status(error))

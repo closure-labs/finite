@@ -3,15 +3,17 @@
 set -euo pipefail
 cd "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 python3 -I - "$@" <<'PY'
+import errno
 import json
 import os
 from pathlib import Path
 import runpy
+import socket
 import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 main = runpy.run_path('files/dakota/iso/home-first-login')['main']
 mod = main.__globals__
@@ -119,8 +121,37 @@ for ignored in ('gdm-greeter-1', 'gnome-initial-setup', 'nixbld-1', 'svc'):
         main('activate')
 mod['desktop_account'] = lambda user: user is account
 
+# A disconnected NIC or local VPN interface can exist even in an offline
+# guest. Only consult kernel routing, without sending packets or doing DNS.
+real_route = mod['has_route']
+with patch('socket.socket') as create:
+    probe = create.return_value.__enter__.return_value
+    unreachable = OSError(errno.ENETUNREACH, 'unreachable')
+    probe.connect.side_effect = [unreachable, None]
+    assert mod['has_route']()
+    assert create.call_args_list == [call(socket.AF_INET, socket.SOCK_DGRAM), call(socket.AF_INET6, socket.SOCK_DGRAM)]
+    assert probe.method_calls == [call.connect(('198.51.100.1', 443)), call.connect(('2001:db8::1', 443))]
+    create.reset_mock()
+    probe.connect.side_effect = None
+    assert mod['has_route']()
+    create.assert_called_once_with(socket.AF_INET, socket.SOCK_DGRAM)
+    create.side_effect = [unreachable, OSError(errno.EAFNOSUPPORT, 'no IPv6')]
+    assert not mod['has_route']()
+    create.side_effect = PermissionError(errno.EPERM, 'unexpected failure')
+    try:
+        mod['has_route']()
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError('A denied socket must not be reported as offline')
+
+status = mod['failure_status']
+for command, code in [('foundation', 20), ('systemd-run', 21), ('yq', 22)]:
+    assert status(subprocess.CalledProcessError(1, [bin_dir / command])) == code
+assert status(BlockingIOError()) == 23 and status(ValueError()) == 24 and status(OSError()) == 25
+
 with (patch('os.getuid', return_value=1001), patch('pwd.getpwuid', return_value=account),
-      patch('socket.if_nameindex', return_value=[(1, 'lo'), (2, 'eth0')])):
+      patch.dict(mod, has_route=lambda: True)):
     fresh()
     main('seed')
     assert marker.is_file() and not events()
@@ -135,9 +166,12 @@ with (patch('os.getuid', return_value=1001), patch('pwd.getpwuid', return_value=
     assert profile['identity']['homeDirectory'] == account.pw_dir
     assert not (home / 'notifications').exists()
     os.environ['WAYLAND_DISPLAY'] = 'wayland-0'
-    with patch('socket.if_nameindex', return_value=[(1, 'lo')]):
+    with (patch('socket.if_nameindex', return_value=[(1, 'lo'), (2, 'tun0')]),
+          patch('socket.socket', side_effect=unreachable),
+          patch.dict(mod, has_route=real_route, time=Mock())):
         pending = marker.read_bytes()
         main('activate')
+        assert mod['time'].sleep.call_args_list == [call(1)] * 15
         assert marker.read_bytes() == pending and not events()
         assert (home / 'notifications').read_text().splitlines() == ['Finite setup is pending']
         (home / 'notifications').unlink()
@@ -147,7 +181,9 @@ with (patch('os.getuid', return_value=1001), patch('pwd.getpwuid', return_value=
     assert (home / 'notifications').read_text().splitlines() == ['Setting up Finite', 'Finite setup did not finish']
     (home / 'fail').unlink()
     main('seed')
-    main('activate')
+    with patch.dict(mod, has_route=Mock(side_effect=[False, True]), time=Mock()):
+        main('activate')
+        mod['time'].sleep.assert_called_once_with(1)
     main('activate')
     assert not marker.exists() and events() == ['apply', 'apply', 'configure']
     assert (home / 'notifications').read_text().splitlines()[2:] == [
@@ -158,8 +194,9 @@ with (patch('os.getuid', return_value=1001), patch('pwd.getpwuid', return_value=
 
     fresh()
     main('seed')
-    (root / 'customize.nix').write_text('review first')
-    main('activate')
+    with patch.dict(mod, has_route=Mock(side_effect=[False, True]), time=Mock()):
+        mod['time'].sleep.side_effect = lambda _: (root / 'customize.nix').write_text('review first')
+        main('activate')
     assert not events() and marker.is_file()
     fresh()
     main('seed')

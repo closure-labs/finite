@@ -390,6 +390,24 @@ systemctl() {
                                                   r"during activation at line 128, last stage no-guest-signal\)$"):
             guest.check_failure()
 
+    def test_login_unit_diagnostics_accept_only_complete_fixed_labels(self):
+        decode = HARNESS["installed_diagnostics"]
+        checkpoints = ("foundation-seed-ready", "foundation-login-started", "foundation-login-finished")
+        stages = "".join(f"FINITE_DAKOTA_BOOT_STAGE {name}\r\n" for name in checkpoints).encode()
+        self.assertEqual(decode(stages, "begin"), (checkpoints, None))
+        for name in ("seed-not-started", "seed-inactive", "activation-query", "activation-apply",
+                     "activation-configure", "activation-command", "activation-busy", "activation-invalid",
+                     "activation-io", "activation-exit", "activation-unit", "activation-pending",
+                     "activation-missing-pending"):
+            failure = f"Dakota Foundation begin failed during {name} at line 123".encode()
+            self.assertEqual(decode(stages + failure + b"\r\n", "begin"),
+                             (checkpoints, f"Foundation failed during {name} at line 123"))
+            self.assertEqual(decode(failure + b"\n", "desktop"), ((), None))
+            self.assertEqual(decode(failure, "begin"), ((), None))
+            self.assertEqual(decode(failure + b" private data\n", "begin"), ((), None))
+        self.assertEqual(decode(b"Dakota Foundation begin failed during activation-private at line 123\n"
+                                b"FINITE_DAKOTA_BOOT_STAGE foundation-private\n", "begin"), ((), None))
+
     def test_requires_the_stock_recovery_key_format(self):
         key = "-".join(["cbdefghi"] * 8)
         self.assertEqual(HARNESS["private_recovery"]({"accountCreated": True, "recoveryKey": key}), key)

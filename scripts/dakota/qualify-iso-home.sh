@@ -118,6 +118,39 @@ desktop_running() {
   shell_store "$shell_pid"
 }
 
+# Both units are oneshots with RemainAfterExit. A failed is-active alone
+# cannot distinguish a skipped unit, a broken session bus and an apply error.
+# Never forward journal entries or arbitrary systemctl values to the host.
+check_home_unit() {
+  local unit=$1 label=$2 result status started
+  step=$label-query
+  result=$(session systemctl --user show -P Result "$unit") || return 1
+  if [[ $result != success ]]; then
+    if [[ $result == exit-code ]]; then
+      status=$(session systemctl --user show -P ExecMainStatus "$unit") || return 1
+      # Exit statuses from home-first-login's failure_status().
+      case "$status" in
+        20) step=$label-apply ;;
+        21) step=$label-configure ;;
+        22) step=$label-command ;;
+        23) step=$label-busy ;;
+        24) step=$label-invalid ;;
+        25) step=$label-io ;;
+        *) step=$label-exit ;;
+      esac
+    else
+      step=$label-unit
+    fi
+    return 1
+  fi
+  started=$(session systemctl --user show -P ExecMainStartTimestampMonotonic "$unit") || return 1
+  step=$label-not-started
+  [[ $started =~ ^[1-9][0-9]*$ ]] || return 1
+  step=$label-inactive
+  session systemctl --user is-active --quiet "$unit" || return 1
+  step=$label
+}
+
 if [[ ${BASH_SOURCE[0]} != "$0" ]]; then return; fi
 umask 077
 phase=${1:?expected installed Dakota qualification phase}
@@ -161,13 +194,6 @@ as_user() {
   session systemd-run --user --quiet --wait --collect --expand-environment=no \
     --property=StandardInput=null --property=StandardOutput=journal --property=StandardError=journal \
     --working-directory="$home" "$@" >/dev/null
-}
-
-succeeded() {
-  local unit=$1
-  session systemctl --user is-active --quiet "$unit"
-  [[ $(session systemctl --user show -P Result "$unit") == success ]]
-  [[ $(session systemctl --user show -P ExecMainStartTimestampMonotonic "$unit") =~ ^[1-9][0-9]*$ ]]
 }
 
 # Run these probes as a genuine child of the installed user manager. No
@@ -263,9 +289,10 @@ for ((attempt=0; attempt<120; attempt++)); do
   if session systemctl --user is-failed --quiet finite-home-seed.service; then break; fi
   sleep 1
 done
-succeeded finite-home-seed.service
+check_home_unit finite-home-seed.service seed
 [[ " $(session systemctl --user show -P Wants default.target) " == *" finite-home-seed.service "* ]]
 [[ " $(session systemctl --user show -P Wants graphical-session.target) " == *" finite-home-first-login.service "* ]]
+printf '\nFINITE_DAKOTA_BOOT_STAGE foundation-seed-ready\n' >&2
 
 activated=false
 if [[ $phase == desktop ]]; then
@@ -274,18 +301,33 @@ if [[ $phase == desktop ]]; then
     --retry-delay 3 --retry-max-time 100 --output /dev/null https://cache.nixos.org/nix-cache-info
 fi
 if [[ $phase == begin || $phase == desktop ]]; then
-  step=activation
+  step=activation-query
   # GNOME must have started the service itself. Let the offline run
   # finish and leave its pending marker before editing the personal flake.
   unit="finite-home-first-login.service"
   for ((attempt=0; attempt<120; attempt++)); do
-    if [[ $(session systemctl --user show -P ExecMainStartTimestampMonotonic "$unit") =~ ^[1-9][0-9]*$ ]]; then break; fi
+    started=$(session systemctl --user show -P ExecMainStartTimestampMonotonic "$unit")
+    if [[ $started =~ ^[1-9][0-9]*$ ]]; then
+      printf '\nFINITE_DAKOTA_BOOT_STAGE foundation-login-started\n' >&2
+      break
+    fi
+    if session systemctl --user is-failed --quiet "$unit"; then break; fi
     sleep 1
   done
-  while [[ $(session systemctl --user show -P ActiveState "$unit") == activating ]]; do
+  while :; do
+    active=$(session systemctl --user show -P ActiveState "$unit")
+    if [[ $active != activating ]]; then break; fi
     sleep 2
   done
-  succeeded "$unit"
+  check_home_unit "$unit" activation
+  if [[ $phase == desktop ]]; then
+    step=activation-pending
+    session /usr/bin/test ! -e "$home/.config/home-manager/.finite-activation-pending"
+  else
+    step=activation-missing-pending
+    session /usr/bin/test -f "$home/.config/home-manager/.finite-activation-pending"
+  fi
+  printf '\nFINITE_DAKOTA_BOOT_STAGE foundation-login-finished\n' >&2
   desktop_running
   if [[ $phase == desktop ]]; then activated=true; fi
 fi

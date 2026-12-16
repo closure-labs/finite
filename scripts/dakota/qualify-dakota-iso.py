@@ -49,6 +49,7 @@ QEMU_FAILURES = (
 )
 BOOT_STAGES = frozenset((
     "checking-vm", "gdm-login-ready", "graphical-session-ready",
+    "foundation-seed-ready", "foundation-login-started", "foundation-login-finished",
     "login-seat", "login-account", "login-service", "login-session-target", "login-shell", "login-ownership", "login-shell-store",
     "service-started", "observer-started", "secure-boot-verified", "first-boot-services-verified",
     "installed-entry-verified", "encrypted-root-verified", "observer-passed", "nix-first-boot-verified",
@@ -63,7 +64,9 @@ BOOT_SCRIPT_FAILURE = re.compile(
 )
 FOUNDATION_FAILURE = re.compile(
     rb"(?m)^Dakota Foundation ([a-z-]{1,20}) failed during "
-    rb"(identity|account|manager|seed|network|activation|verification|cleanup|seat|greeter|shell|login-account|"
+    rb"(identity|account|manager|network|verification|cleanup|seat|greeter|shell|login-account|"
+    rb"(?:seed|activation)(?:-(?:query|apply|configure|command|busy|invalid|io|exit|unit|not-started|inactive))?|"
+    rb"activation-(?:pending|missing-pending)|"
     rb"session|login-service|session-target|ownership|shell-store) at line ([1-9][0-9]{0,3})\r?\n"
 )
 BOOT_SCREEN_TEXT = (

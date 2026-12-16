@@ -179,6 +179,32 @@ done
 # separately from the VM. A valid CLI alone cannot qualify a stock desktop.
 source scripts/dakota/qualify-iso-home.sh
 (
+  # Retain all three success checks and map only known failure codes.
+  session() {
+    case "$*" in
+      'systemctl --user show -P Result login.service') echo "$outcome" ;;
+      'systemctl --user show -P ExecMainStatus login.service') echo "$exit_fixture" ;;
+      'systemctl --user show -P ExecMainStartTimestampMonotonic login.service') echo "$start_fixture" ;;
+      'systemctl --user is-active --quiet login.service') [[ $login_active == yes ]] ;;
+      *) return 1 ;;
+    esac
+  }
+  outcome=success start_fixture=42 login_active=yes
+  check_home_unit login.service seed
+  [[ $step == seed ]]
+  check_home_unit login.service activation
+  [[ $step == activation ]]
+  if check_home_unit missing.service activation || [[ $step != activation-query ]]; then exit 1; fi
+  if start_fixture=0 check_home_unit login.service seed || [[ $step != seed-not-started ]]; then exit 1; fi
+  if login_active=no check_home_unit login.service activation || [[ $step != activation-inactive ]]; then exit 1; fi
+  if outcome=signal check_home_unit login.service seed || [[ $step != seed-unit ]]; then exit 1; fi
+  outcome=exit-code
+  for expected in 20:apply 21:configure 22:command 23:busy 24:invalid 25:io 1:exit arbitrary:exit; do
+    exit_fixture=${expected%:*}
+    if check_home_unit login.service activation || [[ $step != "activation-${expected#*:}" ]]; then exit 1; fi
+  done
+)
+(
   root=$scratch/installed
   mkdir -p "$root/etc/gdm" "$root/nix" "$root/other"
   getent() {
