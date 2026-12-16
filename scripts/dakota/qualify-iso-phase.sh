@@ -45,6 +45,8 @@ else
   [[ $started == 0 ]]
 fi
 boot_stage nix-first-boot-verified
+# Let Initial Setup create the first regular user before adding test accounts.
+foundation=$(/usr/bin/bash "$CREDENTIALS_DIRECTORY/finite-dakota-home" "$phase")
 state=/var/lib/finite-dakota-qa
 accounts=(finite-nix-a finite-nix-b)
 if [[ $phase == begin ]]; then
@@ -110,7 +112,6 @@ boot_stage nix-runtime-check
 (check_provider_runtime "$(systemctl show --property=MainPID --value finite-nix-daemon.service)" "$state/runtime.json")
 [[ ! -e /nix && ! -L /nix ]]
 boot_stage nix-daemon-verified
-foundation=$(/usr/bin/bash "$CREDENTIALS_DIRECTORY/finite-dakota-home" "$phase")
 boot_manifest=$(bootc status --json | jq -er .status.booted.image.imageDigest)
 [[ $boot_manifest == "$(jq -er .manifestDigest <<< "$observed")" ]]
 

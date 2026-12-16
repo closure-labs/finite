@@ -108,7 +108,8 @@ def fixture():
                                       'shimPath': '/EFI/dakota/shimx64.efi', 'loaderPath': '/EFI/dakota/grubx64.efi'}}
     qualification = dict(schema=2, isoSha256=iso['sha256'], kitSha256=kit, providers={})
     for index, provider in enumerate(('determinate', 'community')):
-        result = dict(schema=1, isoSha256=iso['sha256'], bootTests=deepcopy(boots), updateTransport='verified-local-oci-archive')
+        result = dict(schema=2, isoSha256=iso['sha256'], bootTests=deepcopy(boots), updateTransport='verified-local-oci-archive',
+                      graphical=dict(installer=True, recoveryPage=True, initialSetup=True, gdmLogin=True, waylandSession=True))
         result['desktop'] = dict(bootID=f'abcdef0{index}-1111-2222-3333-444444444444', isoSha256=iso['sha256'],
                                  provider=provider, foundation=dict(foundation, activated=True))
         for boot in result['bootTests'].values():
@@ -169,6 +170,8 @@ class DakotaCandidate(unittest.TestCase):
         self.assertEqual(result['isoSize'], len(ISO_BYTES))
         self.assertEqual((result['producerRun'], result['qualificationPr']), (ORIGIN.run, ORIGIN.pull_request))
         self.assertEqual(result['qualificationSha256'], candidate.descriptor(self.evidence['dakota-iso-qualification.json'])['sha256'])
+        self.assertEqual((self.output / 'dakota-iso-qualification.json').read_bytes(),
+                         self.evidence['dakota-iso-qualification.json'])
         sums = (self.output / 'SHA256SUMS').read_text().splitlines()
         self.assertEqual(sums[0], result['isoSha256'] + '  ' + candidate.ISO)
         self.assertEqual(sums[1:], [candidate.descriptor(file.read_bytes())['sha256'] + '  ' + file.name
@@ -253,6 +256,27 @@ class DakotaCandidate(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, phase):
                             candidate.exact_media(metadata, evidence, checkpoint, self.pins)
                         receipt['foundation'][field] = original
+
+    def test_cannot_publish_legacy_or_incomplete_graphical_qualification(self):
+        name = 'dakota-iso-qualification.json'
+        valid = self.evidence[name]
+        for provider in candidate.providers.PROVIDERS:
+            for change in ('old-schema', 'missing', 'incomplete', 'non-boolean'):
+                with self.subTest(provider=provider, change=change):
+                    qualification = json.loads(valid)
+                    stock = qualification['providers'][provider]['stock']['result']
+                    if change == 'old-schema':
+                        stock['schema'] = 1
+                    elif change == 'missing':
+                        del stock['graphical']
+                    elif change == 'incomplete':
+                        del stock['graphical']['initialSetup']
+                    else:
+                        stock['graphical']['gdmLogin'] = 1
+                    self.pilot[name] = self.evidence[name] = encoded(qualification)
+                    with self.assertRaisesRegex(ValueError, 'graphical'):
+                        self.stage()
+                    self.assertFalse(self.output.exists())
 
     def test_cannot_publish_unactivated_installation_or_replayed_desktop_boot(self):
         name = 'dakota-iso-qualification.json'

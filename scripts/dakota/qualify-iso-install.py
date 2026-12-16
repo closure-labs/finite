@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Drive the stock Dakota installer in the disposable ISO qualification guest."""
+"""Observe the real GTK installer in the disposable ISO guest, without driving it over D-Bus."""
 import hashlib
 import json
 import os
@@ -21,7 +21,7 @@ BUS = 'org.gnome.Installer1'
 OBJECT = '/org/gnome/Installer'
 RECOVERY_KEY = re.compile(r'[cbdefghijklnrtuv]{8}(?:-[cbdefghijklnrtuv]{8}){7}')
 
-INSTALL_PHASES = ('live-guest-verified', 'nix-payload-verified', 'daemon-ready', 'install-requested')
+INSTALL_PHASES = ('live-guest-verified', 'nix-payload-verified', 'daemon-ready', 'target-verified', 'install-requested')
 INSTALL_FAILURES = {
     'guest-guard': 'not the disposable Dakota live guest',
     'private-port': 'private qualification port unavailable',
@@ -44,8 +44,10 @@ INSTALL_FAILURES = {
     'install-stopped': 'installer stopped before finishing',
     'install-timeout': 'installer did not finish in 30 minutes',
     'mok-variable': 'firmware did not queue the exact Dakota certificate',
-    'driver-error': 'failed while driving the stock installer',
-    'shutdown': 'guest poweroff failed',
+    'driver-error': 'failed while observing the stock installer',
+    'unexpected-live-config': 'installed user configuration leaked into the live desktop',
+    'ui-timeout': 'no graphical install request received',
+    'ui-target': 'unexpected installer UI target',
 }
 SIGNAL_PREFIX = 'FINITE_DAKOTA_INSTALL'
 
@@ -135,6 +137,18 @@ def target_disk(daemon, *, devices=Path('/dev'), sysfs=Path('/sys/class/block'))
     return str(name), str(identity)
 
 
+def wait_for_request(daemon):
+    deadline = time.monotonic() + 480
+    while time.monotonic() < deadline:
+        state = daemon.GetStatus(timeout=5)[0]
+        if state in ('preparing', 'installing'):
+            signal('PHASE', 'install-requested')
+            return
+        require(state == 'idle', 'install-stopped')
+        time.sleep(0.5)
+    raise QualificationError('ui-timeout')
+
+
 def recovery_key(daemon):
     deadline = time.monotonic() + 1800
     while time.monotonic() < deadline:
@@ -148,8 +162,8 @@ def recovery_key(daemon):
     raise QualificationError('install-timeout')
 
 
-def emit_receipt(key):
-    receipt = {'marker': 'FINITE_DAKOTA_ISO_INSTALLED', 'value': {'recoveryKey': key}}
+def emit_receipt(marker, value):
+    receipt = {'marker': marker, 'value': value}
     with os.fdopen(os.open(PORT, os.O_WRONLY | os.O_NOCTTY), 'wb') as port:
         port.write((json.dumps(receipt, separators=(',', ':')) + '\n').encode('ascii'))
 
@@ -176,15 +190,24 @@ def install():
     require(not daemon.GetEncryptionBlocker(timeout=5), 'tpm-unavailable')
     _, enrolled = daemon.GetSecureBootState(timeout=15)
     require(not enrolled, 'already-enrolled')
-    name, identity = target_disk(daemon)
-    daemon.Install(name, identity, dbus.Dictionary(
-        {'encrypt': dbus.Boolean(True), 'secure-boot': dbus.Boolean(True)}, signature='sv'), timeout=15)
-    signal('PHASE', 'install-requested')
+    # Host input stays locked until the only installable device is the
+    # blank virtio disk identified by both sysfs and the installer.
+    name, _ = target_disk(daemon)
+    require(name in ('vda', 'vdb'), 'ui-target')
+    for path in ('/etc/profile.d/finite-nix.sh', '/etc/environment.d/90-finite-nix.conf',
+                 '/etc/systemd/user/finite-home-seed.service',
+                 '/etc/systemd/user/finite-home-first-login.service',
+                 '/etc/systemd/system/user@.service.d/50-finite-nix.conf'):
+        require(not os.path.lexists(path), 'unexpected-live-config')
+    signal('PHASE', 'target-verified')
+    emit_receipt('FINITE_DAKOTA_GRAPHICAL_READY', {'disk': name, 'serial': TARGET_SERIAL})
+    wait_for_request(daemon)
     key = recovery_key(daemon)
     require(MOK_NEW.is_file() and certificate in MOK_NEW.read_bytes(),
             'mok-variable')
-    daemon.Acknowledge(timeout=10)
-    emit_receipt(key)
+    # Only the real GTK restart action may end the live session. The host
+    # independently observes the rendered completion page and clicks it.
+    emit_receipt('FINITE_DAKOTA_ISO_INSTALLED', {'recoveryKey': key})
 
 
 def main():
@@ -207,17 +230,6 @@ def main():
     except Exception:
         # Never print a D-Bus exception, status tuple, recovery key, or traceback.
         signal('FAILURE', 'driver-error')
-    finally:
-        os.sync()
-        try:
-            shutdown = subprocess.run(['systemctl', '--no-block', 'poweroff'], stdin=subprocess.DEVNULL,
-                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
-            if shutdown.returncode:
-                signal('FAILURE', 'shutdown')
-                result = 1
-        except (OSError, subprocess.TimeoutExpired):
-            signal('FAILURE', 'shutdown')
-            result = 1
     return result
 
 

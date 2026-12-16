@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import pwd
 import re
+import socket
 import stat
 import subprocess
 import sys
@@ -19,6 +20,7 @@ TOOLS = STATE / 'home-tools/bin'
 SHARE = STATE / 'home-tools/share/finite'
 SEEDS = Path('/etc/finite/home-profiles')
 NOTIFY = Path('/usr/bin/notify-send')
+SYSTEMD_RUN = Path('/usr/bin/systemd-run')
 DMI = Path('/sys/class/dmi/id')
 MARKER = '.finite-activation-pending'
 FILES = ('flake.nix', 'flake.lock', 'foundation.json', 'finite-template.json',
@@ -160,6 +162,9 @@ def activate(root, saved, work):
     if files is None or receipt['hashes'] != fingerprint(files, saved_selection(saved)):
         print('Personal settings changed. Review and run foundation home apply.')
         return False
+    if not any(name != 'lo' for _, name in socket.if_nameindex()):
+        notify('Finite setup is pending', 'Connect to the internet and sign in again to activate your profile.')
+        return False
     # Never evaluate a concurrent edit or let activation replace a live
     # customization. The normal Foundation transaction owns the snapshot.
     snapshot = work / 'home-manager'
@@ -208,7 +213,13 @@ def main(operation):
             return
         configure = activate(root, saved, Path(scratch))
     if configure and (os.environ.get('WAYLAND_DISPLAY') or os.environ.get('DISPLAY')):
-        subprocess.run([TOOLS / 'foundation-configure'], check=True)
+        # The desktop can keep the preferences window open indefinitely.
+        # Complete the activation service as soon as the app has started.
+        subprocess.run([SYSTEMD_RUN, '--user', '--quiet', '--collect', '--service-type=exec',
+                        '--expand-environment=no', '--property=PartOf=graphical-session.target',
+                        '--property=UnsetEnvironment=FINITE_HOME_FLAKE_PATH',
+                        '--setenv=PATH', '--setenv=NIX_REMOTE', '--setenv=NIX_CONF_DIR',
+                        '--setenv=FINITE_RUNNING_PROFILE_PATH', TOOLS / 'foundation-configure'], check=True)
 
 
 if __name__ == '__main__':

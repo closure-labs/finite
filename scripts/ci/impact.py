@@ -174,6 +174,8 @@ DAKOTA_PILOT_ONLY = {
     'scripts/dakota/qualify-iso-home.sh',
     'files/dakota/iso/select-provider', 'files/dakota/iso/finite-nix.sh', 'files/dakota/iso/90-finite-nix.conf',
     'scripts/dakota/dakota-mok-console.py',
+    'scripts/dakota/installer-transition.patch', 'scripts/dakota/graphical-console.py',
+    'scripts/dakota/gnome-setup.py', 'scripts/dakota/graphical-install.py',
     'scripts/dakota/prepared-inputs.py',
     'scripts/dakota/provision-nix-namespace.sh',
     'scripts/dakota/provision-nix.sh',

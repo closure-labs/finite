@@ -121,6 +121,13 @@ git -C "$source" -c advice.detachedHead=false checkout --quiet --detach FETCH_HE
 [[ $(git -C "$source" rev-parse HEAD) == "$revision" ]] ||
     die 'Dakota source differs from the pinned commit'
 
+# iso/installer.bst builds both the daemon and GTK resources from this tree.
+# Patch only this disposable checkout and review upstream changes before use.
+[[ $(git -C "$source" rev-parse HEAD:files/live-iso/installer) == 4277e07df0871b71a8f75ecfaeec9bd60e78da63 ]] ||
+    die 'Review the live installer transition for this Dakota revision'
+git -C "$source" apply --index --whitespace=error "$root/scripts/dakota/installer-transition.patch"
+python3 -IB "$root/tests/dakota/installer-transition.py" "$source/files/live-iso/installer"
+
 build=$source/.build-iso
 mkdir -p -- "$build/work" "$build/out"
 install -m 0600 "$payload" "$build/work/nix-provisioning.tar.gz"

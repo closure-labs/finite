@@ -1,0 +1,118 @@
+"""Drive the same OCR geometry and state transitions as the QMP host."""
+import base64
+from pathlib import Path
+import runpy
+import unittest
+from unittest.mock import Mock
+
+ROOT = Path(__file__).resolve().parents[2] / "scripts/dakota"
+DRIVER = runpy.run_path(str(ROOT / "graphical-install.py"))
+SCREEN = runpy.run_path(str(ROOT / "graphical-console.py"))
+OBSERVER = runpy.run_path(str(ROOT / "qualify-iso-install.py"))
+HARNESS = runpy.run_path(str(ROOT / "qualify-dakota-iso.py"))
+READY = dict(disk="vda", serial="finite-dakota-target")
+
+
+def page(*labels):
+    return SCREEN["Screen"](1280, 800, [
+        [(word, 2*x-10, 2*y-5, 2*x+10, 2*y+5) for word in SCREEN["words"](label)]
+        for label, x, y in labels])
+
+
+WELCOME = page(("Install Bluefin", 640, 60), ("Try Bluefin", 520, 480), ("Install Bluefin", 750, 480))
+DISKS = [("Install", 1000, 60), ("Destination", 300, 120), ("Disk Encryption", 400, 340),
+         ("Secure Boot", 340, 465)]
+DEST = page(*DISKS, ("64GB · vda", 400, 200))
+DIALOG = [("Erase Disk?", 640, 320), ("Cancel", 550, 470), ("Erase and Install", 720, 470)]
+DISK = ("Installing Bluefin erases everything on Disk (64GB, vda).", 640, 390)
+CONFIRM = page(*DIALOG, DISK)
+PROGRESS = page(("Installing Bluefin", 640, 260))
+SUCCESS = [("Bluefin Is Installed", 640, 190), ("Restart Now", 640, 680)]
+RECOVERY = page(*SUCCESS, ("Recovery Key", 640, 320))
+
+
+class Console:
+    def __init__(self, *frames):
+        self.frames = iter(frames)
+        self.clicks = []
+        self.events = []
+
+    def wait(self, label, predicate, timeout=120):
+        frame = next(self.frames)
+        if not predicate(frame):
+            raise TimeoutError(label)
+        return frame
+
+    def click(self, x, y):
+        self.clicks.append((x, y))
+
+    def step(self, label):
+        self.events.append(label)
+
+    def pause(self, _):
+        pass
+
+
+class TestGraphicalInstall(unittest.TestCase):
+    def test_clicks_only_the_lower_welcome_action_then_the_selected_disk_and_explicit_confirmation(self):
+        ui = Console(WELCOME, DEST, DEST, CONFIRM, PROGRESS, RECOVERY)
+        DRIVER["install"](ui, READY)
+        self.assertEqual(ui.clicks, [(750, 480), (400, 200), (1000, 60), (720, 470)])
+        DRIVER["restart"](ui)
+        self.assertEqual(ui.events, ["installation-started", "recovery-page-visible"])
+        self.assertEqual(ui.clicks[-1], (640, 680))
+
+    def test_unverified_device_has_no_input(self):
+        for value in ({}, {**READY, "serial": "other"}, {**READY, "disk": "nvme0n1"}):
+            ui = Console()
+            with self.assertRaises(ValueError):
+                DRIVER["install"](ui, value)
+            self.assertFalse(ui.clicks)
+
+    def test_fail_closed_on_title_only_wrong_disk_and_missing_security_rows(self):
+        for ui in (Console(page(("Try Bluefin", 520, 480), ("Install Bluefin", 640, 60))),
+                   Console(WELCOME, page(*DISKS, ("64GB · vdb", 400, 200))),
+                   Console(WELCOME, page(*DISKS[:-1], ("vda", 400, 200)))):
+            with self.assertRaises(TimeoutError):
+                DRIVER["install"](ui, READY)
+            self.assertLessEqual(len(ui.clicks), 1)
+
+    def test_refuse_dangerous_or_ambiguous_confirmation(self):
+        for frame in (page(*DIALOG, DISK, ("This disk contains data", 630, 365)),
+                      page(*DIALOG, DISK, ("The new system will not be encrypted", 640, 420)),
+                      page(*DIALOG, ("64GB, vdb", 640, 390)), page(*DIALOG[:-1], DISK)):
+            ui = Console(WELCOME, DEST, DEST, frame)
+            with self.assertRaises((RuntimeError, TimeoutError)):
+                DRIVER["install"](ui, READY)
+            self.assertEqual(len(ui.clicks), 3)
+
+    def test_missing_completion_or_key_stops_before_restart(self):
+        for frame in (page(), page(("Bluefin login", 100, 70)), PROGRESS, page(*SUCCESS),
+                      page(*DISKS, ("Bluefin is installed on the disk you choose", 550, 260),
+                           ("Recovery key", 450, 360))):
+            ui = Console(frame)
+            with self.assertRaises(TimeoutError):
+                DRIVER["restart"](ui)
+            self.assertFalse(ui.clicks)
+
+    def test_guest_observes_without_installing_or_restarting(self):
+        daemon = Mock(spec_set=["GetStatus"])
+        daemon.GetStatus.return_value = ("installing", "", 0, "", False, "")
+        OBSERVER["wait_for_request"](daemon)
+        daemon.GetStatus.return_value = ("finished", "", 1, "invalid", True, "")
+        with self.assertRaisesRegex(OBSERVER["QualificationError"], "recovery-key"):
+            OBSERVER["recovery_key"](daemon)
+        daemon.GetStatus.return_value = ("failed", "", 0, "", False, "private")
+        with self.assertRaisesRegex(OBSERVER["QualificationError"], "^install-stopped$"):
+            OBSERVER["wait_for_request"](daemon)
+
+    def test_graphical_observer_can_wait_for_gdm_without_blocking_multi_user_target(self):
+        for graphical, kind in ((True, "exec"), (False, "oneshot")):
+            args = HARNESS["credentials"]("observer", "run", stock_installed=True, graphical=graphical)
+            service = base64.b64decode(args[1].split("service=", 1)[1]).decode()
+            self.assertIn(f"Type={kind}\n", service)
+            self.assertIn("After=finite-nix-first-boot.service", service)
+
+
+if __name__ == "__main__":
+    unittest.main()

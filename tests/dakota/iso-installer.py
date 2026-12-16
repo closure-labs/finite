@@ -76,6 +76,12 @@ touch "$control/ready"
         self.receipt = self.config / 'foundation.json'
         self.ready = self.state / 'control/foundation.json'
         self.dropin = tree / 'etc/systemd/system/user@.service.d/50-finite-nix.conf'
+        self.desktop = [tree / 'etc' / relative for relative in (
+            'profile.d/finite-nix.sh', 'environment.d/90-finite-nix.conf',
+            'systemd/user/finite-home-seed.service', 'systemd/user/finite-home-first-login.service',
+            'systemd/user/default.target.wants/finite-home-seed.service',
+            'systemd/user/graphical-session.target.wants/finite-home-first-login.service',
+        )]
         self.roots = tree / GC_ROOTS.relative_to('/')
         return tree
 
@@ -170,7 +176,7 @@ touch "$control/ready"
         self.assertTrue(self.embedded.exists())
         self.assertTrue(self.foundation.exists())
 
-    def test_installer_wires_in_the_pinned_template_and_user_services(self):
+    def test_live_session_only_stages_the_pinned_template_and_user_services(self):
         tree = self.assemble()
         self.assertEqual(self.foundation.read_bytes(), self.export.read_bytes())
         self.assertEqual(json.loads(self.receipt.read_bytes()),
@@ -180,11 +186,13 @@ touch "$control/ready"
         for name in ('finite-home-command', 'home-first-login', '50-finite-nix.conf'):
             self.assertEqual((self.config / name).read_bytes(), (ASSETS / name).read_bytes())
         self.assertEqual((self.config / 'finite-home-command').stat().st_mode & 0o777, 0o755)
-        users = tree / 'etc/systemd/user'
-        for name, target, action in [('finite-home-seed.service', 'default', 'seed'),
-                                     ('finite-home-first-login.service', 'graphical-session', 'activate')]:
-            unit = users / name
-            self.assertTrue((users / f'{target}.target.wants' / name).samefile(unit))
+        for link in self.desktop:
+            self.assertFalse(os.path.lexists(link))
+            self.assertEqual((self.config / link.name).read_bytes(), (ASSETS / link.name).read_bytes())
+        self.assertFalse((tree / 'etc/systemd/user').exists())
+        for name, action in [('finite-home-seed.service', 'seed'),
+                             ('finite-home-first-login.service', 'activate')]:
+            unit = self.config / name
             self.assertIn('ConditionKernelCommandLine=!dakota.live', unit.read_text())
             self.assertIn('ConditionPathExists=/var/lib/finite-nix/control/foundation.json', unit.read_text())
             self.assertIn(f'ExecStart=/usr/bin/python3 -I /etc/finite-nix/home-first-login {action}', unit.read_text())
@@ -211,9 +219,63 @@ touch "$control/ready"
 
     def test_rejects_user_unit_link_escape(self):
         (self.units.parent / 'user').symlink_to(self.root)
-        with self.assertRaisesRegex(ValueError, 'link'):
-            self.assemble()
+        self.assemble()
+        with self.assertRaisesRegex(ValueError, 'Unsafe'):
+            self.first_boot()
         self.assertFalse((self.root / 'finite-home-seed.service').exists())
+        self.assertFalse(os.path.lexists(self.dropin))
+        self.assertFalse(os.path.lexists(self.ready))
+
+    def test_refuses_desktop_collisions_before_publishing_any_links(self):
+        self.assemble()
+        for link in self.desktop:
+            with self.subTest(link=link):
+                link.parent.mkdir(parents=True, exist_ok=True)
+                for kind in ('file', 'symlink'):
+                    if kind == 'file':
+                        link.write_text('keep')
+                    else:
+                        link.symlink_to('/unexpected')
+                    with self.assertRaisesRegex(ValueError, 'Unexpected desktop'):
+                        self.first_boot()
+                    self.assertEqual([p for p in self.desktop if os.path.lexists(p)], [link])
+                    self.assertFalse(os.path.lexists(self.dropin))
+                    self.assertFalse(os.path.lexists(self.ready))
+                    if kind == 'file':
+                        self.assertEqual(link.read_text(), 'keep')
+                    else:
+                        self.assertEqual(os.readlink(link), '/unexpected')
+                    link.unlink()
+
+    def test_refuses_tampered_session_inputs_and_writable_parent(self):
+        tree = self.assemble()
+        for name in {link.name for link in self.desktop} | {'50-finite-nix.conf'}:
+            staged = self.config / name
+            staged.chmod(0o666)
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'Unsafe'):
+                self.first_boot()
+            staged.chmod(0o644)
+        (tree / 'etc/environment.d').chmod(0o777)
+        with self.assertRaisesRegex(ValueError, 'Unsafe'):
+            self.first_boot()
+        self.assertFalse(any(os.path.lexists(p) for p in self.desktop + [self.dropin, self.ready]))
+
+    def test_first_boot_resumes_an_interrupted_session_setup(self):
+        self.assemble()
+        symlink = Path.symlink_to
+
+        def interrupt(path, target, *args, **kwargs):
+            if path == self.desktop[-1]:
+                raise OSError('interrupted')
+            return symlink(path, target, *args, **kwargs)
+
+        with patch.object(Path, 'symlink_to', interrupt), self.assertRaisesRegex(OSError, 'interrupted'):
+            self.first_boot()
+        self.assertFalse(os.path.lexists(self.ready))
+        self.assertTrue(self.embedded.exists() and self.foundation.exists())
+        self.assertTrue(self.desktop[0].is_symlink())
+        self.first_boot()
+        self.assert_installed('determinate')
 
     def test_build_requires_a_regular_vendor_cleanup_list(self):
         self.cleanup.unlink()
@@ -250,6 +312,13 @@ touch "$control/ready"
 
     def assert_installed(self, provider):
         self.assertEqual(self.operations, ['import', 'query', 'verify', 'metadata', 'reload'])
+        for link in self.desktop:
+            self.assertTrue(link.is_symlink())
+            self.assertTrue(link.samefile(self.config / link.name))
+            self.assertEqual(link.stat().st_mode & 0o777, 0o644)
+            self.assertEqual(link.parent.stat().st_mode & 0o777, 0o755)
+            if link.parent.name.endswith('.wants'):
+                self.assertEqual(os.readlink(link), '../' + link.name)
         self.assertFalse(self.embedded.exists())
         self.assertFalse(self.foundation.exists())
         self.assertFalse(self.ready.is_symlink())
@@ -281,6 +350,7 @@ touch "$control/ready"
                 error = ValueError if stage in ('incomplete', 'missing', 'revision') else subprocess.CalledProcessError
                 with self.assertRaises(error):
                     self.first_boot(stage)
+                self.assertFalse(any(os.path.lexists(p) for p in self.desktop))
                 self.assertFalse(os.path.lexists(self.ready))
                 self.assertEqual(self.embedded.read_bytes(), self.archive.read_bytes())
                 self.assertEqual(self.foundation.read_bytes(), self.export.read_bytes())

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import secrets
 import shutil
 import socket
 import subprocess
@@ -45,7 +46,7 @@ QEMU_FAILURES = (
     ("qemu-argument", rb"invalid (?:option|parameter)|unsupported option|parameter .* is unexpected"),
 )
 BOOT_STAGES = frozenset((
-    "checking-vm",
+    "checking-vm", "graphical-setup-ready", "graphical-session-ready",
     "service-started", "observer-started", "secure-boot-verified", "first-boot-services-verified",
     "installed-entry-verified", "encrypted-root-verified", "observer-passed", "nix-first-boot-verified",
     "nix-accounts-ready", "nix-users-verified", "nix-witness-verified",
@@ -59,7 +60,7 @@ BOOT_SCRIPT_FAILURE = re.compile(
 )
 FOUNDATION_FAILURE = re.compile(
     rb"(?m)^Dakota Foundation ([a-z-]{1,20}) failed during "
-    rb"(identity|account|manager|seed|network|activation|verification) at line ([1-9][0-9]{0,3})\r?\n"
+    rb"(identity|account|manager|seed|network|activation|verification|setup|session) at line ([1-9][0-9]{0,3})\r?\n"
 )
 BOOT_SCREEN_TEXT = (
     ("security violation", "security-violation-text"),
@@ -285,15 +286,18 @@ def tpm(state, enabled=True):
             socket.unlink(missing_ok=True)
 
 
-def credentials(program, command, extras=None, *, stock_installed=False):
+def credentials(program, command, extras=None, *, stock_installed=False, graphical=False):
     """Pass systemd credentials through SMBIOS, as Dakota's smoke test does."""
     # Wait for normal first-boot activation without pulling the service in.
     ordering = "After=finite-nix-first-boot.service\n" if stock_installed else ""
+    # A oneshot ordered before multi-user.target would block GDM while
+    # waiting for its own UI. Type=exec still reports exec failures.
+    kind = "exec" if graphical else "oneshot"
     unit = (
         "[Unit]\nAfter=local-fs.target dbus.service dakota-installer.service "
         "dakota-tpm-reseal.service dakota-secure-boot-update.service\n"
         f"{ordering}"
-        "Wants=local-fs.target\n[Service]\nType=oneshot\nTimeoutStartSec=infinity\n"
+        f"Wants=local-fs.target\n[Service]\nType={kind}\nTimeoutStartSec=infinity\n"
         "StandardOutput=file:/dev/ttyS0\nStandardError=file:/dev/ttyS0\n"
         "LoadCredential=finite-dakota-qa\n"
         + "".join(f"LoadCredential={name}\n" for name in (extras or {}))
@@ -356,21 +360,25 @@ def provisioning_media(kit, work):
 
 
 def installed_devices(phase, monitor, update_media):
-    # Every installed boot can time out before the guest service starts.
-    # The private monitor lets the host classify frames without sending input.
+    # Every installed boot needs media checks and private display diagnostics.
+    # Only the graphical and disk recovery stages receive input.
     devices = ["-qmp", f"unix:{monitor},server=on,wait=off"]
     if phase == "stage":
         devices.extend(update_media)
     return devices
 
 
-def validate_installed_media(blocks, phase, firmware, work, *, separate_kit):
+def validate_installed_media(blocks, phase, firmware, work, *, separate_kit, installer_iso=None):
     """Match the live QEMU backends, independent of the guest's logical devices."""
     expected = {
         "pflash0": (firmware / "OVMF_CODE_4M.secboot.fd", "raw", True),
         "pflash1": (work / "OVMF_VARS.fd", "raw", False),
         "target": (work / "installed.qcow2", "qcow2", False),
     }
+    if phase == "install":
+        if installer_iso is None or separate_kit:
+            raise ValueError("Expected only the exact embedded installer")
+        expected["media"] = (installer_iso, "raw", True)
     if phase == "begin" and separate_kit:
         expected["nixkit"] = (work / "provision-nix.raw", "raw", True)
     if phase == "stage":
@@ -397,7 +405,7 @@ def validate_installed_media(blocks, phase, firmware, work, *, separate_kit):
         raise ValueError("Missing Dakota media: " + ", ".join(sorted(expected)))
 
 
-def check_installed_media(guest, monitor, qmp, phase, firmware, work, *, separate_kit):
+def check_installed_media(guest, monitor, qmp, phase, firmware, work, *, separate_kit, installer_iso=None):
     deadline = min(guest.deadline, time.monotonic() + 60)
     while not monitor.is_socket():
         if time.monotonic() >= deadline or not guest.read_console(0.25):
@@ -410,7 +418,7 @@ def check_installed_media(guest, monitor, qmp, phase, firmware, work, *, separat
                 raise RuntimeError("Invalid Dakota media monitor greeting")
             qmp(channel, "qmp_capabilities")
             blocks = qmp(channel, "query-block")
-    validate_installed_media(blocks, phase, firmware, work, separate_kit=separate_kit)
+    validate_installed_media(blocks, phase, firmware, work, separate_kit=separate_kit, installer_iso=installer_iso)
     print(f"Verified Dakota attached media for {phase}", flush=True)
 
 
@@ -472,7 +480,7 @@ def desktop_arguments(command, revision):
     result.extend(credentials(
         (HERE / "qualify-iso-home.sh").read_text(),
         "/usr/bin/bash %d/finite-dakota-qa desktop",
-        {"finite-foundation-revision": revision}, stock_installed=True))
+        {"finite-foundation-revision": revision}, stock_installed=True, graphical=True))
     return result
 
 
@@ -518,15 +526,33 @@ def qualify(args, work):
         command[-1] += ",bootindex=2"
         return [*command, "-smbios", f"type=1,product={product},serial={serial}"]
 
+    console = runpy.run_path(str(HERE / "graphical-console.py"))
+    installer = runpy.run_path(str(HERE / "graphical-install.py"))
+    gnome = runpy.run_path(str(HERE / "gnome-setup.py"))
+    # Per-run, memory-only input for this disposable GNOME user. Never put
+    # it on the command line, serial port, artifact or runner log.
+    password = secrets.token_hex(12)
+    graphical = {}
     with tpm(state) as device, (work / "install.log").open("xb") as log:
         command = qemu("Finite Dakota ISO Installer", "finite-dakota-iso-install")
         command.extend(ISO["install_media"](args.iso))
+        monitor = work / "install.sock"
+        command.extend(["-qmp", f"unix:{monitor},server=on,wait=off", *console["devices"]()])
         command.extend(credentials(INSTALL_GUEST.read_text(),
                                    f"/usr/bin/python3 %d/finite-dakota-qa {args.provider} {payload_sha256} "
-                                   + image["foundationArchiveSha256"]))
+                                   + image["foundationArchiveSha256"], graphical=True))
         print("Starting the first Dakota installer VM", flush=True)
         with InstallerGuest([*command, *device], log, 3000) as guest:
-            recovery = private_recovery(guest.installer_receipt())
+            check_installed_media(guest, monitor, native["qmp_command"], "install", firmware, work,
+                                  separate_kit=False, installer_iso=args.iso)
+            ready = guest.record("FINITE_DAKOTA_GRAPHICAL_READY", timeout=600)
+            with console["open_console"](guest, monitor) as ui:
+                installer["install"](ui, ready)
+                recovery = private_recovery(guest.installer_receipt())
+                graphical["installer"] = True
+                installer["restart"](ui)
+                graphical["recoveryPage"] = True
+            # -no-reboot stops the guest at the requested firmware reset.
             guest.shutdown()
 
     print("Starting Dakota MokManager enrollment", flush=True)
@@ -565,14 +591,22 @@ def qualify(args, work):
             {"finite-dakota-observer": (HERE / "qualify-dakota-iso-guest.sh").read_text(),
              "finite-dakota-home": (HERE / "qualify-iso-home.sh").read_text(),
              "finite-foundation-revision": revision},
-            stock_installed=True,
+            stock_installed=True, graphical=phase == "begin",
         ))
+        if phase == "begin":
+            command.extend(console["devices"]())
         monitor = boots / f"{phase}.sock"
         command.extend(installed_devices(phase, monitor, update_media))
         with tpm(state, phase != "recovery") as device, (phase_work / "serial.log").open("xb") as log:
-            timeout = {"stage": 2200, "begin": 1200}.get(phase, 600)
+            timeout = {"stage": 2200, "begin": 1800}.get(phase, 600)
             with InstalledGuest([*command, *device], log, timeout, phase) as guest:
                 check_installed_media(guest, monitor, native["qmp_command"], phase, firmware, work, separate_kit=False)
+                if phase == "begin":
+                    guest.expect(rb"(?m)^FINITE_DAKOTA_BOOT_STAGE graphical-setup-ready\r?$", timeout=1050)
+                    with console["open_console"](guest, monitor) as ui:
+                        gnome["initial_setup"](ui, password)
+                    guest.expect(rb"(?m)^FINITE_DAKOTA_BOOT_STAGE graphical-session-ready\r?$", timeout=240)
+                    graphical["initialSetup"] = True
                 if phase == "recovery":
                     native["unlock"](guest, monitor, phase_work / "unlock.ppm", recovery)
                 observed = guest.installed_receipt(monitor, mok, native)
@@ -600,18 +634,24 @@ def qualify(args, work):
         raise ValueError("Dakota ISO qualification requires a fresh boot for every phase")
     print("Starting a fresh connected boot for the installed Foundation user service", flush=True)
     command = desktop_arguments(qemu("Finite Dakota Qualification", "finite-dakota-iso-desktop"), revision)
+    command.extend(console["devices"]())
     monitor = boots / "desktop.sock"
     command.extend(installed_devices("desktop", monitor, update_media))
     with tpm(state) as device, (boots / "desktop.log").open("xb") as log:
         with DesktopGuest([*command, *device], log, 4200) as guest:
             check_installed_media(guest, monitor, native["qmp_command"], "desktop", firmware, work, separate_kit=False)
+            with console["open_console"](guest, monitor) as ui:
+                gnome["login"](ui, password)
+            guest.expect(rb"(?m)^FINITE_DAKOTA_BOOT_STAGE graphical-session-ready\r?$", timeout=240)
+            graphical["gdmLogin"] = True
             desktop = guest.record("FINITE_DAKOTA_DESKTOP")
+            graphical["waylandSession"] = True
             if desktop.keys() != {"bootID", "provider", "foundation"}:
                 raise ValueError("Unexpected desktop receipt")
             guest.shutdown()
     if ISO["file_sha256"](args.iso) != iso_sha256:
         raise ValueError("Dakota ISO changed during qualification")
-    result = {"schema": 1, "isoSha256": iso_sha256, "bootTests": receipts,
+    result = {"schema": 2, "isoSha256": iso_sha256, "bootTests": receipts, "graphical": graphical,
               "desktop": {**desktop, "isoSha256": iso_sha256},
               "updateTransport": "verified-local-oci-archive"}
     PROOF["validate_stock"](result, args.provider, iso_sha256, payload_sha256, revision)
