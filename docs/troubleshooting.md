@@ -154,6 +154,23 @@ have been saved. As your desktop user, run `foundation home configure`,
 reselect the missing apps, review the preview and choose **Build and apply**.
 Use `foundation home apply` only to retry the saved configuration.
 
+For a missing 1Password browser helper, follow the
+[interactive setup instructions](password-manager-host.md#finite-gnome-on-dakota).
+You can decline browser integration and still activate the selected apps.
+
+If a Dakota installation with a `release-0.6` receipt still checks `main`,
+run the corrected updater directly as your desktop user. Confirm that the
+first command reports `release-0.6` before proceeding with the second.
+
+```bash
+nix run github:closure-labs/foundation/release-0.6#home-update -- --check
+nix run github:closure-labs/foundation/release-0.6#home-update
+hash -r
+```
+
+An explicit update repairs older generated branch references even if the
+revision is current. A custom input or divergent history needs manual review.
+
 After a successful activation, check the commands and launchers in the
 active profile. The default desktop includes Nix Software Center.
 

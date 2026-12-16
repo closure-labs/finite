@@ -1,6 +1,36 @@
 #!/usr/bin/bash
 # QEMU credential. Only the observer can write to the qualification port.
 set -Eeuo pipefail
+# Verify the command's filtered store source, not just the full flake
+# checkout also included for offline personal profile generation.
+check_foundation_bundle() {
+  local bundle=$1 source=$2 file
+  for file in home.py password_manager_requirements.py password-manager-setup; do
+    [[ -f $bundle/scripts/$file && ! -L $bundle/scripts/$file ]] || return 1
+    cmp -s "$bundle/scripts/$file" "$source/scripts/$file" || return 1
+  done
+}
+
+# Run at export and again on the installed consumer. A correct locked
+# revision can still leave a personal update following the wrong branch.
+check_foundation_pin() {
+  jq -se --arg rev "$3" --slurpfile pin "$2" --slurpfile info "$1/foundation.json" \
+    --rawfile flake "$1/flake.nix" '
+    .[0] as $lock | $lock.nodes[$lock.nodes[$lock.root].inputs.foundation] as $node |
+    $pin[0] as $p | $info[0] as $i |
+    ($p.upstreamBranch // $p.releaseTag // "main") as $ref |
+    length == 1 and ($pin | length == 1) and ($info | length == 1) and
+    ($rev | test("^[0-9a-f]{40}$")) and
+    $p.rev == $rev and $i.rev == $rev and $node.locked.rev == $rev and
+    ($p.narHash | type == "string") and $i.narHash == $p.narHash and $node.locked.narHash == $p.narHash and
+    $i.version == $p.version and $i.upstreamBranch == $p.upstreamBranch and $i.releaseTag == $p.releaseTag and
+    ($p.upstreamBranch == null or ($p.releaseTag == null and ($ref | test("^release-[0-9]+[.][0-9]+$")))) and
+    $node.locked.type == "github" and $node.locked.owner == "closure-labs" and $node.locked.repo == "foundation" and
+    $node.original == {type:"github", owner:"closure-labs", repo:"foundation", ref:$ref} and
+    ([$flake | split("\n")[] | select(test("^[ \\t]*foundation[.]url[ \\t]*=")) | sub("^[ \\t]*"; "")] ==
+      ["foundation.url = \"github:closure-labs/foundation/\($ref)\";"])' "$1/flake.lock" >/dev/null
+}
+
 # Also used by the local consumer corruption tests.
 check_consumer() {
   local config=$1 finite=$2 revision=$3 expected_home=$4 file
@@ -12,14 +42,7 @@ check_consumer() {
   jq -se --arg home "$expected_home" 'length == 1 and (.[0] | .schema == 4 and .foundation == "bluefin-gnomeos" and
     .identity.username == "finite-desktop" and .identity.homeDirectory == $home)' \
     "$config/profile.json"
-  jq -se --arg rev "$revision" --slurpfile pin "$finite/foundation-source.json" \
-    --slurpfile info "$config/foundation.json" '
-    .[0] as $lock | $lock.nodes[$lock.nodes[$lock.root].inputs.foundation].locked as $locked |
-    length == 1 and ($pin | length == 1) and ($info | length == 1) and
-    $locked.owner == "closure-labs" and $locked.repo == "foundation" and
-    $locked.rev == $rev and $pin[0].rev == $rev and $info[0].rev == $rev and
-    ($locked.narHash | type == "string") and $locked.narHash == $pin[0].narHash and
-    $locked.narHash == $info[0].narHash' "$config/flake.lock"
+  check_foundation_pin "$config" "$finite/foundation-source.json" "$revision"
   for file in flake.nix flake.lock finite-template.json foundation.json modules/local.nix; do
     cmp "$config/$file" "$finite/home-manager-template/$file"
   done
@@ -197,7 +220,8 @@ check_login_shell() {
   [[ $(type -P nix) -ef /var/lib/finite-nix/runtime-bin/nix && $NIX_REMOTE == daemon ]]
   nix --version
   if [[ $phase == desktop ]]; then
-    [[ $(type -P home-manager) -ef $profile/bin/home-manager &&
+    [[ $(type -P foundation) -ef $profile/bin/foundation &&
+       $(type -P home-manager) -ef $profile/bin/home-manager &&
        $(type -P nix-software-center) -ef $profile/bin/nix-software-center ]]
     home-manager --version
   fi
@@ -273,6 +297,7 @@ trap 'printf "Dakota Foundation %s failed during %s at line %s\n" "$phase" "$ste
 [[ " $(< /proc/cmdline) " != *" dakota.live "* ]]
 step=cleanup
 check_live_cleanup /
+[[ ! -e /usr/libexec/finite/password-manager-setup && ! -L /usr/libexec/finite/password-manager-setup ]]
 step=identity
 generator=/etc/systemd/user-environment-generators/90-finite-nix
 [[ -x $generator && $generator -ef /etc/finite-nix/90-finite-nix ]]
@@ -345,7 +370,8 @@ check_home() {
       [[ $generation =~ ^/nix/store/[0-9a-z]{32}-home-manager-generation$ ]]
       # A built generation alone would miss a broken profile or PATH.
       [[ -x $link/home-path/bin/home-manager && $(type -P home-manager) -ef $link/home-path/bin/home-manager ]]
-      [[ $HOME/.nix-profile/bin/foundation -ef $link/home-path/bin/foundation ]]
+      [[ $HOME/.nix-profile/bin/foundation -ef $link/home-path/bin/foundation &&
+         $(type -P foundation) -ef $link/home-path/bin/foundation ]]
       "$link/home-path/bin/foundation" home --help
       ;;
     *)
@@ -462,7 +488,7 @@ if [[ $phase == begin || $phase == desktop ]]; then
 fi
 
 step=verification
-as_user /usr/bin/bash -peuo pipefail -c "$(declare -f check_consumer check_home)"$'\ncheck_home "$@"' check "$uid" "$revision" "$phase" "$home"
+as_user /usr/bin/bash -peuo pipefail -c "$(declare -f check_foundation_pin check_consumer check_home)"$'\ncheck_home "$@"' check "$uid" "$revision" "$phase" "$home"
 [[ /nix -ef /var/home/nix && ! -L /nix && ! -L /var/home/nix ]]
 receipt=$(jq -cn --arg revision "$revision" --argjson activated "$activated" \
   '{revision:$revision, preset:"bluefin-gnomeos", user:"finite-desktop", seeded:true, sessionStore:true, activated:$activated}')
