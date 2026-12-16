@@ -171,8 +171,9 @@ entry. [Dakota Secure Boot helper](https://github.com/projectbluefin/dakota/blob
 
 ## Testing an archive
 
-On a Linux x86-64 KVM host with rootless Podman, `swtpm` and `e2fsprogs`,
-run the VM test as a normal user. For a downloaded production candidate, put `dakota-uki.oci.tar` and
+Use a Linux x86-64 KVM host with rootless Podman, `swtpm`, `e2fsprogs`
+and the `seccomp` binding for `/usr/bin/python3` (`python3-seccomp` on Ubuntu).
+Run the VM test as a normal user. For a downloaded production candidate, put `dakota-uki.oci.tar` and
 `sealed.json` in the working directory. For a disposable candidate, supply
 its archive, receipt and public certificate. Choose a fresh work directory
 on a filesystem with space for the extracted OS and guest disks.
@@ -180,6 +181,7 @@ on a filesystem with space for the extracted OS and guest disks.
 ```sh
 vm_tools=$(nix build --no-link --print-out-paths --file lib/ci-tools.nix vm-tools)
 export PATH="$vm_tools/bin:$PATH"
+python3 tests/dakota/uki-qemu.py
 python3 scripts/dakota/qualify-uki-vm.py \
     --archive dakota-uki.oci.tar --receipt sealed.json \
     --certificate files/system/usr/share/finite/secure-boot/finite-boot.pem \
@@ -191,6 +193,12 @@ certificates, checks the running UKI and root against the receipt, and tries
 the same disk with the UKI signer omitted from guest firmware. Pass
 `--update-archive` and `--update-receipt` for a second image signed by the
 same key to exercise an upgrade and rollback.
+
+The first test checks that the UKI launcher starts QEMU with epoll.
+[QEMU's io_uring event loop can stall firmware TPM commands](https://github.com/giantswarm/vm-manager/issues/84).
+The launcher blocks only `io_uring_setup` in the QEMU process on TPM boots.
+The host kernel settings and the installed OS stay unchanged. Both the
+guest and the harness require the boot stub to report PCR 11.
 
 To exercise Nix provisioning in the separate UKI VM, build the payload
 from a committed checkout with

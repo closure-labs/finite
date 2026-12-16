@@ -160,6 +160,7 @@ DAKOTA_PILOT_ONLY = {
     'scripts/dakota/qualify-uki-providers.sh',
     'scripts/dakota/qualify-uki-vm-guest.sh',
     'scripts/dakota/qualify-uki-vm.py',
+    'scripts/dakota/uki-qemu.py',
     'scripts/dakota/test-provider-switch.sh',
     'files/dakota/common/usr/lib/finite/dakota-nix/host.conf',
     'files/dakota/common/usr/lib/sysusers.d/finite-dakota-nix.conf',

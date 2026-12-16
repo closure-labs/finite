@@ -1,10 +1,13 @@
 """Exercise UKI test admission and guest evidence checks without a signing key or KVM."""
 import contextlib
+import errno
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -17,12 +20,65 @@ WORKFLOW = yaml.safe_load((ROOT / '.github/workflows/dakota-community-nix.yml').
 IMAGE = dict(manifest='manifest', root='root', ukiSha256='sha', signerDerSha256='signer')
 APPARMOR = 'FINITE_UKI_VM_APPARMOR_ENFORCING\n'
 AUDIT = 'FINITE_UKI_VM_AUDIT_COLLECTED\n'
-BOOT = ('FINITE_UKI_VM_EVIDENCE {"manifest":"manifest","composefs":{"verity":"root"}}\n'
+BOOT = ('FINITE_UKI_VM_EVIDENCE {"manifest":"manifest","composefs":{"verity":"root"},"StubPcrKernelImage":"11"}\n'
         'FINITE_UKI_VM_BOOTED_SHA sha\n' + APPARMOR + AUDIT)
 USER = 'FINITE_UKI_VM_NIX_UNPRIVILEGED\n'
 
 
 class ProviderChecks(unittest.TestCase):
+    def test_qemu_filter_only_blocks_ring_creation_and_precedes_exec(self):
+        seccomp = Mock()
+        policy = seccomp.SyscallFilter.return_value
+        with patch.dict(sys.modules, seccomp=seccomp), patch.object(os, 'execvp') as execute:
+            launch = runpy.run_path(str(ROOT / 'scripts/dakota/uki-qemu.py'))['main']
+            args = ['-tpmdev', 'emulator,id=tpm0,chardev=chrtpm', '-device', 'tpm-tis,tpmdev=tpm0']
+            policy.load.side_effect = OSError('filter rejected')
+            with self.assertRaisesRegex(OSError, 'filter rejected'):
+                launch(args)
+            execute.assert_not_called()
+            seccomp.reset_mock()
+            policy.load.side_effect = None
+            launch(args)
+            seccomp.SyscallFilter.assert_called_once_with(defaction=seccomp.ALLOW)
+            seccomp.ERRNO.assert_called_once_with(errno.EPERM)
+            policy.add_rule.assert_called_once_with(seccomp.ERRNO.return_value, 'io_uring_setup')
+            policy.load.assert_called_once_with()
+            execute.assert_called_once_with('qemu-system-x86_64', ['qemu-system-x86_64', *args])
+
+    def test_filtered_signed_boot_still_requires_pcr11(self):
+        for bad in ('', ',"StubPcrKernelImage":"9"', ',"StubPcrKernelImage":11'):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'PCR 11'):
+                VM['compare'](BOOT.replace(',"StubPcrKernelImage":"11"', bad), IMAGE)
+        with tempfile.TemporaryDirectory() as directory, patch('subprocess.Popen') as qemu:
+            work = Path(directory)
+            (work / 'fresh.records').write_text('FINITE_UKI_VM_PCR11_FAILED\nFINITE_UKI_VM_EXIT 1\n')
+            qemu.return_value.__enter__.return_value.wait.return_value = 0
+            args = ['-tpmdev', 'emulator,id=tpm0,chardev=chrtpm']
+            with self.assertRaisesRegex(ValueError, 'fresh failed measured boot'):
+                VM['guest'](work, 'fresh', args, 30)
+            qemu.assert_called_once()
+            command = qemu.call_args.args[0]
+            self.assertEqual(command[:3], ['/usr/bin/python3', '-I', str(ROOT / 'scripts/dakota/uki-qemu.py')])
+            self.assertEqual(command[-2:], args)
+            self.assertIn('q35,accel=kvm,smm=on', command)
+
+    def test_guest_requires_firmware_to_report_pcr11_before_nix(self):
+        script = VM['GUEST']
+        start = script.index('def variable(name):')
+        probe = script[start:script.index('facts = {', start)]
+        self.assertLess(start, script.index('bash "$kit/provision-nix.sh"'))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'StubPcrKernelImage-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f'
+            for raw in (None, b'', b'1', '9'.encode('utf-16-le'), '11'.encode('utf-16-le')):
+                if raw is not None:
+                    path.write_bytes(bytes(4) + raw + bytes(2))
+                result = subprocess.run([sys.executable, '-c',
+                                         'from pathlib import Path\nefi = Path.cwd()\n' + probe],
+                                        cwd=directory, text=True, capture_output=True)
+                valid = raw == '11'.encode('utf-16-le')
+                self.assertEqual(result.returncode, 0 if valid else 1, result.stderr)
+                self.assertEqual(result.stdout, '' if valid else 'FINITE_UKI_VM_PCR11_FAILED\n')
+
     def test_bootstrap_uses_create_pull_policy_and_pinned_dakota(self):
         prepare = VM['prepare']
         pin = json.loads((ROOT / 'sources/dakota-uki-verifier.json').read_text())
