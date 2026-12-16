@@ -137,6 +137,23 @@ The initializer will not overwrite an existing flake. For an existing
 configuration you trust, review your changes with `foundation home check`
 and run `foundation home apply` yourself.
 
+On older Finite GNOME media, a network change can leave the running Nix
+daemon with a stale copy of the resolver. If a build fails binding
+`/etc/resolv.conf` into a `.drv.chroot` with “No such file or directory”,
+connect to the network and wait for other Nix jobs to finish. Restart
+the daemon and retry the saved profile as your desktop user.
+
+```bash
+sudo systemctl restart finite-nix-daemon.service
+foundation home apply
+```
+
+If the failed configuration was never saved, repeat `foundation home configure`.
+The restart only lasts until another resolver replacement. New installations
+follow the live systemd-resolved stub through the daemon's read-only
+`/run` mount. A rejected cache signature is a separate warning. Keep
+signature verification and sandboxing enabled.
+
 ### Other deployments and recovery
 
 On the separate Foundation UKI also check

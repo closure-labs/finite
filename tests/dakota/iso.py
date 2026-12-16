@@ -381,6 +381,75 @@ systemctl() {
             with self.assertRaisesRegex(ValueError, "isolated stock VM"):
                 HARNESS["desktop_arguments"](unsafe, revision)
 
+    def test_installed_daemon_must_follow_resolver_replacement_without_a_file_bind(self):
+        program = (ROOT / "scripts/dakota/qualify-iso-home.sh").read_text()
+        block = program[program.index("check_daemon_resolver()"):program.index("active_wayland()")]
+        block = block.replace("/proc/$pid/", "proc/$pid/").replace("-ef /etc/resolv.conf", "-ef host-resolver")
+        with tempfile.TemporaryDirectory() as directory:
+            proc = Path(directory) / "proc/42"
+            resolver = proc / "root/etc/resolv.conf"
+            stub = proc / "root/run/systemd/resolve/stub-resolv.conf"
+            host = Path(directory) / "host-resolver"
+            resolver.parent.mkdir(parents=True)
+            stub.parent.mkdir(parents=True)
+            resolver.symlink_to("../run/systemd/resolve/stub-resolv.conf")
+            host.symlink_to(stub)
+            stub.write_text("nameserver 127.0.0.53\n")
+
+            def check(bind=None, mode="ro"):
+                mounts = f"12 1 0:1 / /run {mode} - tmpfs tmpfs rw\n"
+                if bind:
+                    mounts += f"13 1 0:1 /stub {bind} ro - tmpfs tmpfs rw\n"
+                (proc / "mountinfo").write_text(mounts)
+                result = subprocess.run(["bash", "-euo", "pipefail", "-c",
+                                         'systemctl() { echo 42; }\n' + block + "check_daemon_resolver"],
+                                        capture_output=True, cwd=directory)
+                self.assertEqual(result.stdout + result.stderr, b"")
+                return result.returncode == 0
+
+            self.assertTrue(check())
+            self.assertFalse(check(mode="rw"))
+            for path in ("/etc/resolv.conf", "/run/systemd/resolve/stub-resolv.conf"):
+                self.assertFalse(check(path))
+            host.unlink()
+            host.write_bytes(stub.read_bytes())
+            self.assertFalse(check())  # Same bytes, stale inode.
+            stub.unlink()
+            stub.hardlink_to(host)
+            self.assertTrue(check())
+            resolver.unlink()
+            resolver.hardlink_to(stub)
+            self.assertFalse(check())
+
+    def test_resolver_builder_needs_nameserver_and_sandbox_privacy_without_network_access(self):
+        program = (ROOT / "scripts/dakota/qualify-iso-home.sh").read_text()
+        build = program[program.index("check_resolver_build()"):program.index("check_daemon_resolver()")]
+        script = build.split('args = [ "-ec" \'\'', 1)[1].split("'' ];", 1)[0]
+        script = script.replace("/etc/resolv.conf", "resolv.conf").replace("! -e /", "! -e ./")
+        with tempfile.TemporaryDirectory() as directory:
+            resolver = Path(directory) / "resolv.conf"
+            output = Path(directory) / "out"
+
+            def check():
+                result = subprocess.run(["/bin/sh", "-ec", script], cwd=directory, capture_output=True,
+                                        env={"out": str(output), "nonce": "fresh"})
+                self.assertEqual(result.stdout, b"")
+                self.assertNotIn(b"127.0.0.53", result.stderr)
+                self.assertEqual(output.exists(), result.returncode == 0)
+                return result.returncode == 0
+
+            self.assertFalse(check())
+            for contents in ("", "nameserver\n", "# nameserver 127.0.0.53\n"):
+                resolver.write_text(contents)
+                self.assertFalse(check())
+            resolver.write_text("nameserver 127.0.0.53\n")
+            hidden = Path(directory) / ".finite-nix"
+            hidden.mkdir()
+            self.assertFalse(check())
+            hidden.rmdir()
+            self.assertTrue(check())
+            self.assertEqual(output.read_bytes(), b"fresh")
+
     def test_desktop_errors_do_not_disclose_guest_data(self):
         guest_type = HARNESS["InstalledGuest"]
         guest = guest_type.__new__(guest_type)
@@ -392,13 +461,14 @@ systemctl() {
 
     def test_login_unit_diagnostics_accept_only_complete_fixed_labels(self):
         decode = HARNESS["installed_diagnostics"]
-        checkpoints = ("foundation-seed-ready", "foundation-login-started", "foundation-login-finished")
+        checkpoints = ("foundation-seed-ready", "foundation-login-started", "foundation-login-finished",
+                       "resolver-sandbox-verified")
         stages = "".join(f"FINITE_DAKOTA_BOOT_STAGE {name}\r\n" for name in checkpoints).encode()
         self.assertEqual(decode(stages, "begin"), (checkpoints, None))
         for name in ("seed-not-started", "seed-inactive", "activation-query", "activation-apply",
                      "activation-configure", "activation-command", "activation-busy", "activation-invalid",
                      "activation-io", "activation-exit", "activation-unit", "activation-pending",
-                     "activation-missing-pending"):
+                     "activation-missing-pending", "resolver-sandbox", "resolver-mount"):
             failure = f"Dakota Foundation begin failed during {name} at line 123".encode()
             self.assertEqual(decode(stages + failure + b"\r\n", "begin"),
                              (checkpoints, f"Foundation failed during {name} at line 123"))

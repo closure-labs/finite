@@ -7,11 +7,13 @@ same upload credential with separate sets of allowed outputs.
 ## Build signatures
 
 Some paths served by `finite-os`, including the locked `vic/import-tree`
-source, carry only a `nix-community.cachix.org-1` signature. The shared
-[build policy](../lib/project-policy.nix) and [flake](../flake.nix) pin
-that public key. Nix trusts the signer for any store path from a configured
-substituter in CI and for local builds that accept the flake configuration.
-This adds no cache URL and leaves installed system settings unchanged.
+source and Packer 1.15.3, carry only a `nix-community.cachix.org-1` signature.
+The shared [build policy](../lib/project-policy.nix), [flake](../flake.nix)
+and [Dakota provisioning kit](../files/dakota/common/usr/lib/finite/dakota-nix/host.conf)
+pin that public key. This trusts the signer for **any store path** from
+a configured substituter in CI, on newly provisioned Dakota installations
+and for local builds that accept the flake configuration. The cache URLs
+stay the same. Existing installations keep their original configuration.
 
 Compare the key published by [nix-community](https://cachix.org/api/v1/cache/nix-community)
 with the one advertised by [finite-os](https://cachix.org/api/v1/cache/finite-os)

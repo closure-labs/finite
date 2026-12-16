@@ -176,6 +176,8 @@
       "Keep the concrete flake cache configuration synchronized with project-policy.nix";
         pkgs.runCommand "finite-cache-configuration" {
           nativeBuildInputs = [pkgs.nix];
+          dakotaHost = ../files/dakota/common/usr/lib/finite/dakota-nix/host.conf;
+          buildUrls = lib.concatStringsSep " " project.nixConfig.extra-substituters;
           buildKeys = lib.concatStringsSep " " project.nixConfig.extra-trusted-public-keys;
           finiteKey = cache.publicKey;
         } ''

@@ -346,9 +346,13 @@ Six offline boots check the shared store, the desktop user's Foundation
 flake and persistence of a personal edit. On a seventh boot with networking,
 the host signs in to that same account through GDM. The guest checks the
 active GNOME Shell Wayland session, automatic Foundation activation and the
-installed Home Manager generation. Both stock receipts must include the
-graphical checks. Physical display, firmware and input compatibility still
-require a hardware test.
+installed Home Manager generation. At both interactive logins the desktop
+user also builds a unique fixed-output derivation with substitution disabled.
+It reads the system resolver inside a sandbox without sending a DNS query.
+The guest verifies that the daemon follows the live resolver through its
+read-only `/run` mount and records `resolver-sandbox-verified`. Both stock
+receipts must include the graphical checks. Physical display, firmware and
+input compatibility still require a hardware test.
 
 Both Foundation UKI trials must also prove live AppArmor enforcement,
 service isolation and GC safety. Each successful UKI boot must pass

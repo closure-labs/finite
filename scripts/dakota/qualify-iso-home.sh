@@ -55,6 +55,57 @@ check_native_store() {
      $options != *,ro,* && $options != *,noexec,* ]]
 }
 
+# A successful profile may consist entirely of substitutes. Force the
+# installed daemon to set up a fresh fixed-output sandbox on each login.
+# Read the resolver inside it without querying DNS or disclosing addresses.
+check_resolver_build() {
+  local expected_uid=$1 cli=/var/lib/finite-nix/runtime-bin/nix-build nonce output
+  [[ $UID == "$expected_uid" && $EUID == "$expected_uid" && $UID != 0 ]]
+  [[ $NIX_REMOTE == daemon && $NIX_CONF_DIR == /var/lib/finite-nix/control/config ]]
+  [[ -x $cli && $(type -P nix-build) -ef $cli ]]
+  nonce=$(< /proc/sys/kernel/random/uuid)
+  [[ $nonce =~ ^[0-9a-f-]{36}$ ]]
+  output=$("$cli" --no-out-link --option substitute false --argstr nonce "$nonce" --expr "$(cat <<'NIX'
+{ nonce }: derivation {
+  name = "finite-resolver-" + nonce;
+  system = builtins.currentSystem;
+  inherit nonce;
+  outputHashMode = "flat";
+  outputHashAlgo = "sha256";
+  outputHash = builtins.hashString "sha256" nonce;
+  builder = "/bin/sh";
+  args = [ "-ec" ''
+    test ! -e /.finite-nix
+    test ! -e /var/home/nix
+    test ! -e /nix/var/nix/db
+    ok=no
+    while read -r kind addr rest; do
+      if [ "$kind" = nameserver ] && [ -n "$addr" ]; then ok=yes; break; fi
+    done < /etc/resolv.conf
+    test "$ok" = yes
+    printf %s "$nonce" > "$out"
+  '' ];
+}
+NIX
+)")
+  [[ $output =~ ^/nix/store/[0-9a-z]{32}-finite-resolver-$nonce$ && -f $output && $(< "$output") == "$nonce" ]]
+}
+
+check_daemon_resolver() {
+  local pid resolver
+  pid=$(systemctl show -P MainPID finite-nix-daemon.service)
+  [[ $pid =~ ^[1-9][0-9]*$ ]]
+  resolver=/proc/$pid/root/etc/resolv.conf
+  [[ -L $resolver && $(readlink "$resolver") == ../run/systemd/resolve/stub-resolv.conf &&
+     -f $resolver && $resolver -ef /etc/resolv.conf ]]
+  # A file bind can still match the current inode until resolved replaces it.
+  awk '
+    $5 == "/run" && $6 ~ /(^|,)ro(,|$)/ { readonly_run = 1 }
+    $5 == "/etc/resolv.conf" || $5 == "/run/systemd/resolve/stub-resolv.conf" { pinned = 1 }
+    END { exit !(readonly_run && !pinned) }
+  ' "/proc/$pid/mountinfo"
+}
+
 active_wayland() {
   local sid properties field
   sid=$(loginctl show-seat seat0 -P ActiveSession) || return
@@ -329,6 +380,11 @@ if [[ $phase == begin || $phase == desktop ]]; then
   fi
   printf '\nFINITE_DAKOTA_BOOT_STAGE foundation-login-finished\n' >&2
   desktop_running
+  step='resolver-sandbox'
+  as_user /usr/bin/bash -peuo pipefail -c "$(declare -f check_resolver_build)"$'\ncheck_resolver_build "$@"' check "$uid"
+  step='resolver-mount'
+  check_daemon_resolver
+  printf '\nFINITE_DAKOTA_BOOT_STAGE resolver-sandbox-verified\n' >&2
   if [[ $phase == desktop ]]; then activated=true; fi
 fi
 
