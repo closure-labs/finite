@@ -453,6 +453,35 @@ class DakotaCandidate(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'exact successful same-repository'):
                 candidate.verify_native_run({**native, **replacement}, *expected)
 
+    def test_merge_authority_scopes_inventory_on_busy_commits(self):
+        merged = candidate.stamp('2026-12-16T17:48:03Z')
+        check = dict(name='Maintainer decision authority', head_sha=ORIGIN.merge, status='completed',
+                     conclusion='success', app=dict(id=5384448, slug='cl-decider'),
+                     output=dict(summary='Eligible human approval verified for governed changes.'),
+                     completed_at='2026-12-16T17:47:31Z')
+        path = (f'commits/{ORIGIN.merge}/check-runs?check_name=Maintainer%20decision%20authority'
+                '&app_id=5384448&filter=latest&per_page=100')
+        # The first page of the unfiltered endpoint is incomplete even if it
+        # happens to contain the required check.
+        busy = dict(total_count=111, check_runs=[check] + [{} for _ in range(99)])
+        self.client.api.side_effect = lambda url: dict(total_count=1, check_runs=[check]) if url == path else busy
+        candidate.verify_merge_authority(self.client, ORIGIN.merge, merged)
+        self.client.api.assert_called_once_with(path)
+
+        self.client.api.side_effect = None
+        self.client.api.return_value = busy
+        with self.assertRaisesRegex(ValueError, 'Incomplete Dakota GitHub check_runs inventory'):
+            candidate.verify_merge_authority(self.client, ORIGIN.merge, merged)
+        for checks in ([], [check, check], [dict(check, head_sha=ORIGIN.revision)],
+                       [dict(check, app=dict(id=15368, slug='cl-decider'))],
+                       [dict(check, app=dict(id=5384448, slug='other'))],
+                       [dict(check, name='CI gate')], [dict(check, status='in_progress')],
+                       [dict(check, conclusion='failure')], [dict(check, output={})],
+                       [dict(check, completed_at='2026-12-16T17:48:04Z')]):
+            with self.subTest(checks=checks), self.assertRaisesRegex(ValueError, 'maintainer authority'):
+                self.client.api.return_value = dict(total_count=len(checks), check_runs=checks)
+                candidate.verify_merge_authority(self.client, ORIGIN.merge, merged)
+
     def test_git_tree_projection_refuses_partial_inventories(self):
         sha = 'a' * 40
         tree = {'sha': sha, 'truncated': False, 'tree': [{'type': 'blob', 'mode': '100755',

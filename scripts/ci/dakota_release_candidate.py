@@ -9,6 +9,7 @@ import re
 import shutil
 import ssl
 import subprocess
+from urllib.parse import quote
 import zipfile
 
 import archive_read
@@ -160,6 +161,21 @@ def require_ancestor(client, ancestor, descendant, message):
             and comparison.get('status') == 'ahead', message)
 
 
+def verify_merge_authority(client, merge, merged):
+    # Unrelated workflows can push a merge commit past GitHub's 100-check
+    # page limit. Require the complete inventory for the exact app and name.
+    name, app_id = 'Maintainer decision authority', 5384448
+    path = f'commits/{merge}/check-runs?check_name={quote(name)}&app_id={app_id}&filter=latest'
+    checks = inventory(client, path, 'check_runs')
+    selected(checks, lambda check: check.get('name') == name
+             and check.get('head_sha') == merge and check.get('conclusion') == 'success'
+             and check.get('status') == 'completed' and check.get('app', {}).get('slug') == 'cl-decider'
+             and check.get('app', {}).get('id') == app_id
+             and check.get('output', {}).get('summary') == 'Eligible human approval verified for governed changes.'
+             and stamp(check.get('completed_at')) <= merged,
+             'successful maintainer authority check for the exact merged commit')
+
+
 def verify_merge(client, origin, pull, main_sha):
     merged = stamp(pull.get('merged_at'))
     reviews = client.api(f'pulls/{origin.pull_request}/reviews?per_page=100')
@@ -168,14 +184,7 @@ def verify_merge(client, origin, pull, main_sha):
         and review.get('body', '').strip() == '/decider approve ' + origin.revision
         and stamp(review.get('submitted_at')) <= merged for review in reviews),
         'Exact Dakota qualification review is missing')
-    checks = inventory(client, f'commits/{origin.merge}/check-runs', 'check_runs')
-    selected(checks, lambda check: check.get('name') == 'Maintainer decision authority'
-             and check.get('head_sha') == origin.merge and check.get('conclusion') == 'success'
-             and check.get('status') == 'completed' and check.get('app', {}).get('slug') == 'cl-decider'
-             and check.get('app', {}).get('id') == 5384448
-             and check.get('output', {}).get('summary') == 'Eligible human approval verified for governed changes.'
-             and stamp(check.get('completed_at')) <= merged,
-             'successful maintainer authority check for the exact merged commit')
+    verify_merge_authority(client, origin.merge, merged)
     landing = client.api('git/commits/' + origin.merge)
     parents = [item.get('sha') for item in landing.get('parents', [])]
     require(landing.get('sha') == origin.merge and len(parents) == 2 and matches(COMMIT, parents[0])
