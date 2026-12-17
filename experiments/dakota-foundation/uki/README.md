@@ -181,7 +181,7 @@ on a filesystem with space for the extracted OS and guest disks.
 ```sh
 vm_tools=$(nix build --no-link --print-out-paths --file lib/ci-tools.nix vm-tools)
 export PATH="$vm_tools/bin:$PATH"
-python3 tests/dakota/uki-qemu.py
+python3 tests/dakota/tpm-qemu.py
 python3 scripts/dakota/qualify-uki-vm.py \
     --archive dakota-uki.oci.tar --receipt sealed.json \
     --certificate files/system/usr/share/finite/secure-boot/finite-boot.pem \
@@ -194,7 +194,7 @@ the same disk with the UKI signer omitted from guest firmware. Pass
 `--update-archive` and `--update-receipt` for a second image signed by the
 same key to exercise an upgrade and rollback.
 
-The first test checks that the UKI launcher starts QEMU with epoll.
+The first test checks that the shared Dakota TPM launcher starts QEMU with epoll.
 [QEMU's io_uring event loop can stall firmware TPM commands](https://github.com/giantswarm/vm-manager/issues/84).
 The launcher blocks only `io_uring_setup` in the QEMU process on TPM boots.
 The host kernel settings and the installed OS stay unchanged. Both the

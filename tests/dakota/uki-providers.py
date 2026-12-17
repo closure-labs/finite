@@ -30,7 +30,7 @@ class ProviderChecks(unittest.TestCase):
         seccomp = Mock()
         policy = seccomp.SyscallFilter.return_value
         with patch.dict(sys.modules, seccomp=seccomp), patch.object(os, 'execvp') as execute:
-            launch = runpy.run_path(str(ROOT / 'scripts/dakota/uki-qemu.py'))['main']
+            launch = runpy.run_path(str(ROOT / 'scripts/dakota/tpm-qemu.py'))['main']
             args = ['-tpmdev', 'emulator,id=tpm0,chardev=chrtpm', '-device', 'tpm-tis,tpmdev=tpm0']
             policy.load.side_effect = OSError('filter rejected')
             with self.assertRaisesRegex(OSError, 'filter rejected'):
@@ -58,7 +58,7 @@ class ProviderChecks(unittest.TestCase):
                 VM['guest'](work, 'fresh', args, 30)
             qemu.assert_called_once()
             command = qemu.call_args.args[0]
-            self.assertEqual(command[:3], ['/usr/bin/python3', '-I', str(ROOT / 'scripts/dakota/uki-qemu.py')])
+            self.assertEqual(command[:3], ['/usr/bin/python3', '-I', str(ROOT / 'scripts/dakota/tpm-qemu.py')])
             self.assertEqual(command[-2:], args)
             self.assertIn('q35,accel=kvm,smm=on', command)
 

@@ -142,7 +142,8 @@ jobs:
           version=$(jq -er .version sources/dakota-determinate-successor.json)
           nix --version | grep -F "Determinate Nix $version)"
           sudo apt-get update
-          sudo apt-get install -y swtpm tesseract-ocr tesseract-ocr-eng
+          sudo apt-get install -y swtpm tesseract-ocr tesseract-ocr-eng python3-seccomp
+          python3 tests/dakota/tpm-qemu.py
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
           test -r /dev/kvm && test -w /dev/kvm
       - name: Qualify stock Dakota and post-install Nix

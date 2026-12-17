@@ -77,6 +77,33 @@ class DakotaMokConsoleTests(unittest.TestCase):
 
 
 class DakotaIsoTests(unittest.TestCase):
+    def test_stock_qemu_filters_only_boots_with_a_tpm(self):
+        native = HARNESS["ISO"]["Guest"]
+        filtered = ["/usr/bin/python3", "-I", str(ROOT / "scripts/dakota/tpm-qemu.py")]
+        direct = ["qemu-system-x86_64"]
+        for phase in ("install", "mok", *HARNESS["PHASES"], "desktop", "native"):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as directory, \
+                    patch.dict(native.__init__.__globals__, available_mib=lambda: 16384), \
+                    patch("selectors.DefaultSelector"), patch("subprocess.Popen") as spawn, \
+                    patch.object(Path, "is_socket", return_value=True):
+                work = Path(directory)
+                guest = {"install": HARNESS["InstallerGuest"], "mok": HARNESS["DakotaGuest"],
+                         "native": native}.get(phase, HARNESS["InstalledGuest"])
+                extra = [phase] if guest is HARNESS["InstalledGuest"] else []
+                # A non-Dakota caller keeps its original launcher even with a TPM.
+                with HARNESS["tpm"](work / "state", phase != "recovery") as device, \
+                        (work / "boot.log").open("xb") as log:
+                    args = ["-enable-kvm", "-nic", "none", *device]
+                    with guest(args, log, 30, *extra):
+                        command = spawn.call_args.args[0]
+                launcher = direct if phase in ("native", "recovery") else filtered
+                prefix = ["nice", "-n", "19", *launcher, *args]
+                self.assertEqual(command[:len(prefix)], prefix)
+                self.assertEqual(command.count("-tpmdev"), int(phase != "recovery"))
+                self.assertIn("chardev=finite-evidence", command[-1])
+                if device:
+                    self.assertEqual(spawn.call_args_list[0].args[0][0], "swtpm")
+
     def test_live_payload_matches_the_iso_and_only_community_needs_selection(self):
         prepare = INSTALL["verify_embedded_nix"]
         error = INSTALL["QualificationError"]

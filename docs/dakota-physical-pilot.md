@@ -340,6 +340,14 @@ installed boot, CI checks the attached images,
 formats and access modes through QEMU's monitor. Only the staging boot
 may attach the read-only update drive. The guest verifies that the EFI
 partition and encrypted root share the writable install target.
+
+Both stock and Foundation UKI jobs verify QEMU's epoll fallback before
+launching guests. On boots with a virtual TPM, the launcher blocks only
+`io_uring_setup` in QEMU to avoid a [firmware TPM command stall](https://github.com/giantswarm/vm-manager/issues/84).
+This includes the graphical installer and MOK enrollment. The recovery
+boot still runs without a TPM and uses QEMU directly. The filter changes
+neither the installed OS nor the host kernel settings.
+
 On the first installed boot, CI checks live access cleanup and signs in to
 the migrated account through GDM.
 Six offline boots check the shared store, the desktop user's Foundation

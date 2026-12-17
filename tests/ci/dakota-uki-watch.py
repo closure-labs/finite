@@ -122,6 +122,17 @@ class DakotaWatchTests(unittest.TestCase):
 
 
 class QualifiedImageTests(unittest.TestCase):
+    def test_stock_and_uki_check_pinned_qemu_before_launch(self):
+        for workflow, job in [('dakota-pilot', 'stock'), ('dakota-community-nix', 'qualify')]:
+            with self.subTest(workflow=workflow):
+                spec = yaml.safe_load((ROOT / f'.github/workflows/{workflow}.yml').read_text())
+                steps = spec['jobs'][job]['steps']
+                tools, = [i for i, step in enumerate(steps) if step.get('uses') == '$/.github/actions/setup-vm-tools']
+                host, = [i for i, step in enumerate(steps) if step.get('name') == 'Prepare the disposable VM host']
+                self.assertLess(tools, host)
+                prepare = steps[host]['run']
+                self.assertLess(prepare.index('python3-seccomp'), prepare.index('python3 tests/dakota/tpm-qemu.py'))
+
     def test_raw_iso_is_the_verified_pilot_and_summary_rejects_digest_drift(self):
         pilot = yaml.safe_load((ROOT / '.github/workflows/dakota-pilot.yml').read_text())
         job = pilot['jobs']['package']

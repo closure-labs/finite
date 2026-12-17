@@ -16,7 +16,6 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 ISO = runpy.run_path(str(HERE / 'qualify-dakota-iso.py'))
 GUEST = (HERE / 'qualify-uki-vm-guest.sh').read_text()
-TPM_QEMU = ['/usr/bin/python3', '-I', str(HERE / 'uki-qemu.py')]
 BOOTSTRAP = """
 set -euo pipefail
 container=$(podman create --pull=missing "$1" /bin/true)
@@ -57,9 +56,7 @@ def sparse(path, gib):
 
 def guest(work, name, arguments, seconds, *, negative=False):
     log = work / f'{name}.log'
-    # Only the TPM-equipped QEMU process inherits the filter. Use the host
-    # seccomp binding and keep the verified Nix VM tools first on PATH.
-    launcher = TPM_QEMU if '-tpmdev' in arguments else ['qemu-system-x86_64']
+    launcher = ISO['qemu_launcher'](arguments)
     with log.open('xb') as stream, subprocess.Popen(
         [*launcher, '-machine', 'q35,accel=kvm,smm=on', '-cpu', 'host', '-smp', '3',
          '-m', '4096', '-nic', 'none', '-nographic', '-monitor', 'none', '-no-reboot',

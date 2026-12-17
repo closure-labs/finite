@@ -51,7 +51,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           sudo apt-get update
           sudo apt-get install -y podman fuse-overlayfs uidmap swtpm e2fsprogs python3-seccomp
-          python3 tests/dakota/uki-qemu.py
+          python3 tests/dakota/tpm-qemu.py
           sudo modprobe fuse
           sudo setfacl -m "u:$(id -un):rw" /dev/fuse /dev/kvm
           test -r /dev/kvm && test -w /dev/kvm
