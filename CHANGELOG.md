@@ -8,6 +8,7 @@ All notable changes to Finite are documented here. The format follows
 
 Development version: `0.8.6-dev`. The next stable release is 0.8.6.
 
+- Configure the Lunar Lake XPS 13 9350 webcam and WirePlumber on Finite GNOME first boot. Local ISO builds can include the qualified signed bridge and camera library.
 - Update Determinate Nix to 3.25.0 for images, Dakota and CI. Both image paths share the completed-download recovery patch.
 - Use `/var/home/nix` for fresh Finite GNOME stores and provide an explicit
   migration for legacy storage. Test community and Determinate Nix separately

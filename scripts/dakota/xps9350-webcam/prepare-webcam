@@ -53,7 +53,7 @@ if [[ ! -d /sys/module/intel_cvs ]]; then
         modprobe intel_cvs
     # The enrolled-MOK fallback was built for one physical kernel. An
     # identically numbered kernel from a different build can have another ABI.
-    elif [[ $(< /proc/sys/kernel/osrelease) == 7.3.8 && -r /sys/kernel/btf/vmlinux ]] &&
+    elif [[ -f $state/intel_cvs.ko && $(< /proc/sys/kernel/osrelease) == 7.3.8 && -r /sys/kernel/btf/vmlinux ]] &&
          sha256sum --check --status <<'EOF'
 4293232368bbced2b7ddcc53c16507626079cf4de9b0057d239aa572f92a6e68  /sys/kernel/btf/vmlinux
 EOF
@@ -61,7 +61,7 @@ EOF
         modprobe ipu-bridge
         insmod "$state/intel_cvs.ko"
     else
-        echo 'Skipping external intel_cvs for this kernel.'
+        echo 'No matching intel_cvs driver. See /var/lib/finite-nix/xps9350-webcam/README.md' >&2
         exit 0
     fi
 fi
