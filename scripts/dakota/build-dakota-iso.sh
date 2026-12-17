@@ -126,6 +126,8 @@ if [[ -z $payload ]]; then
         webcam=$work/nix-provisioning/xps9350-webcam
         install -m 0644 -- "${camera[0]}" "$webcam/intel_cvs.ko"
         install -m 0644 -- "${camera[1]}" "$webcam/libcamera.so.0.8"
+    else
+        bash "$root/scripts/dakota/xps9350-webcam/build-camera.sh" "$archive" "$work/nix-provisioning/xps9350-webcam"
     fi
     payload=$work/nix-provisioning.tar.gz
     tar -C "$work" -czf "$payload" nix-provisioning
@@ -145,15 +147,24 @@ git -C "$source" -c advice.detachedHead=false checkout --quiet --detach FETCH_HE
     die 'Review the pinned Dakota vendor handover before updating the installer'
 python3 -IB "$root/tests/dakota/installer-transition.py" "$source/files/live-iso/installer"
 git -C "$source" diff --exit-code HEAD -- files/live-iso elements/iso
-# Restrict the source changes to reviewed UI text, live display name and
-# artwork paths. The vendor daemon and its security key remain untouched.
+# Patch only the pinned installer. A manual pair uses the owner's already
+# enrolled signer. The normal build adds the camera MOK to the existing UI.
 python3 -IB "$root/scripts/dakota/installer-branding.py" "$source/files/live-iso/installer"
+
+if (( ${#camera[@]} == 0 )); then
+    helper=$root/scripts/dakota/xps9350-webcam
+    python3 -IB "$helper/camera-signing.py" extract "$payload" "$work/finite-ipu7.der"
+    python3 -IB "$helper/installer-mok.py" "$source/files/live-iso/installer" "$work/finite-ipu7.der"
+fi
 
 build=$source/.build-iso
 mkdir -p -- "$build/work" "$build/out"
 install -m 0600 "$payload" "$build/work/nix-provisioning.tar.gz"
 install -m 0644 "$root/scripts/dakota/iso-installer.py" "$build/work/iso-installer.py"
 mkdir -- "$build/work/finite-assets"
+if (( ${#camera[@]} == 0 )); then
+    install -m 0644 "$work/finite-ipu7.der" "$build/work/finite-assets/"
+fi
 bash "$root/scripts/dakota/export-foundation.sh" "$build/work"
 foundation_sha=$(hash_file "$build/work/foundation.export.gz")
 foundation_rev=$(jq -er '.rev | select(test("^[0-9a-f]{40}$"))' "$root/sources/foundation.json")

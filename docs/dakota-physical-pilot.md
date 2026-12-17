@@ -165,6 +165,9 @@ the key or a screenshot of that page in a bug report.
 
 Choose **Restart Now** and remove the USB when the machine restarts.
 Follow the displayed MokManager instructions for the expected Dakota key.
+On a Lunar Lake XPS 13 9350 the installer also offers the Finite IPU7
+module-only key when the camera needs the external bridge. Confirm the
+expected keys together to enable capture on the first installed boot.
 Sign in to the installed system with the account you just created. Dakota
 provides shim, its signing certificate and the bootloader refresh service.
 Finite maintains the digest-pinned OS update origin for this image.
@@ -236,8 +239,8 @@ derived image separately. Dakota's signature covers the original base only.
 The display name is **Finite** and the image name is `finite`. The internal
 Dakota IDs stay the same for bootc, as do the Bluefin Secure Boot key and
 the `bluefin-gnomeos` Foundation preset. The installer keeps the original
-handover logic. The build changes its labels and icon paths after checking
-the pinned vendor source. Both the December 15 image and the rollback
+handover logic. After checking the pinned source, Finite updates labels
+and icon paths and adds the camera enrollment option for matching hardware. Both the December 15 image and the rollback
 image keep their original early boot archives and add one Plymouth watermark
 before sealing. CI verifies both archive hashes, the boot menu titles
 and the installed identity.
@@ -295,20 +298,11 @@ with the matching verified kit and a full offline backup.
 
 ## Enable the webcam on a Dell XPS 13 9350 (2024)
 
-First boot enables the OV02C10 service and WirePlumber policy for every
-user on the Intel Lunar Lake XPS. Other models skip this step. The service
-prefers the kernel's Intel CVS bridge. If `modinfo intel_cvs` fails and the
-ISO lacks the signed fallback, the camera still needs the companion.
-See the [webcam image options](../scripts/dakota/xps9350-webcam/README.md). This fix was tested with Dakota
-`stable-20261210`, kernel 7.3.8, and libcamera 0.8.0. Follow the build and signing
-instructions in `/var/lib/finite-nix/xps9350-webcam/README.md` to obtain the
-module for the running kernel and the patched libcamera library. Enroll the
-module signer's public certificate with MokManager if the laptop has not
-already enrolled it. Then install both artifacts.
-
-```bash
-sudo bash /var/lib/finite-nix/xps9350-webcam/install.sh /path/to/signed/intel_cvs.ko /path/to/tested/libcamera.so.0.8
-```
+The ISO includes a signed Intel CVS driver and patched libcamera for Dakota
+7.3.8. First boot enables the OV02C10 service and WirePlumber policy for every
+user on the matching XPS. Other models skip this step. A native driver takes
+priority. See the [camera guide](../scripts/dakota/xps9350-webcam/README.md)
+for verification, enrollment recovery and removal.
 
 After rebooting, open **Built-in Front Camera** in Firefox. Check that the
 preview moves, then close and reopen it to verify that capture resumes.

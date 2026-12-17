@@ -1,41 +1,67 @@
 # Dell XPS 13 9350 webcam
 
-This Finite GNOME companion supports the 2024 Lunar Lake XPS 13 9350 on Dakota
-stable-20261210, kernel 7.3.8 and libcamera 0.8.0. The Intel CVS bridge makes
-the OV02C10 sensor available to the IPU7. WirePlumber publishes it as
-**Built-in Front Camera**. The two binary inputs are the kernel module signed
-for the target machine and the repaired libcamera library. First boot of
-the installed Finite GNOME ISO places the build scripts, patch, sensor tuning
-and boot units under `/var/lib/finite-nix/xps9350-webcam`. Copy the directory
-to a user-owned working directory before building the two inputs.
+The Finite GNOME ISO includes the Intel CVS bridge and patched libcamera for
+the Lunar Lake Dell XPS 13 9350. The bridge exposes the OV02C10 sensor to the
+IPU7. WirePlumber publishes **Built-in Front Camera** for all users.
 
-```sh
-work=$(mktemp -d)
-cp -R /var/lib/finite-nix/xps9350-webcam "$work/"
-cd "$work/xps9350-webcam"
-```
+## Installation with Secure Boot
 
-## Finite GNOME first boot
+Leave Secure Boot enrollment selected. On a matching XPS without the native
+bridge, the installer offers to enroll the missing Dakota boot and Finite IPU7
+camera keys together. Check the proposed keys in MokManager before confirming.
+The camera key is specific to this build. A fresh ISO can have a different
+signer. Other models continue to use Dakota's normal enrollment.
 
-The installed ISO checks the Dell model and both ACPI device IDs before
-enabling the system service, sensor tuning and WirePlumber rules for every
-user. The rules hide raw IPU7 nodes and the HM1092 infrared feed. An existing
-Foundation policy takes precedence. No Home Manager switch or sudo prompt is
-needed for new installations.
+First boot checks the Dell model and both ACPI IDs. It installs the camera
+service, tuning and WirePlumber rules before login. The rules filter raw IPU7
+capture nodes and the HM1092 infrared feed. An existing Foundation policy takes
+precedence. No Home Manager switch or separate driver build is needed.
 
-For a locally built ISO, add `--xps9350-webcam /path/to/intel_cvs.ko /path/to/libcamera.so.0.8`
-to `scripts/dakota/build-dakota-iso.sh` when building its offline payload.
-Use only independently verified inputs from a trusted build. The image
-includes both files in the authenticated offline kit. Keep signing keys off
-the ISO. The target must already trust the module signer.
+To check enrollment for this ISO, run
+`mokutil --test-key /etc/finite-nix/finite-ipu7.der`. If you declined enrollment,
+verify the certificate against your trusted installation media before using
+`sudo mokutil --import /etc/finite-nix/finite-ipu7.der` and confirming at reboot.
+The service retries the driver on the next boot. Keep Secure Boot enabled.
 
-Stock builds contain no external module or patched library. A kernel without
-the bridge still needs the signed pair below. The service logs the missing
-driver and retries discovery at subsequent boots. An in-image driver takes
-priority. Remove the companion using the steps below after confirming native
-capture, including a second open after suspend.
+## Image build
 
-## Prepare the two inputs
+The hosted qualifier and local ISO builder call `build-camera.sh` against
+the verified base OCI archive. Both Nix providers receive the same offline
+kit. Nix uses the repository lock and pinned upstream source archives.
+
+- `ci-kernel.nix` checks the exact Dakota 7.3.8 kernel, configuration and
+  IPU bridge. This build disables symbol versioning, so the helper can
+  reconstruct the required export information from the actual kernel.
+  It checks the compiled module's ABI, dependencies and ACPI alias.
+- `ci-libcamera.nix` applies the pending-request fix to libcamera 0.8.0.
+  The build checks dependencies, relocations and the patched version in
+  a network-isolated container of the verified base.
+- `camera-signing.py` creates a temporary module-only key in memory-backed
+  storage and uses the kernel's `sign-file` with SHA-512. It removes the
+  private key after signing. The ISO builder verifies the detached signature
+  with the exact public certificate in the kit. The installer binds its
+  enrollment request to that certificate's digest. See the
+  [kernel signing guide](https://docs.kernel.org/admin-guide/module-signing.html)
+  and [shim's module-only key usage](https://documentation.ubuntu.com/security/security-features/platform-protections/secure-boot/).
+
+The installed kit lives in `/var/lib/finite-nix/xps9350-webcam`. Its three
+binary additions are `intel_cvs.ko`, `libcamera.so.0.8` and `finite-ipu7.der`.
+The ISO delivers the kit at installation time. A bootc update alone does
+not add the kit to an older installation.
+
+A changed kernel or userspace pin requires requalification. When Dakota
+ships the bridge, verify native capture twice and after suspend. Then remove
+the external driver build and enrollment step. The boot service already
+prefers the native driver. Retire the library override separately once the
+stock library passes the repeated capture test.
+
+## Optional local override
+
+For a custom ISO with an independently qualified driver, supply
+`--xps9350-webcam /path/to/intel_cvs.ko /path/to/libcamera.so.0.8` to
+`scripts/dakota/build-dakota-iso.sh`. This option requires a pre-enrolled
+signer. Keep its private key off the ISO. To build the override manually,
+work from a writable copy of this source directory.
 
 Reuse an already qualified signed module on a machine that trusts its signer.
 For a new build, use the source and prepared build directory for the exact
@@ -93,7 +119,9 @@ website background effects.
 
 To remove the companion, disable the boot unit, remove the files installed
 below and reboot at a convenient time. Secure Boot and its existing trust
-database stay under the machine owner's control.
+database stay under the machine owner's control. If the module-only MOK is
+no longer needed, check its fingerprint and use `sudo mokutil --delete
+/etc/finite-nix/finite-ipu7.der` followed by confirmation in MokManager.
 
 ```sh
 sudo systemctl disable finite-xps9350-webcam.service

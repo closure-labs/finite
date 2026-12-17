@@ -153,6 +153,13 @@ touch "$control/ready"
                 patch.object(os, 'getegid', return_value=0):
             boot()
 
+    def test_installer_keeps_public_camera_key_readable_for_enrollment(self):
+        (self.work / 'finite-assets/finite-ipu7.der').write_bytes(b'public')
+        self.assemble()
+        camera = self.config / 'finite-ipu7.der'
+        self.assertEqual(camera.read_bytes(), b'public')
+        self.assertEqual(camera.stat().st_mode & 0o777, 0o644)
+
     def test_webcam_requires_matching_dmi_and_both_acpi_devices(self):
         setup = runpy.run_path(str(ASSETS / 'first-boot.py'))['setup_webcam']
         kit = self.root / 'nix-provisioning/xps9350-webcam'

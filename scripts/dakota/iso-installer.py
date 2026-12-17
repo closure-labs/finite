@@ -74,6 +74,8 @@ def installer_tree(vendor, work, digest, archive_digest, revision):
         with path.open('x') as output:
             output.write(value + '\n')
         path.chmod(0o600)
+    if (assets / 'finite-ipu7.der').exists():
+        install(assets / 'finite-ipu7.der', config / 'finite-ipu7.der')
     install(assets / 'first-boot.py', config / 'first-boot.py')
     install(assets / 'select-provider', config / 'select-provider', 0o755)
     # Dakota's live user has no password. Authorize just the two selector

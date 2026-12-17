@@ -45,6 +45,18 @@ else
   [[ $started == 0 ]]
 fi
 boot_stage nix-first-boot-verified
+# Both providers must install the complete kit. The generic qualification VM
+# must neither enroll a camera key nor enable the hardware-specific service.
+if [[ $phase == begin ]]; then
+  camera=/var/lib/finite-nix/xps9350-webcam
+  cmp -- "$camera/finite-ipu7.der" /etc/finite-nix/finite-ipu7.der
+  [[ $(modinfo -F name "$camera/intel_cvs.ko") == intel_cvs &&
+     $(modinfo -F signer "$camera/intel_cvs.ko") == 'Finite IPU7 camera '* &&
+     ! -e /etc/systemd/system/finite-xps9350-webcam.service ]]
+  [[ $(LD_LIBRARY_PATH="$camera" /usr/bin/cam --version) == 'libcamera version v0.8.0+finite-stop29065' ]]
+  camera_trust=$(LC_ALL=C mokutil --ignore-keyring --test-key "$camera/finite-ipu7.der" 2>&1 || true)
+  [[ $camera_trust == *'is not enrolled'* ]]
+fi
 # Verify the account created by the real installer before adding test accounts.
 foundation=$(/usr/bin/bash "$CREDENTIALS_DIRECTORY/finite-dakota-home" "$phase")
 state=/var/lib/finite-dakota-qa
