@@ -77,6 +77,33 @@ class DakotaMokConsoleTests(unittest.TestCase):
 
 
 class DakotaIsoTests(unittest.TestCase):
+    def test_stock_qemu_filters_only_boots_with_a_tpm(self):
+        native = HARNESS["ISO"]["Guest"]
+        filtered = ["/usr/bin/python3", "-I", str(ROOT / "scripts/dakota/tpm-qemu.py")]
+        direct = ["qemu-system-x86_64"]
+        for phase in ("install", "mok", *HARNESS["PHASES"], "desktop", "native"):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as directory, \
+                    patch.dict(native.__init__.__globals__, available_mib=lambda: 16384), \
+                    patch("selectors.DefaultSelector"), patch("subprocess.Popen") as spawn, \
+                    patch.object(Path, "is_socket", return_value=True):
+                work = Path(directory)
+                guest = {"install": HARNESS["InstallerGuest"], "mok": HARNESS["DakotaGuest"],
+                         "native": native}.get(phase, HARNESS["InstalledGuest"])
+                extra = [phase] if guest is HARNESS["InstalledGuest"] else []
+                # A non-Dakota caller keeps its original launcher even with a TPM.
+                with HARNESS["tpm"](work / "state", phase != "recovery") as device, \
+                        (work / "boot.log").open("xb") as log:
+                    args = ["-enable-kvm", "-nic", "none", *device]
+                    with guest(args, log, 30, *extra):
+                        command = spawn.call_args.args[0]
+                launcher = direct if phase in ("native", "recovery") else filtered
+                prefix = ["nice", "-n", "19", *launcher, *args]
+                self.assertEqual(command[:len(prefix)], prefix)
+                self.assertEqual(command.count("-tpmdev"), int(phase != "recovery"))
+                self.assertIn("chardev=finite-evidence", command[-1])
+                if device:
+                    self.assertEqual(spawn.call_args_list[0].args[0][0], "swtpm")
+
     def test_live_payload_matches_the_iso_and_only_community_needs_selection(self):
         prepare = INSTALL["verify_embedded_nix"]
         error = INSTALL["QualificationError"]
@@ -381,6 +408,136 @@ systemctl() {
             with self.assertRaisesRegex(ValueError, "isolated stock VM"):
                 HARNESS["desktop_arguments"](unsafe, revision)
 
+    def test_shell_search_paths_need_exact_nul_separated_environment_entries(self):
+        script = ROOT / "scripts/dakota/qualify-iso-home.sh"
+        home = "/var/home/finite-desktop"
+        runtime = "/var/lib/finite-nix/runtime-bin"
+        profile = home + "/.nix-profile"
+        path = f"PATH=/usr/bin:{runtime}:{profile}/bin"
+        data = f"XDG_DATA_DIRS={profile}/share:/usr/share"
+        with tempfile.TemporaryDirectory() as directory:
+            env = Path(directory) / "environ"
+
+            def check(*items):
+                env.write_bytes(b"private=value\n" + path.encode() + b"\0" +
+                                b"".join(item.encode() + b"\0" for item in items))
+                result = subprocess.run(["bash", "-c", 'source "$1"; check_shell_paths "$2" "$3"',
+                                         "qa", script, home, env], capture_output=True)
+                self.assertEqual(result.stdout + result.stderr, b"")
+                return result.returncode == 0
+
+            self.assertTrue(check(path, data))
+            self.assertFalse(check(data))
+            self.assertFalse(check(path))
+            self.assertFalse(check(path + "-other", data))
+            self.assertFalse(check(path.replace(runtime, runtime + "2"), data))
+            self.assertFalse(check(path, data.replace("share:", "share-alt:")))
+
+    def test_gio_needs_a_visible_profile_launcher_for_the_profile_executable(self):
+        # PyGObject is in Dakota. The separate ISO builder only needs Python.
+        program = (ROOT / "scripts/dakota/qualify-iso-home.sh").read_text()
+        code = program.split("check_profile_launcher() {", 1)[1].split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        code = compile(code.replace("from gi.repository import Gio", ""), "<launcher>", "exec")
+        with tempfile.TemporaryDirectory() as directory, patch.object(Path, "home", return_value=Path(directory)):
+            profile = Path(directory) / ".local/state/home-manager/gcroots/current-home/home-path"
+            entry = profile / "share/applications/uz.xinux.NixSoftwareCenter.desktop"
+            binary = profile / "bin/nix-software-center"
+            other = Path(directory) / "other"
+            for path in (entry, binary, other):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch(mode=0o755)
+            link = Path(directory) / ".nix-profile"
+            link.symlink_to(profile)
+
+            def check(visible=True, filename=link / entry.relative_to(profile),
+                      command=link / binary.relative_to(profile), name=entry.name):
+                app = Mock()
+                app.should_show.return_value = visible
+                app.get_id.return_value = name
+                app.get_filename.return_value = str(filename)
+                app.get_executable.return_value = str(command)
+                gio = SimpleNamespace(AppInfo=SimpleNamespace(get_all=lambda: [app]))
+                exec(code, {"Gio": gio})
+
+            check()
+            with self.assertRaises(SystemExit):
+                check(name="other.desktop")
+            with self.assertRaises(SystemExit):
+                check(visible=False)
+            with self.assertRaises(SystemExit):
+                check(filename=other)
+            with self.assertRaises(SystemExit):
+                check(command=other)
+
+    def test_installed_daemon_must_follow_resolver_replacement_without_a_file_bind(self):
+        program = (ROOT / "scripts/dakota/qualify-iso-home.sh").read_text()
+        block = program[program.index("check_daemon_resolver()"):program.index("active_wayland()")]
+        block = block.replace("/proc/$pid/", "proc/$pid/").replace("-ef /etc/resolv.conf", "-ef host-resolver")
+        with tempfile.TemporaryDirectory() as directory:
+            proc = Path(directory) / "proc/42"
+            resolver = proc / "root/etc/resolv.conf"
+            stub = proc / "root/run/systemd/resolve/stub-resolv.conf"
+            host = Path(directory) / "host-resolver"
+            resolver.parent.mkdir(parents=True)
+            stub.parent.mkdir(parents=True)
+            resolver.symlink_to("../run/systemd/resolve/stub-resolv.conf")
+            host.symlink_to(stub)
+            stub.write_text("nameserver 127.0.0.53\n")
+
+            def check(bind=None, mode="ro"):
+                mounts = f"12 1 0:1 / /run {mode} - tmpfs tmpfs rw\n"
+                if bind:
+                    mounts += f"13 1 0:1 /stub {bind} ro - tmpfs tmpfs rw\n"
+                (proc / "mountinfo").write_text(mounts)
+                result = subprocess.run(["bash", "-euo", "pipefail", "-c",
+                                         'systemctl() { echo 42; }\n' + block + "check_daemon_resolver"],
+                                        capture_output=True, cwd=directory)
+                self.assertEqual(result.stdout + result.stderr, b"")
+                return result.returncode == 0
+
+            self.assertTrue(check())
+            self.assertFalse(check(mode="rw"))
+            for path in ("/etc/resolv.conf", "/run/systemd/resolve/stub-resolv.conf"):
+                self.assertFalse(check(path))
+            host.unlink()
+            host.write_bytes(stub.read_bytes())
+            self.assertFalse(check())  # Same bytes, stale inode.
+            stub.unlink()
+            stub.hardlink_to(host)
+            self.assertTrue(check())
+            resolver.unlink()
+            resolver.hardlink_to(stub)
+            self.assertFalse(check())
+
+    def test_resolver_builder_needs_nameserver_and_sandbox_privacy_without_network_access(self):
+        program = (ROOT / "scripts/dakota/qualify-iso-home.sh").read_text()
+        build = program[program.index("check_resolver_build()"):program.index("check_daemon_resolver()")]
+        script = build.split('args = [ "-ec" \'\'', 1)[1].split("'' ];", 1)[0]
+        script = script.replace("/etc/resolv.conf", "resolv.conf").replace("! -e /", "! -e ./")
+        with tempfile.TemporaryDirectory() as directory:
+            resolver = Path(directory) / "resolv.conf"
+            output = Path(directory) / "out"
+
+            def check():
+                result = subprocess.run(["/bin/sh", "-ec", script], cwd=directory, capture_output=True,
+                                        env={"out": str(output), "nonce": "fresh"})
+                self.assertEqual(result.stdout, b"")
+                self.assertNotIn(b"127.0.0.53", result.stderr)
+                self.assertEqual(output.exists(), result.returncode == 0)
+                return result.returncode == 0
+
+            self.assertFalse(check())
+            for contents in ("", "nameserver\n", "# nameserver 127.0.0.53\n"):
+                resolver.write_text(contents)
+                self.assertFalse(check())
+            resolver.write_text("nameserver 127.0.0.53\n")
+            hidden = Path(directory) / ".finite-nix"
+            hidden.mkdir()
+            self.assertFalse(check())
+            hidden.rmdir()
+            self.assertTrue(check())
+            self.assertEqual(output.read_bytes(), b"fresh")
+
     def test_desktop_errors_do_not_disclose_guest_data(self):
         guest_type = HARNESS["InstalledGuest"]
         guest = guest_type.__new__(guest_type)
@@ -392,13 +549,15 @@ systemctl() {
 
     def test_login_unit_diagnostics_accept_only_complete_fixed_labels(self):
         decode = HARNESS["installed_diagnostics"]
-        checkpoints = ("foundation-seed-ready", "foundation-login-started", "foundation-login-finished")
+        checkpoints = ("foundation-seed-ready", "foundation-login-started", "foundation-login-finished",
+                       "session-paths-verified", "profile-launcher-verified", "resolver-sandbox-verified")
         stages = "".join(f"FINITE_DAKOTA_BOOT_STAGE {name}\r\n" for name in checkpoints).encode()
         self.assertEqual(decode(stages, "begin"), (checkpoints, None))
         for name in ("seed-not-started", "seed-inactive", "activation-query", "activation-apply",
                      "activation-configure", "activation-command", "activation-busy", "activation-invalid",
                      "activation-io", "activation-exit", "activation-unit", "activation-pending",
-                     "activation-missing-pending"):
+                     "activation-missing-pending", "shell-environment", "manager-environment", "login-shell",
+                     "profile-launcher", "resolver-sandbox", "resolver-mount"):
             failure = f"Dakota Foundation begin failed during {name} at line 123".encode()
             self.assertEqual(decode(stages + failure + b"\r\n", "begin"),
                              (checkpoints, f"Foundation failed during {name} at line 123"))

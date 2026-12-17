@@ -194,6 +194,33 @@ check_directory() {
     die "unsafe directory: $path"
 }
 
+# Dakota's systemd-resolved replaces the stub on network changes. A file
+# bind pins the deleted inode, which Nix cannot bind again in a fixed-output
+# build. Resolve the name through the daemon's existing read-only /run.
+prepare_resolver() {
+  local host=$1 target=$2 link stub=run/systemd/resolve/stub-resolv.conf
+  if [[ -L $host ]]; then
+    IFS= read -r -d '' link < <(readlink -z -- "$host") || die 'cannot read host resolver link'
+  fi
+  if [[ ${link:-} == "/$stub" || ${link:-} == "../$stub" ]]; then
+    if [[ ! -L $target ]]; then
+      # A migrated private root can retain systemd's empty bind target.
+      if [[ -e $target ]]; then
+        [[ -f $target && ! -s $target && $(stat -c %u:%g:%h -- "$target") == 0:0:1 &&
+           $((8#$(stat -c %a -- "$target") & 022)) == 0 ]] || die 'unsafe daemon resolver placeholder'
+      fi
+      ln -sfT "../$stub" "$target" || die 'cannot install daemon resolver link'
+    fi
+    IFS= read -r -d '' link < <(readlink -z -- "$target") || die 'expected a daemon resolver link'
+    [[ $link == "../$stub" && $(stat -c %u:%g:%h -- "$target") == 0:0:1 ]] ||
+      die 'unexpected daemon resolver link'
+  else
+    # Preserve the original read-only mapping on custom installations.
+    [[ ! -L $target ]] || die 'unexpected daemon resolver override'
+    printf '%s' '-/etc/resolv.conf:/etc/resolv.conf'
+  fi
+}
+
 check_native_mount() {
   local target=$1 source=$2
   [[ -d $target && ! -L $target && ! -L $source ]] || die 'unsafe native Nix mount'
@@ -365,7 +392,9 @@ if [[ -f $units/finite-nix-daemon.service ]]; then
   stop_native_preparation
 fi
 install -d -m 0755 "$control" "$control/config" "$rootfs" "$state/bin"
+if [[ -e $rootfs/etc || -L $rootfs/etc ]]; then check_directory "$rootfs/etc"; fi
 install -d -m 0755 "$rootfs"/{dev,etc,proc,run,sys,tmp,usr,nix,.finite-nix}
+resolver_bind=$(prepare_resolver /etc/resolv.conf "$rootfs/etc/resolv.conf")
 install -m 0444 "$receipt" "$control/runtime.json"
 if [[ ! -e $data ]]; then
   mkdir -m 0755 "$data"
@@ -440,7 +469,7 @@ After=${sockets[*]}
 [Service]
 RootDirectory=$rootfs
 MountAPIVFS=yes
-BindReadOnlyPaths=/usr /etc/passwd /etc/group -/etc/nsswitch.conf -/etc/hosts -/etc/resolv.conf:/etc/resolv.conf -/etc/ssl -/etc/pki
+BindReadOnlyPaths=/usr /etc/passwd /etc/group -/etc/nsswitch.conf -/etc/hosts ${resolver_bind} -/etc/ssl -/etc/pki
 # Resolve users' indirect GC roots without granting the daemon a writable home tree.
 BindReadOnlyPaths=/run /var -/home
 BindReadOnlyPaths=$control:/.finite-nix

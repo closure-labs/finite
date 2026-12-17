@@ -1,4 +1,4 @@
-"""Start the pinned UKI test VM with QEMU's epoll fallback."""
+"""Start a TPM-equipped Dakota test VM with QEMU's epoll fallback."""
 import errno
 import os
 import sys

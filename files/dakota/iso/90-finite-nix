@@ -17,13 +17,23 @@ def desktop_account(account):
             and not any(c in account.pw_dir for c in '\r\n:'))
 
 
-def environment(account, path):
-    if not desktop_account(account) or any(c in path for c in '\r\n'):
+def environment(account, path, data_dirs=''):
+    if not desktop_account(account) or any(c in path or c in data_dirs for c in '\r\n'):
         return {}
+    # The profile may not exist until after GNOME Shell starts. Include
+    # both search paths now, even when the first activation is offline.
+    profile = account.pw_dir + '/.nix-profile'
+    commands = (path or '/usr/local/bin:/usr/bin').split(':')
+    for entry in ('/var/lib/finite-nix/runtime-bin', profile + '/bin',
+                  '/var/lib/finite-nix/home-tools/bin', '/var/lib/finite-nix/bin'):
+        if entry not in commands:
+            commands.append(entry)
+    shares = (data_dirs or '/usr/local/share:/usr/share').split(':')
+    if profile + '/share' not in shares:
+        shares.insert(0, profile + '/share')
     return {
-        'PATH': ':'.join((path or '/usr/local/bin:/usr/bin', '/var/lib/finite-nix/runtime-bin',
-                          account.pw_dir + '/.nix-profile/bin', '/var/lib/finite-nix/home-tools/bin',
-                          '/var/lib/finite-nix/bin')),
+        'PATH': ':'.join(commands),
+        'XDG_DATA_DIRS': ':'.join(shares),
         'NIX_CONF_DIR': '/var/lib/finite-nix/control/config',
         'NIX_REMOTE': 'daemon',
         'FINITE_RUNNING_PROFILE_PATH': '/var/lib/finite-nix/home-tools/share/finite/profile.json',
@@ -36,5 +46,6 @@ if __name__ == '__main__':
     if (Path('/var/lib/finite-nix/control/foundation.json').is_file()
             and 'dakota.live' not in Path('/proc/cmdline').read_text().split()
             and Path('/nix').is_dir() and Path('/nix').samefile('/var/home/nix')):
-        for key, value in environment(pwd.getpwuid(os.getuid()), os.getenv('PATH', '')).items():
+        for key, value in environment(pwd.getpwuid(os.getuid()), os.getenv('PATH', ''),
+                                      os.getenv('XDG_DATA_DIRS', '')).items():
             print(f'{key}={value}')

@@ -123,6 +123,12 @@ ensure_link() {
 ensure_link "$rootfs/os-release" .os-release-stage/os-release
 ensure_link "$rootfs/etc/os-release" ../usr/lib/os-release
 for path in "$rootfs"/etc/{passwd,group,nsswitch.conf,hosts,resolv.conf}; do
+    if [[ $path == "$rootfs/etc/resolv.conf" && -L $path ]]; then
+        # The target can be absent until resolved starts. Only accept the
+        # exact private link through /run that provisioning installed.
+        ensure_link "$path" ../run/systemd/resolve/stub-resolv.conf
+        continue
+    fi
     [[ ! -L $path ]]
     if [[ ! -e $path ]]; then (set -C; : > "$path"); fi
     check_file "$path"

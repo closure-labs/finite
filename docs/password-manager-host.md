@@ -1,8 +1,32 @@
 # Password-manager host setup
 
 Foundation owns selection, native-messaging manifests and the immutable
-`foundation-password-managers.json` generation requirement. Finite supplies the
-root-owned `/usr/libexec/finite/password-manager-setup` administrator utility.
+`foundation-password-managers.json` generation requirement.
+
+## Finite GNOME on Dakota
+
+Select the 1Password desktop app in `foundation home configure` and choose
+**Build and apply**. If the browser helper is missing, Foundation asks
+whether to connect supported browser extensions to the desktop app for
+unlocking and filling passwords.
+
+- **Yes** requires sudo. Review the displayed package and hashes first.
+  Foundation runs its own pinned installer from the Nix store. In a graphical
+  session without a terminal, a terminal opens for sudo. The system wrapper
+  is specific to that version. A matching installation needs no further prompt.
+- **No** or Enter keeps the selected apps without browser integration for
+  this activation. For a persistent opt-out set
+  `foundation.passwordManagers.enable = false;` in
+  `~/.config/home-manager/customize.nix`. Remove that setting to opt back in.
+
+Run `foundation home apply` interactively to revisit setup for the saved
+configuration. Background activation cannot authorize installation. Dakota
+does not ship the Classic administrator command in the system image.
+
+## Finite Classic
+
+Classic also supplies the root-owned
+`/usr/libexec/finite/password-manager-setup` administrator utility.
 
 Resolve the generation requirement link with `readlink -f` and inspect that canonical
 immutable store JSON file before installation. Installation requires literal

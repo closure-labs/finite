@@ -63,7 +63,7 @@ def prepare_readonly_inputs(media, directory, capacity):
 
 
 class Guest:
-    def __init__(self, arguments, log, timeout):
+    def __init__(self, arguments, log, timeout, *, launcher=('qemu-system-x86_64',)):
         if available_mib() < MEMORY_MIB + RESERVE_MIB:
             raise RuntimeError('Host lacks the 3 GiB guest budget plus 3 GiB reserve')
         self.deadline = time.monotonic() + timeout
@@ -75,7 +75,7 @@ class Guest:
         channel = ['-chardev', f'file,id=finite-evidence,path={record_path}',
                    '-device', 'virtio-serial-pci,id=finite-evidence-bus',
                    '-device', f'virtserialport,bus=finite-evidence-bus.0,chardev=finite-evidence,name={EVIDENCE_NAME}']
-        self.process = subprocess.Popen(['nice', '-n', '19', 'qemu-system-x86_64', *arguments, *channel],
+        self.process = subprocess.Popen(['nice', '-n', '19', *launcher, *arguments, *channel],
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.records = record_path.open('rb')
         self.selector = selectors.DefaultSelector()

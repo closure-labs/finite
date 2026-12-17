@@ -21,6 +21,7 @@ NATIVE = HERE.parent / "native-installer"
 sys.path.insert(0, str(NATIVE))
 
 ISO = runpy.run_path(str(NATIVE / "qualify-iso.py"))
+TPM_QEMU = ("/usr/bin/python3", "-I", str(HERE / "tpm-qemu.py"))
 PROOF = runpy.run_path(str(HERE.parent / "ci/dakota_provider_evidence.py"))
 TARGET = "finite-dakota-target"
 MEMORY_MIB = 6144
@@ -49,7 +50,8 @@ QEMU_FAILURES = (
 )
 BOOT_STAGES = frozenset((
     "checking-vm", "gdm-login-ready", "graphical-session-ready",
-    "foundation-seed-ready", "foundation-login-started", "foundation-login-finished",
+    "foundation-seed-ready", "foundation-login-started", "foundation-login-finished", "resolver-sandbox-verified",
+    "session-paths-verified", "profile-launcher-verified",
     "login-seat", "login-account", "login-service", "login-session-target", "login-shell", "login-ownership", "login-shell-store",
     "service-started", "observer-started", "secure-boot-verified", "first-boot-services-verified",
     "installed-entry-verified", "encrypted-root-verified", "observer-passed", "nix-first-boot-verified",
@@ -66,7 +68,8 @@ FOUNDATION_FAILURE = re.compile(
     rb"(?m)^Dakota Foundation ([a-z-]{1,20}) failed during "
     rb"(identity|account|manager|network|verification|cleanup|seat|greeter|shell|login-account|"
     rb"(?:seed|activation)(?:-(?:query|apply|configure|command|busy|invalid|io|exit|unit|not-started|inactive))?|"
-    rb"activation-(?:pending|missing-pending)|"
+    rb"activation-(?:pending|missing-pending)|resolver-(?:sandbox|mount)|"
+    rb"shell-environment|manager-environment|login-shell|profile-launcher|"
     rb"session|login-service|session-target|ownership|shell-store) at line ([1-9][0-9]{0,3})\r?\n"
 )
 BOOT_SCREEN_TEXT = (
@@ -114,7 +117,18 @@ def installer_diagnostics(console):
     return phase, failure or qemu_diagnostic(complete)
 
 
-class InstallerGuest(ISO["Guest"]):
+def qemu_launcher(arguments):
+    # Both Dakota trials use the host seccomp binding and the pinned QEMU
+    # on PATH. Recovery has no TPM and must exercise the normal launcher.
+    return TPM_QEMU if "-tpmdev" in arguments else ("qemu-system-x86_64",)
+
+
+class DakotaGuest(ISO["Guest"]):
+    def __init__(self, arguments, log, timeout):
+        super().__init__(arguments, log, timeout, launcher=qemu_launcher(arguments))
+
+
+class InstallerGuest(DakotaGuest):
     phase = "no-guest-signal"
 
     def diagnostic(self, code):
@@ -208,7 +222,7 @@ class InstalledFailure(RuntimeError):
     """Host-rendered diagnostics from allowlisted installed boot signals."""
 
 
-class InstalledGuest(ISO["Guest"]):
+class InstalledGuest(DakotaGuest):
     early_screen = None
 
     def __init__(self, arguments, log, timeout, phase):
@@ -606,7 +620,7 @@ def qualify(args, work):
         with tpm(state) as device, (work / "mok.log").open("xb") as log:
             command = qemu("Finite Dakota Qualification", "finite-dakota-iso-enroll")
             command.extend(["-qmp", f"unix:{monitor},server=on,wait=off"])
-            with ISO["Guest"]([*command, *device], log, 300) as guest:
+            with DakotaGuest([*command, *device], log, 300) as guest:
                 # MokManager persists the enrollment and requests a reset.
                 # -no-reboot stops the VM so enforcement can be enabled first.
                 mok["enroll"](guest, monitor, work)

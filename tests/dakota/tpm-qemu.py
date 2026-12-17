@@ -1,4 +1,4 @@
-"""Check the UKI launcher on the actual runner before building any images."""
+"""Check the shared TPM launcher on each stock and UKI runner."""
 import json
 import os
 from pathlib import Path
@@ -7,7 +7,7 @@ import select
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
-LAUNCHER = runpy.run_path(str(ROOT / 'scripts/dakota/qualify-uki-vm.py'))['TPM_QEMU']
+LAUNCHER = runpy.run_path(str(ROOT / 'scripts/dakota/qualify-dakota-iso.py'))['TPM_QEMU']
 
 
 def filters(proc):
@@ -23,10 +23,10 @@ def main():
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as qemu:
         try:
             if not select.select([qemu.stdout], [], [], 15)[0]:
-                raise RuntimeError('Timed out starting the UKI QEMU monitor')
+                raise RuntimeError('Timed out starting the Dakota QEMU monitor')
             greeting = qemu.stdout.readline()
             if not greeting or 'QMP' not in json.loads(greeting):
-                raise RuntimeError('The UKI QEMU monitor did not start')
+                raise RuntimeError('The Dakota QEMU monitor did not start')
             proc = Path('/proc') / str(qemu.pid)
             if filters(proc) <= filters(Path('/proc/self')):
                 raise RuntimeError('Missing QEMU process filter')
@@ -35,8 +35,8 @@ def main():
                 raise RuntimeError('Expected QEMU to use epoll without io_uring')
             qemu.communicate(b'{"execute":"qmp_capabilities"}\n{"execute":"quit"}\n', timeout=10)
             if qemu.returncode:
-                raise RuntimeError('The UKI QEMU monitor failed to shut down')
-            print('Verified the UKI QEMU process filter and epoll fallback')
+                raise RuntimeError('The Dakota QEMU monitor failed to shut down')
+            print('Verified the Dakota QEMU process filter and epoll fallback')
         finally:
             if qemu.poll() is None:
                 qemu.kill()

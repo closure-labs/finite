@@ -35,18 +35,37 @@ def foreground(ui, label, ready, timeout=120):
     # A window preview can contain every label from the real installer.
     # Escape closes Overview or invokes Skip on the welcome dialog. Never
     # click through a modal or use a coordinate from the previous frame.
+    def candidate(screen):
+        return shell_overlay(screen) or ready(screen)
+
     dismissed = set()
-    while True:
-        screen = ui.wait(label, lambda s: shell_overlay(s) or ready(s), timeout=timeout)
-        overlay = shell_overlay(screen)
-        if not overlay:
-            return screen
+    screen = ui.wait(label, candidate, timeout=timeout)
+    while overlay := shell_overlay(screen):
         if overlay in dismissed:
             raise RuntimeError("GNOME Shell still obscures the installer")
         dismissed.add(overlay)
         ui.step("installer-dismiss-" + overlay)
         ui.keys("esc")
         ui.pause(1)
+        # The compositor can repeat the pre-Escape frame. Wait for the
+        # overlay to leave without sending more input. Once it has left,
+        # seeing it again is a new obstruction, even after a blank frame.
+        screen = ui.wait("installer-dismissed-" + overlay,
+                         lambda s, old=overlay: shell_overlay(s) != old, timeout=15)
+        if not candidate(screen):
+            screen = ui.wait(label, candidate, timeout=timeout)
+    return screen
+
+
+def wait_unobscured(ui, label, ready):
+    # Only a new session at launch or handover can need dismissal. Reject
+    # overlays during navigation, confirmation and recovery.
+    def check(screen):
+        if shell_overlay(screen):
+            raise RuntimeError("GNOME Shell obscures the active installer")
+        return ready(screen)
+
+    return ui.wait(label, check)
 
 
 def welcome_button(screen):
@@ -94,17 +113,17 @@ def destination(ui, disk):
         "welcome to finite", "try it for as long"), timeout=240)
     if not welcome_button(screen):
         ui.scroll("down", screen.point("welcome to finite"))
-        screen = ui.wait("installer-welcome", welcome_button)
+        screen = wait_unobscured(ui, "installer-welcome", welcome_button)
     else:
         ui.step("installer-welcome")
     ui.click(*welcome_button(screen))
     ui.pause(2)
-    screen = ui.wait("installer-navigation", lambda s: disk_page(s) or welcome_button(s))
+    screen = wait_unobscured(ui, "installer-navigation", lambda s: disk_page(s) or welcome_button(s))
     if welcome_button(screen):
         ui.step("installer-welcome-still-visible")
         ui.click(*welcome_button(screen))
         ui.pause(1)
-        screen = ui.wait("installer-destination", disk_page)
+        screen = wait_unobscured(ui, "installer-destination", disk_page)
     else:
         ui.step("installer-destination")
 
@@ -112,10 +131,10 @@ def destination(ui, disk):
     # before selecting the disk, then re-locate the row after scrolling.
     if not (screen.has("disk encryption", "secure boot") and automatic_unlock(screen)):
         ui.scroll("down", screen.point("destination"))
-        settings = ui.wait("installer-security", lambda s: s.has("disk encryption", "secure boot")
-                           and automatic_unlock(s) and not s.has("erase disk") and not s.has("cancel"))
+        settings = wait_unobscured(ui, "installer-security", lambda s: s.has("disk encryption", "secure boot")
+                                   and automatic_unlock(s) and not s.has("erase disk") and not s.has("cancel"))
         ui.scroll("up", settings.point("secure boot"))
-        screen = ui.wait("installer-target-after-scroll", disk_page)
+        screen = wait_unobscured(ui, "installer-target-after-scroll", disk_page)
     return row_point(screen, disk)
 
 
@@ -129,11 +148,11 @@ def install(ui, ready):
         button, row = screen.point("install"), row_point(screen, disk)
         return screen.has("destination") and button and row and button[1] < row[1] and button[0] > screen.width / 2
 
-    screen = ui.wait("installer-selected", selected)
+    screen = wait_unobscured(ui, "installer-selected", selected)
     ui.click(*screen.point("install"))
     ui.pause(1)
-    confirm = ui.wait("installer-confirm", lambda s: s.has("erase disk", "cancel")
-                      and s.point("erase and install") and row_point(s, disk))
+    confirm = wait_unobscured(ui, "installer-confirm", lambda s: s.has("erase disk", "cancel")
+                              and s.point("erase and install") and row_point(s, disk))
     if confirm.has("contains data") or confirm.has("will not be encrypted"):
         raise RuntimeError("Unexpected installer confirmation")
     ui.click(*confirm.point("erase and install"))
@@ -153,7 +172,7 @@ def restart(ui):
     # The fixed restart bar stays visible even when the key is below the fold.
     if not screen.has("recovery key"):
         ui.scroll("down", screen.point("finite is installed"))
-        screen = ui.wait("installer-recovery", lambda s: s.has("recovery key", "restart now")
-                         and not shell_overlay(s) and not s.has("destination") and not s.has("disk encryption"))
+        screen = wait_unobscured(ui, "installer-recovery", lambda s: s.has("recovery key", "restart now")
+                                 and not s.has("destination") and not s.has("disk encryption"))
     ui.step("recovery-page-visible")
     ui.click(*screen.point("restart now"))

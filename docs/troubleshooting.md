@@ -137,6 +137,56 @@ The initializer will not overwrite an existing flake. For an existing
 configuration you trust, review your changes with `foundation home check`
 and run `foundation home apply` yourself.
 
+On older Finite GNOME media, a network change can leave the running Nix
+daemon with a stale copy of the resolver. If a build fails binding
+`/etc/resolv.conf` into a `.drv.chroot` with “No such file or directory”,
+connect to the network and wait for other Nix jobs to finish. Run
+`sudo systemctl restart finite-nix-daemon.service`. The restart only lasts
+until another resolver replacement. New installations follow the live
+systemd-resolved stub through the daemon's read-only `/run` mount.
+A rejected cache signature is a separate warning. Keep signature verification
+and sandboxing enabled.
+
+### Missing apps after a failed build
+
+If **Build and apply** failed before activation, your new choices may never
+have been saved. As your desktop user, run `foundation home configure`,
+reselect the missing apps, review the preview and choose **Build and apply**.
+Use `foundation home apply` only to retry the saved configuration.
+
+For a missing 1Password browser helper, follow the
+[interactive setup instructions](password-manager-host.md#finite-gnome-on-dakota).
+You can decline browser integration and still activate the selected apps.
+
+If a Dakota installation with a `release-0.6` receipt still checks `main`,
+run the corrected updater directly as your desktop user. Confirm that the
+first command reports `release-0.6` before proceeding with the second.
+
+```bash
+nix run github:closure-labs/foundation/release-0.6#home-update -- --check
+nix run github:closure-labs/foundation/release-0.6#home-update
+hash -r
+```
+
+An explicit update repairs older generated branch references even if the
+revision is current. A custom input or divergent history needs manual review.
+
+After a successful activation, check the commands and launchers in the
+active profile. The default desktop includes Nix Software Center.
+
+```bash
+hash -r
+command -v nix home-manager nix-software-center
+ls ~/.nix-profile/bin
+ls ~/.nix-profile/share/applications
+printf '%s\n' "${XDG_DATA_DIRS-}" | tr ':' '\n'
+```
+
+If a launcher exists but is missing from GNOME, sign out of GNOME and back
+in. The new session should include `$HOME/.nix-profile/share` in
+`XDG_DATA_DIRS`. Opening another terminal alone cannot refresh GNOME Shell's
+environment. Signing in again cannot restore packages absent from the profile.
+
 ### Other deployments and recovery
 
 On the separate Foundation UKI also check

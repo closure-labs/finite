@@ -340,15 +340,34 @@ installed boot, CI checks the attached images,
 formats and access modes through QEMU's monitor. Only the staging boot
 may attach the read-only update drive. The guest verifies that the EFI
 partition and encrypted root share the writable install target.
+
+Both stock and Foundation UKI jobs verify QEMU's epoll fallback before
+launching guests. On boots with a virtual TPM, the launcher blocks only
+`io_uring_setup` in QEMU to avoid a [firmware TPM command stall](https://github.com/giantswarm/vm-manager/issues/84).
+This includes the graphical installer and MOK enrollment. The recovery
+boot still runs without a TPM and uses QEMU directly. The filter changes
+neither the installed OS nor the host kernel settings.
+
 On the first installed boot, CI checks live access cleanup and signs in to
 the migrated account through GDM.
 Six offline boots check the shared store, the desktop user's Foundation
 flake and persistence of a personal edit. On a seventh boot with networking,
 the host signs in to that same account through GDM. The guest checks the
 active GNOME Shell Wayland session, automatic Foundation activation and the
-installed Home Manager generation. Both stock receipts must include the
-graphical checks. Physical display, firmware and input compatibility still
-require a hardware test.
+installed Home Manager generation. At both interactive logins CI checks the
+profile's command and application search paths in GNOME Shell, the user
+manager and a login shell. These paths must exist in the environment even
+before the first profile is created. After activation, CI checks that the
+login shell finds Nix Software Center and GIO discovers its visible launcher
+from the active generation.
+
+At both interactive logins the desktop user also builds a unique
+fixed-output derivation with substitution disabled.
+It reads the system resolver inside a sandbox without sending a DNS query.
+The guest verifies that the daemon follows the live resolver through its
+read-only `/run` mount and records `resolver-sandbox-verified`. Both stock
+receipts must include the graphical checks. Physical display, firmware and
+input compatibility still require a hardware test.
 
 Both Foundation UKI trials must also prove live AppArmor enforcement,
 service isolation and GC safety. Each successful UKI boot must pass

@@ -1,6 +1,36 @@
 #!/usr/bin/bash
 # QEMU credential. Only the observer can write to the qualification port.
 set -Eeuo pipefail
+# Verify the command's filtered store source, not just the full flake
+# checkout also included for offline personal profile generation.
+check_foundation_bundle() {
+  local bundle=$1 source=$2 file
+  for file in home.py password_manager_requirements.py password-manager-setup; do
+    [[ -f $bundle/scripts/$file && ! -L $bundle/scripts/$file ]] || return 1
+    cmp -s "$bundle/scripts/$file" "$source/scripts/$file" || return 1
+  done
+}
+
+# Run at export and again on the installed consumer. A correct locked
+# revision can still leave a personal update following the wrong branch.
+check_foundation_pin() {
+  jq -se --arg rev "$3" --slurpfile pin "$2" --slurpfile info "$1/foundation.json" \
+    --rawfile flake "$1/flake.nix" '
+    .[0] as $lock | $lock.nodes[$lock.nodes[$lock.root].inputs.foundation] as $node |
+    $pin[0] as $p | $info[0] as $i |
+    ($p.upstreamBranch // $p.releaseTag // "main") as $ref |
+    length == 1 and ($pin | length == 1) and ($info | length == 1) and
+    ($rev | test("^[0-9a-f]{40}$")) and
+    $p.rev == $rev and $i.rev == $rev and $node.locked.rev == $rev and
+    ($p.narHash | type == "string") and $i.narHash == $p.narHash and $node.locked.narHash == $p.narHash and
+    $i.version == $p.version and $i.upstreamBranch == $p.upstreamBranch and $i.releaseTag == $p.releaseTag and
+    ($p.upstreamBranch == null or ($p.releaseTag == null and ($ref | test("^release-[0-9]+[.][0-9]+$")))) and
+    $node.locked.type == "github" and $node.locked.owner == "closure-labs" and $node.locked.repo == "foundation" and
+    $node.original == {type:"github", owner:"closure-labs", repo:"foundation", ref:$ref} and
+    ([$flake | split("\n")[] | select(test("^[ \\t]*foundation[.]url[ \\t]*=")) | sub("^[ \\t]*"; "")] ==
+      ["foundation.url = \"github:closure-labs/foundation/\($ref)\";"])' "$1/flake.lock" >/dev/null
+}
+
 # Also used by the local consumer corruption tests.
 check_consumer() {
   local config=$1 finite=$2 revision=$3 expected_home=$4 file
@@ -12,14 +42,7 @@ check_consumer() {
   jq -se --arg home "$expected_home" 'length == 1 and (.[0] | .schema == 4 and .foundation == "bluefin-gnomeos" and
     .identity.username == "finite-desktop" and .identity.homeDirectory == $home)' \
     "$config/profile.json"
-  jq -se --arg rev "$revision" --slurpfile pin "$finite/foundation-source.json" \
-    --slurpfile info "$config/foundation.json" '
-    .[0] as $lock | $lock.nodes[$lock.nodes[$lock.root].inputs.foundation].locked as $locked |
-    length == 1 and ($pin | length == 1) and ($info | length == 1) and
-    $locked.owner == "closure-labs" and $locked.repo == "foundation" and
-    $locked.rev == $rev and $pin[0].rev == $rev and $info[0].rev == $rev and
-    ($locked.narHash | type == "string") and $locked.narHash == $pin[0].narHash and
-    $locked.narHash == $info[0].narHash' "$config/flake.lock"
+  check_foundation_pin "$config" "$finite/foundation-source.json" "$revision"
   for file in flake.nix flake.lock finite-template.json foundation.json modules/local.nix; do
     cmp "$config/$file" "$finite/home-manager-template/$file"
   done
@@ -53,6 +76,57 @@ check_native_store() {
   options=,$(findmnt -n -o OPTIONS --mountpoint "$target"), || return
   [[ $options != *$'\n'* && $options == *,rw,* && $options == *,nosuid,* && $options == *,nodev,* &&
      $options != *,ro,* && $options != *,noexec,* ]]
+}
+
+# A successful profile may consist entirely of substitutes. Force the
+# installed daemon to set up a fresh fixed-output sandbox on each login.
+# Read the resolver inside it without querying DNS or disclosing addresses.
+check_resolver_build() {
+  local expected_uid=$1 cli=/var/lib/finite-nix/runtime-bin/nix-build nonce output
+  [[ $UID == "$expected_uid" && $EUID == "$expected_uid" && $UID != 0 ]]
+  [[ $NIX_REMOTE == daemon && $NIX_CONF_DIR == /var/lib/finite-nix/control/config ]]
+  [[ -x $cli && $(type -P nix-build) -ef $cli ]]
+  nonce=$(< /proc/sys/kernel/random/uuid)
+  [[ $nonce =~ ^[0-9a-f-]{36}$ ]]
+  output=$("$cli" --no-out-link --option substitute false --argstr nonce "$nonce" --expr "$(cat <<'NIX'
+{ nonce }: derivation {
+  name = "finite-resolver-" + nonce;
+  system = builtins.currentSystem;
+  inherit nonce;
+  outputHashMode = "flat";
+  outputHashAlgo = "sha256";
+  outputHash = builtins.hashString "sha256" nonce;
+  builder = "/bin/sh";
+  args = [ "-ec" ''
+    test ! -e /.finite-nix
+    test ! -e /var/home/nix
+    test ! -e /nix/var/nix/db
+    ok=no
+    while read -r kind addr rest; do
+      if [ "$kind" = nameserver ] && [ -n "$addr" ]; then ok=yes; break; fi
+    done < /etc/resolv.conf
+    test "$ok" = yes
+    printf %s "$nonce" > "$out"
+  '' ];
+}
+NIX
+)")
+  [[ $output =~ ^/nix/store/[0-9a-z]{32}-finite-resolver-$nonce$ && -f $output && $(< "$output") == "$nonce" ]]
+}
+
+check_daemon_resolver() {
+  local pid resolver
+  pid=$(systemctl show -P MainPID finite-nix-daemon.service)
+  [[ $pid =~ ^[1-9][0-9]*$ ]]
+  resolver=/proc/$pid/root/etc/resolv.conf
+  [[ -L $resolver && $(readlink "$resolver") == ../run/systemd/resolve/stub-resolv.conf &&
+     -f $resolver && $resolver -ef /etc/resolv.conf ]]
+  # A file bind can still match the current inode until resolved replaces it.
+  awk '
+    $5 == "/run" && $6 ~ /(^|,)ro(,|$)/ { readonly_run = 1 }
+    $5 == "/etc/resolv.conf" || $5 == "/run/systemd/resolve/stub-resolv.conf" { pinned = 1 }
+    END { exit !(readonly_run && !pinned) }
+  ' "/proc/$pid/mountinfo"
 }
 
 active_wayland() {
@@ -95,7 +169,7 @@ shell_store() {
 }
 
 desktop_running() {
-  local properties field result shell_pid
+  local properties field result
   step=seat
   properties=$(active_wayland) || return
   step=login-account
@@ -116,6 +190,66 @@ desktop_running() {
   owned_executable "$shell_pid" "$uid" /usr/bin/gnome-shell || return
   step=shell-store
   shell_store "$shell_pid"
+}
+
+check_desktop_paths() {
+  local base=$1 commands=:$2: data=:$3:
+  [[ $commands == *:/var/lib/finite-nix/runtime-bin:* && $commands == *:"$base/.nix-profile/bin":* &&
+     $data == *:"$base/.nix-profile/share":* ]]
+}
+
+# The manager can reload its environment during activation. Check the
+# environment inherited by the actual Shell at exec as well. Never source,
+# print or export the contents of /proc/*/environ.
+check_shell_paths() {
+  local entry commands='' data=''
+  while IFS= read -r -d '' entry; do
+    case "$entry" in
+      PATH=*) commands=${entry#PATH=} ;;
+      XDG_DATA_DIRS=*) data=${entry#XDG_DATA_DIRS=} ;;
+    esac
+  done < "$2"
+  check_desktop_paths "$1" "$commands" "$data"
+}
+
+check_login_shell() {
+  local expected_uid=$1 phase=$2 profile=$HOME/.local/state/home-manager/gcroots/current-home/home-path
+  [[ $UID == "$expected_uid" && $EUID == "$expected_uid" && $UID != 0 ]]
+  shopt -q login_shell
+  check_desktop_paths "$HOME" "$PATH" "$XDG_DATA_DIRS"
+  [[ $(type -P nix) -ef /var/lib/finite-nix/runtime-bin/nix && $NIX_REMOTE == daemon ]]
+  nix --version
+  if [[ $phase == desktop ]]; then
+    [[ $(type -P foundation) -ef $profile/bin/foundation &&
+       $(type -P home-manager) -ef $profile/bin/home-manager &&
+       $(type -P nix-software-center) -ef $profile/bin/nix-software-center ]]
+    home-manager --version
+  fi
+}
+
+# The default desktop-tools capability installs Xinux. Require a visible
+# GIO entry from this generation that resolves to its executable, not a
+# same-named host application. Do not run a GUI installer or change PATH.
+check_profile_launcher() {
+  as_user /usr/bin/python3 -I -c "$(cat <<'PY'
+from pathlib import Path
+import shutil
+import sys
+from gi.repository import Gio
+
+profile = Path.home() / ".local/state/home-manager/gcroots/current-home/home-path"
+entry = profile / "share/applications/uz.xinux.NixSoftwareCenter.desktop"
+binary = profile / "bin/nix-software-center"
+for app in Gio.AppInfo.get_all():
+    if app.get_id() != entry.name or not app.should_show() or not entry.samefile(app.get_filename()):
+        continue
+    command = shutil.which(app.get_executable() or "")
+    if command and binary.samefile(command):
+        break
+else:
+    sys.exit(1)
+PY
+)"
 }
 
 # Both units are oneshots with RemainAfterExit. A failed is-active alone
@@ -163,6 +297,7 @@ trap 'printf "Dakota Foundation %s failed during %s at line %s\n" "$phase" "$ste
 [[ " $(< /proc/cmdline) " != *" dakota.live "* ]]
 step=cleanup
 check_live_cleanup /
+[[ ! -e /usr/libexec/finite/password-manager-setup && ! -L /usr/libexec/finite/password-manager-setup ]]
 step=identity
 generator=/etc/systemd/user-environment-generators/90-finite-nix
 [[ -x $generator && $generator -ef /etc/finite-nix/90-finite-nix ]]
@@ -235,7 +370,8 @@ check_home() {
       [[ $generation =~ ^/nix/store/[0-9a-z]{32}-home-manager-generation$ ]]
       # A built generation alone would miss a broken profile or PATH.
       [[ -x $link/home-path/bin/home-manager && $(type -P home-manager) -ef $link/home-path/bin/home-manager ]]
-      [[ $HOME/.nix-profile/bin/foundation -ef $link/home-path/bin/foundation ]]
+      [[ $HOME/.nix-profile/bin/foundation -ef $link/home-path/bin/foundation &&
+         $(type -P foundation) -ef $link/home-path/bin/foundation ]]
       "$link/home-path/bin/foundation" home --help
       ;;
     *)
@@ -329,11 +465,30 @@ if [[ $phase == begin || $phase == desktop ]]; then
   fi
   printf '\nFINITE_DAKOTA_BOOT_STAGE foundation-login-finished\n' >&2
   desktop_running
+  step='shell-environment'
+  check_shell_paths "$home" "/proc/$shell_pid/environ"
+  step='manager-environment'
+  as_user /usr/bin/bash -peuo pipefail -c \
+    "$(declare -f check_desktop_paths)"$'\ncheck_desktop_paths "$HOME" "$PATH" "$XDG_DATA_DIRS"'
+  step='login-shell'
+  as_user /usr/bin/bash --login -c \
+    "$(declare -f check_desktop_paths check_login_shell)"$'\nset -euo pipefail\ncheck_login_shell "$@"' check "$uid" "$phase"
+  printf '\nFINITE_DAKOTA_BOOT_STAGE session-paths-verified\n' >&2
+  if [[ $phase == desktop ]]; then
+    step='profile-launcher'
+    check_profile_launcher
+    printf '\nFINITE_DAKOTA_BOOT_STAGE profile-launcher-verified\n' >&2
+  fi
+  step='resolver-sandbox'
+  as_user /usr/bin/bash -peuo pipefail -c "$(declare -f check_resolver_build)"$'\ncheck_resolver_build "$@"' check "$uid"
+  step='resolver-mount'
+  check_daemon_resolver
+  printf '\nFINITE_DAKOTA_BOOT_STAGE resolver-sandbox-verified\n' >&2
   if [[ $phase == desktop ]]; then activated=true; fi
 fi
 
 step=verification
-as_user /usr/bin/bash -peuo pipefail -c "$(declare -f check_consumer check_home)"$'\ncheck_home "$@"' check "$uid" "$revision" "$phase" "$home"
+as_user /usr/bin/bash -peuo pipefail -c "$(declare -f check_foundation_pin check_consumer check_home)"$'\ncheck_home "$@"' check "$uid" "$revision" "$phase" "$home"
 [[ /nix -ef /var/home/nix && ! -L /nix && ! -L /var/home/nix ]]
 receipt=$(jq -cn --arg revision "$revision" --argjson activated "$activated" \
   '{revision:$revision, preset:"bluefin-gnomeos", user:"finite-desktop", seeded:true, sessionStore:true, activated:$activated}')

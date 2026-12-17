@@ -19,6 +19,55 @@ reject select_provider kit --provider other
 reject select_provider kit --provider community --migrate-storage
 reject select_provider kit --switch
 
+# Emulate root ownership only for the private target in this unprivileged fixture.
+(
+  root=$work/private
+  mkdir -p "$root/etc" "$root/run/systemd/resolve"
+  target=$root/etc/resolv.conf
+  host=$work/resolv.conf
+  stub=$root/run/systemd/resolve/stub-resolv.conf
+  stat() {
+    if [[ $* == "-c %u:%g:%h -- $target" ]]; then
+      printf '%s:0:%s\n' "${fixture_uid:-0}" "$(command stat -c %h "$target")"
+    else
+      command stat "$@"
+    fi
+  }
+  touch "$host"
+  [[ $(prepare_resolver "$host" "$target") == '-/etc/resolv.conf:/etc/resolv.conf' ]]
+  [[ ! -e $target && ! -L $target ]]
+  ln -sfT /run/systemd/resolve/stub-resolv.conf "$host"
+  bind=$(prepare_resolver "$host" "$target")
+  [[ -z $bind && -L $target && ! -e $target ]]
+  printf 'first\n' > "$stub"
+  [[ $(< "$target") == first ]]
+  printf 'second\n' > "$stub.new"
+  mv -T "$stub.new" "$stub"
+  [[ $target -ef $stub && $(< "$target") == second ]]
+  ln -sfT ../run/systemd/resolve/stub-resolv.conf "$host"
+  prepare_resolver "$host" "$target"
+  ln -P "$target" "$root/alias"
+  reject prepare_resolver "$host" "$target"
+  ln -sfT /run/other "$target"
+  reject prepare_resolver "$host" "$target"
+  ln -sfT $'../run/systemd/resolve/stub-resolv.conf\n' "$target"
+  reject prepare_resolver "$host" "$target"
+  rm "$target"
+  printf 'preserve\n' > "$target"
+  reject prepare_resolver "$host" "$target"
+  [[ $(< "$target") == preserve ]]
+  : > "$target"
+  chmod 0666 "$target"
+  reject prepare_resolver "$host" "$target"
+  chmod 0644 "$target"
+  fixture_uid=1000 reject prepare_resolver "$host" "$target"
+  ln "$target" "$root/other"
+  reject prepare_resolver "$host" "$target"
+  unlink "$root/other"
+  prepare_resolver "$host" "$target"
+  [[ -L $target && $target -ef $stub ]]
+)
+
 # An inactive unit declares a directory. An active bind can report /dev/vda3
 # for both the intended store and a different directory on the same volume.
 (

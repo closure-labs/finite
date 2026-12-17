@@ -303,23 +303,70 @@ source scripts/dakota/qualify-iso-home.sh
   done
 )
 share=$scratch/share
+bundle=$scratch/bundle
+mkdir -p "$share/foundation/scripts" "$bundle/scripts"
+for file in home.py password_manager_requirements.py password-manager-setup; do
+  echo "$file" > "$share/foundation/scripts/$file"
+  cp "$share/foundation/scripts/$file" "$bundle/scripts/"
+done
+check_foundation_bundle "$bundle" "$share/foundation"
+helper=$bundle/scripts/password-manager-setup
+echo changed > "$helper"
+if check_foundation_bundle "$bundle" "$share/foundation"; then exit 1; fi
+rm "$helper"
+if check_foundation_bundle "$bundle" "$share/foundation"; then exit 1; fi
+ln -s "$share/foundation/scripts/password-manager-setup" "$helper"
+if check_foundation_bundle "$bundle" "$share/foundation"; then exit 1; fi
 template=$share/home-manager-template
 consumer=$scratch/home-manager
 rev=0123456789abcdef0123456789abcdef01234567
 mkdir -p "$template/modules"
-for file in flake.nix customize.nix finite-template.json modules/local.nix; do
+for file in customize.nix finite-template.json modules/local.nix; do
   echo '{}' > "$template/$file"
 done
 echo '{"schema":4,"foundation":"bluefin-gnomeos","identity":{"username":"finite-desktop","homeDirectory":"/var/home/finite-desktop"}}' > "$template/profile.json"
-jq -cn --arg rev "$rev" '{rev:$rev,narHash:"sha256-example"}' > "$share/foundation-source.json"
-cp "$share/foundation-source.json" "$template/foundation.json"
-jq '{root:"r",nodes:{r:{inputs:{foundation:"source"}},source:{locked:(. + {owner:"closure-labs",repo:"foundation"})}}}' \
-  "$template/foundation.json" > "$template/flake.lock"
-cp -r "$template" "$consumer"
+pin_consumer() {
+  local ref=$1
+  jq -cn --arg rev "$rev" --arg ref "$ref" '
+    {rev:$rev,narHash:"sha256-example",version:"0.6.0"} +
+    (if $ref == "main" then {} elif $ref == "v0.6.0" then {releaseTag:$ref} else {upstreamBranch:$ref} end)' \
+    > "$share/foundation-source.json"
+  cp "$share/foundation-source.json" "$template/foundation.json"
+  jq --arg ref "$ref" '
+    {type:"github",owner:"closure-labs",repo:"foundation"} as $repo |
+    {root:"r",nodes:{r:{inputs:{foundation:"source"}},source:{
+      locked:($repo + {rev,narHash}),original:($repo + {ref:$ref})}}}' \
+    "$template/foundation.json" > "$template/flake.lock"
+  printf '{\n  inputs = {\n    foundation.url = "github:closure-labs/foundation/%s";\n  };\n}\n' "$ref" > "$template/flake.nix"
+  cp -r "$template/." "$consumer"
+}
 verify_consumer() {
-  bash -peuo pipefail -c "$(declare -f check_consumer)"$'\ncheck_consumer "$@"' \
+  bash -peuo pipefail -c "$(declare -f check_foundation_pin check_consumer)"$'\ncheck_consumer "$@"' \
     check "$consumer" "$share" "$1" "${2:-/var/home/finite-desktop}" >/dev/null
 }
+for ref in main v0.6.0 release-0.6; do
+  pin_consumer "$ref"
+  check_foundation_pin "$template" "$share/foundation-source.json" "$rev"
+  verify_consumer "$rev"
+done
+# Reproduce a broken export as well as an identical installed copy. Comparing
+# those files to each other alone would accept a silent switch back to main.
+for error in url ref both comment duplicate metadata revision; do
+  pin_consumer release-0.6
+  case "$error" in
+    url|both) sed -i 's|/release-0.6|/main|' "$template/flake.nix" ;;
+    comment) sed -i 's/foundation.url/# foundation.url/' "$template/flake.nix" ;;
+    duplicate) echo 'foundation.url = "github:closure-labs/foundation/main";' >> "$template/flake.nix" ;;
+    metadata) jq 'del(.upstreamBranch)' "$share/foundation-source.json" > "$template/foundation.json" ;;
+    revision) sed -i "s/$rev/${rev//0/a}/" "$template/flake.lock" ;;
+  esac
+  if [[ $error == ref || $error == both ]]; then
+    sed -i 's/release-0.6/main/' "$template/flake.lock"
+  fi
+  cp -r "$template/." "$consumer"
+  if check_foundation_pin "$template" "$share/foundation-source.json" "$rev" || verify_consumer "$rev"; then exit 1; fi
+done
+pin_consumer release-0.6
 verify_consumer "$rev"
 if verify_consumer "$rev" /home/finite-desktop; then exit 1; fi
 jq '.identity.homeDirectory = "/home/finite-desktop"' "$template/profile.json" > "$consumer/profile.json"
