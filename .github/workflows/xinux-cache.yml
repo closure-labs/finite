@@ -1,0 +1,79 @@
+name: Cache Foundation Software Center
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/xinux-cache.yml
+      - .tack/default.nix
+      - .tack/pins.lock.json
+      - .tack/pins.toml
+      - sources/foundation.json
+      - lib/foundation-release-info.nix
+      - lib/project-policy.nix
+      - scripts/ci/xinux-cache.py
+      - scripts/ci/runtime-cache.py
+      - scripts/ci/devenv_cache.py
+
+permissions:
+  contents: read
+concurrency:
+  group: finite-xinux-cache
+  cancel-in-progress: false
+env:
+  FINITE_CI_VARS: ${{ toJSON(vars) }}
+  # Label used by the shared cache summary writer.
+  RUNTIME_PROVIDER: xinux
+
+jobs:
+  cache:
+    if: >-
+      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'push' && github.sha == github.event.after
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    outputs:
+      digest: ${{ steps.prepare.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: image
+          resource-mode: native-qualification
+          cache-mode: none
+      - name: Realize the pinned Foundation GUI and inspect public caches
+        id: prepare
+        run: python3 scripts/ci/xinux-cache.py prepare
+      - name: Prepare the locked uploader without credentials
+        if: steps.prepare.outputs.miss == 'true'
+        run: | # zizmor: ignore[github-env]
+          devenv=$(nix build --accept-flake-config .#devenv --no-update-lock-file --no-write-lock-file --no-link --print-out-paths)
+          [[ $devenv =~ ^/nix/store/[a-z0-9]{32}-devenv[^/[:space:]]*$ ]]
+          cachix=$(nix-store --query --requisites "$devenv" | grep -E '^/nix/store/[a-z0-9]{32}-cachix-[0-9.]+-bin$')
+          test -x "$devenv/bin/devenv"
+          test -x "$cachix/bin/cachix"
+          printf '%s\n' "$devenv/bin" >>"$GITHUB_PATH"
+      - name: Publish the verified GUI closure on a cache miss
+        if: steps.prepare.outputs.miss == 'true'
+        env:
+          XINUX_DIGEST: ${{ steps.prepare.outputs.digest }}
+          FINITE_CACHIX_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        run: python3 scripts/ci/xinux-cache.py push
+
+  verify:
+    needs: cache
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: controller
+          cache-mode: none
+      - name: Verify the signed GUI without compilation on a clean runner
+        env:
+          XINUX_DIGEST: ${{ needs.cache.outputs.digest }}
+        run: python3 scripts/ci/xinux-cache.py verify

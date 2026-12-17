@@ -66,6 +66,7 @@ QUALIFICATION_ONLY = {
     'scripts/ci/inventory-evidence.py', 'scripts/ci/reuse-image-inventory.py',
     'scripts/ci/nix-cache.py', 'scripts/ci/cache-publish.py', 'scripts/ci/devenv_cache.py',
     'scripts/ci/cache-sqlite.py', 'scripts/ci/runtime-cache.py', '.github/workflows/runtime-cache.yml',
+    'scripts/ci/xinux-cache.py', '.github/workflows/xinux-cache.yml',
     'scripts/ci/ci-options.py', 'sources/secretspec.json',
     'secretspec.toml', 'devenv.nix', 'devenv.yaml', 'devenv-tasks.nix',
     'scripts/ci/prune-ci-caches.py', '.github/workflows/cache-maintenance.yml',
