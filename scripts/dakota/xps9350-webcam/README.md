@@ -15,6 +15,26 @@ cp -R /var/lib/finite-nix/xps9350-webcam "$work/"
 cd "$work/xps9350-webcam"
 ```
 
+## Finite GNOME first boot
+
+The installed ISO checks the Dell model and both ACPI device IDs before
+enabling the system service, sensor tuning and WirePlumber rules for every
+user. The rules hide raw IPU7 nodes and the HM1092 infrared feed. An existing
+Foundation policy takes precedence. No Home Manager switch or sudo prompt is
+needed for new installations.
+
+For a locally built ISO, add `--xps9350-webcam /path/to/intel_cvs.ko /path/to/libcamera.so.0.8`
+to `scripts/dakota/build-dakota-iso.sh` when building its offline payload.
+Use only independently verified inputs from a trusted build. The image
+includes both files in the authenticated offline kit. Keep signing keys off
+the ISO. The target must already trust the module signer.
+
+Stock builds contain no external module or patched library. A kernel without
+the bridge still needs the signed pair below. The service logs the missing
+driver and retries discovery at subsequent boots. An in-image driver takes
+priority. Remove the companion using the steps below after confirming native
+capture, including a second open after suspend.
+
 ## Prepare the two inputs
 
 Reuse an already qualified signed module on a machine that trusts its signer.
@@ -77,7 +97,8 @@ database stay under the machine owner's control.
 
 ```sh
 sudo systemctl disable finite-xps9350-webcam.service
-sudo rm -f /etc/systemd/system/finite-xps9350-webcam.service \
+sudo rm -f /etc/wireplumber/wireplumber.conf.d/50-finite-ipu7.conf \
+  /etc/systemd/system/finite-xps9350-webcam.service \
   /etc/systemd/user/wireplumber.service.d/71-finite-xps9350-webcam.conf \
   /etc/libcamera/ipa/softisp/ov02c10.yaml
 sudo rm -f /var/lib/finite-xps9350-webcam/{prepare-webcam,intel_cvs.ko,libcamera.so.0.8}

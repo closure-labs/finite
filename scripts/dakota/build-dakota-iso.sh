@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-    printf '%s\n' 'Usage: build-dakota-iso.sh --archive DAKOTA_BASE_OCI_TAR --integrity TYPE1_JSON --output NEW_DIRECTORY [--nix-payload TAR_GZ]'
+    printf '%s\n' 'Usage: build-dakota-iso.sh --archive DAKOTA_BASE_OCI_TAR --integrity TYPE1_JSON --output NEW_DIRECTORY [--nix-payload TAR_GZ | --xps9350-webcam SIGNED_INTEL_CVS.ko PATCHED_LIBCAMERA.so.0.8]'
 }
 
 die() {
@@ -23,12 +23,14 @@ check_hash() {
     [[ $actual == "$2" ]] || die "SHA-256 differs for $1"
 }
 
+camera=()
 archive='' integrity='' origin='' output='' payload=''
 while (($#)); do
     case "$1" in
         --archive) archive=${2:?}; shift 2 ;;
         --integrity) integrity=${2:?}; shift 2 ;;
         --nix-payload) payload=${2:?}; shift 2 ;;
+        --xps9350-webcam) camera=("${2:?}" "${3:?}"); shift 3 ;;
         --origin) origin=${2:?}; shift 2 ;;
         --output) output=${2:?}; shift 2 ;;
         --help) usage; exit 0 ;;
@@ -36,6 +38,12 @@ while (($#)); do
     esac
 done
 [[ -n $archive && -n $integrity && -n $output ]] || { usage >&2; exit 2; }
+if (( ${#camera[@]} )); then
+    [[ -z $payload ]] || die 'A prepared payload cannot be combined with webcam inputs'
+    for input in "${camera[@]}"; do
+        [[ -s $input && -f $input && ! -L $input ]] || die "Invalid webcam input: $input"
+    done
+fi
 [[ -f $archive && -f $integrity ]] || die 'The OCI archive and Type #1 receipt are required'
 [[ ! -e $output && ! -L $output ]] || die 'The output directory must be new'
 archive=$(realpath -e -- "$archive")
@@ -114,6 +122,11 @@ trap cleanup EXIT
 # ISO build needs no separate preparation or manual provider packaging.
 if [[ -z $payload ]]; then
     bash "$root/scripts/dakota/prepare-kit.sh" "$work/nix-provisioning"
+    if (( ${#camera[@]} )); then
+        webcam=$work/nix-provisioning/xps9350-webcam
+        install -m 0644 -- "${camera[0]}" "$webcam/intel_cvs.ko"
+        install -m 0644 -- "${camera[1]}" "$webcam/libcamera.so.0.8"
+    fi
     payload=$work/nix-provisioning.tar.gz
     tar -C "$work" -czf "$payload" nix-provisioning
 fi

@@ -122,6 +122,22 @@ def install_foundation(control, receipt, archive, provider):
         staged.replace(control / 'foundation.json')
 
 
+def setup_webcam(kit, sysfs=Path('/sys')):
+    # DMI alone also matches an unrelated Skylake laptop. Do not depend on
+    # driver binding here, as the CVS bridge releases the RGB sensor.
+    dmi = sysfs / 'class/dmi/id'
+    acpi = sysfs / 'bus/acpi/devices'
+    try:
+        if (not (acpi / 'INTC10DE:00').is_dir() or not (acpi / 'OVTI02C1:00').is_dir()
+                or (dmi / 'sys_vendor').read_text().strip() != 'Dell Inc.'
+                or (dmi / 'product_name').read_text().strip() != 'XPS 13 9350'):
+            return
+        script = trusted(trusted(kit, directory=True) / 'install.sh')
+        subprocess.run(['/usr/bin/bash', script, '--auto'], check=True)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f'Optional Finite webcam setup failed: {error}', flush=True)
+
+
 def provision():
     if os.geteuid() or os.getegid() or 'dakota.live' in Path('/proc/cmdline').read_text().split():
         raise PermissionError('Nix setup requires the installed system and root privileges')
@@ -162,6 +178,7 @@ def provision():
             staged.chmod(0o400)
             staged.replace(control / name)
         install_foundation(control, receipt, foundation, provider)
+        setup_webcam(kit / 'xps9350-webcam')
     archive.unlink()
     foundation.unlink()
     print(f'Finite {provider} Nix is ready')

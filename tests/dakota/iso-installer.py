@@ -146,11 +146,61 @@ touch "$control/ready"
             return subprocess.CompletedProcess(args, 0, output)
 
         self.addCleanup(os.umask, os.umask(0o077))
-        with patch.dict(boot.__globals__, SEED=self.seed, CONFIG=self.config, STATE=self.state, Path=installed_path), \
+        with patch.dict(boot.__globals__, SEED=self.seed, CONFIG=self.config, STATE=self.state, Path=installed_path,
+                        setup_webcam=lambda kit: self.assertTrue((kit / 'README.md').is_file())), \
                 patch.object(subprocess, 'run', command), \
                 patch.object(Path, 'lstat', stat), patch.object(os, 'geteuid', return_value=0), \
                 patch.object(os, 'getegid', return_value=0):
             boot()
+
+    def test_webcam_requires_matching_dmi_and_both_acpi_devices(self):
+        setup = runpy.run_path(str(ASSETS / 'first-boot.py'))['setup_webcam']
+        kit = self.root / 'nix-provisioning/xps9350-webcam'
+        sysfs = self.root / 'sys'
+        dmi = sysfs / 'class/dmi/id'
+        dmi.mkdir(parents=True)
+        (dmi / 'sys_vendor').write_text('Dell Inc.\n')
+        (dmi / 'product_name').write_text('XPS 13 9350\n')
+        devices = sysfs / 'bus/acpi/devices'
+        (devices / 'OVTI02C1:00').mkdir(parents=True)
+        with patch.dict(setup.__globals__, trusted=lambda path, **kwargs: path), patch.object(subprocess, 'run') as run:
+            setup(kit, sysfs)
+            run.assert_not_called()
+            (devices / 'INTC10DE:00').mkdir()
+            (dmi / 'product_name').write_text('Other')
+            setup(kit, sysfs)
+            run.assert_not_called()
+            (dmi / 'product_name').write_text('XPS 13 9350')
+            run.side_effect = subprocess.CalledProcessError(1, 'camera')
+            with patch('builtins.print') as log:
+                setup(kit, sysfs)
+                log.assert_called_once()
+            run.assert_called_once_with(['/usr/bin/bash', kit / 'install.sh', '--auto'], check=True)
+
+    def test_webcam_driver_selection_without_hardware(self):
+        script = (ROOT / 'scripts/dakota/xps9350-webcam/prepare-webcam').read_text()
+        sysfs = self.root / 'sys'
+        dmi = sysfs / 'class/dmi/id'
+        dmi.mkdir(parents=True)
+        (dmi / 'sys_vendor').write_text('Dell Inc.')
+        (dmi / 'product_name').write_text('XPS 13 9350')
+        for device, driver in [('OVTI02C1', 'ov02c10'), ('INTC10DE', 'intel_cvs')]:
+            node = sysfs / f'bus/acpi/devices/{device}:00/physical_node'
+            node.mkdir(parents=True)
+            (node / 'driver').symlink_to('/drivers/' + driver)
+        script = script.replace('/sys/', str(sysfs) + '/').replace('/var/lib/', str(self.root) + '/var/lib/')
+        script = script.replace('/run/finite-', str(self.root) + '/run/finite-')
+        stubs = """modinfo() { [[ $native == yes ]]; }
+modprobe() { echo "load $1"; }
+insmod() { exit 71; }
+"""
+        for native in ('yes', 'no'):
+            result = subprocess.run(['bash', '-c', 'native=' + native + '\n' + stubs + script],
+                                    check=True, capture_output=True, text=True)
+            if native == 'yes':
+                self.assertIn('load intel_cvs', result.stdout)
+            else:
+                self.assertIn('No matching intel_cvs', result.stderr)
 
     def test_vendor_cleanup_and_live_boot(self):
         tree = self.assemble()

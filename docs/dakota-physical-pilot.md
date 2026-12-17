@@ -295,8 +295,11 @@ with the matching verified kit and a full offline backup.
 
 ## Enable the webcam on a Dell XPS 13 9350 (2024)
 
-First boot also installs an optional setup script for the
-OV02C10 webcam on the Intel Lunar Lake XPS. This fix was tested with Dakota
+First boot enables the OV02C10 service and WirePlumber policy for every
+user on the Intel Lunar Lake XPS. Other models skip this step. The service
+prefers the kernel's Intel CVS bridge. If `modinfo intel_cvs` fails and the
+ISO lacks the signed fallback, the camera still needs the companion.
+See the [webcam image options](../scripts/dakota/xps9350-webcam/README.md). This fix was tested with Dakota
 `stable-20261210`, kernel 7.3.8, and libcamera 0.8.0. Follow the build and signing
 instructions in `/var/lib/finite-nix/xps9350-webcam/README.md` to obtain the
 module for the running kernel and the patched libcamera library. Enroll the
