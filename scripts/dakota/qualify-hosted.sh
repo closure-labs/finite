@@ -82,6 +82,11 @@ openssl x509 -in "$pilot/pilot.pem" -outform DER -out "$pilot/pilot.cer"
 # Package once with original modes and links. Only the installed ISO and
 # the independent UKI test runner need these bytes, never a second download.
 bash scripts/dakota/prepare-kit.sh "$work/nix-provisioning"
+# Build only against the verified base, before sealing either provider's inputs.
+python3 -IB tests/dakota/webcam-mok.py
+python3 -IB tests/dakota/webcam-kernel.py
+bash scripts/dakota/xps9350-webcam/build-camera.sh "$work/base.oci.tar" "$work/nix-provisioning/xps9350-webcam"
+python3 -IB tests/dakota/webcam-signing.py "$work/nix-provisioning/xps9350-webcam"
 tar -C "$work" -czf "$bundle/nix-provisioning.tar.gz" nix-provisioning
 bash scripts/dakota/build-dakota-iso.sh --archive "$work/base.oci.tar" \
 	--integrity "$pilot/integrity.json" --nix-payload "$bundle/nix-provisioning.tar.gz" --output "$pilot/iso"

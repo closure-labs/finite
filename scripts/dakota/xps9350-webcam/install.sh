@@ -67,9 +67,8 @@ install_file() {
     mv -fT -- "$tmp" "$dest"
 }
 policy=/etc/wireplumber/wireplumber.conf.d/50-finite-ipu7.conf
-if [[ -e $policy || -L $policy ]]; then
-    [[ ! -L $policy ]] && cmp -s -- "$source_dir/50-finite-ipu7.conf" "$policy" ||
-        die "preserving local WirePlumber policy at $policy"
+if [[ -L $policy ]] || { [[ -e $policy ]] && ! cmp -s -- "$source_dir/50-finite-ipu7.conf" "$policy"; }; then
+    die "preserving local WirePlumber policy at $policy"
 fi
 profile=/etc/libcamera/ipa/softisp/ov02c10.yaml
 if [[ -L $profile ]] || { [[ -e $profile ]] && ! cmp -s -- "$source_dir/softisp/ov02c10.yaml" "$profile"; }; then
