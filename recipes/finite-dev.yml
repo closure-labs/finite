@@ -4,7 +4,7 @@ version: 1
 name: finite
 description: Finite Vintage Dev with Bluefin DX (OSTree) and Home Manager
 base-image: ghcr.io/ublue-os/bluefin-dx
-image-version: latest@sha256:714e05f6be1ca7cd98d7943021b1b88d45cc3334b211ec6226b3ea852b654256
+image-version: latest@sha256:d01e0719f899148c5b3814389a887af542b43839afd5e7aaa0c77040f3d3dae3
 blue-build-tag: v0.9.42
 cosign-version: 3.1.6@sha256:7d08ec40d6f6fd9ced81a498c367ee6d4dd90d73218f58a791f78661bdbef769
 alt-tags: [finite-vintage-dev, finite-dev]
