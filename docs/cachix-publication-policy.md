@@ -1,7 +1,7 @@
 # Finite binary cache policy
 
 The public substituter is `https://finite-os.cachix.org`. The shared setup
-action applies its pinned public key to every Nix CI job. Two workflows use the
+action applies its pinned public key to every Nix CI job. Three workflows use the
 same upload credential with separate sets of allowed outputs.
 
 ## Build signatures
@@ -66,6 +66,24 @@ paths, realization time and clean substitution time. The avoided build time
 counts only the CLI and library when Nix reported local build timing and CPU
 usage. A warm writer has no fresh compilation measurement. Neither the size
 nor the time is an estimate of total CI savings.
+
+## Foundation Software Center
+
+[Cache Foundation Software Center](../.github/workflows/xinux-cache.yml)
+runs on canonical `main` pushes that change the pinned Foundation input,
+its selection policy or the cache implementation. It requires the matching
+Foundation release receipt. Its sole upload root is the Rust GUI inside
+Foundation’s Xinux Software Center package. The small launcher wrapper
+can vary with the personal Foundation command. The GUI can be shared across
+those wrappers, saving the first login a Rust build on a cache hit.
+
+This writer uses the existing `finite-os` credential only after a confirmed
+miss and applies the same anonymous metadata and digest checks as the runtime
+writer. The GUI closure is limited to **1,024 paths and 3 GiB** uncompressed.
+A separate clean runner must substitute the exact GUI with builds disabled,
+match the full closure receipt and verify the Finite signature. No new
+substituter, signing key or credential in Foundation is required.
+A cold cache can still result in a local build.
 
 ## Small CI check results
 
