@@ -45,6 +45,32 @@ jobs:
         if: steps.resolve.outputs.held_for_signature == '{}'
         run: echo 'Both upstream digests have authenticated publisher signatures.'
 
+  dakota:
+    name: Resolve Dakota stable
+    if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: dakota-upstream-observation
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: controller
+      - name: Compare the signed Dakota stable image with Finite GNOME
+        run: nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py dakota
+      - name: Save verified Dakota release and image metadata
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dakota-upstream-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .bluebuild/dakota-upstream-check.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
+
   update:
     name: Propose and validate approved digest changes
     needs: check

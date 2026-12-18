@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dakota stable installer observation fixtures, with no network."""
+"""Dakota stable image and installer observation fixtures, with no network."""
 import base64
 import hashlib
 import io
@@ -7,16 +7,20 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, call, patch
 import zipfile
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/ci'))
+import dakota_upstream as upstream
+
 watch = runpy.run_path(str(ROOT / 'scripts/ci/dakota-uki-watch.py'))
 REPO, SOURCE, WORKFLOW = (watch[key] for key in ('REPO', 'INSTALLER', 'WORKFLOW'))
 TYPE1 = """class Installer:
@@ -30,6 +34,84 @@ UKI = """class Installer:
     def _move(self):
         run('ukify', 'build', '--output', f'{e}/EFI/Linux/os.efi')
 """
+
+
+class StableImageTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.source = self.root / 'sources/dakota.json'
+        self.source.parent.mkdir()
+        self.pin = {'image': upstream.IMAGE, 'repository': upstream.WEB, 'release': 'stable-20261215',
+                    'osVersion': '20261212', 'revision': 'a' * 40,
+                    'digest': 'sha256:' + hashlib.sha256(b'base').hexdigest(),
+                    'update': {'digest': 'sha256:' + hashlib.sha256(b'older').hexdigest()}}
+        self.source.write_text(json.dumps(self.pin))
+        self.tag, self.revision = 'stable-20261217', 'c' * 40
+        self.inspect = Mock(return_value=b'hotfix')
+        self.proof = {'workflowRevision': 'd' * 40, 'osVersion': '20261217'}
+
+    def read(self, endpoint):
+        return {f'{REPO}/releases/latest': {'tag_name': self.tag, 'draft': False, 'prerelease': False,
+                                            'target_commitish': 'testing'},
+                f'{REPO}/commits/{self.tag}': {'sha': self.revision}}[endpoint]
+
+    def test_hotfix_emits_warning_and_leaves_pins_unchanged(self):
+        digest = 'sha256:' + hashlib.sha256(b'hotfix').hexdigest()
+        with patch.object(subprocess, 'check_output', return_value=json.dumps(self.proof)) as verify, \
+                patch('builtins.print') as warning:
+            result = upstream.observe(self.root, self.inspect, self.read)
+        self.assertTrue(result['changed'])
+        self.assertEqual(result['candidate'], dict(self.proof, digest=digest, release=self.tag, revision=self.revision))
+        self.assertEqual(self.inspect.call_args_list, [
+            call('ghcr.io/projectbluefin/dakota:' + tag, raw=True) for tag in ('stable', self.revision)])
+        self.assertEqual(verify.call_args.args[0][-3:], ['observe', digest, self.revision])
+        self.assertIn('::warning file=sources/dakota.json::', warning.call_args.args[0])
+        self.assertEqual(self.source.read_text(), json.dumps(self.pin))
+
+    def test_current_base_still_requires_verification(self):
+        self.tag, self.revision = self.pin['release'], self.pin['revision']
+        self.inspect.return_value = b'base'
+        proof = {'workflowRevision': self.revision, 'osVersion': self.pin['osVersion']}
+        with patch.object(subprocess, 'check_output', return_value=json.dumps(proof)) as verify:
+            self.assertFalse(upstream.observe(self.root, self.inspect, self.read)['changed'])
+            verify.assert_called_once()
+            verify.side_effect = subprocess.CalledProcessError(1, 'cosign')
+            with self.assertRaises(subprocess.CalledProcessError):
+                upstream.observe(self.root, self.inspect, self.read)
+
+    def test_rollback_retargeting_and_inconsistent_promotion_fail(self):
+        with patch.object(subprocess, 'check_output', return_value=json.dumps(self.proof)) as verify:
+            for tag in ('testing', 'stable-20261201'):
+                self.tag = tag
+                with self.assertRaises(ValueError):
+                    upstream.observe(self.root, self.inspect, self.read)
+            self.tag = 'stable-20261217'
+            self.inspect.side_effect = [b'base', b'hotfix']
+            with self.assertRaisesRegex(ValueError, 'does not match'):
+                upstream.observe(self.root, self.inspect, self.read)
+            verify.assert_not_called()
+            self.inspect.side_effect = None
+            self.inspect.return_value = b'older'
+            with self.assertRaisesRegex(ValueError, 'rollback'):
+                upstream.observe(self.root, self.inspect, self.read)
+            self.tag = self.pin['release']
+            self.inspect.return_value = b'hotfix'
+            with self.assertRaisesRegex(ValueError, 'changed in place'):
+                upstream.observe(self.root, self.inspect, self.read)
+
+    def test_read_only_job_is_independent_of_classic_and_dx(self):
+        workflow = yaml.safe_load((ROOT / '.github/workflows/update-bluefin.yml').read_text())
+        job = workflow['jobs']['dakota']
+        self.assertEqual(job['name'], 'Resolve Dakota stable')
+        self.assertNotIn('needs', job)
+        self.assertEqual(job.get('permissions', workflow['permissions']), {'contents': 'read'})
+        self.assertIn("github.ref == 'refs/heads/main'", job['if'])
+        self.assertIn("github.repository == 'closure-labs/finite'", job['if'])
+        self.assertEqual(workflow['jobs']['update']['needs'], 'check')
+        self.assertTrue(any(step.get('run', '').endswith('bluefin-upstream.py dakota') for step in job['steps']))
+        self.assertEqual(job['steps'][-1]['with']['path'], '.bluebuild/dakota-upstream-check.json')
 
 
 class DakotaWatchTests(unittest.TestCase):
@@ -170,6 +252,94 @@ class QualifiedImageTests(unittest.TestCase):
             subprocess.run(['bash', '-ec', summary['run']], env=dict(env, ISO_SHA256=digest), check=True)
             self.assertIn(env['ISO_URL'], output.read_text())
             self.assertIn(digest, output.read_text())
+
+
+class UpstreamVerificationTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.work = Path(temp.name)
+        self.pin = json.loads((ROOT / 'sources/dakota.json').read_text())
+        self.digest = 'sha256:' + '1' * 64
+        self.source = 'a' * 40
+        self.workflow = 'b' * 40
+        self.version = '20260101'
+        for name, body in {
+            'cosign': '''
+operation=$1
+case "$operation" in
+  verify) [[ $2 == --new-bundle-format=false && $SIGNED == yes ]]; shift 2 ;;
+  verify-attestation) [[ $2 == --type && $3 == slsaprovenance1 ]]; shift 3 ;;
+  *) exit 2 ;;
+esac
+[[ $# == 5 && $1 == --certificate-identity && $2 == "$IDENTITY" &&
+   $3 == --certificate-oidc-issuer && $4 == "$ISSUER" && $5 == "$REFERENCE" ]]
+echo "$operation" >> "$CALLS"
+if [[ $operation == verify-attestation ]]; then cat "$ATTESTATION"; fi''',
+            'skopeo': '''
+[[ "$*" == "inspect --config docker://$REFERENCE" ]]
+echo inspect >> "$CALLS"
+cat "$CONFIG"''',
+        }.items():
+            tool = self.work / name
+            tool.write_text('#!' + shutil.which('bash') + '\nset -eu\n' + body + '\n')
+            tool.chmod(0o755)
+
+    def verify(self, *args, subject_digest=None, image_revision=None, workflows=None,
+               workflow_ref='refs/heads/testing', signed=True):
+        repo = self.pin['repository']
+        image = self.pin['image']
+        config = {'os': 'linux', 'architecture': 'amd64', 'config': {'Labels': {
+            'containers.bootc': '1', 'org.opencontainers.image.source': repo,
+            'org.opencontainers.image.revision': image_revision or self.source,
+            'org.opencontainers.image.version': self.version}}}
+        statement = {
+            'predicateType': 'https://slsa.dev/provenance/v1',
+            'subject': [{'name': image, 'digest': {'sha256': (subject_digest or self.digest)[7:]}}],
+            'predicate': {'buildDefinition': {
+                'externalParameters': {'workflow': {'repository': repo, 'path': '.github/workflows/publish.yml',
+                                                    'ref': workflow_ref}},
+                'resolvedDependencies': [{'uri': f'git+{repo}@{workflow_ref}', 'digest': {'gitCommit': sha}}
+                                         for sha in (workflows or [self.workflow])]}}}
+        attestation, config_file, calls = (self.work / name for name in ('attestation', 'config', 'calls'))
+        attestation.write_text(json.dumps({'payload': base64.b64encode(json.dumps(statement).encode()).decode()}))
+        config_file.write_text(json.dumps(config))
+        calls.write_text('')
+        env = {'PATH': str(self.work) + os.pathsep + os.environ['PATH'], 'REFERENCE': f'{image}@{self.digest}',
+               'IDENTITY': self.pin['certificateIdentity'], 'ISSUER': self.pin['issuer'], 'SIGNED': 'yes' if signed else 'no',
+               'CALLS': str(calls), 'CONFIG': str(config_file), 'ATTESTATION': str(attestation)}
+        return subprocess.run(['bash', ROOT / 'scripts/dakota/upstream.sh', *args],
+                              capture_output=True, text=True, env=env, timeout=10)
+
+    def test_observe_requires_matching_image_and_unique_signed_hotfix_workflow(self):
+        args = ('observe', self.digest, self.source)
+        result = self.verify(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {'workflowRevision': self.workflow, 'osVersion': self.version})
+        self.assertEqual((self.work / 'calls').read_text().splitlines(), ['verify', 'verify-attestation', 'inspect'])
+        for changed in ({'signed': False}, {'subject_digest': 'sha256:' + '2' * 64}, {'image_revision': self.workflow},
+                        {'workflow_ref': 'refs/heads/untrusted'}, {'workflows': [self.workflow, self.source]}):
+            with self.subTest(changed=changed):
+                result = self.verify(*args, **changed)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, '')
+
+    def test_observe_cannot_request_an_archive(self):
+        target = self.work / 'image.tar'
+        result = self.verify('observe', self.digest, self.source, '--archive', target)
+        self.assertEqual(result.returncode, 2)
+        self.assertFalse(target.exists())
+        self.assertEqual((self.work / 'calls').read_text(), '')
+
+    def test_both_pinned_variants_require_their_reviewed_workflow_revision(self):
+        for variant, selected in [('base', self.pin), ('update', self.pin['update'])]:
+            with self.subTest(variant=variant):
+                self.digest, self.source = selected['digest'], selected['revision']
+                self.workflow = selected.get('workflowRevision', self.source)
+                result = self.verify(variant)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), self.pin['image'] + '@' + self.digest)
+                self.assertNotEqual(self.verify(variant, workflows=['e' * 40]).returncode, 0)
 
 
 if __name__ == '__main__':

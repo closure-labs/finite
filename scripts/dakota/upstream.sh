@@ -6,7 +6,14 @@ pin=$root/sources/dakota.json
 variant=${1:-base}
 case "$variant" in
   base | update) if (($#)); then shift; fi ;;
-  *) printf 'Usage: upstream.sh [base|update] [--archive NEW_OCI_TAR]\n' >&2; exit 2 ;;
+  observe)
+    # Only pinned inputs may be archived. Discovery returns metadata only.
+    [[ $# == 3 ]] || exit 2
+    digest=$2
+    revision=$3
+    shift 3
+    ;;
+  *) printf 'Usage: upstream.sh [base|update] [--archive NEW_OCI_TAR] | observe DIGEST SOURCE_SHA\n' >&2; exit 2 ;;
 esac
 archive=
 if (($#)); then
@@ -28,37 +35,51 @@ jq -e --arg signer "$signer" --arg issuer "$issuer" '
   and ([.release, .update.release] | all(test("^stable-[0-9]{8}$")))
   and .release > .update.release and .digest != .update.digest
 ' "$pin" >/dev/null
-selected=$(jq -ec --arg variant "$variant" 'if $variant == "base" then . else .update end' "$pin")
-digest=$(jq -er .digest <<<"$selected")
-release=$(jq -er .release <<<"$selected")
-revision=$(jq -er .revision <<<"$selected")
 # A release dispatch can build a specific hotfix source from a workflow commit
 # on testing. The signed image binds the source and the SLSA binds the workflow.
-workflow_revision=$(jq -er '.workflowRevision // .revision' <<<"$selected")
-[[ $digest =~ ^sha256:[0-9a-f]{64}$ && $revision =~ ^[0-9a-f]{40}$ &&
-   $workflow_revision =~ ^[0-9a-f]{40}$ && $release =~ ^stable-[0-9]{8}$ ]]
+expected_workflow=
+if [[ $variant != observe ]]; then
+  selected=$(jq -ec --arg variant "$variant" 'if $variant == "base" then . else .update end' "$pin")
+  digest=$(jq -er .digest <<<"$selected")
+  revision=$(jq -er .revision <<<"$selected")
+  expected_workflow=$(jq -er '.workflowRevision // .revision' <<<"$selected")
+  [[ $expected_workflow =~ ^[0-9a-f]{40}$ ]]
+fi
+[[ $digest =~ ^sha256:[0-9a-f]{64}$ && $revision =~ ^[0-9a-f]{40}$ ]]
 reference=$image@$digest
 identity=(--certificate-identity "$signer" --certificate-oidc-issuer "$issuer")
 
 # Dakota publishes the image signature under the legacy .sig tag and SLSA as an OCI referrer.
 cosign verify --new-bundle-format=false "${identity[@]}" "$reference" > /dev/null
-cosign verify-attestation --type slsaprovenance1 "${identity[@]}" "$reference" |
-  jq -es --arg name "$image" --arg digest "${digest#sha256:}" \
-    --arg repo "$repository" --arg ref "$workflow_ref" --arg revision "$workflow_revision" '
-      any(.[].payload | @base64d | fromjson;
+workflow_revision=$(cosign verify-attestation --type slsaprovenance1 "${identity[@]}" "$reference" |
+  jq -ers --arg name "$image" --arg digest "${digest#sha256:}" \
+    --arg repo "$repository" --arg ref "$workflow_ref" --arg expected "$expected_workflow" '
+      [.[].payload | @base64d | fromjson | select(
         .predicateType == "https://slsa.dev/provenance/v1" and
         any(.subject[]; .name == $name and .digest.sha256 == $digest) and
         .predicate.buildDefinition.externalParameters.workflow.repository == $repo and
         .predicate.buildDefinition.externalParameters.workflow.path == ".github/workflows/publish.yml" and
-        .predicate.buildDefinition.externalParameters.workflow.ref == $ref and
-        any(.predicate.buildDefinition.resolvedDependencies[];
-          .uri == ("git+" + $repo + "@" + $ref) and .digest.gitCommit == $revision))' > /dev/null
-skopeo inspect --config "docker://$reference" |
-  jq -e --arg repo "$repository" --arg revision "$revision" '
-    .os == "linux" and .architecture == "amd64" and
-    .config.Labels["containers.bootc"] == "1" and
-    .config.Labels["org.opencontainers.image.source"] == $repo and
-    .config.Labels["org.opencontainers.image.revision"] == $revision' > /dev/null
+        .predicate.buildDefinition.externalParameters.workflow.ref == $ref)
+       | .predicate.buildDefinition.resolvedDependencies[]
+       | select(.uri == ("git+" + $repo + "@" + $ref)) | .digest.gitCommit
+       | select($expected == "" or . == $expected)]
+      | unique | if length == 1 then .[0] else error("Missing or ambiguous Dakota provenance") end')
+[[ $workflow_revision =~ ^[0-9a-f]{40}$ ]]
+version=$(skopeo inspect --config "docker://$reference" |
+  jq -er --arg repo "$repository" --arg revision "$revision" '
+    if .os == "linux" and .architecture == "amd64" and
+       .config.Labels["containers.bootc"] == "1" and
+       .config.Labels["org.opencontainers.image.source"] == $repo and
+       .config.Labels["org.opencontainers.image.revision"] == $revision
+    then .config.Labels["org.opencontainers.image.version"] // ""
+    else error("Unexpected Dakota image platform, source or revision") end')
+
+if [[ $variant == observe ]]; then
+  [[ $version =~ ^[0-9]{8}$ ]]
+  jq -n --arg workflowRevision "$workflow_revision" --arg osVersion "$version" \
+    '{workflowRevision: $workflowRevision, osVersion: $osVersion}'
+  exit 0
+fi
 
 if [[ -n $archive ]]; then
   umask 077

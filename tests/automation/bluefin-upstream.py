@@ -583,17 +583,22 @@ class BluefinTests(unittest.TestCase):
             self.assertEqual(upstream.recover(self.root)['channels']['finite-native-dev'], 'superseded')
             run.assert_not_called()
 
-    def test_freshness_uses_successful_check_job_even_if_parent_failed(self):
+    def test_freshness_accepts_independent_resolutions_even_if_both_parent_runs_failed(self):
         now = datetime(2026, 9, 7, 12, tzinfo=timezone.utc)
         run = {'id': 12, 'created_at': '2026-09-07T10:00:00Z', 'conclusion': 'failure'}
         job = {'name': 'Resolve Bluefin upstream', 'conclusion': 'success', 'completed_at': '2026-09-07T10:05:00Z',
                'html_url': 'https://github.com/check', 'steps': [
                    {'name': 'Resolve configured Bluefin linux/amd64 digests', 'conclusion': 'success'}]}
-        with patch.object(upstream, 'github', side_effect=[{'workflow_runs': [run]}, {'jobs': [job]}]):
-            self.assertEqual(upstream.freshness(now)['last_success'], job['completed_at'])
+        later = {**run, 'id': 13, 'created_at': '2026-09-07T11:00:00Z'}
+        dakota = {'name': 'Resolve Dakota stable', 'conclusion': 'success', 'completed_at': '2026-09-07T11:05:00Z',
+                  'html_url': 'https://github.com/dakota'}
+        with patch.object(upstream, 'github', side_effect=[{'workflow_runs': [later, run]},
+                                                           {'jobs': [dakota]}, {'jobs': [job]}]):
+            self.assertEqual(upstream.freshness(now), {'last_success': job['completed_at'], 'url': job['html_url'],
+                             'dakota_last_success': dakota['completed_at'], 'dakota_url': dakota['html_url']})
         job['conclusion'] = 'failure'
-        with patch.object(upstream, 'github', side_effect=[{'workflow_runs': [run]}, {'jobs': [job]}]):
-            with self.assertRaises(RuntimeError):
+        with patch.object(upstream, 'github', side_effect=[{'workflow_runs': [run]}, {'jobs': [job, dakota]}]):
+            with self.assertRaisesRegex(RuntimeError, 'both configured Bluefin signatures'):
                 upstream.freshness(now)
         with patch.object(upstream, 'github', return_value={'workflow_runs': []}):
             with self.assertRaises(RuntimeError):
@@ -605,16 +610,36 @@ class BluefinTests(unittest.TestCase):
         job = {'name': 'Resolve Bluefin upstream', 'conclusion': 'success', 'completed_at': '2026-09-07T10:05:00Z',
                'html_url': 'https://github.com/check', 'steps': [
                    {'name': 'Check configured Bluefin Classic and DX signatures', 'conclusion': 'success'}]}
+        dakota = {**job, 'name': 'Resolve Dakota stable'}
         for conclusion in (None, 'skipped', 'success'):
             steps = job['steps'] + ([{'name': 'Confirm both configured Bluefin signatures', 'conclusion': conclusion}]
                                     if conclusion is not None else [])
             with self.subTest(conclusion=conclusion), patch.object(upstream, 'github', side_effect=[
-                    {'workflow_runs': [run]}, {'jobs': [{**job, 'steps': steps}]}]):
+                    {'workflow_runs': [run]}, {'jobs': [{**job, 'steps': steps}, dakota]}]):
                 if conclusion == 'success':
                     self.assertEqual(upstream.freshness(now)['last_success'], job['completed_at'])
                 else:
                     with self.assertRaisesRegex(RuntimeError, 'both configured Bluefin signatures'):
                         upstream.freshness(now)
+
+    def test_freshness_requires_a_successful_in_window_dakota_resolution(self):
+        now = datetime(2026, 9, 7, 12, tzinfo=timezone.utc)
+        run = {'id': 12, 'created_at': '2026-09-06T11:55:00Z', 'conclusion': 'success'}
+        classic = {'name': 'Resolve Bluefin upstream', 'conclusion': 'success', 'completed_at': '2026-09-06T12:00:00Z',
+                   'html_url': 'https://github.com/classic', 'steps': [
+                       {'name': 'Confirm both configured Bluefin signatures', 'conclusion': 'success'}]}
+        dakota = {**classic, 'name': 'Resolve Dakota stable'}
+        cases = ([], [{**dakota, 'conclusion': 'skipped'}], [{**dakota, 'conclusion': 'failure'}],
+                 [{**dakota, 'name': 'Propose Dakota stable update'}],
+                 [{**dakota, 'completed_at': '2026-09-06T11:59:59Z'}],
+                 [{**dakota, 'completed_at': '2026-09-07T12:00:01Z'}])
+        for jobs in cases:
+            with self.subTest(jobs=jobs), patch.object(upstream, 'github', side_effect=[
+                    {'workflow_runs': [run]}, {'jobs': [classic, *jobs]}]):
+                with self.assertRaisesRegex(RuntimeError, 'No check verified Dakota stable'):
+                    upstream.freshness(now)
+        with patch.object(upstream, 'github', side_effect=[{'workflow_runs': [run]}, {'jobs': [classic, dakota]}]):
+            self.assertEqual(upstream.freshness(now)['dakota_last_success'], '2026-09-06T12:00:00Z')
 
     def prepare(self, publish=True):
         with patch.dict(os.environ, GITHUB_SHA='f' * 40), patch.object(publication.upstream, 'inspect', side_effect=self.published), patch.object(publication.subprocess, 'run'):

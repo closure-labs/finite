@@ -337,11 +337,34 @@ channel change. Both developer profiles continue to follow Bluefin DX.
 nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py stable-pilot
 ```
 
+**Resolve Dakota stable** runs independently in the same four-hour workflow.
+It resolves the latest [Dakota release](https://github.com/projectbluefin/dakota/releases/latest)
+to its source commit and requires that commit's image and
+`ghcr.io/projectbluefin/dakota:stable` to have the same digest. The job verifies
+the publisher signature, SLSA workflow and Linux amd64 bootc image labels
+using the same checks as qualification. A hotfix can have distinct source
+and publishing workflow commits. The image version can predate the release.
+
+When the digest differs from the base in `sources/dakota.json`, the job warns
+and records the candidate in its summary and a 14-day `dakota-upstream-*`
+artifact. A rollback, a changed release under the same tag, conflicting
+aliases or failed verification fails the check. The Classic and DX proposal
+can still proceed. To check Dakota locally, run
+
+```bash
+nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py dakota
+```
+
+The observer leaves the base and offline switch fixture unchanged. To
+advance the base, refresh the native image, boot files, installer and
+kernel-specific inputs together in a [Finite GNOME qualification PR](dakota-physical-pilot.md#qualify-and-publish-an-image).
+The Classic and DX recipe updater has no authority to promote Dakota.
+
 [Bluefin upstream check freshness](https://github.com/closure-labs/finite/actions/workflows/upstream-health.yml)
-runs daily at 07:11 UTC and fails if no poll verified both configured signatures in
-24 hours. It checks the confirmation step in the short resolution job, so a
-partial poll does not hide an unsigned family and an unrelated PR validation
-failure does not hide a complete poll. GitHub can delay scheduled
+runs daily at 07:11 UTC. It requires both the Classic and DX signature
+confirmation and a successful Dakota check in the last 24 hours. The two
+jobs may succeed in separate runs, even if proposal validation fails.
+GitHub can delay scheduled
 workflows; this monitor exposes stale checks when it runs but cannot guarantee
 alerts during a platform-wide Actions outage. The daily full build remains at
 08:17 UTC.

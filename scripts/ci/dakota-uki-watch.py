@@ -15,18 +15,14 @@ import time
 import zipfile
 
 import github_api
+from dakota_upstream import REPO, REVISION, UPSTREAM, WEB, stable_release
 
-UPSTREAM = 'projectbluefin/dakota'
-REPO = f'repos/{UPSTREAM}'
-WEB = f'https://github.com/{UPSTREAM}'
 ISSUE = 2017
 WORKFLOW = '.github/workflows/daily-iso.yml'
 INSTALLER = 'files/live-iso/installer/daemon.py'
 IMAGE = 'ghcr.io/projectbluefin/dakota-nvidia:stable'
 ISO = 'https://projectbluefin.dev/bluefin-stable-x86_64.iso'
 ISO_METADATA = 'bluefin-stable-x86_64.iso.json'
-RELEASE = re.compile(r'stable-[0-9]{8}')
-REVISION = re.compile(r'[0-9a-f]{40}')
 DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
 ARCHIVE_LIMIT = 256 * 1024
 
@@ -130,15 +126,9 @@ def find_stable_build(read, download):
 
 def observe(read, download):
     issue = read(f'{REPO}/issues/{ISSUE}')
-    release = read(f'{REPO}/releases/latest')
-    tag = release.get('tag_name')
-    if (issue.get('number') != ISSUE or issue.get('state') not in ('open', 'closed')
-            or not matches(RELEASE, tag) or release.get('draft') is not False
-            or release.get('prerelease') is not False):
-        raise ValueError('Unexpected Dakota issue or stable release metadata')
-    revision = read(f'{REPO}/commits/{tag}').get('sha')
-    if not matches(REVISION, revision):
-        raise ValueError('Cannot resolve Dakota stable release tag')
+    if issue.get('number') != ISSUE or issue.get('state') not in ('open', 'closed'):
+        raise ValueError('Unexpected Dakota issue metadata')
+    tag, revision = stable_release(read)
     build = None
     observation = 'No recent retained stable ISO build evidence'
     try:
