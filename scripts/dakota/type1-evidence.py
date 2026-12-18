@@ -27,6 +27,7 @@ def boot_inputs(rootfs):
         kernel,
         kernel.with_name("initramfs.img"),
         rootfs / "usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed",
+        rootfs / "usr/libexec/fwupd/efi/fwupdx64.efi.signed",
         rootfs / "usr/lib/dakota/secure-boot/dakota-secure-boot.der",
     )
     for path in paths:
@@ -63,7 +64,7 @@ def verify(archive, receipt, certificate, scratch, variant):
         subprocess.run(["umoci", "unpack", "--rootless", "--image", f"{work / 'oci'}:candidate",
                         work / "bundle"], check=True)
         rootfs = work / "bundle/rootfs"
-        kernel, initrd, loader, der = boot_inputs(rootfs)
+        kernel, initrd, loader, fwupd, der = boot_inputs(rootfs)
         branding.check_root(rootfs, selected)
         if oci.sha256(initrd) != selected["nativeInitrdSha256"]:
             raise ValueError("Type 1 initramfs differs from the pinned Finite image")
@@ -82,7 +83,7 @@ def verify(archive, receipt, certificate, scratch, variant):
         verification_certificate.write_bytes(pem)
         subprocess.run(["openssl", "x509", "-in", verification_certificate, "-checkend", "0", "-noout"],
                        check=True)
-        for executable in (kernel, loader):
+        for executable in (kernel, loader, fwupd):
             subprocess.run(["sbverify", "--cert", verification_certificate, executable], check=True)
         files = {str(path.relative_to(rootfs)): oci.sha256(path) for path in (kernel, initrd, loader)}
     if oci.sha256(archive) != archive_hash or oci.sha256(bootc) != importer_hash:

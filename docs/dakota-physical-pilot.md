@@ -236,6 +236,14 @@ system-wide. GNOME, terminals and user services retain the normal system root.
 The Nix daemon still runs in its own private service root. Finite signs the
 derived image separately. Dakota's signature covers the original base only.
 
+The layer also links `/usr/libexec/fwupd/efi/shimx64.efi.signed` to Dakota's
+signed shim. When scheduling a firmware update under Secure Boot, `fwupd`
+can check the shim's revocation policy and copy it to the EFI system
+partition even if `EFI/org.gnome.os/shimx64.efi` is missing. This works
+when the machine starts through `EFI/BOOT/BOOTX64.EFI`. Qualification checks
+the link on each installed boot and verifies the firmware updater's signature
+against the Dakota certificate for both images.
+
 The display name is **Finite** and the image name is `finite`. The internal
 Dakota IDs stay the same for bootc, as do the Bluefin Secure Boot key and
 the `bluefin-gnomeos` Foundation preset. The installer keeps the original
