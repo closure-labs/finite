@@ -15,6 +15,25 @@ from native_oci import CONFIG, descriptor, encoded
 
 
 class Type1BootTests(unittest.TestCase):
+    def test_fwupd_requires_the_unpacked_dakota_shim(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            shim = root / "usr/lib/dakota/secure-boot/shimx64.efi"
+            link = root / "usr/libexec/fwupd/efi/shimx64.efi.signed"
+            shim.parent.mkdir(parents=True)
+            link.parent.mkdir(parents=True)
+            check = EVIDENCE["check_fwupd_shim"]
+            link.symlink_to("../../../lib/dakota/secure-boot/shimx64.efi")
+            with self.assertRaisesRegex(ValueError, "fwupd shim"):
+                check(root)
+            shim.write_bytes(b"vendor shim")
+            check(root)
+            link.unlink()
+            link.with_name("fwupdx64.efi.signed").write_bytes(b"updater")
+            link.symlink_to("fwupdx64.efi.signed")
+            with self.assertRaisesRegex(ValueError, "fwupd shim"):
+                check(root)
+
     def test_boot_inputs_reject_a_uki_or_missing_file(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

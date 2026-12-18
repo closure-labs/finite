@@ -18,6 +18,15 @@ import native_layer
 import branding
 
 
+def check_fwupd_shim(rootfs):
+    # Resolve the link against the unpacked vendor files before building the ISO.
+    shim = rootfs / "usr/lib/dakota/secure-boot/shimx64.efi"
+    link = rootfs / "usr/libexec/fwupd/efi/shimx64.efi.signed"
+    if (not shim.is_file() or shim.resolve() != shim or not shim.stat().st_size
+            or not link.is_symlink() or link.readlink().is_absolute() or link.resolve() != shim):
+        raise ValueError("The fwupd shim must link to the image's Dakota shim")
+
+
 def boot_inputs(rootfs):
     kernels = list((rootfs / "usr/lib/modules").glob("*/vmlinuz"))
     if len(kernels) != 1 or list((rootfs / "boot/EFI/Linux").glob("*.efi")):
@@ -65,6 +74,7 @@ def verify(archive, receipt, certificate, scratch, variant):
                         work / "bundle"], check=True)
         rootfs = work / "bundle/rootfs"
         kernel, initrd, loader, fwupd, der = boot_inputs(rootfs)
+        check_fwupd_shim(rootfs)
         branding.check_root(rootfs, selected)
         if oci.sha256(initrd) != selected["nativeInitrdSha256"]:
             raise ValueError("Type 1 initramfs differs from the pinned Finite image")
