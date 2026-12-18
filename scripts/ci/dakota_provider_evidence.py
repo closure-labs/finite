@@ -98,6 +98,21 @@ def validate(receipt, checkpoint, attempt):
         validate_stock(targets['stock']['result'], provider, iso, kit, revision)
 
 
+def validate_base_shims(receipt, verifier):
+    expected = verifier['bootFiles']['usr/lib/dakota/secure-boot/shimx64.efi']
+    if not isinstance(expected, str) or not re.fullmatch(r'[0-9a-f]{64}', expected):
+        raise ValueError('Invalid Dakota shim pin')
+    for provider in PROVIDERS:
+        boots = receipt['providers'][provider]['stock']['result']['bootTests']
+        for phase in PHASES:
+            # Only the offline switch boots a different image with its own shim.
+            if phase == 'updated':
+                continue
+            files = boots[phase].get('bootFiles')
+            if not isinstance(files, dict) or files.get('shimSha256') != expected:
+                raise ValueError(f'{provider} booted shim differs from the Dakota base pin in {phase}')
+
+
 def latest(root, target, provider, checkpoint, attempt):
     # A partial retry reuses successful jobs, but never proof from a prior preparation.
     stem = f'finite-gnome-{target}-{provider}-{checkpoint["runId"]}-'
@@ -131,12 +146,14 @@ if __name__ == '__main__':
     parser.add_argument('prepared', type=Path)
     parser.add_argument('receipts', type=Path)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--verifier', required=True, type=Path)
     args = parser.parse_args()
     # qualify-hosted.sh has just verified this inventory against the prepare job's digest.
     context = json.loads((args.prepared / 'prepared-inputs.json').read_bytes())
     validate_foundation_media(json.loads((args.prepared / 'pilot/iso/iso-integrity.json').read_bytes()),
                               foundation_revision())
     result = combine(args.receipts, context, int(os.environ['GITHUB_RUN_ATTEMPT']))
+    validate_base_shims(result, json.loads(args.verifier.read_bytes()))
     with args.output.open('x') as output:
         json.dump(result, output, sort_keys=True, indent=2, allow_nan=False)
         output.write('\n')

@@ -31,8 +31,12 @@ Wait for both providers to pass the installed ISO tests, including Home Manager
 activation, the separate Foundation UKI trials, the upstream installer trial
 and final packaging. Then obtain the required human
 `/decider approve <full PR head SHA>` review and use the merge queue.
-If the PR merges too early, a fresh qualification PR is required. Manual
-runs on `main` provide validation only.
+If the PR merges too early, a fresh qualification PR is required. A
+publishable PR must include a [governed change](../scripts/ci/governed_tree.py)
+and run the Nix and runtime contracts. Check that **Maintainer decision
+authority** reports `Eligible human approval verified for governed changes.`
+before queueing. A successful check that says no review was required cannot
+authorize publication. Manual runs on `main` provide validation only.
 
 The qualification workflow retains the ISO and evidence for seven days.
 The packaging job summary lists the run and attempt to use. After the
