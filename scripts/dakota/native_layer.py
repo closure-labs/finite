@@ -68,7 +68,7 @@ class LayerWriter:
 
 
 def write_layer(tar, files):
-    """Install the mount and reviewed branding without replacing parent metadata."""
+    """Install the mount, fwupd shim link and branding without replacing parent metadata."""
     if MOUNT.is_symlink() or not MOUNT.is_file():
         raise ValueError("Expected the reviewed native nix.mount unit")
     # These two parent directories are absent from both vendor deployments.
@@ -83,19 +83,26 @@ def write_layer(tar, files):
     unit = f"{SYSTEM}/nix.mount"
     data = MOUNT.read_bytes()
     add(tar, unit, len(data), io.BytesIO(data))
-    link = tarfile.TarInfo(f"{SYSTEM}/local-fs.target.wants/nix.mount")
-    link.type, link.mode, link.linkname = tarfile.SYMTYPE, 0o777, "../nix.mount"
-    tar.addfile(link)
+    links = {
+        f"{SYSTEM}/local-fs.target.wants/nix.mount": "../nix.mount",
+        # Let fwupd check SBAT and stage shim on the selected ESP even when
+        # a fallback boot left no vendor shim in fwupd's EFI directory.
+        "usr/libexec/fwupd/efi/shimx64.efi.signed": "../../../lib/dakota/secure-boot/shimx64.efi",
+    }
+    for name, destination in links.items():
+        link = tarfile.TarInfo(name)
+        link.type, link.mode, link.linkname = tarfile.SYMTYPE, 0o777, destination
+        tar.addfile(link)
     if not all(isinstance(name, str) for name in files):
         raise ValueError("Invalid native branding path")
-    names = {unit, link.name, *files}
+    names = {unit, *links, *files}
     if any(str(parent) in names for name in names for parent in PurePosixPath(name).parents):
         raise ValueError("Conflicting native branding paths")
     for name, content in sorted(files.items()):
         path = PurePosixPath(name)
         if (str(path) != name or not name.startswith("usr/") or "\0" in name
                 or any(part == ".." or part.startswith(".wh.") for part in path.parts)
-                or name in (unit, link.name)
+                or name == unit or name in links
                 or not isinstance(content, bytes) or not content):
             raise ValueError("Invalid native branding entry")
         add(tar, name, len(content), io.BytesIO(content))

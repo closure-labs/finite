@@ -31,7 +31,8 @@ def fixture(revision, kernel):
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as layer:
         for path in ("usr", "usr/lib", "usr/lib/systemd", "usr/lib/systemd/system",
-                     "usr/lib/systemd/system/local-fs.target.wants"):
+                     "usr/lib/systemd/system/local-fs.target.wants", "usr/libexec",
+                     "usr/libexec/fwupd", "usr/libexec/fwupd/efi"):
             entry = tarfile.TarInfo(path)
             entry.type, entry.mode = tarfile.DIRTYPE, 0o755
             layer.addfile(entry)
@@ -94,7 +95,7 @@ class NativeLayer(unittest.TestCase):
         native.build(self.archive, alternate, self.pin, "base")
         self.assertEqual(self.output.read_bytes(), alternate.read_bytes())
 
-    def test_mount_and_branding_on_both_deployments(self):
+    def test_mount_fwupd_shim_and_branding_on_both_deployments(self):
         for variant, files, selected in [("base", self.source, self.pin),
                                          ("update", self.previous, self.pin["update"])]:
             with self.subTest(variant=variant):
@@ -135,9 +136,10 @@ class NativeLayer(unittest.TestCase):
                     entries = tar.getmembers()
                     self.assertEqual([m.name for m in entries], [
                         "nix", "usr/share/finite", "usr/share/finite/branding", "usr/lib/systemd/system/nix.mount",
-                        "usr/lib/systemd/system/local-fs.target.wants/nix.mount", *sorted(expected)])
+                        "usr/lib/systemd/system/local-fs.target.wants/nix.mount",
+                        "usr/libexec/fwupd/efi/shimx64.efi.signed", *sorted(expected)])
                     self.assertTrue(all((m.uid, m.gid, m.mtime) == (0, 0, 0) for m in entries))
-                    unit, link, *assets = entries[3:]
+                    unit, link, shim, *assets = entries[3:]
                     for asset in assets:
                         self.assertTrue(asset.isreg() and asset.mode == 0o644)
                         self.assertEqual(tar.extractfile(asset).read(), expected[asset.name])
@@ -145,6 +147,8 @@ class NativeLayer(unittest.TestCase):
                     self.assertTrue(unit.isreg() and unit.mode == 0o644)
                     self.assertEqual(tar.extractfile(unit).read(), native.MOUNT.read_bytes())
                     self.assertTrue(link.issym() and link.linkname == "../nix.mount")
+                    self.assertTrue(shim.issym())
+                    self.assertEqual(shim.linkname, "../../../lib/dakota/secure-boot/shimx64.efi")
 
     def test_changed_layer_cannot_reuse_reviewed_digest(self):
         native.build(self.archive, self.output, self.pin, "base")
@@ -157,7 +161,8 @@ class NativeLayer(unittest.TestCase):
     def test_invalid_branding_or_oci_whiteouts_never_enter_layer(self):
         for path in ("/usr/lib/os-release", "usr/../etc/passwd", "var/lib/logo", "usr/lib/.wh.os-release",
                      "usr/./logo", "usr//logo", "usr/lib", "usr/lib/os-release/child", "usr/lib/logo\0x",
-                     "usr/lib/systemd/system/nix.mount", "usr/lib/systemd/system/local-fs.target.wants/nix.mount"):
+                     "usr/lib/systemd/system/nix.mount", "usr/lib/systemd/system/local-fs.target.wants/nix.mount",
+                     "usr/libexec/fwupd/efi/shimx64.efi.signed", "usr/libexec/fwupd/efi/shimx64.efi.signed/child"):
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, "branding"):
                 self.files.return_value = {**self.branding, path: b"invalid"}
                 native.build(self.archive, self.output, self.pin, "base")

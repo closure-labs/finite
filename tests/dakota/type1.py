@@ -15,13 +15,14 @@ from native_oci import CONFIG, descriptor, encoded
 
 
 class Type1BootTests(unittest.TestCase):
-    def test_boot_inputs_reject_a_uki_or_missing_initramfs(self):
+    def test_boot_inputs_reject_a_uki_or_missing_file(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             files = [
                 "usr/lib/modules/7.3.6/vmlinuz",
                 "usr/lib/modules/7.3.6/initramfs.img",
                 "usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed",
+                "usr/libexec/fwupd/efi/fwupdx64.efi.signed",
                 "usr/lib/dakota/secure-boot/dakota-secure-boot.der",
             ]
             for file in files:
@@ -35,9 +36,11 @@ class Type1BootTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "no UKI"):
                 BOOT_INPUTS(root)
             uki.unlink()
-            (root / files[1]).unlink()
-            with self.assertRaisesRegex(ValueError, "regular file"):
-                BOOT_INPUTS(root)
+            for file in files[1:]:
+                (root / file).unlink()
+                with self.subTest(missing=file), self.assertRaisesRegex(ValueError, "regular file"):
+                    BOOT_INPUTS(root)
+                (root / file).touch()
 
     def test_stock_manifest_may_omit_the_body_media_type(self):
         with tempfile.TemporaryDirectory() as temp:
