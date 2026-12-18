@@ -18,13 +18,14 @@ import native_layer as native
 from native_oci import CONFIG, LAYER, MANIFEST, blob_name, descriptor, encoded
 
 
-# Include an initramfs stand-in spanning multiple DEFLATE blocks.
-BRANDING = {"usr/share/pixmaps/finite.png": b"logo", "usr/share/finite/branding/finite.png": b"logo",
+def branded_files(kernel):
+    # Include an initramfs stand-in spanning multiple DEFLATE blocks.
+    return {"usr/share/pixmaps/finite.png": b"logo", "usr/share/finite/branding/finite.png": b"logo",
             "usr/lib/os-release": b"NAME=Finite\n",
-            "usr/lib/modules/7.3.8/initramfs.img": bytes(range(256)) * 517}
+            f"usr/lib/modules/{kernel}/initramfs.img": bytes(range(256)) * 517}
 
 
-def fixture(revision):
+def fixture(revision, kernel):
     # A bootable image label and parent directories suffice for a transport
     # test. Neither a kernel nor a private signing key belongs in this fixture.
     buf = io.BytesIO()
@@ -49,8 +50,8 @@ def fixture(revision):
     manifest = {"schemaVersion": 2, "config": cfg, "layers": [desc]}
     original = json.dumps(manifest).encode()
     src = descriptor(original, MANIFEST)
-    native_digest, _ = native.derive(manifest, config, src["digest"], branded_files=BRANDING)
-    return ({"digest": src["digest"], "nativeDigest": native_digest, "revision": revision},
+    native_digest, _ = native.derive(manifest, config, src["digest"], branded_files=branded_files(kernel))
+    return ({"digest": src["digest"], "nativeDigest": native_digest, "revision": revision, "kernelRelease": kernel},
             {"oci-layout": encoded({"imageLayoutVersion": "1.0.0"}),
              "index.json": encoded({"schemaVersion": 2, "manifests": [src]}),
              blob_name(cfg): encoded(config), blob_name(src): original, blob_name(desc): zipped})
@@ -71,10 +72,11 @@ def read(path):
 
 class NativeLayer(unittest.TestCase):
     def setUp(self):
-        self.files = self.enterContext(patch.object(native.branding, "image_files", return_value=BRANDING))
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        base, self.source = fixture("a" * 40)
-        update, self.previous = fixture("b" * 40)
+        base, self.source = fixture("a" * 40, "6.1.2-test")
+        update, self.previous = fixture("b" * 40, "6.1.1-test")
+        self.branding = branded_files(base["kernelRelease"])
+        self.files = self.enterContext(patch.object(native.branding, "image_files", return_value=self.branding))
         self.pin = {**base, "schema": 1, "repository": "https://github.com/projectbluefin/dakota",
                     "update": update}
         self.archive = self.tmp / "vendor.tar"
@@ -88,7 +90,7 @@ class NativeLayer(unittest.TestCase):
         index["manifests"][0]["annotations"] = {"org.opencontainers.image.ref.name": "irrelevant"}
         reversed_files["index.json"] = encoded(index)
         write(self.archive, reversed_files, timestamp=123)
-        self.files.return_value = dict(reversed(BRANDING.items()))
+        self.files.return_value = dict(reversed(self.branding.items()))
         alternate = self.tmp / "retagged.tar"
         native.build(self.archive, alternate, self.pin, "base")
         self.assertEqual(self.output.read_bytes(), alternate.read_bytes())
@@ -100,6 +102,8 @@ class NativeLayer(unittest.TestCase):
                 write(self.archive, files)
                 output = self.tmp / variant
                 self.files.reset_mock()
+                expected = branded_files(selected["kernelRelease"])
+                self.files.return_value = expected
                 self.assertEqual(native.build(self.archive, output, self.pin, variant), selected["nativeDigest"])
                 self.assertEqual(native.verify(output, self.pin, variant), selected["nativeDigest"])
                 self.assertEqual(self.files.call_count, 2)
@@ -133,12 +137,12 @@ class NativeLayer(unittest.TestCase):
                     self.assertEqual([m.name for m in entries], [
                         "nix", "usr/share/finite", "usr/share/finite/branding", "usr/lib/systemd/system/nix.mount",
                         "usr/lib/systemd/system/local-fs.target.wants/nix.mount",
-                        "usr/libexec/fwupd/efi/shimx64.efi.signed", *sorted(BRANDING)])
+                        "usr/libexec/fwupd/efi/shimx64.efi.signed", *sorted(expected)])
                     self.assertTrue(all((m.uid, m.gid, m.mtime) == (0, 0, 0) for m in entries))
                     unit, link, shim, *assets = entries[3:]
                     for asset in assets:
                         self.assertTrue(asset.isreg() and asset.mode == 0o644)
-                        self.assertEqual(tar.extractfile(asset).read(), BRANDING[asset.name])
+                        self.assertEqual(tar.extractfile(asset).read(), expected[asset.name])
                     self.assertTrue(all(d.isdir() and d.mode == 0o755 for d in entries[:3]))
                     self.assertTrue(unit.isreg() and unit.mode == 0o644)
                     self.assertEqual(tar.extractfile(unit).read(), native.MOUNT.read_bytes())
@@ -148,7 +152,7 @@ class NativeLayer(unittest.TestCase):
 
     def test_changed_layer_cannot_reuse_reviewed_digest(self):
         native.build(self.archive, self.output, self.pin, "base")
-        self.files.return_value = {**BRANDING, "usr/lib/os-release": b"changed identity"}
+        self.files.return_value = {**self.branding, "usr/lib/os-release": b"changed identity"}
         with self.assertRaisesRegex(ValueError, "derivation"):
             native.verify(self.output, self.pin, "base")
         with self.assertRaisesRegex(ValueError, "derivation"):
@@ -160,7 +164,7 @@ class NativeLayer(unittest.TestCase):
                      "usr/lib/systemd/system/nix.mount", "usr/lib/systemd/system/local-fs.target.wants/nix.mount",
                      "usr/libexec/fwupd/efi/shimx64.efi.signed", "usr/libexec/fwupd/efi/shimx64.efi.signed/child"):
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, "branding"):
-                self.files.return_value = {**BRANDING, path: b"invalid"}
+                self.files.return_value = {**self.branding, path: b"invalid"}
                 native.build(self.archive, self.output, self.pin, "base")
         for files in (None, {}, {"usr/lib/os-release": b""}, {"usr/lib/os-release": "wrong type"}):
             with self.subTest(files=files), self.assertRaisesRegex(ValueError, "branding"):

@@ -13,6 +13,8 @@ repo=$(git -C "$here" rev-parse --show-toplevel)
 revision=$(git -C "$repo" rev-parse HEAD)
 upstream=$(jq -er '.image' "$repo/sources/dakota.json")
 digest=$(jq -er '.digest' "$repo/sources/dakota.json")
+[[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+native_tag="localhost/finite-dakota-foundation:${digest#sha256:}"
 grep -Fxq "FROM $upstream@$digest" "$here/native/Containerfile"
 
 context=$(mktemp -d)
@@ -22,7 +24,7 @@ identity=$repo/sources/boot-signing.json
 certificate=$(jq -er .certificate "$identity")
 camera_inputs=()
 if [[ $# == 4 ]]; then
-    camera_inputs+=(scripts/dakota/xps9350-webcam/softisp/ov02c10.yaml)
+    camera_inputs+=(scripts/dakota/xps9350-webcam/softisp/ov02c10.yaml sources/dakota-uki-verifier.json)
 fi
 git -C "$repo" diff --quiet HEAD -- experiments/dakota-foundation "${camera_inputs[@]}" \
     scripts/dakota/branding.py files/dakota/branding/ files/system/usr/share/finite/finite-logo.png \
@@ -72,7 +74,8 @@ else
     [[ ${BASH_REMATCH[1]} == "$(jq -er .version "$pin")" ]]
     [[ $community =~ ^/nix/store/[0-9a-z]{32}-nix-([0-9]+\.[0-9]+\.[0-9]+)$ ]]
     [[ ${BASH_REMATCH[1]} == "$(jq -er .version "$community_pin")" ]]
-    podman build --tag localhost/finite-dakota-foundation:20261215 "$here/native"
+    podman build --tag "$native_tag" "$here/native"
+    variant=(--build-arg "ROOT_IMAGE=$native_tag")
 fi
 podman build --pull=never --network=none --build-arg "REVISION=$revision" \
     --build-arg "DAKOTA_DIGEST=$digest" "${variant[@]}" --tag "$tag" "$context"

@@ -45,14 +45,14 @@ def fixture(files):
 
 class Branding(unittest.TestCase):
     def test_both_images_keep_upstream_versions_and_finite_identity(self):
-        for pin, version in ((PIN, '20261212'), (PIN['update'], '20261210')):
+        for pin in (PIN, PIN['update']):
             files = b.root_files(pin)
             text = files['usr/lib/os-release'].decode()
             fields = dict(line.split('=', 1) for line in text.splitlines())
             self.assertEqual(len(fields), len(text.splitlines()))
             for key, value in {'NAME': 'Finite', 'PRETTY_NAME': 'Finite', 'IMAGE_NAME': 'finite',
                                'ID': 'bluefin-dakota', 'IMAGE_ID': 'dakota', 'IMAGE_REF': PIN['nativeImage'],
-                               'IMAGE_VERSION': version, 'VERSION_ID': version}.items():
+                               'IMAGE_VERSION': pin['osVersion'], 'VERSION_ID': pin['osVersion']}.items():
                 self.assertEqual(fields[key], f'"{value}"')
             self.assertNotEqual(pin['vendorInitrdSha256'], pin['nativeInitrdSha256'])
             self.assertEqual(files['usr/share/finite/branding/finite.png'], b.FIN.read_bytes())
@@ -60,8 +60,25 @@ class Branding(unittest.TestCase):
             svg = ElementTree.fromstring(files['usr/share/pixmaps/bluefin-gdm-wordmark.svg'])
             source = svg[0].attrib['{http://www.w3.org/1999/xlink}href']
             self.assertEqual(base64.b64decode(source.split(',')[1]), files[b.WATERMARK])
-        self.assertEqual(PIN['vendorInitrdSha256'], json.loads(
-            (ROOT / 'sources/dakota-uki-verifier.json').read_bytes())['bootFiles'][b.INITRD])
+        verifier = json.loads((ROOT / 'sources/dakota-uki-verifier.json').read_bytes())
+        self.assertEqual(b.initrd_path(PIN), f"usr/lib/modules/{verifier['kernelRelease']}/initramfs.img")
+        self.assertEqual(PIN['vendorInitrdSha256'], verifier['bootFiles'][b.initrd_path(PIN)])
+
+    def test_each_pin_selects_its_own_kernel_and_legacy_pins_remain_readable(self):
+        data = b'vendor initramfs'
+        expected = b.append_watermark(data)
+        pin = {'osVersion': '20250102', 'release': 'stable-20250103',
+               'vendorInitrdSha256': digest(data), 'nativeInitrdSha256': digest(expected)}
+        for release, selected in [('7.3.8', pin), ('7.3.9', pin | {'kernelRelease': '7.3.9'})]:
+            path = f'usr/lib/modules/{release}/initramfs.img'
+            files = b.image_files(*fixture([(path, data)]), selected)
+            self.assertEqual(files[path], expected)
+            self.assertIn(b'VERSION_ID="20250102"', files['usr/lib/os-release'])
+        with self.assertRaisesRegex(ValueError, 'Incomplete'):
+            b.image_files(*fixture([('usr/lib/modules/7.3.8/initramfs.img', data)]), pin | {'kernelRelease': '7.3.9'})
+        for invalid in ('../modules', '7.3.9/../../escape', '', None):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, 'kernel release'):
+                b.initrd_path({'kernelRelease': invalid})
 
     def test_only_a_root_owned_data_file_is_appended(self):
         for n in range(4):
@@ -84,12 +101,13 @@ class Branding(unittest.TestCase):
         data = b'vendor microcode and compressed filesystem'
         expected = b.append_watermark(data)
         pin = PIN | {'vendorInitrdSha256': digest(data), 'nativeInitrdSha256': digest(expected)}
-        good = [(b.INITRD, data)]
-        self.assertEqual(b.image_files(*fixture(good), pin)[b.INITRD], expected)
+        path = b.initrd_path(pin)
+        good = [(path, data)]
+        self.assertEqual(b.image_files(*fixture(good), pin)[path], expected)
         for field in ('vendorInitrdSha256', 'nativeInitrdSha256'):
             with self.assertRaises(ValueError):
                 b.image_files(*fixture(good), pin | {field: '0' * 64})
-        for invalid in (good * 2, [(b.INITRD, '/etc/passwd')], [('wrong', data)]):
+        for invalid in (good * 2, [(path, '/etc/passwd')], [('wrong', data)]):
             with self.assertRaises(ValueError):
                 b.image_files(*fixture(invalid), pin)
         image, manifest = fixture(good)

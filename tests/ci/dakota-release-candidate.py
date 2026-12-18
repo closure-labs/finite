@@ -53,8 +53,8 @@ def fixture():
                      'certificateDerSha256': pin['bootCertificateDerSha256'], 'bootableRootDigest': root * 128,
                      'archiveSha256': archive * 64, 'importerBinarySha256': importer['bootcSha256'],
                      'importerVersion': importer['bootcVersion'],
-                     'bootFiles': {'usr/lib/modules/7.3.8/vmlinuz': '1' * 64,
-                                   'usr/lib/modules/7.3.8/initramfs.img': selected['nativeInitrdSha256'],
+                     'bootFiles': {f"usr/lib/modules/{selected['kernelRelease']}/vmlinuz": '1' * 64,
+                                   f"usr/lib/modules/{selected['kernelRelease']}/initramfs.img": selected['nativeInitrdSha256'],
                                    'usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed': '3' * 64}}
                     for role, selected, root, archive in (('base', pin, 'a', 'c'), ('update', pin['update'], 'b', 'd')))
     inputs = {'schema': 1, 'sourceRevision': ORIGIN.revision, 'runId': str(ORIGIN.run),
@@ -104,7 +104,7 @@ def fixture():
                         'nix': {'payloadSha256': kit, 'ordinaryUsers': 2, 'daemonActive': True,
                                 'nativeNixMount': True, 'rootReadOnly': True, 'foundation': foundation.copy(),
                                 'privateNixMount': True, 'witness': '/nix/store/' + 'e' * 32 + '-witness'},
-                        'bootFiles': {'kernelSha256': '1'*64, 'initrdSha256': source['bootFiles']['usr/lib/modules/7.3.8/initramfs.img'], 'loaderSha256': '3'*64, 'shimSha256': '4'*64,
+                        'bootFiles': {'kernelSha256': '1'*64, 'initrdSha256': next(value for name, value in source['bootFiles'].items() if name.endswith('/initramfs.img')), 'loaderSha256': '3'*64, 'shimSha256': '4'*64,
                                       'certificateDerSha256': cert, 'entry': 'bootc_bluefin_dakota-test.conf',
                                       'shimPath': '/EFI/dakota/shimx64.efi', 'loaderPath': '/EFI/dakota/grubx64.efi'}}
     qualification = dict(schema=2, isoSha256=iso['sha256'], kitSha256=kit, providers={})
@@ -195,7 +195,7 @@ class DakotaCandidate(unittest.TestCase):
             pin = self.pins['dakota.json']
             selected = pin if variant == 'base' else pin['update']
             receipt = json.loads(self.pilot['integrity.json'] if variant == 'base' else self.evidence['iso-update-integrity.json'])
-            receipt['bootFiles']['usr/lib/modules/7.3.8/initramfs.img'] = selected['vendorInitrdSha256']
+            receipt['bootFiles'][f"usr/lib/modules/{selected['kernelRelease']}/initramfs.img"] = selected['vendorInitrdSha256']
             with self.subTest(variant=variant), self.assertRaisesRegex(ValueError, 'Type #1 integrity'):
                 candidate.exact_type1(receipt, pin, self.pins['native-composefs-verifier.json'], variant)
 

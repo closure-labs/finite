@@ -29,8 +29,9 @@ The hosted qualifier and local ISO builder call `build-camera.sh` against
 the verified base OCI archive. Both Nix providers receive the same offline
 kit. Nix uses the repository lock and pinned upstream source archives.
 
-- `ci-kernel.nix` checks the exact Dakota 7.3.8 kernel, configuration and
-  IPU bridge. This build disables symbol versioning, so the helper can
+- `ci-kernel.nix` reads the kernel release and expected SHA-256 digests from
+  `sources/dakota-uki-verifier.json`. It checks the Dakota kernel, its BTF
+  type data, the build configuration, the IPU bridge and the Linux source tarball. This build disables symbol versioning, so the helper can
   reconstruct the required export information from the actual kernel.
   It checks the compiled module's ABI, dependencies and ACPI alias.
 - `ci-libcamera.nix` applies the pending-request fix to libcamera 0.8.0.
@@ -60,8 +61,10 @@ stock library passes the repeated capture test.
 For a custom ISO with an independently qualified driver, supply
 `--xps9350-webcam /path/to/intel_cvs.ko /path/to/libcamera.so.0.8` to
 `scripts/dakota/build-dakota-iso.sh`. This option requires a pre-enrolled
-signer. Keep its private key off the ISO. To build the override manually,
-work from a writable copy of this source directory.
+signer. Keep its private key off the ISO. For a manual build, use this directory
+in a checkout or copy the installed kit to a writable directory. A standalone
+copy of the source scripts also needs `sources/dakota-uki-verifier.json` from
+the matching Finite revision beside `install.sh`.
 
 Reuse an already qualified signed module on a machine that trusts its signer.
 For a new build, use the source and prepared build directory for the exact
@@ -94,7 +97,8 @@ sudo bash install.sh out/intel_cvs.ko out/libcamera.so.0.8
 The installer stores both artifacts under root ownership in
 `/var/lib/finite-xps9350-webcam`. At boot, the preparation service loads the
 bridge before desktop sessions. It selects a matching in-image driver first.
-The external driver is qualified against the running kernel's BTF digest.
+The external driver loads when its module hash, kernel release and the
+running kernel's BTF digest match the installed kit.
 WirePlumber uses the patched library while the native libcamera and
 libcamera-base fingerprints match the qualified versions. A different
 userspace build uses the image's own libraries until requalified. The OV02C10
@@ -129,7 +133,7 @@ sudo rm -f /etc/wireplumber/wireplumber.conf.d/50-finite-ipu7.conf \
   /etc/systemd/system/finite-xps9350-webcam.service \
   /etc/systemd/user/wireplumber.service.d/71-finite-xps9350-webcam.conf \
   /etc/libcamera/ipa/softisp/ov02c10.yaml
-sudo rm -f /var/lib/finite-xps9350-webcam/{prepare-webcam,intel_cvs.ko,libcamera.so.0.8}
+sudo rm -f /var/lib/finite-xps9350-webcam/{prepare-webcam,intel_cvs.ko,kernel.sha256,libcamera.so.0.8}
 sudo rmdir /var/lib/finite-xps9350-webcam
 sudo systemctl daemon-reload
 ```

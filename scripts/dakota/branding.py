@@ -15,7 +15,6 @@ ROOT = Path(__file__).resolve().parents[2]
 ASSETS = ROOT / 'files/dakota/branding'
 FIN = ROOT / 'files/system/usr/share/finite/finite-logo.png'
 WATERMARK = 'usr/share/plymouth/themes/spinner/watermark.png'
-INITRD = 'usr/lib/modules/7.3.8/initramfs.img'
 # Both reviewed Dakota manifests put that single initramfs in layer 5.
 INITRD_LAYER = 5
 
@@ -83,7 +82,16 @@ def append_watermark(data):
     return data + (bytes(-len(data) % 4) + overlay + bytes(-len(overlay) % 512))
 
 
-def read_initrd(image, manifest):
+def initrd_path(selected):
+    # The original pins predate kernelRelease and both used the 7.3.8 kernel.
+    release = selected.get('kernelRelease', '7.3.8')
+    if not isinstance(release, str) or not re.fullmatch(r'[0-9][a-zA-Z0-9._+-]{0,63}', release):
+        raise ValueError('Invalid pinned Dakota kernel release')
+    return f'usr/lib/modules/{release}/initramfs.img'
+
+
+def read_initrd(image, manifest, selected):
+    path = initrd_path(selected)
     layer = manifest['layers'][INITRD_LAYER]
     digest = layer['digest']
     if (layer['mediaType'] != 'application/vnd.oci.image.layer.v1.tar+zstd'
@@ -106,7 +114,7 @@ def read_initrd(image, manifest):
             try:
                 with tarfile.open(fileobj=proc.stdout, mode='r|', bufsize=2**20) as archive:
                     for entry in archive:
-                        if entry.name.removeprefix('./') != INITRD:
+                        if entry.name.removeprefix('./') != path:
                             continue
                         if result is not None or not entry.isfile() or not 0 < entry.size <= 256 * 2**20:
                             raise ValueError('Unexpected Dakota initramfs member')
@@ -131,7 +139,8 @@ def branded_initrd(data, selected):
 
 
 def image_files(image, vendor_manifest, selected):
-    return {**root_files(selected), INITRD: branded_initrd(read_initrd(image, vendor_manifest), selected)}
+    data = read_initrd(image, vendor_manifest, selected)
+    return {**root_files(selected), initrd_path(selected): branded_initrd(data, selected)}
 
 
 def stage(destination):

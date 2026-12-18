@@ -164,7 +164,8 @@ class DakotaProfile(unittest.TestCase):
         import branding
         module = sealer.dakota
         pin = module.verifier_pin(module.PROFILE)
-        self.assertEqual(pin['bootFiles'][branding.INITRD], module.source_pin()['vendorInitrdSha256'])
+        source = module.source_pin()
+        self.assertEqual(pin['bootFiles'][branding.initrd_path(source)], source['vendorInitrdSha256'])
         for sealed in (False, True):
             with self.subTest(sealed=sealed), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory) / 'root'

@@ -42,6 +42,8 @@ QUALIFICATION_ONLY = {
     # Read-only upstream watcher for the updater workflow; never enters an image.
     'scripts/ci/native-backport-watch.py',
     'scripts/ci/dakota_upstream.py', 'scripts/ci/dakota-uki-watch.py', '.github/workflows/dakota-uki-watch.yml',
+    'scripts/ci/dakota_proposal.py', 'scripts/ci/dakota_update.py', 'scripts/ci/dakota_kernel.py',
+    'experiments/dakota-foundation/README.md', 'experiments/dakota-foundation/uki/README.md',
     '.github/actions/setup-cosign/action.yml', '.github/actions/setup-cosign/download/.curlrc',
     # Trusted metadata-only admission starts CI; it never changes OS inputs.
     '.github/workflows/ci-run-admission.yml', 'scripts/ci/ci-run-admission.py',
@@ -79,7 +81,7 @@ QUALIFICATION_ONLY = {
     '.github/workflows/decision-proposals.yml', '.github/workflows/decision-authority.yml',
     '.github/workflows/release-set.yml', '.github/workflows/publish-release-set.yml',
     '.github/workflows/attest-image.yml', 'scripts/ci/verify-attestation-subject.py',
-    'scripts/ci/decision-authority.py', 'scripts/ci/decision-controller.py',
+    'scripts/ci/decision-authority.py', 'scripts/ci/decision-controller.py', 'scripts/ci/governed_tree.py',
     'scripts/ci/reconcile-decisions.py', 'scripts/ci/recovery_completion.py',
     'scripts/ci/decision_controller.py', 'scripts/ci/security_admission.py',
     'scripts/ci/decision_packets.py',
@@ -195,7 +197,12 @@ DAKOTA_PILOT_ONLY = {
     'scripts/dakota/upstream.sh',
     'scripts/dakota/vendor_oci.py',
     'sources/dakota-determinate-successor.json',
-    'sources/dakota.json',
+    'sources/dakota.json', 'sources/dakota-uki-verifier.json',
+    'experiments/dakota-foundation/native/Containerfile',
+    'experiments/dakota-foundation/uki/Containerfile',
+    'experiments/dakota-foundation/build-uki-root.sh',
+    'experiments/dakota-foundation/build-xps9350-webcam-layer.sh',
+    'experiments/dakota-foundation/uki/install-xps9350.sh',
 }
 
 # Same shapes as dependency_update.py, kept local: this stdlib selector is a

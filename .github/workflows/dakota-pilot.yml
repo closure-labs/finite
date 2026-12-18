@@ -8,7 +8,8 @@ permissions:
   contents: read
 concurrency:
   group: finite-dakota-qualification-${{ github.ref }}
-  cancel-in-progress: false
+  # Only a new push supersedes the branch head. Retrying an old run must not interrupt it.
+  cancel-in-progress: ${{ github.event_name == 'push' && github.run_attempt == 1 }}
 env:
   FINITE_CI_VARS: ${{ toJSON(vars) }}
 jobs:

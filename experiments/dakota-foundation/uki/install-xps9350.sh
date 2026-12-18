@@ -2,16 +2,19 @@
 # Install into the unsigned image before composefs sealing and UKI signing.
 set -euo pipefail
 export LC_ALL=C
-kver=7.3.8
 libdir=/usr/lib/x86_64-linux-gnu
 inputs=/run/finite-camera-inputs
+pin=$inputs/dakota-uki-verifier.json
+kver=$(jq -er '.kernelRelease | select(test("^[0-9]+[.][0-9]+[.][0-9]+$"))' "$pin")
+kernel_sha=$(jq -er --arg file "usr/lib/modules/$kver/vmlinuz" \
+    '.bootFiles[$file] | select(test("^[0-9a-f]{64}$"))' "$pin")
 module=$inputs/intel_cvs.ko
 library=$inputs/libcamera.so.0.8
 
 # Bind the overlay to the exact kernel binary and native userspace used for
 # the hardware trial, including Dakota's libcamera-base and IPA worker ABI.
 sha256sum --check <<EOF
-5a32ae9b932fbb7082d046321c715c349d85687ba4aa1fdb11c3f420238bb020  /usr/lib/modules/$kver/vmlinuz
+$kernel_sha  /usr/lib/modules/$kver/vmlinuz
 9afb50fe1a932cba63357807a3f334e290d02387e1df9118135c91b61f3279de  $libdir/libcamera.so.0.8
 91a44e54c2187412d8f348f5ba1590b9055ea0108c1d57f76e2adfe549ec54ff  $libdir/libcamera-base.so.0.8
 EOF

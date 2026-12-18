@@ -53,6 +53,9 @@ jobs:
     concurrency:
       group: dakota-upstream-observation
       cancel-in-progress: false
+    outputs:
+      changed: ${{ steps.resolve.outputs.changed }}
+      candidate: ${{ steps.resolve.outputs.candidate }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -61,6 +64,7 @@ jobs:
         with:
           job-profile: controller
       - name: Compare the signed Dakota stable image with Finite GNOME
+        id: resolve
         run: nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py dakota
       - name: Save verified Dakota release and image metadata
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -70,6 +74,65 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 14
+
+  dakota-proposal:
+    name: Propose a Finite GNOME qualification
+    needs: dakota
+    if: >-
+      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
+      needs.dakota.outputs.changed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    concurrency:
+      group: dakota-upstream-proposal
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      DAKOTA_CANDIDATE: ${{ needs.dakota.outputs.candidate }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Skip existing proposals before downloading image layers
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/dakota_proposal.py plan
+      - uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
+        if: steps.plan.outputs.create == 'true'
+        with:
+          skip-if-available: "30G"
+      - uses: $/.github/actions/setup-nix
+        if: steps.plan.outputs.create == 'true'
+        with:
+          job-profile: controller
+      - name: Reverify Dakota and derive the native image, UKI and driver pins
+        if: steps.plan.outputs.create == 'true'
+        run: |
+          tools=$(nix build --file lib/ci-tools.nix native-boot-tools --no-link --print-out-paths)
+          export PATH="$PATH:$tools/bin"
+          nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/dakota_update.py
+          git diff --check
+      - name: Create the repository-scoped PR token
+        id: dakota-token
+        if: steps.plan.outputs.create == 'true'
+        uses: $/.github/actions/review-app-token
+        with:
+          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
+          private-key: ${{ secrets.DECIDER_KEY }}
+          reason: Finite GNOME Dakota qualification PR authorship
+          permissions: |
+            contents: write
+            pull-requests: write
+      - name: Push the qualification branch and open its draft PR
+        if: steps.plan.outputs.create == 'true'
+        env:
+          GH_TOKEN: ${{ steps.dakota-token.outputs.token }}
+          APP_SLUG: ${{ steps.dakota-token.outputs.app-slug }}
+          EXPECTED_BOT: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
+        run: python3 scripts/ci/dakota_proposal.py publish
 
   update:
     name: Propose and validate approved digest changes

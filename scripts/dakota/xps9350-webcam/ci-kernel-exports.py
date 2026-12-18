@@ -1,4 +1,5 @@
-"""Recover the non-versioned Linux 7.3.8 export map used by intel_cvs."""
+"""Recover the non-versioned Linux export map used by intel_cvs."""
+import hashlib
 import struct
 import sys
 
@@ -6,6 +7,12 @@ import sys
 def export(name, provider, gpl, namespace):
     kind = 'EXPORT_SYMBOL_GPL' if gpl else 'EXPORT_SYMBOL'
     print('0x00000000', name, provider, kind, namespace, sep='\t')
+
+
+def verify_btf(image, expected):
+    section = image.get_section_by_name('.BTF')
+    if not section or not section['sh_size'] or hashlib.sha256(section.data()).hexdigest() != expected:
+        raise ValueError('Kernel BTF differs from the reviewed webcam ABI')
 
 
 def kernel_exports(image):
@@ -40,5 +47,7 @@ if __name__ == '__main__':
     from elftools.elf.elffile import ELFFile
 
     with open(sys.argv[1], 'rb') as kernel, open(sys.argv[2], 'rb') as bridge:
-        kernel_exports(ELFFile(kernel))
+        image = ELFFile(kernel)
+        verify_btf(image, sys.argv[3])
+        kernel_exports(image)
         bridge_exports(ELFFile(bridge))

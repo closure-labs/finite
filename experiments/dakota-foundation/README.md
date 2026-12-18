@@ -6,7 +6,7 @@ documents how to qualify a fresh installation on a separate disk.
 Build the native-store derivative from the repository root.
 
 ```sh
-podman build --tag localhost/finite-dakota-foundation:20261215 experiments/dakota-foundation/native
+podman build --tag localhost/finite-dakota-foundation:local-base experiments/dakota-foundation/native
 ```
 
 On a workstation provisioned by Finite, the derivative bind-mounts

@@ -53,10 +53,9 @@ if [[ ! -d /sys/module/intel_cvs ]]; then
         modprobe intel_cvs
     # The enrolled-MOK fallback was built for one physical kernel. An
     # identically numbered kernel from a different build can have another ABI.
-    elif [[ -f $state/intel_cvs.ko && $(< /proc/sys/kernel/osrelease) == 7.3.8 && -r /sys/kernel/btf/vmlinux ]] &&
-         sha256sum --check --status <<'EOF'
-4293232368bbced2b7ddcc53c16507626079cf4de9b0057d239aa572f92a6e68  /sys/kernel/btf/vmlinux
-EOF
+    elif [[ -f $state/intel_cvs.ko && -f $state/kernel.sha256 && -r /sys/kernel/btf/vmlinux &&
+            $(modinfo -F vermagic "$state/intel_cvs.ko") == "$(</proc/sys/kernel/osrelease) "* ]] &&
+         sha256sum --check --status "$state/kernel.sha256"
     then
         modprobe ipu-bridge
         insmod "$state/intel_cvs.ko"

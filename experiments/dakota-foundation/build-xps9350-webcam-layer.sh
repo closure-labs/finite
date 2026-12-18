@@ -16,6 +16,7 @@ install -m 0644 -- "$3" "$context/inputs/intel_cvs.ko"
 install -m 0755 -- "$4" "$context/inputs/libcamera.so.0.8"
 install -m 0644 "$inputs/softisp/ov02c10.yaml" "$context/inputs/ov02c10.yaml"
 install -m 0644 "$here/uki/install-xps9350.sh" "$context/inputs/install-xps9350.sh"
+install -m 0644 "$here/../../sources/dakota-uki-verifier.json" "$context/inputs/"
 module_hash=$(sha256sum < "$context/inputs/intel_cvs.ko")
 library_hash=$(sha256sum < "$context/inputs/libcamera.so.0.8")
 podman build --pull=never --network=none --no-cache --build-arg "BASE_IMAGE=$1" \
