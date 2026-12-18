@@ -26,12 +26,16 @@ if $auto && ! modinfo -n intel_cvs >/dev/null 2>&1 && [[ ! -d /sys/module/intel_
 fi
 
 if (( $# == 2 )); then
-    [[ $(uname -r) == 7.3.8 ]] || die "this module was qualified for Dakota kernel 7.3.8"
+    pin=$source_dir/dakota-uki-verifier.json
+    if [[ ! -f $pin ]]; then pin=$source_dir/../../../sources/dakota-uki-verifier.json; fi
+    btf_sha=$(jq -er --arg running "$(uname -r)" \
+        'select(.kernelRelease == $running) | .xps9350.btfSha256 | select(test("^[0-9a-f]{64}$"))' "$pin") ||
+        die "no qualified BTF fingerprint for the running Dakota kernel"
     [[ -f $1 && -f $2 ]] || die "supply both the signed kernel module and the patched shared library"
 
     libdir=/usr/lib/x86_64-linux-gnu
     printf '%s  %s\n' \
-        4293232368bbced2b7ddcc53c16507626079cf4de9b0057d239aa572f92a6e68 /sys/kernel/btf/vmlinux \
+        "$btf_sha" /sys/kernel/btf/vmlinux \
         9afb50fe1a932cba63357807a3f334e290d02387e1df9118135c91b61f3279de "$libdir/libcamera.so.0.8" \
         91a44e54c2187412d8f348f5ba1590b9055ea0108c1d57f76e2adfe549ec54ff "$libdir/libcamera-base.so.0.8" |
         sha256sum --check --status || die "running kernel or libcamera differs from the qualified deployment"
@@ -41,6 +45,8 @@ if (( $# == 2 )); then
     trap 'rm -rf -- "$stage"' EXIT
     install -m 0644 -- "$1" "$stage/intel_cvs.ko"
     install -m 0555 -- "$2" "$stage/libcamera.so.0.8"
+    module_sha=$(sha256sum < "$stage/intel_cvs.ko")
+    printf '%s  %s\n' "$btf_sha" /sys/kernel/btf/vmlinux "${module_sha%% *}" "$state/intel_cvs.ko" > "$stage/kernel.sha256"
     [[ $(modinfo -F name "$stage/intel_cvs.ko") == intel_cvs &&
        $(modinfo -F vermagic "$stage/intel_cvs.ko") == "$(modinfo -F vermagic ov02c10)" &&
        $(modinfo -F sig_id "$stage/intel_cvs.ko") == 'PKCS#7' && -n $(modinfo -F signer "$stage/intel_cvs.ko") ]] || die "expected a signed intel_cvs module with the running kernel's vermagic"
@@ -78,6 +84,7 @@ install_file "$source_dir/prepare-webcam" "$state/prepare-webcam" 0755
 if (( $# == 2 )); then
     mv -fT -- "$stage/intel_cvs.ko" "$state/intel_cvs.ko"
     mv -fT -- "$stage/libcamera.so.0.8" "$state/libcamera.so.0.8"
+    mv -fT -- "$stage/kernel.sha256" "$state/kernel.sha256"
 fi
 if [[ ! -e ${policy%/*}/50-foundation-ipu7.conf ]]; then
     install_file "$source_dir/50-finite-ipu7.conf" "$policy" 0644

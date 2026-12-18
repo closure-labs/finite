@@ -1,15 +1,19 @@
 #!/usr/bin/bash
 # Build only the driver already present in the corresponding Dakota kernel source.
 set -euo pipefail
-if [[ $# != 3 ]]; then
-    echo 'Usage: source-build-intel-cvs.sh KERNEL_SOURCE MATCHING_KERNEL_BUILD OUTPUT.ko' >&2
+if (( $# < 3 || $# > 4 )); then
+    echo 'Usage: source-build-intel-cvs.sh KERNEL_SOURCE MATCHING_KERNEL_BUILD OUTPUT.ko [DAKOTA_VERIFIER.json]' >&2
     exit 2
 fi
 src=$(realpath -e -- "$1")
 build=$(realpath -e -- "$2")
 out=$(realpath -m -- "$3")
-[[ -s $build/Module.symvers && $(cat "$build/include/config/kernel.release") == 7.3.8 ]] || {
-    echo 'Use the prepared Dakota 7.3.8 build tree with its matching symbol versions.' >&2
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+pin=${4:-$here/dakota-uki-verifier.json}
+if [[ $# == 3 && ! -f $pin ]]; then pin=$here/../../../sources/dakota-uki-verifier.json; fi
+release=$(jq -er '.kernelRelease | select(test("^[0-9]+[.][0-9]+[.][0-9]+$"))' "$pin")
+[[ -s $build/Module.symvers && $(cat "$build/include/config/kernel.release") == "$release" ]] || {
+    echo "Use the prepared Dakota $release build tree with its matching symbol versions." >&2
     exit 1
 }
 [[ ! -e $out && ! -L $out ]] || { echo "Output already exists: $out" >&2; exit 1; }

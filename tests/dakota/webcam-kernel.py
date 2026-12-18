@@ -1,9 +1,12 @@
 """Check the pinned Dakota non-versioned export decoder without a kernel tree."""
 import contextlib
+import hashlib
 import io
 from pathlib import Path
 import runpy
 import struct
+import subprocess
+import tempfile
 import unittest
 from unittest.mock import Mock
 
@@ -14,7 +17,7 @@ EXPORTS = runpy.run_path(str(DRIVER / 'ci-kernel-exports.py'))
 
 class Section(dict):
     def __init__(self, address, contents):
-        super().__init__(sh_addr=address)
+        super().__init__(sh_addr=address, sh_size=len(contents))
         self.data = lambda: contents
 
 
@@ -29,6 +32,40 @@ class KernelExports(unittest.TestCase):
         image = Mock()
         image.get_section_by_name = sections.__getitem__
         return image
+
+    def test_btf_matches_the_data_exposed_by_the_pinned_kernel(self):
+        image = Mock()
+        image.get_section_by_name.return_value = Section(0, b'qualified BTF')
+        EXPORTS['verify_btf'](image, hashlib.sha256(b'qualified BTF').hexdigest())
+        image.get_section_by_name.assert_called_once_with('.BTF')
+        for section in (None, Section(0, b''), Section(0, b'different BTF')):
+            image.get_section_by_name.return_value = section
+            with self.assertRaisesRegex(ValueError, 'BTF'):
+                EXPORTS['verify_btf'](image, hashlib.sha256(b'qualified BTF').hexdigest())
+
+    def test_revised_release_builds_only_from_the_matching_prepared_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            release = root / 'include/config/kernel.release'
+            release.parent.mkdir(parents=True)
+            (root / 'Module.symvers').write_text('symbol')
+            verifier = root / 'verifier.json'
+            verifier.write_text('{"kernelRelease":"8.1.3"}')
+            driver = root / 'drivers/media/i2c/cvs'
+            driver.mkdir(parents=True)
+            for name in ('Makefile', 'core.c', 'v4l2.c', 'icvs.h'):
+                (driver / name).touch()
+            (root / 'Makefile').write_text('modules:\n\t@touch "$(M)/intel_cvs.ko"\n')
+            output = root / 'driver.ko'
+            build = ['bash', DRIVER / 'source-build-intel-cvs.sh', root, root, output, verifier]
+            release.write_text('8.1.2\n')
+            failed = subprocess.run(build, capture_output=True, text=True)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn('prepared Dakota 8.1.3', failed.stderr)
+            self.assertFalse(output.exists())
+            release.write_text('8.1.3\n')
+            subprocess.run(build, check=True, capture_output=True)
+            self.assertTrue(output.is_file())
 
     def test_relative_offsets_and_namespace(self):
         with contextlib.redirect_stdout(io.StringIO()) as output:

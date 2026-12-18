@@ -195,6 +195,9 @@ touch "$control/ready"
             node = sysfs / f'bus/acpi/devices/{device}:00/physical_node'
             node.mkdir(parents=True)
             (node / 'driver').symlink_to('/drivers/' + driver)
+        # sysctl paths include /sys/ beneath /proc as well.
+        release = self.root / 'kernel.release'
+        script = script.replace('/proc/sys/kernel/osrelease', str(release))
         script = script.replace('/sys/', str(sysfs) + '/').replace('/var/lib/', str(self.root) + '/var/lib/')
         script = script.replace('/run/finite-', str(self.root) + '/run/finite-')
         stubs = """modinfo() { [[ $native == yes ]]; }
@@ -208,6 +211,32 @@ insmod() { exit 71; }
                 self.assertIn('load intel_cvs', result.stdout)
             else:
                 self.assertIn('No matching intel_cvs', result.stderr)
+
+        state = self.root / 'var/lib/finite-xps9350-webcam'
+        state.mkdir(parents=True)
+        btf = sysfs / 'kernel/btf/vmlinux'
+        btf.parent.mkdir(parents=True)
+        module = state / 'intel_cvs.ko'
+        for path in (btf, module):
+            path.write_bytes(b'qualified')
+        expected = hashlib.sha256(b'qualified').hexdigest()
+        (state / 'kernel.sha256').write_text(f'{expected}  {btf}\n{expected}  {module}\n')
+        stubs = '''modinfo() { [[ $1 == -F ]] || return 1; echo '8.1.3 SMP preempt mod_unload '; }
+modprobe() { echo "load $1"; }
+insmod() { echo "insert external module"; }
+'''
+        for version, kernel, driver, accepted in (
+            ('8.1.3', b'qualified', b'qualified', True),
+            ('8.1.2', b'qualified', b'qualified', False),
+            ('8.1.3', b'different', b'qualified', False),
+            ('8.1.3', b'qualified', b'different', False),
+        ):
+            with self.subTest(version=version, kernel=kernel, driver=driver):
+                release.write_text(version)
+                btf.write_bytes(kernel)
+                module.write_bytes(driver)
+                result = subprocess.run(['bash', '-c', stubs + script], check=True, capture_output=True, text=True)
+                self.assertEqual('insert external module' in result.stdout, accepted)
 
     def test_vendor_cleanup_and_live_boot(self):
         tree = self.assemble()

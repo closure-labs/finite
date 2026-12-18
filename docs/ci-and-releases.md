@@ -355,10 +355,18 @@ can still proceed. To check Dakota locally, run
 nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py dakota
 ```
 
-The observer leaves the base and offline switch fixture unchanged. To
-advance the base, refresh the native image, boot files, installer and
-kernel-specific inputs together in a [Finite GNOME qualification PR](dakota-physical-pilot.md#qualify-and-publish-an-image).
-The Classic and DX recipe updater has no authority to promote Dakota.
+For a new digest, a separate job checks for a previous proposal before
+downloading any layers. It verifies the release again, reconstructs the
+Finite image and initrd, and refreshes the UKI, kernel and camera inputs.
+The previous base becomes the offline switch target. A changed Secure Boot
+certificate or bootc importer stops automation for a separate trust review.
+
+The Decider App pushes a new `fix/dakota-qualification/stable-<digest>`
+branch, triggering **Qualify Finite GNOME**, and opens a [draft PR](dakota-physical-pilot.md#qualify-and-publish-an-image).
+Repeat polls respect open and closed proposals and never replace a branch.
+If the PR request failed after a push, a retry can use that branch only
+when its single commit is based on main and matches the proposed changes. The PR stays out of
+the merge queue until qualification succeeds and a human approves the exact head.
 
 [Bluefin upstream check freshness](https://github.com/closure-labs/finite/actions/workflows/upstream-health.yml)
 runs daily at 07:11 UTC. It requires both the Classic and DX signature

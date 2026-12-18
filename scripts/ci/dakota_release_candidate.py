@@ -382,6 +382,7 @@ def exact_type1(receipt, pin, importer, variant):
     require(set(hashes) == {kernel, kernel.removesuffix('vmlinuz') + 'initramfs.img',
                             'usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed'}
             and receipt.get('schema') == 1 and receipt.get('variant') == variant
+            and ('kernelRelease' not in source or kernel == f"usr/lib/modules/{source['kernelRelease']}/vmlinuz")
             and hashes[kernel.removesuffix('vmlinuz') + 'initramfs.img'] == source['nativeInitrdSha256']
             and source['nativeInitrdSha256'] != source['vendorInitrdSha256']
             and receipt.get('bootType') == 'Bls' and receipt.get('image') == pin['nativeImage'] == 'ghcr.io/closure-labs/finite-gnome'

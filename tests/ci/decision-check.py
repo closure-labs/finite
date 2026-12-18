@@ -117,6 +117,26 @@ class Checks(unittest.TestCase):
                 with self.assertRaises(mod.authority.AuthorityError):
                     mod.check_pr(REPO, 7, BOT, github=api)
 
+    def test_dakota_update_inputs_require_review_of_the_same_content_in_the_merge_queue(self):
+        for path in ('sources/dakota.json', 'sources/dakota-uki-verifier.json',
+                     'experiments/dakota-foundation/native/Containerfile'):
+            with self.subTest(path=path):
+                api = GitHub()
+                api.files = [{'filename': path, 'status': 'modified'}]
+                api.head_tree = {'truncated': False, 'tree': [
+                    {'path': path, 'type': 'blob', 'mode': '100644', 'sha': 'a' * 40}]}
+                api.queue_tree = deepcopy(api.head_tree)
+                api.reviews[0].update(state='COMMENTED', body='/decider approve ' + HEAD)
+                result = mod.check_pr(REPO, 7, BOT, target_sha=MERGE, github=api)
+                self.assertEqual(result['status'], 'authorized')
+                self.assertEqual(result['governedPaths'], [path])
+                api.queue_tree['tree'][0]['sha'] = 'b' * 40
+                with self.assertRaisesRegex(mod.authority.AuthorityError, 'differs from approved PR head'):
+                    mod.check_pr(REPO, 7, BOT, target_sha=MERGE, github=api)
+                api.reviews = []
+                with self.assertRaises(mod.authority.HumanDecisionRequired):
+                    mod.check_pr(REPO, 7, BOT, github=api)
+
     def test_team_author_can_submit_governance_and_proposals(self):
         api = GitHub()
         api.pr['user'] = {'id': 1, 'type': 'User', 'login': 'maintainer'}

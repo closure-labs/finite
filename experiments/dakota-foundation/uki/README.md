@@ -105,8 +105,8 @@ Finite provisioning and provider-switch tests.
 
 For the Lunar Lake XPS 9350, add the signed `intel_cvs.ko` and the patched
 `libcamera.so.0.8` when building the root. Use the module signed for the
-Dakota 7.3.8 kernel with a key trusted by the target laptop. Finite's UKI
-signing step signs the boot image; the kernel checks the module signature
+current [Dakota kernel](../../../sources/dakota-uki-verifier.json) with a key trusted by the target laptop. Finite's UKI
+signing step signs the boot image. The kernel checks the module signature
 separately. The [libcamera build script](../../../scripts/dakota/xps9350-webcam/source-build-libcamera.sh)
 accepts an output directory and an optional local source archive.
 
@@ -116,7 +116,7 @@ experiments/dakota-foundation/build-uki-root.sh "$PWD/dakota-xps9350-root.oci.ta
 ```
 
 The camera layer verifies the base kernel and library fingerprints, installs
-the driver under `/usr/lib/modules/7.3.8/updates`, rebuilds the module alias
+the driver under `/usr/lib/modules/<kernel-release>/updates`, rebuilds the module alias
 index, and checks the Intel CVS ACPI alias. It installs the Dell OV02C10
 color profile and libcamera 0.8.0 with the camera-stop patch. The resulting
 OCI image records the module and library SHA-256 digests in the

@@ -18,8 +18,10 @@ id=$(podman pull --quiet "oci-archive:$archive")
 [[ $id =~ ^[0-9a-f]{64}$ ]]
 container=$(podman create --pull=never --network=none --entrypoint /usr/bin/true "$id")
 [[ $container =~ ^[0-9a-f]{64}$ ]]
+kver=$(jq -er '.kernelRelease | select(test("^[0-9]+[.][0-9]+[.][0-9]+$"))' \
+    "$here/../../../sources/dakota-uki-verifier.json")
 for path in config vmlinuz kernel/drivers/media/pci/intel/ipu-bridge.ko.zst; do
-    podman cp "$container:/usr/lib/modules/7.3.8/$path" "$work/"
+    podman cp "$container:/usr/lib/modules/$kver/$path" "$work/"
     [[ -f $work/${path##*/} && ! -L $work/${path##*/} ]]
 done
 # Keep the Nix runtime of sign-file reachable until the signing step finishes.

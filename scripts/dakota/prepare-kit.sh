@@ -28,3 +28,4 @@ install -m 0644 files/dakota/common/usr/libexec/finite/dakota-nix-runtime "$kit/
 install -m 0644 sources/dakota-determinate-successor.json "$kit/determinate-nix.json"
 git -c tar.umask=0022 archive "$revision" scripts/dakota/xps9350-webcam |
     tar --extract --strip-components=2 --same-permissions --no-same-owner --directory "$kit"
+git show "$revision:sources/dakota-uki-verifier.json" > "$kit/xps9350-webcam/dakota-uki-verifier.json"

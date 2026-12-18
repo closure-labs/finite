@@ -20,8 +20,10 @@ that installation with a Dakota update. Use the
 
 ## Qualify and publish an image
 
-For publication, push a branch named `fix/dakota-qualification/<topic>` in
-this repository and open a draft PR against `main`. **Keep it out of the
+The [upstream workflow](ci-and-releases.md#bluefin-updates-and-recovery)
+opens a draft for each new verified Dakota image. For manual changes, push
+a branch named `fix/dakota-qualification/<topic>` in this repository and
+open a draft PR against `main`. **Keep it out of the
 merge queue until Qualify Finite GNOME succeeds on the exact PR head.**
 Wait for both providers to pass the installed ISO tests, including Home Manager
 activation, the separate Foundation UKI trials, the upstream installer trial
@@ -298,8 +300,9 @@ with the matching verified kit and a full offline backup.
 
 ## Enable the webcam on a Dell XPS 13 9350 (2024)
 
-The ISO includes a signed Intel CVS driver and patched libcamera for Dakota
-7.3.8. First boot enables the OV02C10 service and WirePlumber policy for every
+The ISO includes a signed Intel CVS driver and patched libcamera for the
+[pinned Dakota kernel](../sources/dakota-uki-verifier.json).
+First boot enables the OV02C10 service and WirePlumber policy for every
 user on the matching XPS. Other models skip this step. A native driver takes
 priority. See the [camera guide](../scripts/dakota/xps9350-webcam/README.md)
 for verification, enrollment recovery and removal.
@@ -321,8 +324,8 @@ preview moves, then close and reopen it to verify that capture resumes.
   Home Manager generation. Open an app you selected and confirm it launches
   again after signing out and back in.
 
-The ISO boots the Finite derivative of Bluefin Dakota stable-20261215.
-Hosted qualification stages the corresponding December 10 derivative from an
+The ISO boots the Finite derivative of the [pinned Dakota stable image](../sources/dakota.json).
+Hosted qualification stages the previous Finite derivative from an
 offline OCI archive with `bootc switch`. The `updated` phase checks that
 distinct deployment. Rollback restores the exact release shipped on the ISO.
 This exercises deployment changes in both directions without installing a

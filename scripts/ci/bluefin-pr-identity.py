@@ -13,7 +13,7 @@ REPOSITORY = 'closure-labs/finite'
 BRANCH = 'automation/decider-update-bluefin'
 
 
-def identity(slug, expected_bot):
+def bot_identity(slug, expected_bot):
     if not re.fullmatch(r'[a-z0-9_-]+', slug):
         raise ValueError('Invalid Decider App slug')
     login = slug + '[bot]'
@@ -24,7 +24,12 @@ def identity(slug, expected_bot):
     if (not isinstance(user, dict) or user.get('login') != login or user.get('type') != 'Bot'
             or type(user.get('id')) is not int or user['id'] <= 0):
         raise ValueError('GitHub did not authenticate the configured Decider bot')
+    return user
 
+
+def identity(slug, expected_bot):
+    user = bot_identity(slug, expected_bot)
+    login = user['login']
     head = quote('closure-labs:' + BRANCH, safe='')
     pulls = get_json(f'repos/{REPOSITORY}/pulls?state=open&head={head}&per_page=2')
     if not isinstance(pulls, list) or len(pulls) > 1:
