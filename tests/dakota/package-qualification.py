@@ -62,6 +62,23 @@ class Qualification(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Missing'):
             evidence.combine(self.root, dict(CHECKPOINT, runAttempt='3'), 3)
 
+    def test_only_the_offline_switch_can_boot_a_different_shim(self):
+        receipt = evidence.combine(self.root, CHECKPOINT, 2)
+        verifier = {'bootFiles': {'usr/lib/dakota/secure-boot/shimx64.efi': '1' * 64}}
+        for target in receipt['providers'].values():
+            for phase, boot in target['stock']['result']['bootTests'].items():
+                boot['bootFiles'] = {'shimSha256': ('2' if phase == 'updated' else '1') * 64}
+        evidence.validate_base_shims(receipt, verifier)
+        for provider in evidence.PROVIDERS:
+            for phase in evidence.PHASES:
+                if phase == 'updated':
+                    continue
+                for files in ({}, {'shimSha256': '2' * 64}):
+                    bad = deepcopy(receipt)
+                    bad['providers'][provider]['stock']['result']['bootTests'][phase]['bootFiles'] = files
+                    with self.subTest(provider=provider, phase=phase), self.assertRaisesRegex(ValueError, phase):
+                        evidence.validate_base_shims(bad, verifier)
+
     def test_bad_latest_attempt_does_not_fall_back_to_previous_success(self):
         receipt = self.write('uki', 'community', '3')
         receipt.write_text(json.dumps(dict(json.loads(receipt.read_text()), runAttempt='2')))

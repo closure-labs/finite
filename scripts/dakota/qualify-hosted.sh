@@ -33,7 +33,7 @@ if [[ $1 != prepare ]]; then
 	if [[ $1 == package ]]; then
 		cp -- "$prepared/iso-update-integrity.json" "$pilot/inputs.json" "$prepared/prepared-inputs.json" "$evidence/"
 		python3 scripts/ci/dakota_provider_evidence.py "$prepared" "$RUNNER_TEMP/finite-dakota-receipts" \
-			"$evidence/dakota-iso-qualification.json"
+			"$evidence/dakota-iso-qualification.json" --verifier sources/dakota-uki-verifier.json
 		cp -- "$evidence/dakota-iso-qualification.json" "$pilot/"
 		cp -- docs/dakota-physical-pilot.md "$pilot/README.md"
 		mv -nT -- "$pilot" "$physical"
