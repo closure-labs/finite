@@ -429,15 +429,20 @@ def recover(root=ROOT):
 def freshness(now=None):
     now = now or datetime.now(timezone.utc)
     cutoff = now - timedelta(hours=24)
-    # Inspect the short resolution job, not the potentially hours-long PR
-    # validation job or the parent's conclusion. Bound pagination and API time.
+    # Each resolver can succeed in a different run, regardless of proposal status.
+    classic = 'Resolve Bluefin upstream'
+    dakota = 'Resolve Dakota stable'
+    verified = {}
     runs = github('actions/workflows/update-bluefin.yml/runs?branch=main&per_page=30')['workflow_runs']
     for run in runs:
         if datetime.fromisoformat(run['created_at'].replace('Z', '+00:00')) < cutoff - timedelta(hours=1):
             continue
         jobs = github(f"actions/runs/{run['id']}/jobs?filter=latest&per_page=100")['jobs']
         for job in jobs:
-            if job['name'] == 'Resolve Bluefin upstream' and job['conclusion'] == 'success':
+            name = job['name']
+            if name not in (classic, dakota) or name in verified or job['conclusion'] != 'success':
+                continue
+            if name == classic:
                 steps = {step['name']: step['conclusion'] for step in job['steps']}
                 # Older runs used the strict resolver and had no separate
                 # confirmation step. New runs can succeed with a family held.
@@ -445,15 +450,22 @@ def freshness(now=None):
                                      steps.get('Resolve configured Bluefin linux/amd64 digests'))
                 if complete != 'success':
                     continue
-                checked = datetime.fromisoformat(job['completed_at'].replace('Z', '+00:00'))
-                if cutoff <= checked <= now:
-                    return {'last_success': job['completed_at'], 'url': job['html_url']}
-    raise RuntimeError('No check verified both configured Bluefin signatures in the last 24 hours; inspect Update Bluefin upstream')
+            checked = datetime.fromisoformat(job['completed_at'].replace('Z', '+00:00'))
+            if cutoff <= checked <= now:
+                verified[name] = job
+        if classic in verified and dakota in verified:
+            return {'last_success': verified[classic]['completed_at'], 'url': verified[classic]['html_url'],
+                    'dakota_last_success': verified[dakota]['completed_at'], 'dakota_url': verified[dakota]['html_url']}
+    missing = [label for name, label in ((classic, 'both configured Bluefin signatures'), (dakota, 'Dakota stable'))
+               if name not in verified]
+    raise RuntimeError('No check verified ' + ' and '.join(missing)
+                       + ' in the last 24 hours; inspect Update Bluefin upstream')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['observe', 'update', 'apply', 'verify', 'stable-pilot', 'reconcile', 'recover', 'freshness'])
+    parser.add_argument('command', choices=['observe', 'dakota', 'update', 'apply', 'verify', 'stable-pilot',
+                                            'reconcile', 'recover', 'freshness'])
     parser.add_argument('--include-native', action='store_true', help='verify foundation pins across all four recipes')
     args = parser.parse_args()
     if args.include_native and args.command != 'verify':
@@ -464,6 +476,9 @@ def main():
         result = apply_observation(json.loads(os.environ['OBSERVED_DIGESTS']))
     elif args.command == 'observe':
         result = update(write=False, hold_unsigned=True)
+    elif args.command == 'dakota':
+        import dakota_upstream
+        result = dakota_upstream.observe(ROOT, inspect)
     elif args.command == 'stable-pilot':
         result = stable_pilot()
     else:
@@ -480,9 +495,17 @@ def main():
                 print(f'{key}={json.dumps(value, separators=(",", ":"))}', file=output)
     if path := os.environ.get('GITHUB_STEP_SUMMARY'):
         with open(path, 'a') as summary:
-            summary.write('### Bluefin ' + args.command + '\n\n```json\n' + json.dumps(result, indent=2) + '\n```\n')
-    if args.command in ('observe', 'update'):
-        evidence = ROOT / '.bluebuild/upstream-check.json'
+            if args.command == 'dakota':
+                status = 'Qualification needed' if result['changed'] else 'Digest current'
+                summary.write(f"### Dakota stable · {status}\n\n"
+                              f"Pinned `{result['pinned']['release']}` · "
+                              f"Upstream [{result['candidate']['release']}]({result['releaseUrl']})\n\n")
+            else:
+                summary.write('### Bluefin ' + args.command + '\n\n')
+            summary.write('```json\n' + json.dumps(result, indent=2) + '\n```\n')
+    if args.command in ('observe', 'update', 'dakota'):
+        name = 'dakota-upstream-check.json' if args.command == 'dakota' else 'upstream-check.json'
+        evidence = ROOT / '.bluebuild' / name
         evidence.parent.mkdir(exist_ok=True)
         evidence.write_text(json.dumps(result, indent=2) + '\n')
     if args.command == 'verify' and re.fullmatch(r'[0-9a-f]{40}', os.environ.get('GITHUB_SHA', '')):
