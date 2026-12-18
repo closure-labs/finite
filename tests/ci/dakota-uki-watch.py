@@ -204,6 +204,13 @@ class DakotaWatchTests(unittest.TestCase):
 
 
 class QualifiedImageTests(unittest.TestCase):
+    def test_new_push_supersedes_only_its_own_qualification_branch(self):
+        pilot = yaml.safe_load((ROOT / '.github/workflows/dakota-pilot.yml').read_text())
+        self.assertEqual(pilot['concurrency'], {
+            'group': 'finite-dakota-qualification-${{ github.ref }}',
+            'cancel-in-progress': "${{ github.event_name == 'push' && github.run_attempt == 1 }}",
+        })
+
     def test_stock_and_uki_check_pinned_qemu_before_launch(self):
         for workflow, job in [('dakota-pilot', 'stock'), ('dakota-community-nix', 'qualify')]:
             with self.subTest(workflow=workflow):

@@ -75,7 +75,7 @@ permissions:
   contents: read
 concurrency:
   group: finite-bootability-pilot-${{ inputs.profile || github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && inputs.profile == '' && github.run_attempt == 1 }}
 jobs:
   contracts:
     runs-on: ubuntu-24.04

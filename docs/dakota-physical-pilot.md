@@ -25,6 +25,8 @@ opens a draft for each new verified Dakota image. For manual changes, push
 a branch named `fix/dakota-qualification/<topic>` in this repository and
 open a draft PR against `main`. **Keep it out of the
 merge queue until Qualify Finite GNOME succeeds on the exact PR head.**
+Each new push cancels the previous qualification on that branch. Other
+branches and manual validation on `main` run independently.
 Wait for both providers to pass the installed ISO tests, including Home Manager
 activation, the separate Foundation UKI trials, the upstream installer trial
 and final packaging. Then obtain the required human
