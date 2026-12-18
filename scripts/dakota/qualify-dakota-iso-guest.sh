@@ -182,6 +182,8 @@ boot_stage observer-started
 # Require UEFI enforcement, shim validation, and the enrolled Dakota MOK.
 secure_boot=$(mokutil --sb-state)
 check_secure_boot "$secure_boot" /sys/kernel/security/lockdown
+# Check the on-demand shim source before enrollment can populate the ESP.
+[[ /usr/libexec/fwupd/efi/shimx64.efi.signed -ef /usr/lib/dakota/secure-boot/shimx64.efi ]]
 cert=/usr/lib/dakota/secure-boot/dakota-secure-boot.der
 enrollment=$(mokutil --ignore-keyring --test-key "$cert" 2>&1 || true)
 [[ $enrollment == *'already enrolled'* ]]
