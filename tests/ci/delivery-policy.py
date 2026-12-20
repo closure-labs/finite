@@ -3,6 +3,7 @@
 import json
 import fnmatch
 import importlib.util
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -200,7 +201,9 @@ class DeliveryPolicy(unittest.TestCase):
         guard = next(step for step in steps if step.get('name') == 'Validate decision reconciliation request')
         self.assertLess(steps.index(guard), next(i for i, step in enumerate(steps) if step.get('id') == 'target'))
         self.assertEqual(guard['env']['MANUAL_RECOVERY'], '${{ inputs.manual_recovery || false }}')
-        env = {'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_REPOSITORY': 'closure-labs/finite',
+        # Nix provides Bash on the build PATH, outside /bin and /usr/bin.
+        env = {'PATH': os.environ['PATH'],
+               'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_REPOSITORY': 'closure-labs/finite',
                'GITHUB_REF': 'refs/heads/main', 'GITHUB_ACTOR': 'decider[bot]', 'DECISION_REQUEST': '',
                'RECOVERY_REVISION': '', 'MANUAL_RECOVERY': 'false'}
 
