@@ -92,8 +92,8 @@ or the release or registry alias changes during verification. If a promotion
 is in progress, wait for both publication steps to finish and rerun the
 check. Otherwise compare the release receipt, the qualified source pin and
 the public alias before distributing the ISO. The audit has read access only.
-The daily check skips ISO downloads. It does not scan packages for
-vulnerabilities or open approval requests.
+The daily check skips the large downloads and vulnerability matching.
+Neither daily nor manual runs open approval requests.
 
 ### Verify the permanent GNOME installer
 
@@ -110,20 +110,29 @@ The runner deletes the downloaded files after verification. It never mounts
 or boots the image. An older pilot with a separate Nix kit cannot pass this
 check. Verify your own download before writing installation media.
 
-### Inspect the public GNOME package inventory
+### Triage packages in the public GNOME origin
 
-For an on-demand software bill of materials, select **inventory** on
-**Verify published Finite GNOME integrity** or run
+Select **inventory** on **Verify published Finite GNOME integrity** or run
 `gh workflow run dakota-published-audit.yml --ref main -f inventory=true`.
-Daily checks skip the package download. The manual job runs Syft against
-the signed origin by digest, checks the digest again and retains a
-`gnome-inventory-RUN-ATTEMPT` artifact for 14 days. Match the image in
-`inventory.json` to the verified workflow summary and check both SHA-256
-values before inspecting the Syft and SPDX files.
+Syft catalogs the merged filesystem by signed digest. The job validates
+the embedded manifest and configuration, updates Grype once in an isolated
+directory and scans the same SBOM with that database. It checks the database
+and GitHub, Go, NVD and KEV feeds for freshness within 48 hours. Invalid
+evidence or a failed refresh stops the job. The stable alias and release
+are checked again before upload.
 
-This is a package inventory of the combined OCI filesystem. Scanner coverage
-depends on discoverable package metadata. The ISO, first-login Nix store,
-vulnerability status and hardware approval are outside this inventory.
+Download `gnome-inventory-RUN-ATTEMPT` within 14 days. Match the digest in
+`inventory.json` to the verified summary and check its three SHA-256 values
+against the Syft, SPDX and Grype files. The schema 2 receipt separates
+matches from suppressed matches. It counts occurrences and distinct primary
+advisory IDs separately because several binaries can embed one dependency.
+Check affected paths, versions, aliases, fixes and any known exploitation
+in `vulnerabilities.json` before deciding which findings need follow-up.
+
+A successful run means the scan completed. The public Dakota origin lacks
+a Fedora RPM inventory. Language packages, kernel metadata and detected
+binaries provide partial coverage. Even zero matches cannot establish OS,
+installer, installed Nix or hardware safety. No result authorizes publication.
 
 ## Download, verify, and install Dakota
 
