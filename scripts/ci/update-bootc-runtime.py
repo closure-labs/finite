@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replace the temporary XBOOTLDR snapshot with a qualifying official release."""
+"""Update the Native runtime to a newer bootc release with the XBOOTLDR fix."""
 import argparse
 import hashlib
 import importlib.util
@@ -90,7 +90,7 @@ if __name__ == '__main__':
     parser.add_argument('--pin', type=Path, default=ROOT / 'sources/bootc-runtime.json')
     args = parser.parse_args()
     changed = update(args.pin)
-    print('Selected qualifying official bootc release' if changed else 'Waiting for an official bootc release after 1.17.4 containing XBOOTLDR support')
+    print('Selected qualifying official bootc release' if changed else 'No newer qualifying bootc release available')
     if os.environ.get('GITHUB_OUTPUT'):
         with open(os.environ['GITHUB_OUTPUT'], 'a') as stream:
             print('changed=' + str(changed).lower(), file=stream)

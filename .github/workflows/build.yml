@@ -13,12 +13,10 @@ on:
     types: [checks_requested]
   push:
     branches: [main]
-  schedule:
-    - cron: "17 8 * * *"
   workflow_dispatch:
     inputs:
       target:
-        description: Select one channel for complete validation/publication, or retain automatic selection
+        description: Build and qualify one legacy channel or select automatic for the Vintage pair
         type: choice
         default: automatic
         options: [automatic, finite-vintage, finite-vintage-dev, finite, finite-dev, finite-native, finite-native-dev]
@@ -36,6 +34,10 @@ on:
         default: false
       reconcile:
         description: Rebuild only channels that differ from approved image inputs
+        type: boolean
+        default: false
+      manual_recovery:
+        description: Internal marker for an operator-requested recovery with a decision or revision
         type: boolean
         default: false
       recovery_revision:
@@ -126,7 +128,20 @@ jobs:
       - name: Validate decision reconciliation request
         env:
           DECISION_REQUEST: ${{ inputs.decision_request || '' }}
+          RECOVERY_REVISION: ${{ inputs.recovery_revision || '' }}
+          MANUAL_RECOVERY: ${{ inputs.manual_recovery || false }}
         run: |
+          # Reject queued requests from the previous automatic controllers.
+          # The marker grants no authority. Validate each binding separately.
+          if [[ -n $DECISION_REQUEST || -n $RECOVERY_REVISION ]]; then
+            [[ $GITHUB_EVENT_NAME == workflow_dispatch && $MANUAL_RECOVERY == true ]] || {
+              echo 'Use an explicit manual recovery request' >&2
+              exit 2
+            }
+          elif [[ $MANUAL_RECOVERY == true || ( $GITHUB_EVENT_NAME == workflow_dispatch && $GITHUB_ACTOR == *'[bot]' ) ]]; then
+            echo 'Recovery requires a decision or revision binding' >&2
+            exit 2
+          fi
           if [[ -n $DECISION_REQUEST ]]; then
             [[ $DECISION_REQUEST =~ ^[0-9a-f]{64}$ && $GITHUB_EVENT_NAME == workflow_dispatch &&
                $GITHUB_REPOSITORY == closure-labs/finite && $GITHUB_REF == refs/heads/main ]] || {
@@ -157,18 +172,16 @@ jobs:
       - uses: $/.github/actions/setup-nix
         with:
           job-profile: controller
-        if: steps.target.outputs.publication_only != 'true' && steps.impact.outputs.acceptance_only != 'true' && (inputs.reconcile || (github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.event_name == 'push'))
-      # Avoid competing with decision recovery on a single acceptance. Mixed
-      # pushes and the scheduled Bluefin recovery still check public drift.
+        if: github.event_name == 'workflow_dispatch' && inputs.reconcile
       - id: reconcile
-        if: steps.target.outputs.publication_only != 'true' && steps.impact.outputs.acceptance_only != 'true' && (inputs.reconcile || (github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.event_name == 'push'))
+        if: github.event_name == 'workflow_dispatch' && inputs.reconcile
         env:
           IMPACT: ${{ toJSON(steps.impact.outputs) }}
         run: nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py reconcile
 
       - name: Select both images for an unpublished release version
         id: release
-        if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && steps.target.outputs.publication_only != 'true' && steps.target.outputs.proposal == '' && (inputs.target || 'automatic') == 'automatic'
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && steps.target.outputs.publication_only != 'true' && steps.target.outputs.proposal == '' && (inputs.target || 'automatic') == 'automatic'
         env:
           GH_TOKEN: ${{ github.token }}
           FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
@@ -215,7 +228,6 @@ jobs:
     outputs:
       images: ${{ steps.selection.outputs.images }}
       native_channel: ${{ steps.native.outputs.channel }}
-      native_dev: ${{ steps.selection.outputs.native_dev }}
       matrix: ${{ steps.selection.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -239,8 +251,10 @@ jobs:
           # existing read-only capability on the consuming step.
           GH_TOKEN: ${{ github.repository == 'closure-labs/finite' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.token || '' }}
         run: python3 scripts/ci/nix-checks.py
+      # Pushes validate source and may route an approved release packet.
+      # Building new Vintage or Native images requires a manual dispatch.
       - name: Select images from payload dependencies
-        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
+        if: github.event_name == 'workflow_dispatch'
         id: selection
         env:
           IMPACT: ${{ toJSON(needs.impact.outputs) }}
@@ -248,16 +262,12 @@ jobs:
 
       - name: Select native production channel
         id: native
-        if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main'
+        if: >-
+          github.event_name == 'workflow_dispatch' && github.repository == 'closure-labs/finite' &&
+          github.ref == 'refs/heads/main' && (inputs.target == 'finite-native' || inputs.target == 'finite-native-dev')
         env:
-          TARGET: ${{ inputs.target || 'automatic' }}
-          SELECTED: ${{ steps.selection.outputs.native_dev }}
-        run: |
-          case "$GITHUB_EVENT_NAME/$TARGET" in
-            workflow_dispatch/finite-native|workflow_dispatch/finite-native-dev) echo "channel=$TARGET" >> "$GITHUB_OUTPUT" ;;
-            schedule/*) echo 'channel=finite-native-dev' >> "$GITHUB_OUTPUT" ;;
-            push/*) if [[ $SELECTED == true ]]; then echo 'channel=finite-native-dev' >> "$GITHUB_OUTPUT"; fi ;;
-          esac
+          TARGET: ${{ inputs.target }}
+        run: echo "channel=$TARGET" >> "$GITHUB_OUTPUT"
 
       - name: Retain Nix setup and check observations including failures
         if: always()
@@ -275,7 +285,7 @@ jobs:
   payload:
     name: Stage shared image payload
     needs: [impact, docs, checks]
-    if: (needs.checks.outputs.images == 'true' || needs.checks.outputs.native_channel != '') && github.event_name != 'pull_request' && github.event_name != 'merge_group' && (inputs.resume_run || '') == '' && (inputs.resume_digest || '') == ''
+    if: (needs.checks.outputs.images == 'true' || needs.checks.outputs.native_channel != '') && github.event_name == 'workflow_dispatch' && (inputs.resume_run || '') == '' && (inputs.resume_digest || '') == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -301,7 +311,7 @@ jobs:
       # A superseded main run otherwise builds the payload for about twenty
       # minutes before the image job rejects it with this same check.
       - name: Stop obsolete publication before the payload build
-        if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/bluebuild/qualification-preflight.py --revision "$GITHUB_SHA"
@@ -366,7 +376,7 @@ jobs:
       ${{ !cancelled() && needs.impact.result == 'success' && needs.docs.result == 'success' &&
           needs.checks.result == 'success' && needs.checks.outputs.images == 'true' &&
           github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
-          (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+          github.event_name == 'workflow_dispatch' &&
           ((needs.payload.result == 'success' && (inputs.resume_run || '') == '' &&
             (inputs.resume_digest || '') == '') || (needs.payload.result == 'skipped' &&
             (inputs.resume_run || '') != '' && (inputs.resume_digest || '') != '')) }}
@@ -406,7 +416,7 @@ jobs:
     timeout-minutes: 5
     env:
       NEEDS: ${{ toJSON(needs) }}
-      TRUSTED_PUBLICATION: ${{ github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+      TRUSTED_PUBLICATION: ${{ github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}
       RESUME_CANDIDATE: ${{ (inputs.resume_run || '') != '' || (inputs.resume_digest || '') != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -417,7 +427,7 @@ jobs:
   native-tools:
     name: Build native tools
     needs: checks
-    if: needs.checks.outputs.native_channel != ''
+    if: github.event_name == 'workflow_dispatch' && needs.checks.outputs.native_channel != ''
     permissions:
       contents: read
       actions: read
@@ -431,7 +441,7 @@ jobs:
     needs: [checks, payload, native-tools]
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
-      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'push') &&
+      github.event_name == 'workflow_dispatch' &&
       needs.checks.outputs.native_channel != ''
     concurrency:
       group: finite-native-candidate-${{ needs.checks.outputs.native_channel }}
@@ -458,7 +468,7 @@ jobs:
     needs: [checks, native-tools, native-root]
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
-      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'push') &&
+      github.event_name == 'workflow_dispatch' &&
       needs.checks.outputs.native_channel != '' && needs.native-root.result == 'success'
     permissions:
       contents: read
@@ -601,7 +611,7 @@ jobs:
     needs: [checks, native-tools, native-root, native-seal]
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
-      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'push') &&
+      github.event_name == 'workflow_dispatch' &&
       needs.checks.outputs.native_channel != ''
     permissions:
       contents: read
@@ -702,7 +712,7 @@ jobs:
     needs: [checks, native-root, native-seal]
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
-      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'push') &&
+      github.event_name == 'workflow_dispatch' &&
       (needs.checks.outputs.native_channel == 'finite-native' || needs.checks.outputs.native_channel == 'finite-native-dev')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -770,7 +780,7 @@ jobs:
     needs: [checks, native-seal, native-security]
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
-      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'push') &&
+      github.event_name == 'workflow_dispatch' &&
       (needs.checks.outputs.native_channel == 'finite-native' || needs.checks.outputs.native_channel == 'finite-native-dev')
     uses: $/.github/workflows/attest-image.yml
     permissions:
@@ -790,7 +800,7 @@ jobs:
     needs: [checks, native-seal, native-exact-media, native-security, native-attest]
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
-      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'push') &&
+      github.event_name == 'workflow_dispatch' &&
       (needs.checks.outputs.native_channel == 'finite-native' || needs.checks.outputs.native_channel == 'finite-native-dev')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -878,7 +888,7 @@ jobs:
     needs: [checks, native-seal, native-exact-media, native-security, native-registry-sign]
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
-      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'push') &&
+      github.event_name == 'workflow_dispatch' &&
       needs.checks.outputs.native_channel == 'finite-native-dev'
     concurrency:
       group: finite-native-public-${{ needs.checks.outputs.native_channel }}
@@ -945,7 +955,7 @@ jobs:
     needs: [checks, native-seal, native-exact-media, native-security, native-registry-sign]
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
-      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'push') &&
+      github.event_name == 'workflow_dispatch' &&
       needs.checks.outputs.native_channel == 'finite-native'
     concurrency:
       group: finite-native-public-${{ needs.checks.outputs.native_channel }}

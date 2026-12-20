@@ -825,7 +825,7 @@ class Wiring(unittest.TestCase):
 
     def test_pr_no_images_and_resume_skip_new_compilation(self):
         producer = workflow('build')['jobs']['payload']
-        for condition in ("needs.checks.outputs.images == 'true'", "github.event_name != 'pull_request'",
+        for condition in ("needs.checks.outputs.images == 'true'", "github.event_name == 'workflow_dispatch'",
                           "(inputs.resume_run || '') == ''", "(inputs.resume_digest || '') == ''"):
             self.assertIn(condition, producer['if'])
         publish = workflow('build')['jobs']['publish']

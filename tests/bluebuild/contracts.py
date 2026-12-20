@@ -35,7 +35,7 @@ class BlueBuildContracts(unittest.TestCase):
         stop = next(step for step in payload if step.get('name') == 'Stop obsolete publication before the payload build')
         # Only trusted main publication is checked; queue payloads stay ungated.
         self.assertEqual(stop['if'], "github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && "
-                         "(github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')")
+                         "github.event_name == 'workflow_dispatch'")
         for steps, name, expensive in (
                 (payload, 'Stop obsolete publication before the payload build', 'Materialize the shared image payload'),
                 (image,'Stop obsolete publication before image setup', 'Make room for the image build'),
@@ -126,8 +126,7 @@ class BlueBuildContracts(unittest.TestCase):
         for name in ('artifact_id', 'sha256', 'revision', 'run', 'attempt'):
             self.assertEqual(root['with']['payload_' + name], '${{ needs.payload.outputs.' + name + ' }}')
         self.assertEqual(native['env']['FINITE_CI_VARS'], '${{ toJSON(vars) }}')
-        # Automatic publication stays on the qualified pair until the native VM
-        # workflow can authenticate encrypted native acceptance independently.
+        # A manual paired release always uses the two Vintage channels.
         import sys
         sys.path.insert(0, str(ROOT / 'scripts/ci'))
         import impact
@@ -143,7 +142,7 @@ class BlueBuildContracts(unittest.TestCase):
         self.assertFalse(images['with']['publish'])
         publish = workflow['jobs']['publish']
         trust = publish['if']
-        for required in ['closure-labs/finite', "github.ref == 'refs/heads/main'", "github.event_name == 'push'"]:
+        for required in ['closure-labs/finite', "github.ref == 'refs/heads/main'", "github.event_name == 'workflow_dispatch'"]:
             self.assertIn(required, trust)
         self.assertIn("github.event_name == 'workflow_dispatch'", images['if'])
         self.assertIn("github.ref != 'refs/heads/main'", images['if'])

@@ -27,6 +27,9 @@ NATIVE_PHASES = {
                           'Publish the verified native developer update channel'),
 }
 NATIVE_DISPATCH = re.compile(r'Build Finite \[target:(finite(?:-native)?(?:-dev)?)\]')
+# These channels publish on request. Their signed public digests still have
+# an independent freshness requirement in decision-health.py.
+MANUAL_CHANNELS = frozenset({'finite', 'finite-dev', 'finite-native', 'finite-native-dev'})
 ACTIVE_BUILD_STATES = ('queued', 'in_progress', 'waiting', 'pending', 'requested')
 JOB_CONCLUSIONS = ('success', 'failure', 'skipped', 'cancelled', 'timed_out', 'action_required', 'startup_failure')
 
@@ -347,6 +350,8 @@ def inspect_history(revision, version, bot, api, now, observe):
     if latest_failed_build:
         problems.append('Latest main build failed: ' + ', '.join(latest_failed_build['failedPhases']))
     for channel in CHANNELS:
+        if channel in MANUAL_CHANNELS:
+            continue
         states = channels[channel]
         promoted = states['promoted']
         if promoted is None:
@@ -383,10 +388,14 @@ def inspect_history(revision, version, bot, api, now, observe):
     if not proposals:
         if release['state'] == 'unprepared' and selected is None:
             release['reason'] = 'Waiting for both successful same-revision qualifications and preserved ISOs.'
-            problems.append('Release ' + version + ': ' + release['reason'])
+            if MANUAL_CHANNELS.issuperset(CHANNELS):
+                blockers.append('Release ' + version + ' requires a manual paired qualification.')
+            else:
+                problems.append('Release ' + version + ': ' + release['reason'])
         if release['state'] == 'recovery':
             problems.append(release['reason'])
     return {'schema': 1, 'healthy': not problems, 'blockers': blockers, 'problems': problems, 'channels': channels,
+            'manualChannels': [channel for channel in channels if channel in MANUAL_CHANNELS],
             'version': version, 'release': release, 'buildRun': selected, 'activeBuilds': active,
             'latestFailedBuild': latest_failed_build, 'buildHistory': history}
 
@@ -402,6 +411,10 @@ def summary(report):
         return f'{link(receipt)} · {receipt["completedAt"][:10]}' if receipt else 'Unobserved in available history'
     for channel, state in report['channels'].items():
         lines.append(f'| {channel} | {describe(state["qualified"])} | {describe(state["promoted"])} |')
+    if manual := report.get('manualChannels'):
+        names = ', '.join(f'`{channel}`' for channel in manual)
+        lines += ['', f'Manual delivery has no promotion deadline for {names}. '
+                      'The signed public image audits still have independent freshness checks.']
     if any(channel in report['channels'] for channel in NATIVE_PHASES):
         lines += ['', 'Native results describe observed workflow jobs. Current public tag digests are verified separately.']
     revision = report.get('snapshot', {}).get('revision')

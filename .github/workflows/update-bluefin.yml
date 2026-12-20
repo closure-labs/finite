@@ -4,6 +4,12 @@ on:
   schedule:
     - cron: "43 */4 * * *"
   workflow_dispatch:
+    inputs:
+      legacy_operation:
+        description: Choose whether to propose Vintage and Native recipe updates or dispatch recovery builds
+        type: choice
+        options: [observe, update, recover]
+        default: observe
 
 # Bootstrap public options; setup-nix resolves them through SecretSpec.
 env:
@@ -137,7 +143,7 @@ jobs:
   update:
     name: Propose and validate approved digest changes
     needs: check
-    if: needs.check.outputs.changed == 'true'
+    if: github.event_name == 'workflow_dispatch' && inputs.legacy_operation == 'update' && needs.check.outputs.changed == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 270
     concurrency:
@@ -242,7 +248,9 @@ jobs:
 
   recover:
     name: Reconcile delivery by profile
-    if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main'
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.legacy_operation == 'recover' &&
+      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     concurrency:

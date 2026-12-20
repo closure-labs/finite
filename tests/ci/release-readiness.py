@@ -497,34 +497,60 @@ class DeliveryHistory(unittest.TestCase):
         self.assertEqual(stable['latestAttempt']['runId'], 2)
         self.assertEqual(stable['latestAttempt']['promoted'], 'unobserved')
 
-    def test_native_completion_controls_exact_freshness_boundary(self):
+    def test_manual_promotions_remain_visible_without_an_age_deadline(self):
+        self.add_run(1, ready.CHANNELS, age=24 * 30)
+        report = self.inspect()
+        self.assertTrue(report['healthy'])
+        self.assertEqual(report['manualChannels'], ['finite', 'finite-dev', 'finite-native', 'finite-native-dev'])
+        self.assertIn('Manual delivery has no promotion deadline', delivery.summary(report))
+        for channel in ready.CHANNELS:
+            self.assertEqual(report['channels'][channel]['promoted']['runId'], 1)
+
+    def test_only_explicitly_manual_channels_are_exempt_from_the_deadline(self):
         for hours, healthy in ((35.999, True), (36, False), (37, False)):
-            self.runs.clear(); self.jobs.clear()
+            self.runs.clear()
+            self.jobs.clear()
             self.add_run(1, ready.CHANNELS, age=hours)
-            with self.subTest(hours=hours):
+            with self.subTest(hours=hours), patch.object(delivery, 'MANUAL_CHANNELS', frozenset({'finite-dev'})):
                 report = self.inspect()
                 self.assertEqual(report['healthy'], healthy)
                 if not healthy:
-                    self.assertTrue(all('36 hours' in problem for problem in report['problems']))
+                    self.assertEqual(report['problems'], ['finite: latest recorded promotion is at least 36 hours old.'])
+
+    def test_unprepared_manual_pair_is_informational_but_partial_release_still_fails(self):
+        def status(state):
+            with patch.object(delivery, '__file__', self.file), \
+                    patch.object(delivery, 'release_status', return_value={'state': state, 'reason': 'Partial release'}):
+                return delivery.inspect(SHA, '1.2.3', BOT, self.api, self.now)
+        report = status('unprepared')
+        self.assertTrue(report['healthy'])
+        self.assertIsNone(report['buildRun'])
+        self.assertEqual(report['release']['state'], 'unprepared')
+        self.assertIn('Waiting for both', report['release']['reason'])
+        self.assertEqual(report['blockers'], ['Release 1.2.3 requires a manual paired qualification.'])
+        self.assertEqual(status('recovery')['problems'], ['Partial release'])
 
     def test_partial_channels_and_bounded_unknown_are_not_failed_publication(self):
         for number in range(delivery.HISTORY_PAGE_SIZE * delivery.HISTORY_MAX_PAGES, 0, -1):
             self.add_run(number, ('finite',) if number == 1 else ())
         report = self.inspect()
         self.assertEqual(report['buildHistory']['state'], 'limited')
-        self.assertFalse(report['healthy'])
+        self.assertTrue(report['healthy'])
         self.assertEqual(report['channels']['finite']['promoted']['runId'], 1)
         self.assertIsNone(report['channels']['finite-dev']['promoted'])
-        self.assertIn('evidence unavailable', report['problems'][0])
-        self.assertIn('does not establish a failed publication', report['problems'][0])
         self.assertEqual(sum('/workflows/build.yml/' in endpoint for endpoint in self.requests), 5)
+        with patch.object(delivery, 'MANUAL_CHANNELS', frozenset({'finite'})):
+            automatic = self.inspect()
+        self.assertIn('finite-dev: promotion evidence unavailable', automatic['problems'][0])
+        self.assertIn('does not establish a failed publication', automatic['problems'][0])
 
     def test_absent_history_does_not_claim_publication_failed(self):
         report = self.inspect()
         self.assertEqual(report['buildHistory']['state'], 'exhausted')
-        self.assertFalse(report['healthy'])
-        self.assertTrue(all('no recorded successful promotion' in problem for problem in report['problems']))
-        self.assertFalse(any('Latest main build failed' in problem for problem in report['problems']))
+        self.assertTrue(report['healthy'])
+        self.assertEqual(report['problems'], [])
+        self.assertTrue(all(channel['promoted'] is None for channel in report['channels'].values()))
+        self.assertIn('Unobserved in available history', delivery.summary(report))
 
     def test_true_latest_failure_is_preserved_alongside_older_promotions(self):
         self.add_run(2, conclusion='failure')

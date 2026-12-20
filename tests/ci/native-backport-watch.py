@@ -11,6 +11,8 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/ci'))
 
@@ -237,9 +239,21 @@ class Watch(unittest.TestCase):
                 self.assertEqual(watch.main(), 0)
             self.assertEqual(output.read_text(), 'status=not-released\nreleased=false\nversion=\n')
             self.assertEqual(summary.read_text(), report['summary'] + '\n')
-        workflow = (ROOT / '.github/workflows/update-determinate-nix.yml').read_text()
-        self.assertIn("id: resolve\n        if: steps.backport.outputs.status == 'released' || "
-                      "steps.backport.outputs.status == 'retired'", workflow)
+
+    def test_weekly_watch_is_read_only_and_manual_update_still_needs_proof(self):
+        workflow = yaml.safe_load((ROOT / '.github/workflows/update-determinate-nix.yml').read_text())
+        self.assertEqual(set(workflow[True]), {'schedule', 'workflow_dispatch'})
+        steps = workflow['jobs']['update']['steps']
+        indexed = {step['id']: step for step in steps if 'id' in step}
+        self.assertNotIn('if', indexed['backport'])
+        self.assertLess(steps.index(indexed['backport']), steps.index(indexed['resolve']))
+        self.assertEqual(indexed['resolve']['if'], "github.event_name == 'workflow_dispatch' && "
+                         "(steps.backport.outputs.status == 'released' || steps.backport.outputs.status == 'retired')")
+        self.assertEqual(indexed['queue-credentials']['if'], "steps.resolve.outputs.changed == 'true'")
+        proposals = [step for step in steps if 'create-pull-request@' in step.get('uses', '')]
+        self.assertEqual(len(proposals), 2)
+        for step in proposals:
+            self.assertTrue(step['if'].startswith("steps.resolve.outputs.changed == 'true' && "))
 
 
 class Reproducer(unittest.TestCase):

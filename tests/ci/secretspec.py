@@ -509,13 +509,16 @@ class UpdaterBoundaries(unittest.TestCase):
         for name in self.WORKFLOWS:
             document, job = self.workflow(name)
             with self.subTest(workflow=name):
-                self.assertEqual(set(document[True]), {'schedule', 'workflow_dispatch'})
+                events = {'workflow_dispatch'}
+                if name != 'update-bootc-runtime':
+                    events.add('schedule')
+                self.assertEqual(set(document[True]), events)
                 self.assertEqual(document['permissions'], {'contents': 'read'})
                 self.assertNotIn('permissions', job)
                 self.assertEqual(job['if'], self.GUARD)
                 self.assertFalse(any('secrets.' in json.dumps(value) for value in
                                      (document.get('env', {}), job.get('env', {}))))
-                for event in ('schedule', 'workflow_dispatch'):
+                for event in events:
                     for repository, ref, allowed in (
                         ('closure-labs/finite', 'refs/heads/main', True),
                         ('closure-labs/finite', 'refs/heads/feature', False),

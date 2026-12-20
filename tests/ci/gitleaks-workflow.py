@@ -474,7 +474,7 @@ class NativeGateTests(unittest.TestCase):
             self.assertTrue(gate.failures(needs, False, event))
 
     def test_history_is_not_a_premerge_or_publication_scan_receipt(self):
-        for event in ('push', 'schedule', 'workflow_dispatch'):
+        for event in ('push', 'workflow_dispatch'):
             needs = self.needs(); needs['repository-secrets']['result'] = 'skipped'
             self.assertEqual(gate.failures(needs, False, event), [])
             needs['repository-secrets']['result'] = 'success'
@@ -504,7 +504,7 @@ class NativeGateTests(unittest.TestCase):
 
     def test_supported_triggers_and_history_main_guard(self):
         build = yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)
-        self.assertEqual(set(build['on']), {'pull_request', 'pull_request_review', 'merge_group', 'push', 'schedule', 'workflow_dispatch'})
+        self.assertEqual(set(build['on']), {'pull_request', 'pull_request_review', 'merge_group', 'push', 'workflow_dispatch'})
         self.assertEqual(build['on']['merge_group']['types'], ['checks_requested'])
         history = yaml.load((ROOT / '.github/workflows/repository-secret-history.yml').read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(set(history['on']), {'schedule', 'workflow_dispatch'})
