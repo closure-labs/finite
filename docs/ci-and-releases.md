@@ -547,16 +547,16 @@ Organization-level variables/secrets also work when their repository access
 includes Finite. Missing credentials or inaccessible settings fail visibly.
 Review the retained JSON result and rotate the App private key periodically.
 
-Drift is tracked in one issue titled **Repository security settings drift**. A
-second job, which holds no audit credential and may only write issues, opens or
-updates it with the drifted keys and closes it on the next clean comparison. A
-run that never completed the comparison (missing credentials, setup or API
-failure) leaves the issue untouched and is still a failed run.
+The reporting job tracks **Repository security settings drift** in one issue.
+It holds no audit credential and can only write issues. It opens or reopens the
+issue for drift or an unavailable audit, including missing credentials, setup
+errors and API failures. The next clean comparison closes it. While the issue is
+open, unchanged status and displayed keys leave it alone. The issue links to
+the run that last updated it and the full audit history.
 
-`"coverage": "partial"` in the result is permanent and is not a failure: a
-read-only App cannot see ruleset bypass actors, so that one field is listed
-under `excluded` and needs an administrator's CLI audit. Only a non-empty
-`drift` list fails the run.
+Both drift and unavailable evidence fail the audit. Partial coverage alone
+does not. If GitHub withholds ruleset bypass actors from the read-only App,
+the report lists them under `excluded` for a separate administrator CLI audit.
 
 ## Hosted diagnostic checks
 

@@ -13,6 +13,8 @@ from github_api import GitHubReadError, metadata_operation
 
 REPOSITORY = 'closure-labs/finite'
 WORKFLOW = f'{REPOSITORY}/.github/workflows/repository-security.yml@refs/heads/main'
+RUNS = f'https://github.com/{REPOSITORY}/actions/runs/'
+HISTORY = f'https://github.com/{REPOSITORY}/actions/workflows/repository-security.yml'
 ISSUES = f'repos/{REPOSITORY}/issues'
 TITLE = 'Repository security settings drift'
 MARKER = '<!-- finite-repository-security-audit:v1 -->'
@@ -57,7 +59,7 @@ def context(env):
             or env.get('GITHUB_EVENT_NAME') not in ('schedule', 'workflow_dispatch')
             or not re.fullmatch(r'[1-9][0-9]*', run)):
         raise ValueError('Expected the protected repository security audit workflow')
-    return f'https://github.com/{REPOSITORY}/actions/runs/{run}'
+    return RUNS + run
 
 
 def report_inputs(state, drift, result):
@@ -116,11 +118,18 @@ def reconcile(state, keys, run_url, read, write):
     else:
         lines += ['The repository security audit could not verify the reviewed settings.', '',
                   'Inspect the audit job for configuration, setup, API, or report validation failures.']
-    lines += ['', f'[Latest audit run]({run_url})']
-    body = '\n'.join(lines)
+    lines += ['', f'[Audit history]({HISTORY})']
+    summary = '\n'.join(lines)
+    # Keep the run that triggered the last update. Only a well-formed local
+    # run link may differ when the reported status and keys are unchanged.
+    if issue and issue['state'] == 'open':
+        previous, _, link = issue['body'].rpartition('\n')
+        if previous == summary and re.fullmatch(re.escape(f'[Run for this update]({RUNS}') + r'[1-9][0-9]*\)', link):
+            return
+    body = f'{summary}\n[Run for this update]({run_url})'
     if issue is None:
         write(endpoint, 'POST', {'title': TITLE, 'body': body})
-    elif issue['body'] != body or issue['state'] == 'closed':
+    else:
         write(endpoint, 'PATCH', {'body': body, 'state': 'open'})
 
 

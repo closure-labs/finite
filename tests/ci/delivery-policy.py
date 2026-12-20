@@ -321,13 +321,38 @@ class RepositorySecurityReport(unittest.TestCase):
                 security_report.reconcile('pass', [], self.run_url, Mock(side_effect=pages), write)
             write.assert_not_called()
 
-    def test_issue_retry_preserves_an_identical_open_alert(self):
+    def test_retries_and_later_audits_preserve_unchanged_open_alerts(self):
+        for state, keys in (('drift', [self.drift]), ('unavailable', [])):
+            write = Mock()
+            security_report.reconcile(state, keys, self.run_url, Mock(return_value=[]), write)
+            issue = self.issue(body=write.call_args.args[2]['body'])
+            self.assertIn('/actions/workflows/repository-security.yml', issue['body'])
+            write.reset_mock()
+            for url in (self.run_url, security_report.RUNS + '43'):
+                with self.subTest(state=state, url=url):
+                    security_report.reconcile(state, keys, url, Mock(return_value=[issue]), write)
+                    write.assert_not_called()
+
+    def test_changes_reopening_and_invalid_links_refresh_the_alert(self):
         write = Mock()
         security_report.reconcile('drift', [self.drift], self.run_url, Mock(return_value=[]), write)
-        issue = self.issue(body=write.call_args.args[2]['body'])
-        write.reset_mock()
-        security_report.reconcile('drift', [self.drift], self.run_url, Mock(return_value=[issue]), write)
-        write.assert_not_called()
+        body = write.call_args.args[2]['body']
+        later = security_report.RUNS + '43'
+        for issue, state, keys in (
+                (self.issue(body=body), 'drift', [self.drift, 'environments.native-iso-publication']),
+                (self.issue(body=body), 'unavailable', []),
+                (self.issue(body=body, state='closed'), 'drift', [self.drift]),
+                (self.issue(body=body.replace(self.run_url, 'https://example.org/42')), 'drift', [self.drift])):
+            with self.subTest(issue=issue, state=state):
+                write.reset_mock()
+                security_report.reconcile(state, keys, later, Mock(return_value=[issue]), write)
+                write.assert_called_once()
+                endpoint, method, data = write.call_args.args
+                self.assertEqual((endpoint, method, data['state']), (security_report.ISSUES + '/17', 'PATCH', 'open'))
+                self.assertIn(later, data['body'])
+                self.assertNotIn(self.run_url, data['body'])
+                for key in keys:
+                    self.assertIn(key, data['body'])
 
 
 if __name__ == '__main__':
