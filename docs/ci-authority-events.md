@@ -1,11 +1,30 @@
 # Direct PR lifecycle authority events
 
-Handle `opened`, `synchronize`, `reopened` and `ready_for_review` directly in the
-trusted main authority workflow using GitHub's native `pull_request_target`
-event, limited to PRs targeting main. Remove their empty collector job and its
-completion fanout. Base-retarget `edited` events remain covered; a job guard skips
-title/body-only edits because those fields are not authority inputs. Review-body
-edits remain covered.
+GitHub's [default policy for public repositories](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)
+can block `pull_request_target` before the first job starts. For example,
+[the direct event on PR #758](https://github.com/closure-labs/finite/actions/runs/50670010359)
+failed to start even though [Build Finite](https://github.com/closure-labs/finite/actions/runs/50670008056)
+passed for that PR.
+
+When a same-repository `pull_request` build succeeds, the existing
+[`workflow_run` callback](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run)
+checks for a missing or stale **Maintainer decision authority** result.
+Read-only discovery verifies the Build Finite workflow ID and path, run attempt,
+repository, source branch and commit. It requires one native PR association
+matching the open PR's identity, head and main base. It targets only that PR head.
+The trusted workflow checks out main. It never executes code or artifacts
+from the triggering PR.
+
+An unchanged review snapshot with a matching completed App check less than ten
+minutes old skips the worker. The serialized worker repeats the freshness check,
+evaluates live human authority and rechecks the source and reviews before
+posting. A successful build cannot satisfy a human approval requirement.
+
+Where policy permits, the direct `pull_request_target` route also handles
+`opened`, `synchronize`, `reopened`, `ready_for_review` and base-retarget
+`edited` events on PRs targeting main. The build callback does not cover forks,
+failed builds, or draft and base changes without a new successful PR build.
+The [manual and daily recheck](approval-recheck.md) remains available.
 
 The collector still handles review submission/edit/dismissal and merge-group
 requests. Those events must not execute credentialed code from a candidate tree.
@@ -34,7 +53,7 @@ and review collector
 [41583903830](https://github.com/closure-labs/finite/actions/runs/41583903830).
 This is a bounded inventory, not a representative cost benchmark.
 
-For each replaced PR lifecycle event, the new route removes one collector job
+For each replaced PR lifecycle event, the original direct route removed one collector job
 and its downstream admission callback; authority execution itself remains.
 Already-skipped callbacks consumed no runner job, so workflow-count reduction
 must not be presented as an equivalent billed-time saving. Review and queue
