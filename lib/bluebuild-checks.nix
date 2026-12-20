@@ -134,6 +134,13 @@ in {
     python3 tests/ci/dakota-native-origin.py
     python3 tests/dakota/native-layer.py
     python3 tests/dakota/branding.py
+    # Offline GNOME fixtures also run on PRs. The pilot still owns live VM qualification.
+    python3 tests/dakota/type1.py
+    python3 tests/dakota/iso-handover.py
+    python3 tests/dakota/graphical-console.py
+    python3 tests/dakota/gnome-setup.py
+    python3 tests/dakota/graphical-install.py
+    python3 tests/dakota/prepared-inputs.py
     python3 tests/ci/dakota-release-candidate.py
     python3 tests/ci/dakota-release-transport.py
     python3 tests/ci/dakota-release-attestation.py
