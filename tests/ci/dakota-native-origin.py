@@ -2,6 +2,8 @@
 import argparse
 import base64
 from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+import subprocess
 import hashlib
 import json
 import os
@@ -21,7 +23,9 @@ import dakota_release_transport as transport
 
 IDS = 720, 2, 37
 REVISION = 'b' * 40
-RAW = b'{"schemaVersion":2}'
+CONFIG = b'{}'
+IMAGE_ID = 'sha256:' + hashlib.sha256(CONFIG).hexdigest()
+RAW = json.dumps({'schemaVersion': 2, 'config': {'digest': IMAGE_ID, 'size': len(CONFIG)}}).encode()
 DIGEST = 'sha256:' + hashlib.sha256(RAW).hexdigest()
 PIN = {'digest': 'sha256:' + 'a' * 64, 'nativeDigest': DIGEST, 'nativeImage': origin.IMAGE}
 DISPATCH = {
@@ -194,6 +198,85 @@ class NativeOriginTests(unittest.TestCase):
         self.assertFalse(self.authenticated)
 
 
+PACKAGE = {'name': 'example', 'type': 'go-module', 'version': 'UNKNOWN', 'id': '1234'}
+
+
+def catalog():
+    return {'source': {'type': 'image', 'metadata': {'manifestDigest': DIGEST, 'imageID': IMAGE_ID,
+                       'manifest': base64.b64encode(RAW).decode(), 'config': base64.b64encode(CONFIG).decode()}},
+            'descriptor': {'name': 'syft', 'configuration': {'search': {'scope': 'squashed'}}},
+            'artifacts': [PACKAGE.copy()]}
+
+
+def grype(now):
+    stamp = now.isoformat()
+    db = {'status': {'valid': True, 'built': stamp},
+          'providers': {key: {'captured': stamp} for key in ('github', 'govulndb', 'nvd', 'kev')}}
+    return {'descriptor': {'name': 'grype', 'version': '0.112.0', 'db': db, 'timestamp': stamp},
+            'source': {'type': 'image', 'target': {'manifestDigest': DIGEST}}, 'matches': []}
+
+
+class OriginTriageTests(unittest.TestCase):
+    def setUp(self):
+        self.now = datetime.now(timezone.utc)
+        self.packages = audit.triage.indexed_packages(catalog(), DIGEST)
+        self.match = {'artifact': PACKAGE.copy(), 'vulnerability': {'id': 'GHSA-example', 'severity': 'High'},
+                      'relatedVulnerabilities': [{'id': 'CVE-2026-1234', 'knownExploited': [{'example': True}]}]}
+
+    def test_verified_bytes_and_distinct_package_identities(self):
+        for field in ('manifest', 'config', 'imageID'):
+            doc = catalog()
+            doc['source']['metadata'][field] = 'AAAA'
+            with self.assertRaises(ValueError):
+                audit.triage.indexed_packages(doc, DIGEST)
+        doc = catalog()
+        doc['artifacts'].append(PACKAGE)
+        with self.assertRaises(ValueError):
+            audit.triage.indexed_packages(doc, DIGEST)
+
+    def test_counts_instances_advisories_and_suppressions_separately(self):
+        doc = grype(self.now)
+        doc.update(matches=[self.match, self.match], ignoredMatches=[self.match])
+        report = audit.triage.summarize(doc, DIGEST, self.packages, self.now)
+        self.assertEqual(report['matches'], {'instances': 2, 'advisoryIds': 1, 'bySeverity': {'High': 2},
+                                             'knownExploitedIds': ['CVE-2026-1234']})
+        self.assertEqual(report['ignoredMatches']['instances'], 1)
+        self.assertEqual(report['unknownVersions'], 1)
+
+    def test_grype_requires_fresh_providers_and_exact_source(self):
+        bad_time = (self.now - timedelta(hours=49)).isoformat()
+        for path, value in (
+            ('source.target.manifestDigest', IMAGE_ID), ('descriptor.db.status.valid', 1),
+            ('descriptor.db.status.built', bad_time), ('descriptor.db.providers.govulndb.captured', bad_time),
+            ('descriptor.timestamp', (self.now + timedelta(hours=1)).isoformat()),
+            ('descriptor.timestamp', self.now.replace(tzinfo=None).isoformat()), ('matches', None),
+            ('ignoredMatches', [{**self.match, 'artifact': {**PACKAGE, 'version': 'new'}}]),
+            ('matches', [{**self.match, 'vulnerability': {'severity': 'unknown', 'id': 'id'}}]),
+        ):
+            doc = grype(self.now)
+            obj = doc
+            *keys, last = path.split('.')
+            for key in keys:
+                obj = obj[key]
+            obj[last] = value
+            with self.subTest(field=path), self.assertRaises(ValueError):
+                audit.triage.summarize(doc, DIGEST, self.packages, self.now)
+
+    def test_scanner_stops_after_update_failure_or_inventory_change(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(subprocess, 'run') as run:
+            native = Path(tmp) / 'sbom.syft.json'
+            native.write_bytes(b'changed')
+            args = {'HOME': tmp}, native, 'a' * 64, self.packages, DIGEST
+            run.side_effect = subprocess.CalledProcessError(1, 'grype')
+            with self.assertRaises(subprocess.CalledProcessError):
+                audit.triage.scan_packages(*args)
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(run.call_args.args[0], ['grype', 'db', 'update'])
+            run.side_effect = None
+            with self.assertRaisesRegex(ValueError, 'changed'):
+                audit.triage.scan_packages(*args)
+
+
 class PublishedIntegrityTests(unittest.TestCase):
     def setUp(self):
         self.client = Mock()
@@ -312,14 +395,22 @@ class PublishedIntegrityTests(unittest.TestCase):
               patch.object(audit.subprocess, 'run') as scanner):
             output = Path(temporary) / 'checked'
             def scan(args, **kwargs):
-                self.assertEqual(args[:5], ['syft', 'scan', f'registry:{origin.IMAGE}@{DIGEST}', '--scope', 'squashed'])
                 self.assertEqual(registry.call_count, 2)
                 self.assertTrue(kwargs['check'])
                 self.assertEqual(kwargs['cwd'], kwargs['env']['HOME'])
                 self.assertFalse(set(kwargs['env']) & {'GH_TOKEN', 'GITHUB_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN'})
+                if args[:2] == ['grype', 'db']:
+                    self.assertEqual(args, ['grype', 'db', 'update'])
+                    return
+                if args[0] == 'grype':
+                    self.assertEqual(args, ['grype', 'sbom:' + str(output / 'sbom.syft.json'),
+                                            '--show-suppressed', '-o', 'json'])
+                    self.assertEqual(kwargs['env']['GRYPE_DB_AUTO_UPDATE'], 'false')
+                    kwargs['stdout'].write(json.dumps(grype(datetime.now(timezone.utc))).encode())
+                    return
+                self.assertEqual(args[:5], ['syft', 'scan', f'registry:{origin.IMAGE}@{DIGEST}', '--scope', 'squashed'])
                 self.assertEqual(kwargs['env']['SYFT_CHECK_FOR_APP_UPDATE'], 'false')
-                native = {'source': {'type': 'image', 'metadata': {'manifestDigest': DIGEST}},
-                          'artifacts': [{'name': 'example'}]}
+                native = catalog()
                 exchange = {'spdxVersion': 'SPDX-2.3', 'SPDXID': 'SPDXRef-DOCUMENT', 'packages': [{'name': 'example'}]}
                 for name, data in (('syft', native), ('spdx', exchange)):
                     target = output / f'sbom.{name}.json'
@@ -333,11 +424,14 @@ class PublishedIntegrityTests(unittest.TestCase):
             self.assertIn('Syft identified 1', summary)
             receipt = json.loads((output / 'inventory.json').read_bytes())
             self.assertEqual(receipt['packages'], 1)
+            self.assertEqual(receipt['schema'], 2)
+            self.assertEqual(receipt['triage']['matches']['instances'], 0)
+            self.assertIn('Partial package coverage', summary)
             self.assertEqual(receipt['image'], f'{origin.IMAGE}@{DIGEST}')
             self.assertEqual(receipt['qualificationMerge'], REVISION)
             self.assertEqual(receipt['release'], self.publication['tag'])
             self.assertEqual(receipt['sha256'], {name: hashlib.sha256((output / name).read_bytes()).hexdigest()
-                                                 for name in ('sbom.syft.json', 'sbom.spdx.json')})
+                                                 for name in ('sbom.syft.json', 'sbom.spdx.json', 'vulnerabilities.json')})
             self.client.api.side_effect = [[self.release], self.record(), [self.release]]
             registry.reset_mock()
             registry.side_effect = [Mock(returncode=0, stdout=raw) for raw in (RAW, b'', RAW + b' ')]
@@ -346,8 +440,7 @@ class PublishedIntegrityTests(unittest.TestCase):
                 audit.audit(self.client, output=output)
 
     def test_inventory_rejects_incorrect_manifest_empty_catalog_and_invalid_spdx(self):
-        native = {'source': {'type': 'image', 'metadata': {'manifestDigest': DIGEST}},
-                  'artifacts': [{'name': 'example'}]}
+        native = catalog()
         for document in ({**native, 'source': {'type': 'image', 'metadata': {'manifestDigest': 'sha256:' + 'b' * 64}}},
                          {**native, 'artifacts': []}, {**native, 'artifacts': [{}]}, native):
             with (self.subTest(document=document), tempfile.TemporaryDirectory() as temporary,
@@ -423,7 +516,9 @@ class PublishedIntegrityTests(unittest.TestCase):
         self.assertIn('success()', job['steps'][-1]['if'])
         self.assertEqual(job['steps'][-1]['with']['if-no-files-found'], 'error')
         self.assertEqual(job['steps'][-1]['with']['retention-days'], 14)
-        self.assertEqual(impact.product_plan([workflow, helper, 'scripts/ci/dakota_installer_audit.py']),
+        self.assertIn('/gnome-inventory/vulnerabilities.json', job['steps'][-1]['with']['path'])
+        self.assertEqual(impact.product_plan([workflow, helper, 'scripts/ci/dakota_installer_audit.py',
+                                             'scripts/ci/dakota_triage.py']),
                          {'checks': True, 'nix': False, 'profiles': []})
         self.assertEqual(impact.product_plan([helper, 'recipes/finite-dev.yml'])['profiles'], ['finite-dev'])
         with (patch.dict(os.environ, self.env), patch.object(audit, 'audit', return_value='verified') as run,

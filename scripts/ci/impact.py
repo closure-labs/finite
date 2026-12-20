@@ -66,6 +66,7 @@ QUALIFICATION_ONLY = {
     '.github/workflows/dakota-iso-reconciliation.yml', 'scripts/ci/dakota_iso_reconciliation.py',
     '.github/workflows/dakota-published-audit.yml', 'scripts/ci/dakota_published_audit.py',
     'scripts/ci/dakota_installer_audit.py',
+    'scripts/ci/dakota_triage.py',
     'scripts/ci/dakota_release_attestation.py', 'scripts/ci/dakota_release_candidate.py',
     'scripts/ci/dakota_release_transport.py', 'scripts/ci/dakota_provider_evidence.py',
     'scripts/ci/bluefin-upstream.py', 'scripts/ci/impact.py', 'scripts/ci/image_identity.py',

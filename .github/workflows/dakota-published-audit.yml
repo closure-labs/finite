@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       inventory:
-        description: Catalog packages in the signed public GNOME origin with Syft
+        description: Catalog the signed GNOME origin and triage discoverable packages with Grype
         type: boolean
         default: false
       verify_iso:
@@ -61,5 +61,6 @@ jobs:
             ${{ runner.temp }}/gnome-inventory/inventory.json
             ${{ runner.temp }}/gnome-inventory/sbom.syft.json
             ${{ runner.temp }}/gnome-inventory/sbom.spdx.json
+            ${{ runner.temp }}/gnome-inventory/vulnerabilities.json
           if-no-files-found: error
           retention-days: 14

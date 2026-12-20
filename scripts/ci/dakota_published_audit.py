@@ -10,6 +10,7 @@ import tempfile
 import dakota_installer_audit as installer
 import dakota_native_origin as origin
 import dakota_release_attestation as attestation
+import dakota_triage as triage
 from dakota_release_candidate import REPOSITORY, object_json, require, stamp
 from dakota_release_transport import live_publication, positive, release_identity
 from release_set import GitHubClient
@@ -105,20 +106,20 @@ def inventory(pin, publication, public, output):
     require(isinstance(source, dict) and source.get('type') == 'image'
             and isinstance(source.get('metadata'), dict) and source['metadata'].get('manifestDigest') == digest,
             'Syft source differs from the signed GNOME manifest')
-    require(isinstance(packages, list) and packages and all(
-        isinstance(package, dict) and isinstance(package.get('name'), str) and package['name'].strip()
-        for package in packages), 'Empty or malformed GNOME package inventory')
-    count = len(packages)
+    require(isinstance(packages, list) and packages and all(isinstance(p, dict) for p in packages), 'Empty or malformed GNOME package inventory')
+    index = triage.indexed_packages(document, digest)
+    count = len(index)
     del document, packages
     exchange, spdx_sha = read_inventory_file(spdx)
     require(isinstance(exchange.get('spdxVersion'), str) and exchange['spdxVersion'].startswith('SPDX-2.')
             and exchange.get('SPDXID') == 'SPDXRef-DOCUMENT' and isinstance(exchange.get('packages'), list)
             and exchange['packages'], 'Invalid GNOME SPDX inventory')
-    receipt = {'schema': 1, 'image': reference, 'release': publication['tag'],
+    report, scan_sha = triage.scan_packages(public, native, syft_sha, index, digest)
+    receipt = {'schema': 2, 'triage': report, 'image': reference, 'release': publication['tag'],
                'qualificationMerge': publication['qualificationMerge'], 'packages': count,
-               'sha256': {native.name: syft_sha, spdx.name: spdx_sha}}
+               'sha256': {native.name: syft_sha, spdx.name: spdx_sha, 'vulnerabilities.json': scan_sha}}
     (output / 'inventory.json').write_text(json.dumps(receipt, indent=2) + '\n')
-    return count
+    return count, report
 
 
 def audit(client, *, output=None, verify_iso=False):
@@ -137,9 +138,16 @@ def audit(client, *, output=None, verify_iso=False):
             foundation = qualified_source(client, publication, 'sources/foundation.json')
             note += installer.verify_installer(publication, pin, foundation, public)
         if output is not None:
-            count = inventory(pin, publication, public, output)
-            note += (f'- Syft identified {count} packages in the signed origin. The inventory excludes '
-                     'the installed Nix store and grants no security approval.\n')
+            count, report = inventory(pin, publication, public, output)
+            matches = report['matches']
+            note += (f'- Syft identified {count} packages in the signed origin, '
+                    f'{report["unknownVersions"]} with unknown versions.\n'
+                    f'- Grype reported {matches["instances"]} matches across {matches["advisoryIds"]} advisory IDs, '
+                    f'{matches["bySeverity"]["Critical"]} critical matches and '
+                    f'{len(matches["knownExploitedIds"])} known exploited IDs including aliases. '
+                    f'Suppressed matches reported separately: {report["ignoredMatches"]["instances"]}.\n'
+                    '- Partial package coverage only. No full OS, installer or installed Nix coverage. '
+                    'This scan grants no security approval.\n')
         # Recheck tag target, complete asset inventory and publication ordering
         # after signature verification, then reread the anonymous registry alias.
         live_publication(client, publication)
