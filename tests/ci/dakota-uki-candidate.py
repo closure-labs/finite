@@ -4,18 +4,36 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-WORKFLOW = yaml.safe_load((ROOT / '.github/workflows/dakota-uki-candidate.yml').read_text())
+sys.path.insert(0, str(ROOT / 'scripts/ci'))
+import dependency_update
+
+PATH = '.github/workflows/dakota-uki-candidate.yml'
+SOURCE = (ROOT / PATH).read_text()
+WORKFLOW = yaml.safe_load(SOURCE)
 SIGN = WORKFLOW['jobs']['sign']
 CHECK = next(step['run'] for step in SIGN['steps'] if step.get('id') == 'current')
 
 
 class DakotaCandidate(unittest.TestCase):
+    def test_signer_and_preflight_share_reviewable_github_actions(self):
+        # Keep both jobs eligible for the existing strict dependency classifier.
+        spans = dependency_update.action_spans(SOURCE, PATH)
+        for name in ('step-security/harden-runner', 'actions/checkout'):
+            pins = [span[3:] for span in spans if span[2] == name]
+            self.assertEqual(len(pins), 2)
+            self.assertEqual(pins[0], pins[1])
+        prepare = WORKFLOW['jobs']['prepare']
+        self.assertEqual(prepare['if'], SIGN['if'])
+        shared = [step for step in SIGN['steps'] if step in prepare['steps']]
+        self.assertEqual(shared, prepare['steps'][:6])
+
     def test_only_a_protected_manual_candidate_can_resolve_the_signing_key(self):
         self.assertEqual(WORKFLOW[True], {'workflow_dispatch': None})
         self.assertEqual(WORKFLOW['permissions'], {'contents': 'read'})
