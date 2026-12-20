@@ -13,6 +13,7 @@ Connect to the internet at first login so Home Manager can install your apps.
 daily security scans. New builds and package updates require a
 [manual request](docs/ci-and-releases.md) and may be interrupted.
 There is no automatic migration to GNOME.
+[Plan a trial and a return to your current system](docs/gnome-transition.md).
 
 Existing Vintage systems use `finite-vintage` for Bluefin or
 `finite-vintage-dev` for Bluefin DX at `ghcr.io/closure-labs/finite`.
