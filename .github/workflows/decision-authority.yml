@@ -30,7 +30,11 @@ jobs:
       (github.event_name != 'pull_request_target' || github.event.action != 'edited' ||
        github.event.changes.base.ref.from != '') &&
       ((github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
-        (github.event.workflow_run.event == 'pull_request_review' || github.event.workflow_run.event == 'merge_group')) ||
+        (github.event.workflow_run.event == 'pull_request_review' || github.event.workflow_run.event == 'merge_group' ||
+         (github.event.workflow_run.event == 'pull_request' &&
+          github.event.workflow_run.path == '.github/workflows/build.yml' &&
+          github.event.workflow_run.head_repository.id == github.event.repository.id &&
+          github.event.workflow_run.head_repository.full_name == github.repository))) ||
        (github.event_name != 'workflow_run' && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5

@@ -18,6 +18,7 @@ authority = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(authority)
 CHECK_NAME = 'Maintainer decision authority'
 COLLECTOR = '.github/workflows/build.yml'
+COLLECTOR_ID = 309269603
 CONTROLLER = '.github/workflows/decision-authority.yml'
 REVIEW_STAMP = 'finite-authority-v1:'
 QUEUE = re.compile(r'gh-readonly-queue/main/pr-([1-9][0-9]*)-[0-9a-f]{7,40}')
@@ -246,13 +247,82 @@ def collector_targets(run, repository, github=None):
     return sorted(set(targets), key=lambda item: (item[0], item[1] or ''))
 
 
-def resolve_targets(repository, run_id, github=None):
+def pr_build_source(api, repository, run_id, run):
+    """Bind a same-repository PR completion to one native Build Finite attempt."""
+    if (repository != dependency.REPOSITORY or os.environ.get('GITHUB_REPOSITORY') != repository
+            or os.environ.get('GITHUB_EVENT_NAME') != 'workflow_run'
+            or os.environ.get('GITHUB_WORKFLOW_REF') != f'{repository}/{CONTROLLER}@refs/heads/main'
+            or os.environ.get('GITHUB_REF') != 'refs/heads/main'):
+        raise authority.AuthorityError('PR build recovery requires the trusted main workflow')
+    event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
+    trigger = event['workflow_run']
+    for repo in (event['repository'], trigger['head_repository'], run['repository'], run['head_repository']):
+        if (not isinstance(repo, dict) or repo.get('full_name') != repository
+                or repo.get('id') != dependency.REPOSITORY_ID):
+            raise authority.AuthorityError('PR build recovery requires the same native repository')
+    if (event.get('action') != 'completed' or trigger.get('status') != 'completed'
+            or trigger.get('conclusion') != 'success' or trigger.get('event') != 'pull_request'
+            or trigger.get('id') != run_id or trigger.get('workflow_id') != COLLECTOR_ID
+            or trigger.get('path') != COLLECTOR or not authority.SHA.fullmatch(trigger.get('head_sha', ''))
+            or type(trigger.get('run_attempt')) is not int or trigger['run_attempt'] < 1
+            or not isinstance(trigger.get('head_branch'), str) or not trigger['head_branch']):
+        raise authority.AuthorityError('Invalid PR build completion')
+    # A newer attempt or closed PR can supersede an already delivered event.
+    if any(run.get(key) != trigger[key] for key in ('id', 'workflow_id', 'path', 'run_attempt', 'event',
+                                                   'status', 'conclusion', 'head_sha', 'head_branch')):
+        return None
+    pulls = run.get('pull_requests')
+    if not isinstance(pulls, list) or len(pulls) != 1:
+        return None  # Never search by branch or commit for this fallback.
+    source = pulls[0]
+    if (not isinstance(source, dict) or type(source.get('number')) is not int or source['number'] < 1
+            or type(source.get('id')) is not int or source['id'] < 1
+            or source['base']['ref'] != 'main' or not authority.SHA.fullmatch(source['base']['sha'])
+            or source['head']['sha'] != run['head_sha'] or source['head']['ref'] != run['head_branch']
+            or any(source[side]['repo']['id'] != dependency.REPOSITORY_ID for side in ('base', 'head'))):
+        return None
+    # The REST run association is required. A webhook association, if present,
+    # must agree with it even if the PR was retargeted while the run finished.
+    linked = trigger.get('pull_requests', [])
+    if (not isinstance(linked, list) or len(linked) > 1
+            or (linked and not same_build_source(source, linked[0]))):
+        return None
+    workflow = api(f'repos/{repository}/actions/workflows/build.yml')
+    if workflow.get('id') != COLLECTOR_ID or workflow.get('path') != COLLECTOR or workflow.get('state') != 'active':
+        raise authority.AuthorityError('PR build workflow is no longer active at its trusted path')
+    return source
+
+
+def same_build_source(source, pull):
+    return (isinstance(pull, dict) and pull.get('number') == source['number'] and pull.get('id') == source['id']
+            and all(pull[side]['repo']['id'] == dependency.REPOSITORY_ID
+                    and pull[side]['ref'] == source[side]['ref'] and pull[side]['sha'] == source[side]['sha']
+                    for side in ('base', 'head')))
+
+
+def current_build_pull(source, pull):
+    return (same_build_source(source, pull) and pull.get('state') == 'open'
+            and all(pull[side]['repo']['full_name'] == dependency.REPOSITORY for side in ('base', 'head')))
+
+
+def resolve_targets(repository, run_id, github=None, *, app_id=None):
     """Resolve bounded worker identities from authenticated native metadata."""
     if (not isinstance(repository, str) or not authority.REPOSITORY.fullmatch(repository)
             or type(run_id) is not int or run_id < 1):
         raise authority.AuthorityError('Invalid collector discovery context')
     api = github or authority.github_api
     run = api(f'repos/{repository}/actions/runs/{run_id}')
+    if run.get('event') == 'pull_request':
+        if type(app_id) is not int or app_id < 1:
+            raise authority.AuthorityError('PR build recovery requires the configured review App ID')
+        source = pr_build_source(api, repository, run_id, run)
+        if not source or not current_build_pull(source, api(f'repos/{repository}/pulls/{source["number"]}')):
+            return {'include': []}
+        number, head = source['number'], source['head']['sha']
+        fingerprint = review_fingerprint(api, repository, number, head)
+        if not stale_review_check(api, repository, head, app_id, fingerprint, datetime.now(timezone.utc), grace=False):
+            return {'include': []}
+        return {'include': [{'number': number, 'head': head, 'target': head}]}
     targets = []
     for number, target in collector_targets(run, repository, api):
         pull = api(f'repos/{repository}/pulls/{number}')
@@ -349,7 +419,7 @@ def queue_targets(api, repository, number):
     return sorted(set(targets))
 
 
-def stale_review_check(api, repository, target, app_id, fingerprint, now, *, force=False):
+def stale_review_check(api, repository, target, app_id, fingerprint, now, *, force=False, grace=True):
     if force:
         return True
     document = api(f'repos/{repository}/commits/{target}/check-runs?check_name=Maintainer%20decision%20authority&filter=latest&per_page=100')
@@ -379,7 +449,7 @@ def stale_review_check(api, repository, target, app_id, fingerprint, now, *, for
                 and now - observed < timedelta(minutes=10)):
             return False
         # Give ordinary event workers time to finish before scheduled recovery.
-        if now - observed < timedelta(minutes=2):
+        if grace and now - observed < timedelta(minutes=2):
             return False
     return True
 
@@ -434,12 +504,20 @@ def run_checks(repository, run_id, expected_bot, app_id, github=None, api_post=N
     api = github or authority.github_api
     run = api(f'repos/{repository}/actions/runs/{run_id}')
     outcomes = []
+    source = None
     if recovery:
         recovery_origin(api, repository, run_id)
         if expected is None:
             raise authority.AuthorityError('Recovery worker requires exact discovered target')
         number, head, target = expected
         targets = [(number, None if target == head else target)]
+    elif run.get('event') == 'pull_request':
+        source = pr_build_source(api, repository, run_id, run)
+        if source is None:
+            return {'schema': 1, 'collectorRun': run_id, 'checks': []}
+        if expected != (source['number'], run['head_sha'], run['head_sha']):
+            raise authority.AuthorityError('Worker differs from exact PR build head')
+        targets = [(source['number'], None)]
     else:
         targets = collector_targets(run, repository, api)
     if expected is not None:
@@ -454,10 +532,16 @@ def run_checks(repository, run_id, expected_bot, app_id, github=None, api_post=N
         pull = api(f'repos/{repository}/pulls/{number}')
         sha = target or pull.get('head', {}).get('sha', '')
         if expected is not None and (pull.get('state') != 'open'
-                or pull.get('base', {}).get('ref') != 'main' or pull.get('head', {}).get('sha') != expected[1]):
+                or pull.get('base', {}).get('ref') != 'main' or pull.get('head', {}).get('sha') != expected[1]
+                or (source and not current_build_pull(source, pull))):
             outcomes.append({'pullRequest': number, 'target': expected[2], 'status': 'obsolete'})
             continue
         fingerprint = review_fingerprint(api, repository, number, pull['head']['sha'])
+        # A serialized review worker may have published while this one waited.
+        if source and not stale_review_check(api, repository, sha, app_id, fingerprint,
+                                             datetime.now(timezone.utc), grace=False):
+            outcomes.append({'pullRequest': number, 'target': sha, 'status': 'obsolete', 'reason': 'fresh-check'})
+            continue
         state = 'success'
         if recovery and target is not None and target not in queue_targets(api, repository, number):
             outcomes.append({'pullRequest': number, 'target': sha, 'status': 'obsolete'})
@@ -474,9 +558,15 @@ def run_checks(repository, run_id, expected_bot, app_id, github=None, api_post=N
                      'technical-error' if isinstance(error.__cause__, authority.GitHubReadError) else 'invalid')
             result['authorityState'] = state
         if expected is not None:
+            if source:
+                latest_run = api(f'repos/{repository}/actions/runs/{run_id}')
+                if pr_build_source(api, repository, run_id, latest_run) != source:
+                    outcomes.append({'pullRequest': number, 'target': sha, 'status': 'obsolete'})
+                    continue
             latest = api(f'repos/{repository}/pulls/{number}')
             if (latest.get('state') != 'open' or latest.get('base', {}).get('ref') != 'main'
-                    or latest.get('head', {}).get('sha') != expected[1]):
+                    or latest.get('head', {}).get('sha') != expected[1]
+                    or (source and not current_build_pull(source, latest))):
                 outcomes.append({'pullRequest': number, 'target': expected[2], 'status': 'obsolete'})
                 continue
             if target is not None:
@@ -525,7 +615,7 @@ def main():
         else:
             if args.recheck_pr is not None:
                 raise authority.AuthorityError('PR recheck selection requires native recovery mode')
-            result = (resolve_targets(args.repository, args.collector_run) if args.resolve_targets else
+            result = (resolve_targets(args.repository, args.collector_run, app_id=args.app_id) if args.resolve_targets else
                       run_checks(args.repository, args.collector_run, args.bot_login, args.app_id,
                                  expected=worker if args.pull_request is not None else None))
         print(json.dumps(result))

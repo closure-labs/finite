@@ -429,6 +429,12 @@ class Checks(unittest.TestCase):
         import yaml
         workflow = yaml.safe_load((ROOT / '.github/workflows/decision-authority.yml').read_text())
         discover = workflow['jobs']['discover']
+        for guard in ("github.event.workflow_run.event == 'pull_request'",
+                      "github.event.workflow_run.conclusion == 'success'",
+                      "github.event.workflow_run.path == '.github/workflows/build.yml'",
+                      'github.event.workflow_run.head_repository.id == github.event.repository.id',
+                      'github.event.workflow_run.head_repository.full_name == github.repository'):
+            self.assertIn(guard, discover['if'])
         self.assertEqual(discover['permissions'], {'contents': 'read', 'actions': 'read', 'pull-requests': 'read', 'checks': 'read'})
         self.assertFalse(any(s.get('uses') == '$/.github/actions/setup-nix'
                              or s.get('uses', '').startswith('actions/create-github-app-token@')
@@ -473,6 +479,7 @@ class RecoveryGitHub(GitHub):
 
     def __call__(self, endpoint):
         if endpoint.endswith('/actions/runs/55'): return self.controller
+        if endpoint.endswith('/actions/workflows/build.yml'): return self.workflow
         if '/git/matching-refs/' in endpoint: return self.refs
         if '/check-runs?' in endpoint:
             target = endpoint.split('/commits/')[1].split('/')[0]
@@ -510,6 +517,119 @@ class ApprovalRecovery(unittest.TestCase):
     def worker(self, target=HEAD, **kwargs):
         return mod.run_checks(REPO, 55, BOT, 123, kwargs.pop('api', self.api), self.post,
                               expected=(7, HEAD, target), recovery=True)
+
+    def prepare_build(self):
+        self.now = datetime.now(timezone.utc)
+        repo = {'id': 1293375784, 'full_name': REPO}
+        self.api.pr['id'] = 91
+        self.api.pr['base'].update(sha=fixtures.MAIN, repo=repo.copy())
+        self.api.pr['head']['repo'] = repo.copy()
+        association = {'number': 7, 'id': 91}
+        for side in ('base', 'head'):
+            association[side] = {**self.api.pr[side], 'repo': {'id': repo['id']}}
+        self.api.workflow = {'id': 309269603, 'path': mod.COLLECTOR, 'state': 'active'}
+        self.api.collector.update(id=17, run_attempt=1, workflow_id=309269603, event='pull_request',
+                                  repository=repo.copy(), head_repository=repo.copy(), pull_requests=[association])
+        self.event = {'action': 'completed', 'repository': repo, 'workflow_run': deepcopy(self.api.collector)}
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.payload = Path(temporary.name) / 'event.json'
+        self.payload.write_text(json.dumps(self.event))
+        env = mock.patch.dict(mod.os.environ, {'GITHUB_EVENT_NAME': 'workflow_run', 'GITHUB_REPOSITORY': REPO,
+            'GITHUB_WORKFLOW_REF': REPO + '/' + mod.CONTROLLER + '@refs/heads/main',
+            'GITHUB_REF': 'refs/heads/main', 'GITHUB_EVENT_PATH': str(self.payload)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def build_targets(self):
+        return mod.resolve_targets(REPO, 17, self.api, app_id=123)['include']
+
+    def build_worker(self, expected=(7, HEAD, HEAD)):
+        return mod.run_checks(REPO, 17, BOT, 123, self.api, self.post, expected=expected)['checks']
+
+    def test_successful_pr_build_recovers_only_its_head_and_never_supplies_approval(self):
+        self.prepare_build()
+        self.api.refs = [{'ref': 'refs/heads/gh-readonly-queue/main/pr-7-abcdef0',
+                          'object': {'type': 'commit', 'sha': MERGE}}]
+        self.api.reviews = []
+        self.assertEqual(self.build_targets(), [{'number': 7, 'head': HEAD, 'target': HEAD}])
+        self.assertFalse(any('/contents/' in call or '/orgs/' in call for call in self.api.calls))
+        self.assertEqual(self.build_worker()[0]['authorityState'], 'review-required')
+        self.assertEqual([(p['head_sha'], p['conclusion']) for p in self.posts], [(HEAD, 'failure')])
+        self.api.files = [{'filename': 'docs/index.md', 'status': 'modified'}]
+        self.assertEqual(self.build_worker()[0]['status'], 'not-required')
+        self.assertEqual(self.posts[-1]['conclusion'], 'success')
+
+    def test_pr_build_rejects_untrusted_context_forks_or_other_workflows(self):
+        self.prepare_build()
+        for field, value in (('GITHUB_EVENT_NAME', 'pull_request'), ('GITHUB_REF', 'refs/heads/topic'),
+                             ('GITHUB_WORKFLOW_REF', REPO + '/' + mod.COLLECTOR + '@refs/heads/main')):
+            with self.subTest(field=field), mock.patch.dict(mod.os.environ, {field: value}), self.assertRaises(ValueError):
+                self.build_targets()
+        for field, value in (('path', 'other.yml'), ('workflow_id', 1), ('id', 18), ('run_attempt', 0),
+                             ('event', 'push'), ('conclusion', 'failure'), ('head_repository', {'full_name': 'fork/finite'})):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.payload.write_text(json.dumps({**self.event, 'workflow_run': {**self.api.collector, field: value}}))
+                self.build_targets()
+        self.payload.write_text(json.dumps(self.event))
+        for record, field, value in ((self.api.workflow, 'state', 'disabled_manually'),
+                                     (self.api.workflow, 'id', 123), (self.api.workflow, 'path', '.github/workflows/other.yml'),
+                                     (self.api.collector['repository'], 'id', 1),
+                                     (self.api.collector['head_repository'], 'full_name', 'fork/finite')):
+            with self.subTest(field=field), mock.patch.dict(record, {field: value}), self.assertRaises(ValueError):
+                self.build_targets()
+        for expected in (None, (8, HEAD, HEAD), (7, HEAD, MERGE), (7, MERGE, MERGE)):
+            with self.subTest(expected=expected), self.assertRaises(ValueError):
+                self.build_worker(expected)
+        self.assertFalse(self.posts)
+
+    def test_pr_build_skips_ambiguous_stale_or_moved_sources(self):
+        self.prepare_build()
+        run, pull = self.api.collector, self.api.pr
+        source = run['pull_requests'][0]
+        with mock.patch.dict(self.event['workflow_run']['pull_requests'][0], {'number': 8}):
+            self.payload.write_text(json.dumps(self.event))
+            self.assertEqual(self.build_targets(), [])
+        self.payload.write_text(json.dumps(self.event))
+        for record, key, value in (
+                (run, 'id', 18), (run, 'run_attempt', 2), (run, 'conclusion', 'cancelled'),
+                (run, 'pull_requests', []), (run, 'pull_requests', [source, source]),
+                (source['base'], 'ref', 'other'), (source['head'], 'sha', MERGE), (source['head']['repo'], 'id', 1),
+                (pull, 'state', 'closed'), (pull, 'id', 9), (pull['base'], 'ref', 'other'),
+                (pull['base'], 'sha', MERGE), (pull['head'], 'sha', MERGE), (pull['head'], 'ref', 'other'),
+                (pull['head']['repo'], 'full_name', 'fork/finite'), (pull['head']['repo'], 'id', 9)):
+            with self.subTest(key=key, value=value), mock.patch.dict(record, {key: value}):
+                self.assertEqual(self.build_targets(), [])
+                self.build_worker()
+                self.assertFalse(self.posts)
+
+    def test_pr_build_skips_only_fresh_matching_app_stamps_even_after_discovery(self):
+        self.prepare_build()
+        self.assertEqual(len(self.build_targets()), 1)
+        for state in ('success', 'review-required', 'invalid'):
+            self.stamp(state, minutes=1)
+            self.assertEqual(self.build_targets(), [])
+            self.assertEqual(self.build_worker()[0]['reason'], 'fresh-check')
+        self.assertFalse(self.posts)
+        self.stamp('technical-error', minutes=1)
+        self.assertEqual(len(self.build_targets()), 1)
+        self.stamp(minutes=10)
+        self.assertEqual(len(self.build_targets()), 1)
+        self.stamp(minutes=1, app=999)
+        self.assertEqual(len(self.build_targets()), 1)
+        self.stamp(minutes=1)
+        self.api.reviews = []
+        self.assertEqual(len(self.build_targets()), 1)
+        self.assertEqual(self.build_worker()[0]['authorityState'], 'review-required')
+
+    def test_pr_build_rechecks_live_origin_before_posting(self):
+        self.prepare_build()
+        for record, field, value in ((self.api.collector, 'run_attempt', 2),
+                                     (self.api.pr['head'], 'sha', MERGE), (self.api.pr['base'], 'sha', MERGE)):
+            with self.subTest(field=field), mock.patch.dict(record, {}):
+                self.validator.side_effect = lambda _: record.update({field: value})
+                self.assertEqual(self.build_worker()[0]['status'], 'obsolete')
+                self.assertFalse(self.posts)
 
     def test_late_approval_replaces_old_rejection_with_fresh_validation(self):
         approved = deepcopy(self.api.reviews)
