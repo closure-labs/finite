@@ -95,6 +95,21 @@ the public alias before distributing the ISO. The audit has read access only.
 It does not scan packages for vulnerabilities, download the ISO parts or
 open approval requests.
 
+### Inspect the public GNOME package inventory
+
+For an on-demand software bill of materials, select **inventory** on
+**Verify published Finite GNOME integrity** or run
+`gh workflow run dakota-published-audit.yml --ref main -f inventory=true`.
+Daily checks skip the package download. The manual job runs Syft against
+the signed origin by digest, checks the digest again and retains a
+`gnome-inventory-RUN-ATTEMPT` artifact for 14 days. Match the image in
+`inventory.json` to the verified workflow summary and check both SHA-256
+values before inspecting the Syft and SPDX files.
+
+This is a package inventory of the combined OCI filesystem. Scanner coverage
+depends on discoverable package metadata. The ISO, first-login Nix store,
+vulnerability status and hardware approval are outside this inventory.
+
 ## Download, verify, and install Dakota
 
 Start in an empty directory. Download `SHA256SUMS`, `iso-integrity.json`,

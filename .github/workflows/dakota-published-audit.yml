@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "23 10 * * *"
   workflow_dispatch:
+    inputs:
+      inventory:
+        description: Catalog packages in the signed public GNOME origin with Syft
+        type: boolean
+        default: false
 
 permissions: {}
 concurrency:
@@ -18,7 +23,7 @@ jobs:
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
       github.ref_protected && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
       attestations: read
@@ -32,7 +37,24 @@ jobs:
       - uses: $/.github/actions/setup-nix
         with:
           job-profile: controller
+      - name: Make room for the optional GNOME package inventory
+        if: github.event_name == 'workflow_dispatch' && inputs.inventory
+        uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
+        with:
+          skip-if-available: "80G"
       - name: Verify release provenance and the public signed bootc origin
         env:
           GH_TOKEN: ${{ github.token }}
+          GNOME_INVENTORY: ${{ inputs.inventory || false }}
         run: nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_published_audit.py
+      - name: Retain the checked GNOME inventory
+        if: success() && github.event_name == 'workflow_dispatch' && inputs.inventory
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gnome-inventory-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/gnome-inventory/inventory.json
+            ${{ runner.temp }}/gnome-inventory/sbom.syft.json
+            ${{ runner.temp }}/gnome-inventory/sbom.spdx.json
+          if-no-files-found: error
+          retention-days: 14

@@ -302,6 +302,71 @@ class PublishedIntegrityTests(unittest.TestCase):
                 audit.audit(self.client)
             registry.assert_not_called()
 
+    def test_manual_inventory_uses_anonymous_verified_manifest_and_rechecks_alias(self):
+        with (tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, self.env),
+              patch.object(audit.attestation, 'read_attested_publication', return_value=self.publication),
+              patch.object(audit, 'live_publication'), patch.object(origin, 'command') as registry,
+              patch.object(audit.subprocess, 'run') as scanner):
+            output = Path(temporary) / 'checked'
+            def scan(args, **kwargs):
+                self.assertEqual(args[:5], ['syft', 'scan', f'registry:{origin.IMAGE}@{DIGEST}', '--scope', 'squashed'])
+                self.assertEqual(registry.call_count, 2)
+                self.assertTrue(kwargs['check'])
+                self.assertEqual(kwargs['cwd'], kwargs['env']['HOME'])
+                self.assertFalse(set(kwargs['env']) & {'GH_TOKEN', 'GITHUB_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN'})
+                self.assertEqual(kwargs['env']['SYFT_CHECK_FOR_APP_UPDATE'], 'false')
+                native = {'source': {'type': 'image', 'metadata': {'manifestDigest': DIGEST}},
+                          'artifacts': [{'name': 'example'}]}
+                exchange = {'spdxVersion': 'SPDX-2.3', 'SPDXID': 'SPDXRef-DOCUMENT', 'packages': [{'name': 'example'}]}
+                for name, data in (('syft', native), ('spdx', exchange)):
+                    target = output / f'sbom.{name}.json'
+                    self.assertIn(f'{name}-json={target}', args)
+                    target.write_text(json.dumps(data))
+            scanner.side_effect = scan
+            self.client.api.side_effect = [[self.release], self.record(), [self.release]]
+            registry.return_value = Mock(returncode=0, stdout=RAW)
+            summary = audit.audit(self.client, output=output)
+            self.assertEqual(registry.call_count, 3)
+            self.assertIn('Syft identified 1', summary)
+            receipt = json.loads((output / 'inventory.json').read_bytes())
+            self.assertEqual(receipt['packages'], 1)
+            self.assertEqual(receipt['image'], f'{origin.IMAGE}@{DIGEST}')
+            self.assertEqual(receipt['qualificationMerge'], REVISION)
+            self.assertEqual(receipt['release'], self.publication['tag'])
+            self.assertEqual(receipt['sha256'], {name: hashlib.sha256((output / name).read_bytes()).hexdigest()
+                                                 for name in ('sbom.syft.json', 'sbom.spdx.json')})
+            self.client.api.side_effect = [[self.release], self.record(), [self.release]]
+            registry.reset_mock()
+            registry.side_effect = [Mock(returncode=0, stdout=raw) for raw in (RAW, b'', RAW + b' ')]
+            output = Path(temporary) / 'drifted'
+            with self.assertRaisesRegex(ValueError, 'manifest differs'):
+                audit.audit(self.client, output=output)
+
+    def test_inventory_rejects_incorrect_manifest_empty_catalog_and_invalid_spdx(self):
+        native = {'source': {'type': 'image', 'metadata': {'manifestDigest': DIGEST}},
+                  'artifacts': [{'name': 'example'}]}
+        for document in ({**native, 'source': {'type': 'image', 'metadata': {'manifestDigest': 'sha256:' + 'b' * 64}}},
+                         {**native, 'artifacts': []}, {**native, 'artifacts': [{}]}, native):
+            with (self.subTest(document=document), tempfile.TemporaryDirectory() as temporary,
+                  patch.object(audit.subprocess, 'run'), patch.object(audit, 'read_inventory_file',
+                  side_effect=[(document, 'a' * 64), ({}, 'b' * 64)])):
+                output = Path(temporary) / 'checked'
+                with self.assertRaises(ValueError):
+                    audit.inventory(self.pin, self.publication, {'HOME': temporary}, output)
+                self.assertFalse((output / 'inventory.json').exists())
+
+    def test_inventory_must_be_explicit_and_manual(self):
+        with (patch.dict(os.environ, self.env), patch.object(audit, 'audit', return_value='verified') as run,
+              tempfile.TemporaryDirectory() as directory):
+            os.environ.update(RUNNER_TEMP=directory, GITHUB_STEP_SUMMARY=str(Path(directory) / 'summary'))
+            for event, requested in (('schedule', 'true'), ('workflow_dispatch', 'yes')):
+                with patch.dict(os.environ, GITHUB_EVENT_NAME=event, GNOME_INVENTORY=requested), self.assertRaises(ValueError):
+                    audit.main()
+            run.assert_not_called()
+            with patch.dict(os.environ, GNOME_INVENTORY='true'):
+                audit.main()
+            self.assertEqual(run.call_args.kwargs['output'], Path(directory) / 'gnome-inventory')
+
     def test_read_only_protected_workflow_is_independent_of_decisions(self):
         import impact
         workflow = '.github/workflows/dakota-published-audit.yml'
@@ -316,7 +381,13 @@ class PublishedIntegrityTests(unittest.TestCase):
         self.assertIn('github.ref_protected', job['if'])
         self.assertIn("github.ref == 'refs/heads/main'", job['if'])
         self.assertEqual(str(job).count('github.token'), 1)
-        self.assertEqual(job['steps'][-1]['run'], 'nix develop --file lib/ci-tools.nix release --command python3 ' + helper)
+        self.assertEqual(job['steps'][-2]['run'], 'nix develop --file lib/ci-tools.nix release --command python3 ' + helper)
+        self.assertIs(events['workflow_dispatch']['inputs']['inventory']['default'], False)
+        for step in (job['steps'][-3], job['steps'][-1]):
+            self.assertIn("github.event_name == 'workflow_dispatch' && inputs.inventory", step['if'])
+        self.assertIn('success()', job['steps'][-1]['if'])
+        self.assertEqual(job['steps'][-1]['with']['if-no-files-found'], 'error')
+        self.assertEqual(job['steps'][-1]['with']['retention-days'], 14)
         self.assertEqual(impact.product_plan([workflow, helper]), {'checks': True, 'nix': False, 'profiles': []})
         self.assertEqual(impact.product_plan([helper, 'recipes/finite-dev.yml'])['profiles'], ['finite-dev'])
         with (patch.dict(os.environ, self.env), patch.object(audit, 'audit', return_value='verified') as run,
