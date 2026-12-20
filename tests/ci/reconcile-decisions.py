@@ -268,6 +268,21 @@ class Reconciliation(unittest.TestCase):
         self.identity = reconcile.canonical_hash(self.proposal)
         (ledger / (self.identity + '.json')).write_text(json.dumps(self.proposal))
 
+    def test_published_audit_checks_authority_without_creating_candidate_work(self):
+        for prefix in ('', '.github/workflows/'):
+            self.origin['workflow'] = prefix + 'image-security.yml'
+            self.two_profile_proposal()
+            with self.subTest(prefix=prefix), patch.object(reconcile, 'build_inputs') as inputs:
+                self.assertEqual(self.execute(), [{'profile': profile, 'status': 'published-audit'}
+                                                  for profile in reconcile.controller.PROFILES])
+                inputs.assert_not_called()
+                self.assertEqual(self.dispatched, [])
+                self.assertIsNone(self.journal.state)
+        self.assertEqual(self.verifications, 4)
+        self.verify_results = [{'status': 'covered', 'decision': {'proposalHash': 'f' * 64}}]
+        with self.assertRaisesRegex(ValueError, 'authenticated active decision'):
+            self.execute()
+
     def test_enabled_observations_preserve_two_profile_behavior_and_cleanup(self):
         self.two_profile_proposal()
         with patch.object(reconcile.subprocess, 'check_output', return_value=SHA):
@@ -321,11 +336,11 @@ class Reconciliation(unittest.TestCase):
             raw = json.dumps(self.proposal).encode()
             return {'type': 'file', 'sha': hashlib.sha1(b'blob ' + str(len(raw)).encode() + b'\0' + raw).hexdigest(),
                     'size': len(raw), 'encoding': 'base64', 'content': base64.b64encode(raw).decode()}
-        def verify(*args):
+        def verify(*args, **kwargs):
             document = reconcile.authority.document_at(github, 'closure-labs/finite',
                                                        'automation/decisions/security/proposal.json', SHA)
             self.assertEqual(document, self.proposal)
-            return self.verify(*args)
+            return self.verify(*args, **kwargs)
         reconcile.verify.side_effect = verify
         return calls
 
@@ -337,6 +352,9 @@ class Reconciliation(unittest.TestCase):
             self.assertEqual(len(calls), 1)
             self.assertEqual([item['status'] for item in self.execute()], ['publisher-busy'] * 2)
         self.assertEqual(len(calls), 2)
+        histories = [call.kwargs['historical'] for call in reconcile.verify.call_args_list]
+        self.assertIs(histories[0], histories[1])
+        self.assertIsNot(histories[0], histories[2])
         self.assertEqual(self.verifications, 4)
         self.assertEqual(self.dispatched, [])
 
@@ -494,7 +512,7 @@ class Reconciliation(unittest.TestCase):
         with patch.object(reconcile, 'verify', side_effect=self.verify) as verify:
             result = reconcile.reconcile(now=lambda: 1000, historical_workers=4)
         self.assertEqual(result[0]['status'], 'dispatched')
-        self.assertEqual(verify.call_args_list[0].kwargs, {'historical_workers': 4})
+        self.assertEqual(verify.call_args_list[0].kwargs, {'historical_workers': 4, 'historical': {}})
         self.assertEqual(verify.call_args_list[1].kwargs, {})
 
     def test_parallel_initial_history_does_not_bypass_revocation_before_dispatch(self):
@@ -562,7 +580,7 @@ class Reconciliation(unittest.TestCase):
         with self.assertRaisesRegex(TechnicalError, 'CVSS evidence disappeared'):
             evaluate(legacy, 'finite', accepted)
 
-        def admission(scan, profile, *args):
+        def admission(scan, profile, *args, **kwargs):
             result = evaluate(scan, profile, accepted)
             return {**result, 'decision': {'proposalHash': self.identity, 'disposition': 'accepted'}}
         with patch.object(reconcile, 'verify', side_effect=admission):
@@ -604,7 +622,7 @@ class Reconciliation(unittest.TestCase):
         self.native_scan['observations'] = [finding]
         accepted = normalize_findings(self.native_scan, 'finite')
         del finding['cvss']
-        with patch.object(reconcile, 'verify', side_effect=lambda scan, profile, *a: evaluate(scan, profile, accepted)):
+        with patch.object(reconcile, 'verify', side_effect=lambda scan, profile, *a, **kwargs: evaluate(scan, profile, accepted)):
             with self.assertRaisesRegex(TechnicalError, 'CVSS evidence disappeared'):
                 self.execute()
         self.assertEqual(self.journal.calls, 0)

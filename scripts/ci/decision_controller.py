@@ -512,12 +512,15 @@ def current_admission(directory, profiles=PROFILES):
     bot = os.environ.get('FINITE_REVIEW_BOT_LOGIN')
     authority.validate_context(REPOSITORY, bot)
     result = {}
+    # Share only retired provenance at one immutable main revision. Each
+    # profile still authenticates the complete live ledger and active review.
+    historical = {}
     for profile in profiles:
         # This is a newly collected scan; publication-style current freshness
         # applies here. The PR check separately supports historical snapshots.
         native = native_result(Path(directory) / profile, profile=profile)
         try:
-            result[profile] = security_admission.verify(native, profile, REPOSITORY, bot)
+            result[profile] = security_admission.verify(native, profile, REPOSITORY, bot, historical=historical)
         except security_admission.authority.HumanDecisionRequired as error:
             # Lost/dismissed authorization needs a new human decision. API,
             # integrity and configuration errors must continue to fail closed.
@@ -573,7 +576,7 @@ def completed_publication_build(jobs, profile):
                and group[0].get('conclusion') == 'success' for group in groups)
 
 
-def request_consolidation(origin):
+def request_consolidation(origin, *, check_pending=True):
     """One full build after a proven single-profile run; never retry a failed full build."""
     trusted_context()
     require_live_authority_rule()
@@ -607,7 +610,7 @@ def request_consolidation(origin):
         extract_artifact(artifact, directory)
         native = (native_result(directory, profile=profile) if has_reused_evidence(directory) else
                   native_result(directory, artifact_clock(artifact, window), window[0], profile=profile))
-        normalize_findings(native, profile)
+        findings = normalize_findings(native, profile)
         import security_admission
         try:
             admission = security_admission.verify(native, profile, REPOSITORY,
@@ -616,6 +619,12 @@ def request_consolidation(origin):
             admission = {'status': 'review-required'}
         if admission.get('status') == 'covered':
             return {'schema': 1, 'status': 'covered', 'profiles': [profile], 'proposalRequired': False}
+    # A paired review may already include this single-profile scan. This
+    # suppresses only another consolidation dispatch, never the signer's gate.
+    if check_pending:
+        pending = pending_proposal(findings, decision_ids(PROFILES), PROFILES)
+        if pending:
+            return pending
     # Manual automatic selection has no revision comparison, and therefore
     # selects both profiles. Any subsequent missing scan has both intended
     # jobs and fails the single-profile predicate above, stopping recursion.
@@ -745,7 +754,7 @@ def safe_markdown(value):
     return value.replace('|', '&#124;').replace('`', '&#96;').replace('@', '&#64;').replace('[', '&#91;').replace(']', '&#93;')
 
 
-def summary(proposal):
+def summary(proposal, admission=None):
     payload = proposal['payload']
     lines = ['Super Admin team decision required. Approve this exact PR head to authorize the proposed scope.',
              '', 'Proposal SHA256: `' + canonical_hash(proposal) + '`', '']
@@ -757,6 +766,29 @@ def summary(proposal):
             lines.append(f'| {profile} | `{entry["imageDigest"]}` | `{entry["isoSha256"]}` |')
     else:
         priorities = {'Critical': 0, 'High': 1, 'Unknown': 2, 'Medium': 3, 'Low': 4, 'Negligible': 5}
+        producer = payload['packet']['producer']
+        source = ('Published image audit' if producer['workflow'].removeprefix('.github/workflows/') == PUBLISHED_AUDIT
+                  else 'Candidate scan')
+        run = f"https://github.com/{REPOSITORY}/actions/runs/{producer['runId']}/attempts/{producer['runAttempt']}"
+        lines += [f"[{source} · run {producer['runId']}, attempt {producer['runAttempt']}]({run})", '']
+        changes = {}
+        if admission:
+            lines += ['Changes since the active acceptance at collection time', '']
+            for profile in payload['profiles']:
+                result = admission[profile]
+                decision = result.get('decision')
+                if not decision or decision['disposition'] != 'accepted':
+                    lines.append(f'- {profile} has no active acceptance. Review the complete snapshot.')
+                    continue
+                new, worsened = result['new'], result['worsened']
+                changes.update({item['key']: 'New' for item in new})
+                for item in worsened:
+                    changes[item['finding']['key']] = 'Worsened'
+                expanded = sum('exposure-expanded' in item['reasons'] for item in worsened)
+                lines.append(f"- {profile} compared with `{decision['proposalHash'][:12]}` has "
+                             f"{len(new)} new and {len(worsened)} worsened findings "
+                             f"({expanded} with expanded exposure).")
+            lines.append('')
         lines += ['Proposed disposition: **' + payload['disposition'] + '**', '', safe_markdown(payload['rationale'][:4000]), '',
                   f'Total normalized findings: {len(payload["findings"])}. All severities require review.', '',
                   '| Profile | Findings by severity |', '| --- | --- |']
@@ -767,10 +799,10 @@ def summary(proposal):
                     counts[finding['severity']] = counts.get(finding['severity'], 0) + 1
             description = ', '.join(f'{severity}: {counts[severity]}' for severity in sorted(counts, key=priorities.get))
             lines.append('| ' + profile + ' | ' + (description or '0') + ' |')
-        lines += ['', '| Profile | Vulnerability | Severity | CVSS | Known exploited | Component |',
-                  '| --- | --- | --- | --- | --- | --- |']
+        lines += ['', '| Profile | Vulnerability | Severity | CVSS | Known exploited | Component | Change |',
+                  '| --- | --- | --- | --- | --- | --- | --- |']
         prioritized = sorted(payload['findings'], key=lambda f: (
-            not f['knownExploited'], priorities[f['severity']], f['profile'], f['advisory'], f['component']))
+            not f['knownExploited'], f['key'] not in changes, priorities[f['severity']], f['profile'], f['advisory'], f['component']))
         displayed = 0
         for finding in prioritized[:150]:
             advisory = finding['advisory']
@@ -780,12 +812,13 @@ def summary(proposal):
             component = safe_markdown(finding['component'][:240])
             score = str(finding['cvss']) if finding['cvss'] is not None else 'Unknown'
             exploited = 'Yes' if finding['knownExploited'] else 'No'
-            row = f'| {safe_markdown(finding["profile"])} | {link} | {safe_markdown(finding["severity"])} | {score} | {exploited} | {component} |'
+            change = changes.get(finding["key"], "—")
+            row = f'| {safe_markdown(finding["profile"])} | {link} | {safe_markdown(finding["severity"])} | {score} | {exploited} | {component} | {change} |'
             if sum(len(line) + 1 for line in lines) + len(row) > 50000:
                 break
             lines.append(row)
             displayed += 1
-        lines += ['', f'Showing {displayed} of {len(payload["findings"])} findings, prioritizing known exploitation, Critical and High severity.',
+        lines += ['', f'Showing {displayed} of {len(payload["findings"])} findings, prioritizing known exploitation, changes and severity.',
                   'The Files changed tab and immutable scan packet contain the complete findings.',
                   '', 'Full hash-bound scan packet: `' + payload['packet']['reference'] + '`']
     lines += ['', 'Approval is persistent until changed or revoked. Scanner errors and missing coverage cannot be accepted.',
@@ -941,7 +974,7 @@ def propose_cutover(run_id, directory):
     return {'status': 'pending-review', 'pullRequest': pull['html_url'], 'policyChanged': False,
             'authorizesPublication': False, 'profiles': list(PROFILES)}
 
-def propose(proposal, packet_directory=None):
+def propose(proposal, packet_directory=None, *, admission=None):
     trusted_context()
     require_live_authority_rule()
     bot = os.environ.get('FINITE_REVIEW_BOT_LOGIN')
@@ -973,7 +1006,7 @@ def propose(proposal, packet_directory=None):
         if len(existing) != 1 or existing[0].get('user', {}).get('login') != bot:
             raise ValueError('Decision branch has unexpected PR provenance')
         return existing[0]['html_url']
-    body = summary(proposal)
+    body = summary(proposal, admission)
     if proposal['kind'] == 'release-set':
         body += release_scan_summary(packet_directory)
         body += '\n\nInitial durable product packet: `' + reference['reference'] + '`\n'

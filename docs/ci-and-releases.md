@@ -1,5 +1,9 @@
 # CI and releases
 
+For **Finite GNOME**, follow the [Dakota qualification and publication guide](dakota-physical-pilot.md#qualify-and-publish-an-image).
+The [CI audit](ci-cd-audit.md) traces recurring security decisions and describes
+the proposed transition from Vintage and Native.
+
 BlueBuild uses authenticated Bluefin and Bluefin DX `latest` manifests pinned
 as `image-version: latest@sha256:…`. The OSTree and native recipes for each
 base share its channel and digest. The updater follows the channel recorded
@@ -45,6 +49,7 @@ assembly, signing and production VM qualification begin on protected main.
 | Change or event | Image work on protected main |
 | --- | --- |
 | Documentation or control-plane change | Reconcile outstanding image changes without forcing an image build |
+| Single accepted security snapshot | Keep source checks. Recover a candidate through its decision path. An audit alone requests no build |
 | Product recipe change | Select the affected product |
 | Nix or Foundation inputs | Compare the old and new payload derivations. A changed payload selects its consumers |
 | Shared system inputs | Select the affected OSTree and native products |
@@ -57,9 +62,12 @@ The regular protected native publication channel is `finite-native-dev`.
 The standard native candidate remains available through explicit qualification.
 An open paired release proposal suppresses the version's forced qualification
 while ordinary image changes continue to select the affected channels.
-Every main push also reconciles public image identities
+Ordinary main pushes also reconcile public image identities
 with the approved checkout, so a newer docs push cannot hide a superseded pending
-image build. The daily schedule refreshes floating DNF and
+image build. A push adding only one validated acceptance leaves unrelated drift
+to scheduled recovery. A Vintage candidate uses the decision coordinator and a
+Native Dev candidate selects qualification directly. Published audits have no
+waiting candidate. Independent release selection still applies. The daily schedule refreshes floating DNF and
 BlueBuild module inputs while retaining the approved base digests.
 Missing comparison data selects full validation. Renames include both paths,
 so moving an image input into documentation still triggers image builds.

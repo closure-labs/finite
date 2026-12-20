@@ -44,6 +44,7 @@ QUALIFICATION_ONLY = {
     'scripts/ci/dakota_upstream.py', 'scripts/ci/dakota-uki-watch.py', '.github/workflows/dakota-uki-watch.yml',
     'scripts/ci/dakota_proposal.py', 'scripts/ci/dakota_update.py', 'scripts/ci/dakota_kernel.py',
     'experiments/dakota-foundation/README.md', 'experiments/dakota-foundation/uki/README.md',
+    'experiments/dakota-foundation/procfs.md', 'files/dakota/branding/README.md',
     '.github/actions/setup-cosign/action.yml', '.github/actions/setup-cosign/download/.curlrc',
     # Trusted metadata-only admission starts CI; it never changes OS inputs.
     '.github/workflows/ci-run-admission.yml', 'scripts/ci/ci-run-admission.py',
@@ -199,7 +200,17 @@ DAKOTA_PILOT_ONLY = {
     'sources/dakota-determinate-successor.json',
     'sources/dakota.json', 'sources/dakota-uki-verifier.json',
     'experiments/dakota-foundation/native/Containerfile',
+    'experiments/dakota-foundation/native/build-hook.conf',
+    'experiments/dakota-foundation/native/finite-nix-prepare-executables',
+    'experiments/dakota-foundation/native/finite-nix-prepare.service',
+    'experiments/dakota-foundation/native/finite-user-manager',
+    'experiments/dakota-foundation/native/nix-client',
+    'experiments/dakota-foundation/native/nix.mount',
+    'experiments/dakota-foundation/native/require-nix-prepare.conf',
+    'experiments/dakota-foundation/uki/10-dakota-uki.toml',
     'experiments/dakota-foundation/uki/Containerfile',
+    'experiments/dakota-foundation/uki/Containerfile.xps9350',
+    'experiments/dakota-foundation/uki/apparmor.nix',
     'experiments/dakota-foundation/build-uki-root.sh',
     'experiments/dakota-foundation/build-xps9350-webcam-layer.sh',
     'experiments/dakota-foundation/uki/install-xps9350.sh',
@@ -366,23 +377,24 @@ def native_workflow_changed(event_name, event, paths):
         return True  # Older layouts and incomplete comparisons qualify conservatively.
 
 
-def added_native_acceptance(event_name, event, paths):
-    """Route a newly merged Native Dev acceptance to qualification, never to signing authority."""
+def added_acceptances(event_name, event, paths):
+    """Identify accepted snapshots for scheduling only. Publication still needs live authority."""
     if (event_name != 'push' or os.environ.get('GITHUB_REPOSITORY') != 'closure-labs/finite'
             or os.environ.get('GITHUB_REF') != 'refs/heads/main'
             or event.get('after') != os.environ.get('GITHUB_SHA')):
-        return False
+        return {}
     candidates = {path for path in paths or () if re.fullmatch(r'automation/decisions/security/[0-9a-f]{64}\.json', path)}
     if not candidates:
-        return False
+        return {}
     comparison = revisions(event_name, event)
     if comparison is None:
-        return False
+        return {}
     base, head, _ = comparison
     added = subprocess.check_output(['git', 'diff', '--diff-filter=A', '--no-renames', '--name-only', '-z',
                                      base, head, '--', 'automation/decisions/security'])
     # Keep the ordinary path selector importable in narrow Nix source closures.
     import security_admission
+    accepted = {}
     for path in sorted(candidates.intersection(os.fsdecode(added).split('\0'))):
         raw = subprocess.check_output(['git', 'show', f'{head}:{path}'])
         try:
@@ -392,9 +404,22 @@ def added_native_acceptance(event_name, event, paths):
             payload = security_admission.validate_proposal(record, 'closure-labs/finite')
         except (KeyError, TypeError, ValueError):
             continue
-        if payload['profiles'] == ['finite-native-dev'] and payload['disposition'] == 'accepted':
-            return True
-    return False
+        if payload['disposition'] == 'accepted':
+            accepted[path] = payload
+    return accepted
+
+
+def route_acceptances(plan, paths, accepted):
+    for payload in accepted.values():
+        producer = payload['packet']['producer']['workflow'].removeprefix('.github/workflows/')
+        # Audits describe already published bytes. Only a candidate needs a new
+        # qualification run. Never remove work selected by other changed inputs.
+        if payload['profiles'] == ['finite-native-dev'] and producer != 'image-security.yml':
+            plan['profiles'] = sorted(set(plan['profiles']) | {'finite-native-dev'})
+        # Vintage candidate recovery belongs to the decision coordinator. The
+        # independent drift schedule remains active even for audit-only merges.
+        if len(paths) == 1 and producer in ('build.yml', 'image-security.yml', 'native-production-validation.yml'):
+            plan['acceptance_only'] = True
 
 
 def main():
@@ -403,8 +428,7 @@ def main():
         paths = changed_paths(event_name, event)
         plan = product_plan(paths or [], event_pins(event_name, event, paths),
                             native_jobs_changed=native_workflow_changed(event_name, event, paths))
-        if added_native_acceptance(event_name, event, paths):
-            plan['profiles'] = sorted(set(plan['profiles']) | {'finite-native-dev'})
+        route_acceptances(plan, paths, added_acceptances(event_name, event, paths))
     except (KeyError, ValueError, OSError, subprocess.CalledProcessError) as error:
         print(f'::warning::Change detection unavailable; running full validation ({type(error).__name__}).')
         plan = product_plan([])

@@ -214,6 +214,9 @@ def historical_native_result(native, profile):
 def _reconcile_profiles(records, bot, journal, now, staging, observer, historical_workers=1):
     staged_key, directory = None, None
     actions = []
+    # Scope retired provenance to the initial paired read. The live decision
+    # and the independent post-claim recheck always use fresh authorization.
+    historical = {}
     for profile in controller.PROFILES:
         observer.profile = profile
         relevant = {key for key, p in records.items() if profile in p['payload']['profiles']}
@@ -247,16 +250,22 @@ def _reconcile_profiles(records, bot, journal, now, staging, observer, historica
         native = directory / profile
         scan = observer.call('native-evidence', historical_native_result, native, profile)
         options = {'historical_workers': 4} if historical_workers == 4 else {}
-        admission = observer.call('authority-check', verify, scan, profile, controller.REPOSITORY, bot, **options)
+        admission = observer.call('authority-check', verify, scan, profile, controller.REPOSITORY, bot,
+                                  historical=historical, **options)
         if admission['status'] != 'covered':
             actions.append({'profile': profile, 'status': admission['status']})
             continue
         if (not isinstance(admission.get('decision'), dict)
                 or admission['decision'].get('proposalHash') != identity):
             raise ValueError('Reconciliation decision differs from authenticated active decision')
+        origin = packet['producer']
+        if origin['workflow'].removeprefix('.github/workflows/') == controller.PUBLISHED_AUDIT:
+            # A published digest has no waiting candidate. Turning it into a
+            # fresh build can immediately displace the just-reviewed snapshot.
+            actions.append({'profile': profile, 'status': 'published-audit'})
+            continue
         request_id = canonical_hash({'decision': identity, 'profile': profile, 'image': scan['image']})
         state, version = observer.call('journal-read', journal.read_journal, request_id)
-        origin = packet['producer']
         inputs = observer.call('producer-inputs', build_inputs, profile, origin, scan.get('approvedBaseline'))
         if 'resume_run' in inputs:
             # Existing trusted build/resume contracts reauthenticate ancestry,

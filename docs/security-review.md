@@ -24,6 +24,22 @@ risk opens another decision; unchanged or reduced risk carries forward.
 Acceptance has no renewal timer. Current scan health, signatures and exact-image
 boot qualification are checked independently for every publication.
 
+## When several reviews arrive together
+
+Check whether each proposal comes from a **published image audit** or a
+**candidate scan**. The PR links the producer attempt. Automatic acceptance
+proposals show how many findings are new or worse against each active decision
+at collection time. A changed file location can expand exposure even when the
+advisory and package name are unchanged. Inspect the complete packet before
+approving.
+
+Both producers compare against one active decision per scope. Two PRs can
+therefore cover different images and compete to replace the same decision.
+Do not bulk-approve them. After a merge, check the remaining proposal against
+the new baseline. A stale proposal needs fresh evidence and approval of the
+new head. Pending reviews grant no authority. See the
+[worked example](ci-cd-audit.md#why-the-reviews-repeat).
+
 ## Test a native developer remediation
 
 To check a remediation before merging it, dispatch **Validate remediation prerequisites** on the fix branch with `native_dev_root` enabled. The `diagnostic-finite-native-dev-RUN-ATTEMPT` artifact contains the scan result and source provenance for the exact unpublished root manifest. Compare its observations with the last accepted developer scan. Production sealing adds boot artifacts and changes the manifest digest. The protected `Build Finite` workflow scans that sealed digest on `main` before signing and promotion.

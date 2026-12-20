@@ -79,6 +79,29 @@ class Selection(unittest.TestCase):
                 ordinary = impact.product_plan([path])
                 self.assertEqual(impact.product_plan([path, pilot]), {**ordinary, 'nix': True})
 
+    def test_dakota_layer_and_uki_do_not_force_legacy_builds(self):
+        layers = [
+            'experiments/dakota-foundation/native/' + name for name in (
+                'build-hook.conf', 'finite-nix-prepare-executables', 'finite-nix-prepare.service',
+                'finite-user-manager', 'nix-client', 'nix.mount', 'require-nix-prepare.conf',
+            )
+        ] + [
+            'experiments/dakota-foundation/uki/10-dakota-uki.toml',
+            'experiments/dakota-foundation/uki/Containerfile.xps9350',
+            'experiments/dakota-foundation/uki/apparmor.nix',
+        ]
+        docs = ['experiments/dakota-foundation/procfs.md', 'files/dakota/branding/README.md']
+        self.assertEqual(impact.product_plan(docs), {'checks': True, 'nix': False, 'profiles': []})
+        for path in layers:
+            with self.subTest(path=path):
+                self.assertEqual(impact.product_plan([path]), {'checks': True, 'nix': True, 'profiles': []})
+        mixed = [*layers, *docs, 'recipes/finite-dev.yml']
+        self.assertEqual(impact.product_plan(mixed), {'checks': True, 'nix': True, 'profiles': ['finite-dev']})
+        for path in ('experiments/dakota-foundation/native/new-input', 'files/system/etc/shared'):
+            self.assertEqual(impact.product_plan([*mixed, path])['profiles'], sorted(image_identity.PRODUCTS))
+        shared = impact.product_plan([*layers, 'scripts/bluebuild/dakota_uki.py'])
+        self.assertEqual(shared['profiles'], sorted(image_identity.NATIVE_PRODUCTS))
+
     def test_scanner_dependencies_remain_host_only(self):
         allowed = {('incoming-secret-scan.yml', 'scan'),
                    ('finding-id-fixtures.yml', 'fixtures'),

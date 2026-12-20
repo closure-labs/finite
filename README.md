@@ -5,6 +5,11 @@ use Nix and Home Manager to keep your settings across system updates.
 
 ## Get started
 
+**Finite GNOME** is available as a [Dakota pilot for spare hardware](docs/dakota-physical-pilot.md).
+The pilot ISO offers Determinate or community Nix and a pinned Foundation flake.
+Connect to the internet at first login so Home Manager can install your apps.
+Keep existing installations on their current update channels during the pilot.
+
 Choose Finite Vintage (`finite-vintage`) for the Bluefin OSTree desktop or
 Finite Vintage Dev (`finite-vintage-dev`) for Bluefin DX. Both images use
 `ghcr.io/closure-labs/finite`. Existing installations can keep the `finite`,
@@ -13,9 +18,6 @@ Finite Vintage Dev (`finite-vintage-dev`) for Bluefin DX. Both images use
 - [Download, verify, and install an ISO](docs/installation.md)
 - [Switch an existing native installation to Finite Dev](docs/installation.md#switch-an-existing-native-installation-to-finite-dev)
 - [Set up a Dell XPS 13 9350](docs/dell-xps-9350.md)
-- [Try the Finite GNOME Dakota ISO on spare hardware](docs/dakota-physical-pilot.md).
-  Choose Determinate or community Nix and get a pinned Foundation flake.
-  Connect to the internet at first login so Home Manager can install your apps.
 
 ## Set up your desktop
 

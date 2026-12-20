@@ -217,6 +217,34 @@ class Controller(unittest.TestCase):
         self.assertNotIn('CVE-2026-10154', rendered)
         self.assertIn('Showing 150 of 157 findings', rendered)
         self.assertIn('Files changed tab and immutable scan packet', rendered)
+        self.assertIn('Candidate scan', rendered)
+        self.assertIn('/actions/runs/7/attempts/2', rendered)
+        document['payload']['packet']['producer']['workflow'] = mod.PUBLISHED_AUDIT
+        findings = document['payload']['findings']
+        delta = {'decision': {'proposalHash': 'a' * 64, 'disposition': 'accepted'},
+                 'new': [next(f for f in findings if f['advisory'] == 'CVE-2026-10154')],
+                 'worsened': [{'finding': next(f for f in findings if f['advisory'] == 'CVE-2026-10153'),
+                               'reasons': ['exposure-expanded']}]}
+        before = mod.canonical_hash(document)
+        rendered = mod.summary(document, {'finite': delta, 'finite-dev': {'status': 'review-required'}})
+        self.assertIn('Published image audit', rendered)
+        self.assertIn('1 new and 1 worsened findings (1 with expanded exposure)', rendered)
+        self.assertIn('finite-dev has no active acceptance', rendered)
+        self.assertIn('CVE-2026-10154', rendered)
+        self.assertIn('| New |', rendered)
+        self.assertIn('| Worsened |', rendered)
+        self.assertEqual(before, mod.canonical_hash(document))
+
+    def test_only_retired_provenance_is_shared_within_one_paired_admission(self):
+        with mock.patch.dict(mod.os.environ, {'FINITE_REVIEW_BOT_LOGIN': 'cl-decider[bot]'}), \
+                mock.patch.object(mod, 'native_result', return_value={}), \
+                mock.patch('security_admission.verify', return_value={'status': 'covered'}) as verify:
+            for _ in range(2):
+                self.assertEqual(set(mod.current_admission('/unused')), set(mod.PROFILES))
+        self.assertEqual([call.args[1] for call in verify.call_args_list], list(mod.PROFILES) * 2)
+        histories = [call.kwargs['historical'] for call in verify.call_args_list]
+        self.assertIs(histories[0], histories[1])
+        self.assertIsNot(histories[0], histories[2])
 
     def test_interrupted_proposal_creation_reuses_only_identical_branch(self):
         import release_set
@@ -506,12 +534,20 @@ touch scanned
                 mock.patch.object(mod, 'extract_artifact'), \
                 mock.patch.object(mod, 'native_result', return_value={'status': 'complete', 'scannerHealth': 'healthy', 'observations': []}), \
                 mock.patch('security_admission.verify', return_value={'status': 'review-required'}), \
+                mock.patch.object(mod, 'decision_ids', return_value=['a' * 64]), \
+                mock.patch.object(mod, 'pending_proposal', return_value=None) as pending, \
                 mock.patch.object(mod, 'api') as api:
             result = mod.request_consolidation(ORIGIN)
+            pending.assert_called_once_with([], ['a' * 64], mod.PROFILES)
             self.assertEqual(result['status'], 'consolidation-required')
             self.assertEqual(api.call_args.args[1], 'POST')
             self.assertEqual(api.call_args.args[2]['inputs'], {'target': 'automatic', 'reconcile': 'false'})
             api.assert_called_once()
+            api.reset_mock()
+            mod.collection.side_effect = [jobs, artifacts()[:1]]
+            pending.return_value = {'status': 'pending-review', 'authorizesPublication': False}
+            self.assertEqual(mod.request_consolidation(ORIGIN), pending.return_value)
+            api.assert_not_called()
         jobs.append({**jobs[0], 'name': 'Publish (finite-dev) / build / build', 'conclusion': 'failure'})
         with mock.patch.object(mod, 'trusted_context'), mock.patch.object(mod, 'require_live_authority_rule'), \
                 mock.patch.object(mod, 'producer', return_value=ORIGIN), mock.patch.object(mod, 'collection', return_value=jobs), \
@@ -621,17 +657,41 @@ touch scanned
             added = path.encode() + b'\0'
             with self.subTest(disposition=disposition, profiles=profiles), mock.patch.dict(impact.os.environ, contexts), \
                     mock.patch.object(impact.subprocess, 'check_output', side_effect=[added, json.dumps(record)]) as read:
-                self.assertEqual(impact.added_native_acceptance('push', event, [path, 'recipes/finite.yml']), expected)
+                paths = [path, 'recipes/finite.yml']
+                accepted = impact.added_acceptances('push', event, paths)
+                plan = impact.product_plan(paths)
+                impact.route_acceptances(plan, paths, accepted)
+                self.assertEqual('finite-native-dev' in plan['profiles'], expected)
+                self.assertIn('finite', plan['profiles'])
+                self.assertNotIn('acceptance_only', plan)
+                plan = impact.product_plan([path])
+                impact.route_acceptances(plan, [path], accepted)
+                self.assertEqual(plan.get('acceptance_only', False), disposition == 'accepted')
                 self.assertIn('--diff-filter=A', read.call_args_list[0].args[0])
                 self.assertEqual(read.call_args.args[0], ['git', 'show', f'{HEAD}:{path}'])
         with mock.patch.dict(impact.os.environ, contexts), mock.patch.object(impact.subprocess, 'check_output', return_value=b''):
-            self.assertFalse(impact.added_native_acceptance('push', event, [path]))
+            self.assertFalse(impact.added_acceptances('push', event, [path]))
         for name, context in (('pull_request', {}), ('push', {'GITHUB_REF': 'refs/heads/topic'}),
                               ('push', {'GITHUB_SHA': 'c' * 40}), ('push', {'GITHUB_REPOSITORY': 'fork/finite'})):
             with self.subTest(context=context), mock.patch.dict(impact.os.environ, {**contexts, **context}), \
                     mock.patch.object(impact.subprocess, 'check_output') as read:
-                self.assertFalse(impact.added_native_acceptance(name, event, [path]))
+                self.assertFalse(impact.added_acceptances(name, event, [path]))
                 read.assert_not_called()
+
+    def test_published_audit_never_selects_a_new_candidate_by_itself(self):
+        import impact
+        for profiles in (['finite-native-dev'], ['finite-native'], list(mod.PROFILES)):
+            record = proposal()
+            record['payload'].update(profiles=profiles)
+            record['payload']['packet']['producer']['workflow'] = mod.PUBLISHED_AUDIT
+            path = mod.authority.proposal_path(record)
+            for paths in ([path], [path, 'recipes/finite-native-dev.yml']):
+                with self.subTest(profiles=profiles, paths=paths):
+                    plan = impact.product_plan(paths)
+                    impact.route_acceptances(plan, paths, {path: record['payload']})
+                    self.assertEqual(plan['profiles'], [] if len(paths) == 1 else ['finite-native-dev'])
+                    self.assertEqual(plan.get('acceptance_only', False), len(paths) == 1)
+                    self.assertTrue(plan['checks'])
 
     def test_no_image_detection_never_hides_wrong_attempt_or_partial_scan_archives(self):
         for values in ([{**artifacts()[0], 'name': 'security-finite-7-1'}], artifacts()[:1]):
@@ -770,6 +830,27 @@ touch scanned
                 mock.patch.object(mod.authority, 'document_at', return_value=document):
             self.assertIsNone(mod.pending_proposal([], ['b' * 64]))
 
+    def test_pending_pair_covers_one_profile_only_while_exposure_is_unchanged(self):
+        def scan(profile, location):
+            observation = {'component': 'pkg:generic/kernel@1', 'advisory': 'CVE-2026-12345',
+                           'aliases': [], 'severity': 'High', 'knownExploited': False,
+                           'locations': [location], 'locationCoverage': 'complete', 'fixVersions': []}
+            return mod.normalize_findings({'status': 'pass', 'observations': [observation]}, profile)
+
+        document = proposal()
+        document['payload']['findings'] = scan('finite', '/kernel/1') + scan('finite-dev', '/kernel/1')
+        path = mod.authority.proposal_path(document)
+        pull = {'number': 12, 'user': {'type': 'Bot', 'login': 'finite-review[bot]'}, 'state': 'open',
+                'base': {'ref': 'main'}, 'head': {'sha': HEAD, 'repo': {'full_name': mod.REPOSITORY}}}
+        files = [{'filename': path, 'status': 'added'}]
+        with mock.patch.dict(mod.os.environ, {'FINITE_REVIEW_BOT_LOGIN': 'finite-review[bot]'}), \
+                mock.patch.object(mod, 'collection', side_effect=[[pull], files] * 3), \
+                mock.patch.object(mod.authority, 'document_at', return_value=document):
+            pending = mod.pending_proposal(scan('finite', '/kernel/1'), [])
+            self.assertFalse(pending['authorizesPublication'])
+            self.assertIsNone(mod.pending_proposal(scan('finite', '/kernel/2'), []))
+            self.assertIsNone(mod.pending_proposal(scan('finite-native-dev', '/kernel/1'), [], ('finite-native-dev',)))
+
     def test_uncovered_reused_scan_requests_fresh_full_build_without_resume(self):
         with mock.patch.object(mod, 'trusted_context'), mock.patch.object(mod, 'require_live_authority_rule'), \
                 mock.patch.object(mod, 'producer', return_value=ORIGIN), mock.patch.object(mod, 'api') as api:
@@ -796,9 +877,14 @@ touch scanned
                 mock.patch.object(mod, 'trusted_context'), mock.patch.object(mod, 'collect', return_value=(ORIGIN, [])), \
                 mock.patch.object(mod, 'current_admission', return_value={'finite': {'status': 'review-required'}, 'finite-dev': {'status': 'covered'}}), \
                 mock.patch.object(mod, 'has_reused_evidence', return_value=True), \
+                mock.patch.object(mod, 'decision_ids', return_value=[]), \
+                mock.patch.object(mod, 'pending_proposal', return_value=None) as pending, \
                 mock.patch.object(mod, 'request_fresh_scans', return_value={'status': 'fresh-scans-required'}) as fresh, \
                 mock.patch.object(cli.decision_packets, 'push') as push, mock.patch.object(mod, 'propose') as propose, \
                 contextlib.redirect_stdout(io.StringIO()):
+            cli.main()
+            fresh.assert_called_once_with(ORIGIN)
+            pending.return_value = {'status': 'pending-review', 'authorizesPublication': False}
             cli.main()
             fresh.assert_called_once_with(ORIGIN)
             push.assert_not_called()
