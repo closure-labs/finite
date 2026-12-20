@@ -10,7 +10,8 @@ media you need.
 Use a spare x86-64-v3 UEFI machine with TPM 2.0, a blank test disk, and trusted
 rescue media. Use the Finite GNOME prerelease linked in the hardware check PR.
 [Download and verify the image](#download-verify-and-install-dakota) before
-booting it.
+booting it. If you use Vintage or Native, start with the
+[backup, restore and return checklist](gnome-transition.md).
 
 **Already installed PR #698?** The ISO in `finite-gnome-pilot-49546074274-1`
 installed stock Bluefin Dakota. Its separate kit provided Nix and left
