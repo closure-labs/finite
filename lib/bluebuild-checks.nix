@@ -128,6 +128,7 @@ in {
     python3 tests/ci/native-iso-transport.py
     python3 tests/ci/dakota-native-origin.py
     python3 tests/ci/dakota-vendor-inventory.py
+    python3 tests/ci/dakota-verify-inventory.py
     python3 tests/dakota/native-layer.py
     python3 tests/dakota/branding.py
     # Offline GNOME fixtures also run on PRs. The pilot still owns live VM qualification.

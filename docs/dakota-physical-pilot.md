@@ -97,6 +97,9 @@ The daily check also scans packages in the signed image. Installer downloads
 and the upstream build inventory are optional. Neither daily nor manual runs
 open approval requests.
 
+To check saved origin or upstream evidence later, [keep the original Actions
+ZIP and its independent digest](gnome-inventory.md).
+
 ### Verify the permanent GNOME installer
 
 Select **verify_iso** on **Verify published Finite GNOME integrity** or run
