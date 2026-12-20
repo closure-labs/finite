@@ -832,6 +832,14 @@ activation boundary. Technical verification failures stop publication.
 run manually. CL Decider monitors audit health and maintains a recovery issue.
 Release preparation also collects fresh scan evidence for its exact digest.
 
+The six-hourly health check also watches the [daily GNOME audit](dakota-physical-pilot.md#check-the-published-gnome-origin).
+It reports a failed or missing scheduled audit, skipped verification or
+inventory upload, or a result at least 36 hours old in the same **Maintainer
+decision pipeline health** issue. Check the linked scheduled runs and rerun
+the latest failed attempt after resolving its cause. Manual checks cannot
+replace the scheduled inventory. This monitor reads job metadata only and
+never requests a review of GNOME package matches.
+
 Bluefin base updates and candidate builds verify immutable base digests using
 `sources/bluefin.pub` and its reviewed fingerprint policy. Publisher key rotation
 requires review of both files. Cosign signatures bind the exact image used by

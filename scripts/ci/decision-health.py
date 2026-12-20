@@ -18,6 +18,13 @@ TITLE = 'Maintainer decision pipeline health'
 MARKER = '<!-- finite-maintainer-decision-health:v1 -->'
 DECISION_PATH = re.compile(r'automation/decisions/(?:security|releases)/[0-9a-f]{64}\.json')
 AUDIT_MAX_AGE = timedelta(hours=36)
+GNOME_WORKFLOW = 'dakota-published-audit.yml'
+# PR #775 enabled daily inventory after the December 20 schedule had passed.
+GNOME_INVENTORY_START = datetime(2026, 12, 20, 22, 13, 47, tzinfo=timezone.utc)
+GNOME_STEPS = ('Verify release provenance and the public signed bootc origin',
+               'Retain the checked GNOME inventory')
+CONCLUSIONS = ('action_required', 'cancelled', 'failure', 'neutral', 'skipped', 'stale',
+               'startup_failure', 'success', 'timed_out')
 
 
 class HealthError(ValueError):
@@ -149,10 +156,80 @@ def published_audit_health(prefix, repository, api, now):
     return latest['id'] if latest else None, successful, profiles, failures
 
 
+def gnome_audit_problem(prefix, repository, api, now):
+    """Monitor the scheduled job independently of findings and manual pilot checks."""
+    # The first result is the newest scheduled run by creation. Rerunning an
+    # older success must not conceal a newer failure.
+    result = api(f'{prefix}/actions/workflows/{GNOME_WORKFLOW}/runs?branch=main&event=schedule&status=completed&per_page=1')
+    runs = result.get('workflow_runs') if isinstance(result, dict) else None
+    if (not isinstance(runs, list) or type(result.get('total_count')) is not int
+            or result['total_count'] < 0 or len(runs) != min(1, result['total_count'])):
+        raise HealthError('Invalid GNOME audit run listing')
+    missing = ('Finite GNOME has no completed daily inventory audit.'
+               if now - GNOME_INVENTORY_START >= AUDIT_MAX_AGE else None)
+    if not runs:
+        return missing
+    run = runs[0]
+    if (not isinstance(run, dict) or run.get('path') != '.github/workflows/' + GNOME_WORKFLOW
+            or run.get('event') != 'schedule' or run.get('head_branch') != 'main'
+            or any(not isinstance(run.get(key), dict) or run[key].get('full_name') != repository
+                   for key in ('repository', 'head_repository'))
+            or run.get('status') != 'completed' or run.get('conclusion') not in CONCLUSIONS
+            or not isinstance(run.get('head_sha'), str) or not re.fullmatch('[0-9a-f]{40}', run['head_sha'])):
+        raise HealthError('Invalid scheduled GNOME audit identity')
+    run_id, attempt = number(run.get('id')), number(run.get('run_attempt'))
+    created, updated = timestamp(run.get('created_at'), now), timestamp(run.get('updated_at'), now)
+    if created > updated:
+        raise HealthError('Invalid scheduled GNOME audit timestamps')
+    if created < GNOME_INVENTORY_START:
+        return missing
+    if run['conclusion'] != 'success':
+        return f'The latest scheduled Finite GNOME audit concluded {run["conclusion"]}.'
+
+    # The protected workflow has exactly one job. A successful run alone
+    # cannot establish that the verification and upload steps actually ran.
+    result = api(f'{prefix}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=2')
+    jobs = result.get('jobs') if isinstance(result, dict) else None
+    if (not isinstance(jobs, list) or type(result.get('total_count')) is not int
+            or len(jobs) != result['total_count'] or len(jobs) > 1):
+        raise HealthError('Invalid GNOME audit job listing')
+    if not jobs:
+        return 'The latest scheduled Finite GNOME audit has no audit job.'
+    job = jobs[0]
+    if (not isinstance(job, dict) or job.get('name') != 'audit' or number(job.get('run_id')) != run_id
+            or number(job.get('run_attempt')) != attempt or job.get('head_sha') != run['head_sha']
+            or job.get('status') != 'completed' or job.get('conclusion') not in CONCLUSIONS):
+        raise HealthError('Invalid scheduled GNOME audit job identity')
+    number(job.get('id'))
+    if job.get('conclusion') != 'success':
+        return 'The scheduled Finite GNOME audit job did not succeed.'
+    completed = timestamp(job.get('completed_at'), now)
+    if not created <= completed <= updated:
+        raise HealthError('Invalid scheduled GNOME audit completion time')
+    if now - completed >= AUDIT_MAX_AGE:
+        return 'The latest scheduled Finite GNOME audit is at least 36 hours old.'
+    steps = job.get('steps')
+    if not isinstance(steps, list) or any(not isinstance(step, dict) or not isinstance(step.get('name'), str)
+                                          for step in steps):
+        raise HealthError('Invalid GNOME audit steps')
+    for name in GNOME_STEPS:
+        matches = [step for step in steps if step.get('name') == name]
+        if len(matches) > 1 or (matches and (matches[0].get('status') != 'completed'
+                                             or matches[0].get('conclusion') not in CONCLUSIONS)):
+            raise HealthError('Invalid or ambiguous GNOME audit step')
+        if not matches or matches[0]['conclusion'] != 'success':
+            return 'The scheduled Finite GNOME audit did not verify and retain its package inventory.'
+    return None
+
+
 def inspect(repository, bot, api=github, now=None):
     now = now or datetime.now(timezone.utc)
     prefix = 'repos/' + repository
     latest, successful, profiles, failures = published_audit_health(prefix, repository, api, now)
+    image_audit_failed = bool(failures)
+    gnome_problem = gnome_audit_problem(prefix, repository, api, now)
+    if gnome_problem:
+        failures.append(gnome_problem)
     pending = []
     pulls = collection(api, prefix + '/pulls?state=open&base=main')
     for pull in pulls:
@@ -183,6 +260,7 @@ def inspect(repository, bot, api=github, now=None):
     owned.sort(key=lambda issue: issue['number'])
     report = {'schema': 1, 'healthy': not failures, 'problems': failures,
               'latestAuditRun': latest, 'latestSuccessfulAuditRun': successful, 'auditProfiles': profiles,
+              'imageAuditFailed': image_audit_failed, 'gnomeAuditFailed': bool(gnome_problem),
               'pendingDecisionPRs': sorted(pending)}
     return report, owned
 
@@ -196,7 +274,11 @@ def reconcile(repository, report, issues, api=github):
     lines = [MARKER, '', 'The maintainer decision pipeline needs attention.', '']
     lines.extend('- ' + problem for problem in report['problems'])
     lines.append('')
-    if report['latestAuditRun']:
+    # Keep GNOME alerts stable across retries and unrelated successful runs.
+    if report['gnomeAuditFailed']:
+        lines.append(f'[Scheduled GNOME audits](https://github.com/{repository}/actions/workflows/'
+                     f'{GNOME_WORKFLOW}?query=event%3Aschedule+branch%3Amain)')
+    if report['imageAuditFailed'] and report['latestAuditRun']:
         lines.append(f'[Latest completed audit](https://github.com/{repository}/actions/runs/{report["latestAuditRun"]})')
     for profile, audit in report['auditProfiles'].items():
         if audit['latestJob'] and audit['latestConclusion'] != 'success':
