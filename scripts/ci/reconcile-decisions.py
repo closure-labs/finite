@@ -12,12 +12,13 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 
 import decision_controller as controller
 import decision_packets
 from recovery_completion import completion, current_build_identity
 from release_set import GitHubClient
-from security_admission import authority, verify
+from security_admission import authority, validate_proposal, verify
 from security_decisions import canonical_hash, load_json
 
 
@@ -158,6 +159,59 @@ def publication_busy():
                     and run.get('status') != 'completed'):
                 return True
     return False
+
+
+def pending_rebuild(profile, records, accepted):
+    """Defer a full rebuild only while this main candidate still awaits review.
+
+    Unlike proposal deduplication, a pending audit or matching risk on another
+    revision says nothing about whether we already built the current inputs.
+    Missing proof retains the normal recovery path. Never write a journal claim.
+    """
+    revision = os.environ.get('GITHUB_SHA', '')
+    prior = {key for key, record in records.items()
+             if set(controller.PROFILES).intersection(record['payload']['profiles'])}
+    try:
+        for pull, proposal in controller.pending_acceptances(prior):
+            payload = validate_proposal(proposal, controller.REPOSITORY)
+            origin = payload['packet']['producer']
+            if (origin['workflow'] != 'build.yml' or origin['headSha'] != revision
+                    or set(payload['supersedes']) != prior or pull.get('draft') is not False):
+                continue
+            findings = [item for item in payload['findings'] if item['profile'] == profile]
+            changes = controller.compare_findings(findings, accepted)
+            if not changes['new'] and not changes['worsened']:
+                continue
+            # Bound the extra transfer to one profile archive. Match both
+            # artifact identities, then check this profile's current freshness.
+            run = controller.producer(origin['runId'], {'build.yml'})
+            base = f'repos/{controller.REPOSITORY}'
+            artifacts = controller.collection(f'{base}/actions/runs/{run["runId"]}/artifacts', 'artifacts')
+            pair = controller.artifacts_for(run, artifacts, controller.PROFILES)
+            exact = [{key: item[key] for key in ('id', 'name', 'digest')} for item in pair.values()]
+            if origin != {**run, 'artifacts': exact}:
+                return None
+            with tempfile.TemporaryDirectory() as temp:
+                directory = Path(temp) / 'candidate'
+                _, observed = controller.collect_scope(run, artifacts, directory, (profile,), controller.producer_window(run))
+                if canonical_hash(observed) != canonical_hash(findings) or controller.has_reused_evidence(directory / profile):
+                    return None
+                fresh = controller.native_result(directory / profile, profile=profile)
+                baseline = fresh['approvedBaseline']
+                if (baseline['sourceRevision'] != revision or baseline['buildIdentity'] != current_build_identity(profile)):
+                    return None
+            live = controller.api(f'{base}/pulls/{pull["number"]}')
+            if (live.get('number') == pull['number'] and live.get('state') == 'open' and live.get('draft') is False
+                    and live['head']['sha'] == pull['head']['sha'] and live['base']['ref'] == 'main'
+                    and live['head']['repo']['full_name'] == controller.REPOSITORY
+                    and controller.api(f'{base}/git/ref/heads/main')['object']['sha'] == revision):
+                return {'profile': profile, 'status': 'pending-review', 'proposalHash': canonical_hash(proposal),
+                        'run': run['runId'], 'authorizesPublication': False}
+            return None
+    except (ValueError, KeyError, TypeError, AttributeError, OSError, RuntimeError,
+            subprocess.SubprocessError, zipfile.BadZipFile):
+        print(f'{profile} pending candidate unverified; retaining normal recovery.', file=sys.stderr)
+    return None
 
 
 def reconcile(now=time.time, observer=None, historical_workers=1):
@@ -315,6 +369,12 @@ def _reconcile_profiles(records, bot, journal, now, staging, observer, historica
         if observer.call('publication-busy', publication_busy):
             actions.append({'profile': profile, 'status': 'publisher-busy'})
             continue
+        if ('resume_run' not in inputs and origin['workflow'].removeprefix('.github/workflows/') == 'build.yml'
+                and origin['headSha'] != os.environ.get('GITHUB_SHA')):
+            pending = observer.call('pending-review', pending_rebuild, profile, records, proposal['payload']['findings'])
+            if pending:
+                actions.append(pending)
+                continue
         claim = {'schema': 1, 'status': 'claimed', 'decision': identity, 'profile': profile,
                  'inputs': inputs, 'binding': binding, 'leaseUntil': now() + LEASE_SECONDS}
         # CAS establishes one dispatcher before a side effect. An ambiguous POST

@@ -739,6 +739,107 @@ class Reconciliation(unittest.TestCase):
         self.assertEqual(set(self.dispatched[0]['inputs']), {'target', 'decision_request'})
         self.assertEqual(self.verifications, 2)
 
+    def pending_candidate(self):
+        # Older accepted build no longer matches main. A later build opened a
+        # paired PR just before the same workflow called the recovery coordinator.
+        controller = reconcile.controller
+        self.current_sha = os.environ['GITHUB_SHA'] = 'e' * 40
+        self.proposal['payload']['findings'] = []
+        self.two_profile_proposal()
+        self.native_scan['approvedBaseline']['buildIdentity'] = 'v1:' + 'd' * 64
+        run = dict(self.run, id=456, head_sha=self.current_sha, created_at='2026-01-01T00:00:00Z',
+                   updated_at='2026-01-01T01:00:00Z')
+        origin = controller.producer_record(456, run, {'build.yml'})
+        artifacts, findings = [], []
+        for index, profile in enumerate(controller.PROFILES, 1):
+            item = {'id': index, 'name': f'security-{profile}-456-1', 'digest': 'sha256:' + str(index) * 64}
+            origin['artifacts'].append(item)
+            artifacts.append(dict(item, workflow_run={'id': 456, 'head_sha': self.current_sha}, expired=False,
+                                  size_in_bytes=10, created_at='2026-01-01T00:45:00Z'))
+        observation = {'component': 'pkg:generic/kernel@1', 'advisory': 'CVE-2026-12345', 'aliases': [],
+                       'severity': 'High', 'knownExploited': False, 'locations': ['/kernel/1'],
+                       'locationCoverage': 'complete', 'fixVersions': []}
+        scan = dict(self.native_scan, observations=[observation])
+        for profile in controller.PROFILES:
+            findings.extend(controller.normalize_findings(scan, profile))
+        payload = {'profiles': list(controller.PROFILES), 'supersedes': [self.identity], 'findings': findings,
+                   'disposition': 'accepted', 'rationale': 'Review candidate',
+                   'packet': {'reference': 'ghcr.io/closure-labs/finite-decisions@sha256:' + '1' * 64,
+                              'sha256': 'a' * 64, 'producer': origin}}
+        proposal = {'schema': 1, 'kind': 'security-findings', 'payload': payload}
+        pull = {'state': 'open', 'draft': False, 'number': 12, 'base': {'ref': 'main'},
+                'user': {'type': 'Bot', 'login': os.environ['FINITE_REVIEW_BOT_LOGIN']},
+                'head': {'sha': 'b' * 40, 'repo': {'full_name': controller.REPOSITORY}}}
+        self.live = deepcopy(pull)
+        self.pending_identity = self.build_identity
+        self.stale = False
+
+        def collection(path, key=None):
+            if '/pulls?' in path: return [pull]
+            if path.endswith('/pulls/12/files'):
+                return [{'status': 'added', 'filename': controller.authority.proposal_path(proposal)}]
+            if path.endswith('/456/artifacts'): return artifacts
+            return self.collection(path, key)
+
+        def api(path, *args):
+            if path.endswith('/actions/runs/456'): return run
+            if path.endswith('/pulls/12'): return self.live
+            return self.api(path, *args)
+
+        def native(directory, *args, profile):
+            if directory.parent.name == 'packet':
+                return deepcopy(self.native_scan)
+            if self.stale and not args:
+                raise ValueError('Stale scan')
+            return dict(scan, approvedBaseline={'sourceRevision': self.current_sha,
+                                               'profile': profile, 'buildIdentity': self.pending_identity})
+
+        controller.api.side_effect = api
+        controller.collection.side_effect = collection
+        controller.native_result.side_effect = native
+        for item in (patch.object(controller.authority, 'document_at', return_value=proposal),
+                     patch.object(controller, 'extract_artifact')):
+            item.start()
+            self.addCleanup(item.stop)
+        return payload
+
+    def test_current_candidate_defers_older_rebuild_without_claim_or_authority(self):
+        self.pending_candidate()
+        actions = self.execute()
+        self.assertEqual([(a['profile'], a['status'], a['run'], a['authorizesPublication']) for a in actions],
+                         [(profile, 'pending-review', 456, False) for profile in reconcile.controller.PROFILES])
+        self.assertEqual(self.verifications, 2)
+        self.assertEqual((self.journal.calls, self.dispatched), (0, []))
+        self.live['state'] = 'closed'
+        self.assertEqual(self.execute()[0]['status'], 'dispatched')
+        self.assertEqual(self.verifications, 4)
+
+    def test_sibling_only_changes_do_not_defer_covered_profile(self):
+        payload = self.pending_candidate()
+        payload['findings'] = [item for item in payload['findings'] if item['profile'] == 'finite-dev']
+        self.assertEqual(self.execute()[0]['status'], 'dispatched')
+        self.assertEqual(self.dispatched[0]['inputs']['target'], 'finite')
+
+    def test_unproven_pending_review_does_not_prevent_fresh_recovery(self):
+        payload = self.pending_candidate()
+        origin = payload['packet']['producer']
+        for target, key, value in (
+                (origin, 'workflow', 'image-security.yml'), (origin, 'headSha', SHA), (origin, 'runAttempt', 2),
+                (origin['artifacts'][0], 'id', 99), (payload, 'disposition', 'rejected'), (payload, 'supersedes', []),
+                (self.live['head'], 'sha', 'f' * 40), (vars(self), 'pending_identity', 'v1:' + 'f' * 64),
+                (vars(self), 'stale', True)):
+            with self.subTest(key=key):
+                original, target[key] = target[key], value
+                self.assertIsNone(reconcile.pending_rebuild('finite', {self.identity: self.proposal}, []))
+                target[key] = original
+
+    def test_pending_review_does_not_displace_compatible_resume(self):
+        self.pending_candidate()
+        self.native_scan['approvedBaseline']['buildIdentity'] = self.build_identity
+        self.assertEqual(self.execute()[0]['status'], 'dispatched')
+        self.assertEqual(self.dispatched[0]['inputs']['resume_run'], '123')
+        reconcile.controller.extract_artifact.assert_not_called()
+
     def test_already_failed_incompatible_resume_can_fall_back_once(self):
         self.execute()
         first = self.dispatched[0]['inputs']['decision_request']

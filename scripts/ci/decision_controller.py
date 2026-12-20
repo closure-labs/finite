@@ -528,11 +528,10 @@ def current_admission(directory, profiles=PROFILES):
     return result
 
 
-def pending_proposal(findings, supersedes, profiles=PROFILES):
-    """Deduplicate requests only; an unmerged PR never authorizes publication."""
+def pending_acceptances(supersedes, profiles=PROFILES):
+    """Discover open App proposals at immutable PR heads. These grant no authority."""
     bot = os.environ.get('FINITE_REVIEW_BOT_LOGIN')
     authority.validate_context(REPOSITORY, bot)
-    validate_normalized(findings)
     pulls = collection(f'repos/{REPOSITORY}/pulls?state=open&base=main')
     for pull in pulls:
         if (not isinstance(pull, dict) or pull.get('user', {}).get('type') != 'Bot'
@@ -557,7 +556,14 @@ def pending_proposal(findings, supersedes, profiles=PROFILES):
                 or not isinstance(payload.get('supersedes'), list)
                 or not set(supersedes).issubset(payload['supersedes'])):
             continue
-        comparison = compare_findings(findings, payload.get('findings'))
+        yield pull, proposal
+
+
+def pending_proposal(findings, supersedes, profiles=PROFILES):
+    """Deduplicate requests only; an unmerged PR never authorizes publication."""
+    validate_normalized(findings)
+    for pull, proposal in pending_acceptances(supersedes, profiles):
+        comparison = compare_findings(findings, proposal['payload'].get('findings'))
         if not comparison['new'] and not comparison['worsened']:
             return {'status': 'pending-review', 'pullRequest': pull.get('html_url'),
                     'proposalHash': canonical_hash(proposal), 'authorizesPublication': False}
