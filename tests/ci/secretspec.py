@@ -50,6 +50,12 @@ class Manifest(unittest.TestCase):
         self.assertEqual(set(audit['jobs']['audit']['strategy']['matrix']['channel']),
                          channels | {'finite-native', 'finite-native-dev'})
         self.assertFalse(audit['jobs']['audit']['strategy']['fail-fast'])
+        job = audit['jobs']['audit']
+        self.assertNotIn('GH_TOKEN', job['env'])
+        consumers = [step for step in job['steps'] if 'GH_TOKEN' in step.get('env', {})]
+        self.assertEqual(len(consumers), 1)
+        self.assertIn('scripts/bluebuild/audit-published.sh', consumers[0]['run'])
+        self.assertEqual(consumers[0]['env']['GH_TOKEN'], '${{ github.token }}')
         catalog = (ROOT / 'lib/domain-catalog.nix').read_text()
         for retired in ('bluefin-next', 'bluefin-dx-next', 'next-x86_64'):
             self.assertNotIn(retired, catalog)
@@ -128,7 +134,7 @@ class Manifest(unittest.TestCase):
         for path in (ROOT / '.github/workflows').glob('*.yml'):
             with self.subTest(workflow=path.name):
                 self.assertNotIn('secrets.MERGE_QUEUE_TOKEN', path.read_text())
-        for name in ('update-flake-lock', 'update-determinate-nix',
+        for name in ('update-flake-lock', 'update-determinate-nix', 'update-bootc-runtime',
                      'update-bluefin', 'queue-dependabot'):
             data = yaml.safe_load((ROOT / '.github/workflows' / (name + '.yml')).read_text())
             steps = [step for job in data['jobs'].values() for step in job['steps']]
@@ -486,7 +492,7 @@ class LocalCache(unittest.TestCase):
 
 
 class UpdaterBoundaries(unittest.TestCase):
-    WORKFLOWS = ('update-flake-lock', 'update-determinate-nix', 'queue-dependabot')
+    WORKFLOWS = ('update-flake-lock', 'update-determinate-nix', 'queue-dependabot', 'update-bootc-runtime')
     GUARD = "github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main'"
     TOOL_NAMES = {
         'ci-update-locks': 'finite-update-locks', 'ci-lock-validate': 'finite-ci-validate-locks',
@@ -545,6 +551,23 @@ class UpdaterBoundaries(unittest.TestCase):
                 first_credential = min(index for index, step in enumerate(steps) if 'secrets.' in json.dumps(step))
                 for step in steps[first_credential:]:
                     self.assertNotRegex(step.get('run', ''), r'\bnix (?:shell|build|develop|eval|run)\b')
+                if name == 'update-bootc-runtime':
+                    # No auto-merge. The read-only probe runs before Nix and stages
+                    # the pin outside the checkout until the mapper is ready.
+                    probe = next(step for step in steps if step.get('id') == 'resolve')
+                    proposal = next(step for step in steps if 'create-pull-request@' in step.get('uses', ''))
+                    self.assertEqual([s for s in steps if s.get('uses') == setup['uses']], [setup])
+                    self.assertLess(steps.index(probe), steps.index(setup))
+                    self.assertLess(steps.index(setup), steps.index(prepare))
+                    self.assertLess(steps.index(mapping), steps.index(proposal))
+                    self.assertEqual(first_credential, steps.index(mapping))
+                    for step in (setup, prepare, mapping, proposal):
+                        self.assertEqual(step['if'], "steps.resolve.outputs.changed == 'true'")
+                    self.assertIn('--pin "$RUNNER_TEMP/bootc-runtime.json"', probe['run'])
+                    self.assertEqual(mapping['env']['CREDENTIAL_MAPPER'], '${{ steps.updater-tools.outputs.mapper }}')
+                    self.assertEqual(proposal['with']['token'], '${{ env.MERGE_QUEUE_TOKEN }}')
+                    self.assertEqual(proposal['with']['add-paths'], 'sources/bootc-runtime.json')
+                    continue
                 if name != 'queue-dependabot':
                     source = next(step for step in steps if step.get('id') in ('source', 'resolve'))
                     validate = next(step for step in steps if step.get('name') == 'Validate generated text')
@@ -587,10 +610,20 @@ class UpdaterBoundaries(unittest.TestCase):
                            '"wrong-package":"/nix/store/"+"a"*32+"-unexpected"}.get(mode,value))\n')
             nix.chmod(0o755)
             output = directory / 'output'
+            if name == 'update-bootc-runtime':
+                (directory / 'sources').mkdir()
+                (directory / 'bootc-runtime.json').write_text('verified pin')
             result = subprocess.run(['bash', '-euo', 'pipefail', '-c', step['run']],
-                env={**os.environ, 'PATH': str(directory) + os.pathsep + os.environ['PATH'],
+                cwd=directory, env={**os.environ, 'RUNNER_TEMP': str(directory),
+                     'PATH': str(directory) + os.pathsep + os.environ['PATH'],
                      'GITHUB_OUTPUT': str(output), 'FIXTURE_NAMES': json.dumps(self.TOOL_NAMES), 'FIXTURE_MODE': mode},
                 capture_output=True, text=True, timeout=30)
+            if name == 'update-bootc-runtime':
+                staged = directory / 'sources/bootc-runtime.json'
+                if mode == 'valid':
+                    self.assertEqual(staged.read_text(), 'verified pin')
+                else:
+                    self.assertFalse(staged.exists())
             return result, output.read_text() if output.exists() else ''
 
     def test_only_valid_immutable_tool_paths_are_exported_and_failures_stop_preparation(self):
@@ -602,6 +635,8 @@ class UpdaterBoundaries(unittest.TestCase):
                         self.assertEqual(result.returncode, 0, result.stderr)
                         values = dict(line.split('=', 1) for line in output.splitlines())
                         expected = {'queue', 'mapper'} if name == 'queue-dependabot' else {'update', 'public', 'queue', 'mapper'}
+                        if name == 'update-bootc-runtime':
+                            expected = {'mapper'}
                         if name == 'update-flake-lock':
                             expected.add('validate')
                         self.assertEqual(set(values), expected)
