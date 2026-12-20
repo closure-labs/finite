@@ -931,51 +931,41 @@ class ApprovalRecovery(unittest.TestCase):
                 self.assertEqual(mod.main(), 2)
             self.assertEqual(len(self.posts), 1)
 
-    def test_direct_native_target_event_uses_one_live_head_without_collector(self):
-        self.api.pr['head'].update(ref='feature', repo={'full_name': REPO})
-        self.api.controller.update(event='pull_request_target', head_branch='feature', head_sha=HEAD)
-        event = {'action': 'synchronize', 'number': 7,
-                 'repository': {'full_name': REPO}, 'pull_request': self.api.pr}
-        result = mod.recovery_targets(REPO, 55, 123, self.api, number=7, now=self.now, event=event)
-        self.assertEqual(result, {'include': [{'number': 7, 'head': HEAD, 'target': HEAD}]})
-        for key, value in (('number', 8), ('action', 'edited'), ('repository', {'full_name': 'fork/finite'})):
-            with self.subTest(key=key), self.assertRaises(mod.authority.AuthorityError):
-                mod.recovery_targets(REPO, 55, 123, self.api, number=7, now=self.now,
-                                     event={**event, key: value})
-        with self.assertRaises(mod.authority.AuthorityError):
-            mod.recovery_targets(REPO, 55, 123, self.api, now=self.now, event=event)
-        for field, value in (('head_branch', 'attacker'), ('path', mod.COLLECTOR),
-                             ('status', 'completed'), ('event', 'pull_request')):
-            previous = self.api.controller[field]
-            self.api.controller[field] = value
-            with self.subTest(field=field), self.assertRaises(mod.authority.AuthorityError):
-                mod.recovery_targets(REPO, 55, 123, self.api, number=7, now=self.now, event=event)
-            self.api.controller[field] = previous
+    def test_retired_target_event_cannot_discover_or_write_even_for_a_current_head(self):
+        for branch in ('main', 'feature'):
+            with self.subTest(branch=branch):
+                self.api.controller.update(event='pull_request_target', head_branch=branch, head_sha=HEAD)
+                with self.assertRaisesRegex(mod.authority.AuthorityError, 'trusted-main workflow'):
+                    self.targets(number=7)
+                with self.assertRaisesRegex(mod.authority.AuthorityError, 'trusted-main workflow'):
+                    self.worker()
+        self.assertFalse(self.posts)
+        self.validator.assert_not_called()
 
-    def test_native_base_retarget_is_covered_but_title_body_edits_are_skipped(self):
-        self.api.pr['head'].update(ref='feature', repo={'full_name': REPO})
-        self.api.controller.update(event='pull_request_target', head_branch='feature', head_sha=HEAD)
-        event = {'action': 'edited', 'number': 7, 'repository': {'full_name': REPO},
-                 'pull_request': self.api.pr, 'changes': {'base': {'ref': {'from': 'other-base'}}}}
-        result = mod.recovery_targets(REPO, 55, 123, self.api, number=7, now=self.now, event=event)
-        self.assertEqual(result, {'include': [{'number': 7, 'head': HEAD, 'target': HEAD}]})
-        for changes in ({'title': {'from': 'old'}}, {'body': {'from': 'old'}}, {},
-                        {'base': {'ref': {'from': ''}}}):
-            with self.subTest(changes=changes), self.assertRaises(mod.authority.AuthorityError):
-                mod.recovery_targets(REPO, 55, 123, self.api, number=7, now=self.now,
-                                     event={**event, 'changes': changes})
-        import yaml
-        value = yaml.safe_load((ROOT / '.github/workflows/decision-authority.yml').read_text())
-        guard = value['jobs']['discover']['if']
-        self.assertIn("github.event.action != 'edited'", guard)
-        self.assertIn("github.event.changes.base.ref.from != ''", guard)
+    def test_manual_recovery_uses_live_head_when_a_build_association_becomes_stale(self):
+        self.prepare_build()
+        self.api.pr['head']['sha'] = MERGE
+        self.assertEqual(self.build_targets(), [])
+        self.api.controller['event'] = 'workflow_dispatch'
+        with mock.patch.dict(mod.os.environ, {'GITHUB_EVENT_NAME': 'workflow_dispatch'}):
+            self.assertEqual(self.targets(number=7)['include'], [{'number': 7, 'head': MERGE, 'target': MERGE}])
+            self.assertEqual(self.worker()['checks'][0]['status'], 'obsolete')
+            self.assertFalse(self.posts)
+            # Approval of the old commit cannot authorize its replacement.
+            mod.run_checks(REPO, 55, BOT, 123, self.api, self.post, expected=(7, MERGE, MERGE), recovery=True)
+        self.assertEqual([(p['head_sha'], p['conclusion']) for p in self.posts], [(MERGE, 'failure')])
 
-    def test_native_lifecycle_routes_do_not_add_untrusted_checkout_or_credentials(self):
+    def test_only_trusted_callbacks_and_main_rechecks_can_start_authority(self):
         import yaml
         authority = yaml.safe_load((ROOT / '.github/workflows/decision-authority.yml').read_text())
         triggers = authority.get('on', authority.get(True))
-        self.assertEqual(triggers['pull_request_target']['types'],
-                         ['opened', 'synchronize', 'reopened', 'ready_for_review', 'edited'])
+        self.assertEqual(set(triggers), {'workflow_run', 'schedule', 'workflow_dispatch'})
+        self.assertEqual(triggers['workflow_run'], {'workflows': ['Build Finite'], 'types': ['completed']})
+        discovery = authority['jobs']['discover']
+        for event in ('pull_request', 'pull_request_review', 'merge_group'):
+            self.assertIn(f"github.event.workflow_run.event == '{event}'", discovery['if'])
+        self.assertIn("github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'", discovery['if'])
+        self.assertNotIn('pull_request_target', discovery['if'])
         collector = yaml.safe_load((ROOT / mod.COLLECTOR).read_text())
         events = collector.get('on', collector.get(True))
         self.assertEqual(events['pull_request_review']['types'], ['submitted', 'edited', 'dismissed'])
@@ -985,8 +975,7 @@ class ApprovalRecovery(unittest.TestCase):
                 if step.get('uses', '').startswith('actions/checkout@'):
                     self.assertEqual(step['with']['ref'], 'main')
                     self.assertFalse(step['with']['persist-credentials'])
-        self.assertIn('github.event.pull_request.number',
-                      authority['jobs']['discover']['steps'][-1]['env']['RECHECK_PR'])
+        self.assertEqual(discovery['steps'][-1]['env']['RECHECK_PR'], "${{ inputs.pull_request || '' }}")
 
     def test_workflow_exposes_main_only_manual_recheck_and_cheap_periodic_repair(self):
         import yaml

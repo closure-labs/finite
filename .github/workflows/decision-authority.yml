@@ -1,9 +1,6 @@
 name: Verify maintainer decision authority
 
 on:
-  pull_request_target: # zizmor: ignore[dangerous-triggers] Trusted main only; no PR checkout or execution.
-    types: [opened, synchronize, reopened, ready_for_review, edited]
-    branches: [main]
   schedule:
     - cron: '7 6 * * *'
   workflow_dispatch:
@@ -27,15 +24,14 @@ jobs:
   discover:
     if: >-
       github.repository == 'closure-labs/finite' &&
-      (github.event_name != 'pull_request_target' || github.event.action != 'edited' ||
-       github.event.changes.base.ref.from != '') &&
       ((github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
         (github.event.workflow_run.event == 'pull_request_review' || github.event.workflow_run.event == 'merge_group' ||
          (github.event.workflow_run.event == 'pull_request' &&
           github.event.workflow_run.path == '.github/workflows/build.yml' &&
           github.event.workflow_run.head_repository.id == github.event.repository.id &&
           github.event.workflow_run.head_repository.full_name == github.repository))) ||
-       (github.event_name != 'workflow_run' && github.ref == 'refs/heads/main'))
+       ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+        github.ref == 'refs/heads/main'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -57,7 +53,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           AUTHORITY_RUN: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || github.run_id }}
           FINITE_REVIEW_APP_ID: ${{ vars.FINITE_REVIEW_APP_ID }}
-          RECHECK_PR: ${{ github.event.pull_request.number || inputs.pull_request || '' }}
+          RECHECK_PR: ${{ inputs.pull_request || '' }}
         run: |
           python3 - <<'PYTHON'
           import json, os, subprocess
