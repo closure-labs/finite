@@ -498,17 +498,15 @@ class Payloads(unittest.TestCase):
         self.assertEqual(output['images'], 'true')
         self.assertEqual({row['profile'] for row in json.loads(output['matrix'])['include']}, set(impact.PROFILES))
 
-    def test_native_only_main_selects_native_qualification_and_no_ostree_jobs(self):
-        output = run_script('payloads.py', {}, GITHUB_EVENT_NAME='push', GITHUB_SHA='a' * 40,
-                            IMPACT=json.dumps({'nix': 'false', 'profiles': '[]',
-                                               'native_profiles': '["finite-native-dev"]'}))
-        self.assertEqual(output['images'], 'false')
-        self.assertEqual(output['native_dev'], 'true')
-        self.assertEqual(json.loads(output['matrix']), {'include': []})
-        output = run_script('payloads.py', {}, GITHUB_EVENT_NAME='push', GITHUB_SHA='a' * 40,
-                            IMPACT=json.dumps({'nix': 'false', 'profiles': '[]',
-                                               'native_profiles': '["finite-native"]'}))
-        self.assertEqual(output['native_dev'], 'false')
+    def test_manual_native_channels_do_not_add_vintage_jobs_or_emit_a_channel(self):
+        for profile in sorted(image_identity.NATIVE_PRODUCTS):
+            with self.subTest(profile=profile):
+                output = run_script('payloads.py', {}, GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_SHA='a' * 40,
+                                    IMPACT=json.dumps({'nix': 'false', 'profiles': '[]',
+                                                       'native_profiles': json.dumps([profile])}))
+                self.assertEqual(set(output), {'images', 'matrix'})
+                self.assertEqual(output['images'], 'false')
+                self.assertEqual(json.loads(output['matrix']), {'include': []})
 
     def test_check_only_outputs_an_empty_matrix(self):
         output = run_script('payloads.py', {}, GITHUB_EVENT_NAME='push', GITHUB_SHA='a' * 40,

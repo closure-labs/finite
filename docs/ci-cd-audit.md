@@ -4,8 +4,9 @@
 
 **Cutover update.** [Security reviews](security-review.md) now separate public
 audits and candidates. [Vintage and Native builds](ci-and-releases.md) require
-manual dispatch. The diagram and measurements below describe the original
-incident at the reviewed revision.
+manual dispatch. The diagram and workload sample describe the incident at
+the reviewed revision. The [execution matrix](#execution-matrix) reflects
+the cutover.
 
 **CL Decider compared different images against one active approval per scope.**
 An older published system and a newer candidate can each introduce files missing
@@ -18,10 +19,43 @@ They retain daily scans, required checks, live authorization and independent
 release qualification. Separate review histories address competing PRs
 when public and candidate evidence differ.
 
-**Do not bulk-approve the backlog.** Prioritize the Native Stable provenance
-failure, Vintage first-login failure and missing review workflow starts below.
-Keep GNOME in the [physical pilot](dakota-physical-pilot.md) until it has
-equivalent security evidence and a tested migration path.
+## Cutover verification
+
+[The cutover](https://github.com/closure-labs/finite/pull/762) starts both
+review histories empty. The 104 retired records through
+[#758](https://github.com/closure-labs/finite/pull/758) were all acceptances.
+There were no revocations or rejections in that inventory. A simulated scan
+against the full Git inventory required review in all eight combinations of
+profile and producer scope, with no historical PR lookups. The old
+[#723 provenance mismatch](#native-stable-evidence-for-github-support) can
+no longer authorize or hold up new reviews.
+
+A replay of the 104 merged snapshots yielded **102 requests with a shared
+baseline and 97 with separate baselines**. The five differences were Vintage
+candidates [#514](https://github.com/closure-labs/finite/pull/514),
+[#557](https://github.com/closure-labs/finite/pull/557),
+[#593](https://github.com/closure-labs/finite/pull/593),
+[#691](https://github.com/closure-labs/finite/pull/691) and
+[#740](https://github.com/closure-labs/finite/pull/740).
+The public audit between #735 and #740 used to turn an identical candidate
+snapshot into 163 exposure increases. The candidate baseline kept #735 and
+found zero increases. #758 still had 19 new findings.
+
+To reproduce, read the [inventory](../automation/security/retired/acceptances.json)
+at the cutover in first-parent addition order. Start each run with empty
+baselines. Group by profile list alone for the first run, then by profile list
+and authenticated producer scope for the second. Apply
+[`compare_findings`](../scripts/ci/security_decisions.py) and replace the
+baseline only for the first snapshot or a new or worsened finding. This
+assumes each requested snapshot was accepted. It measures the effect of scope
+alone. It excludes closed PRs, live authority changes, blocked jobs and builds
+that manual dispatch now avoids.
+
+The [first GNOME integrity run](https://github.com/closure-labs/finite/actions/runs/50679574893)
+verified the public pilot, asset inventory and signed origin. GNOME remains a
+[physical pilot](dakota-physical-pilot.md). Installed payload coverage, hardware
+review and a tested migration remain separate requirements for recommending
+it as an upgrade.
 
 ## Why the reviews repeat
 
@@ -201,9 +235,8 @@ so its startup failures were counted with a separate event filter.
 The ledger has 103 accepted records and 95 distinct normalized finding arrays.
 The eight repeats include historical conflict resolution. There are 72 Vintage
 pairs, 20 Native Dev records and 11 Native Stable records. GNOME hardware
-reviews are separate. The daily build normally selects 21 legacy candidates
-per seven scheduled starts and the public audit selects 28 channels. Keep
-these refreshes while the products remain supported.
+reviews are separate. Seven scheduled builds previously selected 21 legacy candidates.
+The retained daily public audit checks 28 channel digests per seven runs.
 
 - **Observed opportunity.** Summing `completed_at - started_at` for non-skipped
   image, staging and Native tool jobs gives 63.9 runner-minutes on the #745
@@ -227,21 +260,18 @@ these refreshes while the products remain supported.
 
 ## Execution matrix
 
-| Event | Before | With this patch |
+| Event | Before | After cutover |
 | --- | --- | --- |
-| Contributor or fork PR | Read-only source validation, incoming secrets and CodeQL. Execution holds may apply | Same. No PR code in privileged recovery |
-| PR review and merge queue | Review metadata or assembled tree checks. CI gate and App authority required for queue | Same. Exact reviewed head, one all-green merge at a time |
-| Docs-only PR or ordinary main push | Text checks, PR secrets, main can repair drift | Same |
-| One accepted published audit on main | Drift rebuild, possible Native Dev qualification and Vintage recovery dispatch | Source checks and audit verification. No forced candidate or unrelated push drift |
-| One accepted candidate on main | Push drift and decision recovery can compete | Vintage coordinator owns resume or rebuild. Native Dev directly qualifies. Native Stable remains explicit |
-| Mixed changes, malformed record, rejection or revocation | Normal impact and drift rules | Same. No acceptance exemption |
-| Full or single-profile scan and pending review | Full fresh scans deduplicate. Reused or partial scans can request another pair first | Check pending coverage before automatic paired refresh or consolidation. New or worse risk stays actionable |
-| Daily refresh, signed public audit, advisory update | Fresh observations and human review for uncovered risk | Same scope and thresholds. PRs surface changes and producer run |
-| Dependabot, Foundation and Bluefin | Grouped Actions updates, pinned inputs, independent drift polling | Same. Bootc alone skips Nix if unchanged |
-| Dakota-only vs shared changes | Some pilot files force legacy work | Twelve exact paths corrected. Shared inputs, unknown files and changed Nix payloads remain conservative |
-| Vintage or Native recipe only | Product path selection plus independent recovery | Same. Stable Native requires explicit protected qualification |
-| Manual dispatch, release proposal or tag | Explicit targets and recovery, prepared pair publication. No Build Finite tag trigger | Same. Unprepared version can still select both Vintage profiles independently |
-| GNOME publication | Exact qualification branch, protected promotion and separate ISO hardware review | Same. Manual qualification on main remains validation only |
+| Contributor or fork PR | Source checks, secret scan and CodeQL | Same. Execution holds may apply |
+| PR review and merge queue | CI gate and App authority required | Same. Verify exact reviewed heads and queue trees |
+| Main pushes, including recipe changes | Source validation plus legacy selection and drift recovery | Validate sources. New image builds need manual dispatch |
+| Accepted public audit | Could trigger drift recovery and displace a candidate approval | Updates only the audit scope. No candidate work |
+| Accepted candidate | Main push and decision recovery could compete | Explicit Vintage recovery or a new manual build for the Native target |
+| Pending or incomplete scan | Reused and partial scans could request another pair | Check for same-scope pending evidence, otherwise report the manual build needed |
+| Scheduled work | Daily candidate rebuilds plus public audits | Daily signed public audits, six-hour missed-audit replay and GNOME integrity checks |
+| Dependency updates | Grouped Actions updates, pinned inputs and drift polling | Keep GNOME and shared input automation. Request legacy Bluefin, bootc and Determinate updates manually |
+| Manual dispatch and release decisions | Explicit targets, recovery and paired release publishing | Approved release merges can still publish a prepared pair. Recheck live candidate authority |
+| GNOME publication | Dedicated qualification branch, protected promotion and ISO hardware review | Same. Manual qualification on main remains validation only |
 
 ### Retired manual jobs
 
@@ -273,8 +303,9 @@ Review semantic aliases in the [selector](../scripts/ci/release-selection.py),
 [installed update tools](../files/system/usr/bin) and [release policy](ci-and-releases.md)
 before retiring any path. Downstream private deployments cannot be counted here.
 
-**Proposed sequence, subject to maintainer approval.** Dates start after
-GNOME readiness. These are planning intervals, not support commitments.
+**Original proposal.** The operator approved an earlier pause in automated
+legacy builds. The intervals below were planning estimates. No migration
+deadline has been set.
 
 1. **Now, establish parity.** Keep the [qualification branch](../.github/workflows/dakota-pilot.yml#L1),
    both Nix providers, installed desktop checks, exact digest promotion,
