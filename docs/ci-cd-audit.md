@@ -1,6 +1,6 @@
 # Finite CI and delivery audit
 
-20 December 2026 · [Reviewed main revision](https://github.com/closure-labs/finite/commit/7ecbd919fd1fad0ee90e4c91bc0d7fbd46c582ee) · GitHub observations through 18:05 UTC
+20 December 2026 · [Reviewed main revision](https://github.com/closure-labs/finite/commit/7ecbd919fd1fad0ee90e4c91bc0d7fbd46c582ee) · Workload sample through 18:05 UTC
 
 **CL Decider repeatedly compares different images against one active approval per scope.**
 An older published system and a newer candidate can each introduce files missing
@@ -141,7 +141,7 @@ Effort and regression risk are relative estimates for the proposed change.
 | P0.3 H | [Repository security drift #591](https://github.com/closure-labs/finite/issues/591) reports deviations for verified action publishers, workflow PR approval permission and the Native ISO environment. [Policy](../automation/github/repository-security.json#L2) also defines [environment protections](../automation/github/repository-security.json#L122). | Administrator should compare live settings, restore approved restrictions and rerun [the audit](https://github.com/closure-labs/finite/actions/runs/50645520755). Settings reads returned 403 and the environment lookup returned 404 here. Actual values remain unverified. Medium effort and risk to publishers. |
 | P1.1 H | [Vintage](https://github.com/closure-labs/finite/actions/runs/50514356329/job/155871703505), [Dev](https://github.com/closure-labs/finite/actions/runs/50521910974/job/155894970569) and [drift retry](https://github.com/closure-labs/finite/actions/runs/50587214428/job/156100567312) all log missing `nh` at `fresh/initialize`. [The shared recipe](../recipes/shared/base.yml#L8) and [bootstrap](../files/system/usr/libexec/finite/home-init#L3) invoke Foundation without provisioning that tool explicitly. | Package the same pinned [GNOME tool](../scripts/dakota/home-tools.nix#L15) in the legacy login environment. Verify availability inside the user scope, cold home initialization, upgrade and rollback on both channels. Medium effort and image risk. Do not skip the [functional gate](../scripts/bluebuild/qualification-context.py#L159). |
 | P1.2 H | [Both](https://github.com/closure-labs/finite/actions/runs/50509118795/job/155855443988) [signers](https://github.com/closure-labs/finite/actions/runs/50509118795/job/155857889977) hit HTTP 403 with zero quota. Each Vintage profile revalidated the same 71 retired records. | **Patched** [paired collection](../scripts/ci/decision_controller.py#L509) and [initial recovery](../scripts/ci/reconcile-decisions.py#L214) to share retired provenance within one operation and immutable revision. Verify changed heads and revoked approvals still stop dispatch. Signers stay independent. Low effort and risk. |
-| P1.3 H symptom, unknown cause | [Authority](../.github/workflows/decision-authority.yml#L4) and [CI admission](../.github/workflows/ci-run-admission.yml#L3) had 169 and 157 `pull_request_target` startup failures respectively. [Example](https://github.com/closure-labs/finite/actions/runs/50650732071) had zero jobs. Review and queue callbacks still ran. | Check the repository and organization event policy and GitHub startup diagnostics. Verify one draft, ready transition and fork with trusted main code only. Preserve scheduled recovery and both required checks. Medium effort, high privilege risk. |
+| P1.3 H | [Authority](../.github/workflows/decision-authority.yml#L4) and [CI admission](../.github/workflows/ci-run-admission.yml#L3) had 169 and 157 `pull_request_target` startup failures respectively. GitHub explicitly [blocked authority](https://github.com/closure-labs/finite/actions/runs/50650732071) and [admission](https://github.com/closure-labs/finite/actions/runs/50650733264) under its [public repository default policy](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target). Review and queue callbacks still ran. | Evaluate an administrator-approved [Actions policy](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution) scoped to these two workflows. Preserve their other events. Verify one draft, ready transition and fork with trusted main code only. Preserve scheduled recovery and both required checks. Medium effort, high privilege risk. |
 | P1.4 H | [Single-profile recovery](../scripts/ci/decision_controller.py#L579) and [reused evidence](../scripts/ci/decision-controller.py#L30) could request a paired rebuild before checking for a pending review. The old PR summary hid the cause below up to 150 rows. | **Patched** pending checks before automatic rebuilds. [Summaries](../scripts/ci/decision_controller.py#L757) show source attempt, baseline, new and worsened findings. Verify an expanded path still requests review. Low effort and risk. |
 | P2.1 H | Twelve Dakota-only paths forced legacy selection. The [GNOME workflow](../.github/workflows/dakota-pilot.yml#L1) has a separate trigger. Ordinary PR success alone does not qualify that pilot. | **Patched** [exact paths](../scripts/ci/impact.py#L201) and pilot guidance. Verify mixed changes and both Nix providers. Keep unknown files conservative. Low effort and risk. |
 | P2.2 H | [Bootc updater](../.github/workflows/update-bootc-runtime.yml#L22) installed Nix before a standard-library probe and repeated setup on changes. [Image audit](../.github/workflows/image-security.yml#L31) exported the read token throughout the job. | **Companion patch** with one conditional setup, pinned credential mapper, post-use cleanup and scan-step token. Verify no-change and update branches. Low effort, medium integration risk until hosted. |
@@ -158,7 +158,10 @@ which merged #724 and lacks the proposal. The [verified child merge](https://git
 has that SHA and the reviewed head as its two parents. The reviewed head,
 child and audited main all contain blob `f762d10bf61d244ec06f4913e57ba35c7bfc37fd`.
 The parent returns 404 for the same path. [Replay](https://github.com/closure-labs/finite/actions/runs/50627097949)
-failed on the same record. Reproduce with read-only requests.
+failed on the same record. The [merge group](https://github.com/closure-labs/finite/actions/runs/50122756885)
+and [authority run](https://github.com/closure-labs/finite/actions/runs/50124032938)
+point to the child. GitHub's PR API associates neither the child with #723
+nor the approved file with the reported merge. Reproduce with read-only requests.
 
 ```bash
 repo=closure-labs/finite
@@ -313,9 +316,9 @@ human approval. Do not normalize away versioned paths or union old snapshots.
   wrapper. Actionlint 1.7.12 used the repository projection. ShellCheck 0.12,
   Gitleaks 8.30.1 fixtures, SecretSpec 0.19.1 and offline Zizmor 1.33.1 ran.
   Existing Zizmor ignores and suppressions still apply.
-- No hosted workflow was dispatched. No full Nix build, signed image,
+- The initial audit dispatched no hosted workflow. No full Nix build, signed image,
   registry update, hardware install, VM cycle or live credential mutation
-  was performed. The startup failure diagnostic lacked a runner job.
+  was performed. The startup policy diagnostic appeared in the run annotations.
   Branch controls, review eligibility, ledger history, publication gates,
   release tags and existing PRs were left in place.
 - On a regression revert the affected scheduling, summary, updater or
