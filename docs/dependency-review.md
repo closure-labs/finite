@@ -44,7 +44,8 @@ The exact commit is still enforced, by three independent controls:
   tag, as described above.
 - A Super Admin approves the exact PR head.
 
-Verified-publisher actions stay disallowed (`verified_allowed: false`).
+Keep `verified_allowed: false`. Marketplace verification alone must never
+authorize an action.
 
 An administrator must keep the live setting (Settings → Actions → General →
 "Allow closure-labs, and select non-closure-labs, actions and reusable
@@ -64,13 +65,13 @@ enabled as unsafe. No workflow needs them, because every third-party action is
 covered by a pattern and every automated pull request is opened with an App or
 fine-grained token rather than the workflow token.
 
-One pattern covers an action that no file under `.github` references:
-`DeterminateSystems/nix-installer-action@*`. The pinned
-`DeterminateSystems/determinate-nix-action` used by
-`.github/actions/setup-nix` is a composite action that calls it internally,
-and the allowed-actions setting also applies to actions called inside
-composite actions. Do not remove it as unused. Before removing any pattern,
-check the nested `uses:` steps of the actions that remain.
+Keep `DeterminateSystems/nix-installer-action@*` in the allowlist even though
+it has no direct callers under `.github`. The
+[Determinate v3.25.0 composite](https://github.com/DeterminateSystems/determinate-nix-action/blob/cd3e3d6d91e9e7ba9b416a3ad5e5ea1fbc2c072f/action.yml)
+used by `.github/actions/setup-nix` calls the
+[installer](https://github.com/DeterminateSystems/nix-installer-action/blob/c8249a3f7a40404c74628cf4686960563414c544/action.yml)
+internally. GitHub also applies the allowlist to these calls. Recheck nested
+`uses` entries at the actual pinned revisions before removing any pattern.
 
 ## Never use "Update branch" on a Dependabot PR
 
