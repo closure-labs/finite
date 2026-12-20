@@ -70,6 +70,14 @@ Native Dev candidate selects qualification directly. Independent release
 selection still applies. The daily schedule refreshes floating DNF and
 BlueBuild module inputs while retaining the approved base digests.
 
+Before rebuilding an older Vintage candidate, the decision coordinator checks
+for an open paired review from a build of the current main revision. It defers
+only the channel whose fresh scan matches the proposal and shows new or
+worsened findings for the current build inputs. It records no dispatch or
+approval. The next reconciliation checks again. Closing the review, stale
+evidence or changed inputs restore normal recovery. A compatible retained
+candidate can still resume through its existing checks.
+
 A pending public audit can cover a later candidate's findings and prevent
 a duplicate review. The audit identifies the published digest, so accepting
 it cannot resume that candidate. The four-hour Bluefin poll can recover a
