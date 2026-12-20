@@ -77,6 +77,24 @@ the original preparation receipt from that workflow run. Its `inputs.json`
 preserves the preparation attempt even when the physical pilot artifact name
 contains a later qualification attempt.
 
+## Check the published GNOME origin
+
+[Verify published Finite GNOME integrity](../.github/workflows/dakota-published-audit.yml)
+runs daily at 10:23 UTC and on request from protected `main`. It checks the
+most recently published public pilot, including its GitHub attestation, tag
+target and immutable asset inventory. It reads the Dakota pin at the
+qualification merge so a newer candidate on `main` cannot change the expected
+digest. It verifies anonymous access to `ghcr.io/closure-labs/finite-gnome:stable`
+and the Cosign signature binding that digest to the vendor and qualification.
+
+The check fails if the pilot is missing, its publication time is ambiguous,
+or the release or registry alias changes during verification. If a promotion
+is in progress, wait for both publication steps to finish and rerun the
+check. Otherwise compare the release receipt, the qualified source pin and
+the public alias before distributing the ISO. The audit has read access only.
+It does not scan packages for vulnerabilities, download the ISO parts or
+open approval requests.
+
 ## Download, verify, and install Dakota
 
 Start in an empty directory. Download `SHA256SUMS`, `iso-integrity.json`,
