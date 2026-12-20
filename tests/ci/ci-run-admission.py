@@ -36,8 +36,8 @@ class Admission(unittest.TestCase):
         self.posts = []
         self.pr_reads = self.run_reads = 0
         self.move = self.revoke = False
-        self.env = {'GITHUB_REPOSITORY': self.rules['repository'], 'GITHUB_EVENT_NAME': 'pull_request_target'}
-        self.event = {'number': 7, 'pull_request': {'head': {'sha': HEAD}}}
+        self.env = {'GITHUB_REPOSITORY': self.rules['repository'], 'GITHUB_EVENT_NAME': 'workflow_run'}
+        self.event = {'workflow_run': {'id': self.run['id']}}
 
     def api(self, endpoint):
         if endpoint.endswith('/pulls/7'):
@@ -327,16 +327,30 @@ class Admission(unittest.TestCase):
         self.assertEqual(self.posts, [])
 
     def test_discovery_handles_draft_ready_and_native_blocked_completion(self):
-        for draft in (True, False):
-            self.pr['draft'] = draft
-            result = mod.discover(self.event, self.env, self.rules, self.api)
-            self.assertEqual(result, {'include': [{'number': 7, 'head': HEAD, 'runs': [40]}]})
-        result = mod.discover({'workflow_run': {'id': 40}}, {**self.env, 'GITHUB_EVENT_NAME': 'workflow_run'}, self.rules, self.api)
-        self.assertEqual(result['include'][0]['runs'], [40])
-        self.run.update(status='completed', conclusion='success')
-        self.assertEqual(mod.discover({'workflow_run': {'id': 40}}, {**self.env, 'GITHUB_EVENT_NAME': 'workflow_run'}, self.rules, self.api), {'include': []})
+        for path, event in (('.github/workflows/build.yml', 'pull_request'),
+                            ('.github/workflows/codeql.yml', 'pull_request'),
+                            ('.github/workflows/build.yml', 'pull_request_review')):
+            for draft in (True, False):
+                with self.subTest(path=path, event=event, draft=draft):
+                    self.pr['draft'] = draft
+                    self.run.update(path=path, event=event)
+                    result = mod.discover(self.event, self.env, self.rules, self.api)
+                    self.assertEqual(result, {'include': [{'number': 7, 'head': HEAD, 'runs': [40]}]})
+        self.run.update(conclusion='success')
+        self.assertEqual(mod.discover(self.event, self.env, self.rules, self.api), {'include': []})
+        self.run.update(event='pull_request')
+        self.assertEqual(mod.discover(self.event, self.env, self.rules, self.api), {'include': []})
+        self.assertEqual(self.posts, [])
+
+    def test_direct_pr_events_cannot_discover_or_start_workers(self):
+        event = {'number': 7, 'pull_request': {'head': {'sha': HEAD}}}
+        for name in ('pull_request_target', 'pull_request', 'workflow_dispatch'):
+            with self.subTest(event=name), self.assertRaisesRegex(ValueError, 'Unsupported'):
+                mod.discover(event, {**self.env, 'GITHUB_EVENT_NAME': name}, self.rules, self.api)
+        self.assertEqual((self.pr_reads, self.run_reads, self.posts), (0, 0, []))
 
     def test_discovery_does_not_approve_or_accept_incomplete_inventory(self):
+        self.run.update(event='pull_request_review', conclusion='success')
         def incomplete(endpoint):
             value = self.api(endpoint)
             if '/actions/runs?' in endpoint: value['total_count'] = 2
@@ -375,11 +389,12 @@ class Admission(unittest.TestCase):
         self.assertEqual(self.posts, [])
 
     def test_cli_rejects_pr_checkout_and_wrong_app_identity_before_mutation(self):
-        env = {'GITHUB_REPOSITORY': self.rules['repository'],
+        env = {**self.env,
                'GITHUB_WORKFLOW_REF': 'closure-labs/finite/.github/workflows/ci-run-admission.yml@refs/heads/main',
                'FINITE_CI_ADMISSION_APP_SLUG': 'cl-decider', 'FINITE_REVIEW_APP_ID': '5384448',
                'FINITE_REVIEW_BOT_LOGIN': 'cl-decider[bot]'}
-        for key, value in (('GITHUB_WORKFLOW_REF', 'closure-labs/finite/.github/workflows/ci-run-admission.yml@refs/pull/7/merge'),
+        for key, value in (('GITHUB_EVENT_NAME', 'pull_request_target'),
+                           ('GITHUB_WORKFLOW_REF', 'closure-labs/finite/.github/workflows/ci-run-admission.yml@refs/pull/7/merge'),
                            ('FINITE_CI_ADMISSION_APP_SLUG', 'other'), ('FINITE_REVIEW_APP_ID', '1'),
                            ('FINITE_REVIEW_BOT_LOGIN', 'other[bot]')):
             with self.subTest(key=key), patch.dict(mod.os.environ, {**env, key: value}, clear=True), \
@@ -388,24 +403,37 @@ class Admission(unittest.TestCase):
                 mod.main()
             approve.assert_not_called()
 
-    def test_native_target_authority_callbacks_do_not_enter_recovery_even_for_main_named_forks(self):
+    def test_discovery_starts_only_for_native_holds_review_signals_or_authority_recovery(self):
         from types import SimpleNamespace
         workflow = yaml.safe_load((ROOT / '.github/workflows/ci-run-admission.yml').read_text())
         expression = workflow['jobs']['discover']['if'].replace('&&', ' and ').replace('||', ' or ')
+        def selected(name, event, conclusion, trigger='workflow_run'):
+            native = SimpleNamespace(event=event, name=name, head_branch='main', conclusion=conclusion)
+            github = SimpleNamespace(repository='closure-labs/finite', event_name=trigger,
+                                     event=SimpleNamespace(workflow_run=native))
+            return bool(eval(expression, {'__builtins__': {}}, {'github': github}))
+        for name in ('Build Finite', 'CodeQL Advanced'):
+            self.assertTrue(selected(name, 'pull_request', 'action_required'))
+            self.assertFalse(selected(name, 'pull_request', 'action_required', 'pull_request_target'))
+            self.assertFalse(selected(name, 'pull_request', 'success'))
+            self.assertFalse(selected(name, 'pull_request', 'failure'))
+        self.assertTrue(selected('Build Finite', 'pull_request_review', 'action_required'))
+        self.assertTrue(selected('Build Finite', 'pull_request_review', 'success'))
+        self.assertFalse(selected('CodeQL Advanced', 'pull_request_review', 'success'))
+        # Even a main-named fork cannot enter trusted-main recovery.
         for event, wanted in [('workflow_run', False), ('schedule', True),
                               ('workflow_dispatch', True), ('pull_request_target', False),
                               ('pull_request_review', False)]:
-            native = SimpleNamespace(event=event, name='Verify maintainer decision authority',
-                                     head_branch='main', conclusion='success')
-            github = SimpleNamespace(repository='closure-labs/finite', event_name='workflow_run',
-                                     event=SimpleNamespace(workflow_run=native))
-            self.assertEqual(bool(eval(expression, {'__builtins__': {}}, {'github': github})), wanted)
+            for conclusion in ('success', 'failure'):
+                self.assertEqual(selected('Verify maintainer decision authority', event, conclusion), wanted)
 
     def test_workflow_uses_only_trusted_main_and_narrow_credentialed_worker(self):
         workflow = yaml.safe_load((ROOT / '.github/workflows/ci-run-admission.yml').read_text())
         triggers = workflow.get('on', workflow.get(True))
-        self.assertIn('converted_to_draft', triggers['pull_request_target']['types'])
-        self.assertIn('ready_for_review', triggers['pull_request_target']['types'])
+        self.assertEqual(triggers, {'workflow_run': {
+            'workflows': ['Build Finite', 'CodeQL Advanced', 'Verify maintainer decision authority'],
+            'types': ['completed'],
+        }})
         discovery = workflow['jobs']['discover']
         self.assertFalse(any('setup-nix' in step.get('uses', '') for step in discovery['steps']))
         self.assertNotIn('secrets.', json.dumps(discovery))

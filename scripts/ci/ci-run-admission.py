@@ -166,10 +166,7 @@ def discover(event, env, rules, api=get_json):
     repository = rules['repository']
     if env.get('GITHUB_REPOSITORY') != repository:
         raise ValueError('Wrong CI admission repository')
-    if env['GITHUB_EVENT_NAME'] == 'pull_request_target':
-        current = pull(api, rules, event['number'], event['pull_request']['head']['sha'])
-        candidates = [(current, run) for run in blocked_runs(api, rules, current)]
-    elif env['GITHUB_EVENT_NAME'] == 'workflow_run':
+    if env.get('GITHUB_EVENT_NAME') == 'workflow_run':
         run_id = event['workflow_run']['id']
         if type(run_id) is not int or run_id < 1:
             raise ValueError('Invalid native CI run ID')
@@ -326,6 +323,7 @@ def main():
     args = parser.parse_args()
     rules = policy()
     if (os.environ.get('GITHUB_REPOSITORY') != rules['repository']
+            or os.environ.get('GITHUB_EVENT_NAME') != 'workflow_run'
             or os.environ.get('GITHUB_WORKFLOW_REF') != rules['repository'] + '/.github/workflows/ci-run-admission.yml@refs/heads/main'):
         raise ValueError('CI admission requires its trusted main workflow')
     if args.discover:

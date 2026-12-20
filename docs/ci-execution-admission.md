@@ -44,13 +44,22 @@ open main-targeting PR. Commit associations can also be empty for an open fork,
 so they are not used as a prerequisite. Ambiguous or unavailable origins fail
 closed; the lookup never grants author trust.
 
-Draft and ready PRs use the same authorization. Opening, pushing, reopening or
-changing draft state triggers a cheap read-only discovery. An empty inventory
-starts no Nix setup or App worker. A native blocked-run completion also triggers
-discovery, covering a run created after the initial PR event. A successful Build
-review signal rechecks held runs for that PR. Daily and manual trusted-main
-authority runs reconcile blocked official dependency PRs across the repository.
-The admission worker verifies live bot identity and the complete pin delta again.
+Draft and ready PRs use the same authorization. Admission listens only to
+completed `workflow_run` events. GitHub blocked the former `pull_request_target`
+trigger at startup. Opening a PR or changing draft state no longer launches a
+separate admission run.
+
+- A Build Finite or CodeQL Advanced PR run that ends in `action_required`
+  starts read-only discovery for that run. This also covers a held Build
+  Finite review signal.
+- A successful Build Finite review signal rechecks held runs for that PR.
+- Daily and manual trusted-main authority runs reconcile blocked official
+  dependency PRs across the repository on either success or failure.
+
+An empty inventory starts no Nix setup or App worker. The admission worker
+verifies live bot identity and the complete dependency pin delta again. If
+GitHub misses a completion signal and a run remains held, inspect the exact
+PR head and run in Actions before using GitHub's fork-workflow approval.
 
 Immediately before each approval, the worker reads live identity, PR head,
 run attempt and approval state again. A moved or closed PR, changed author,
@@ -69,8 +78,8 @@ pending worker cannot strand its workflow when a newer event arrives.
 The Decider App already has Actions write permission. This worker requests only
 Actions write and contents/PR/members read, using the existing SecretSpec
 `review-app` scope. It receives no PR write, checks write, environment approval,
-package publication or signing capability. Normal draft/ready transitions scan
-for blocked runs; they do not rerun successful validation.
+package publication or signing capability. Changing draft state alone does
+not rerun successful validation or release a held run.
 
 GitHub documents [fork workflow approval](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/approve-runs-from-forks)
 and the [Actions execution approval endpoint](https://docs.github.com/en/rest/actions/workflow-runs#approve-a-workflow-run-for-a-fork-pull-request).

@@ -1,9 +1,7 @@
 name: Admit trusted pull-request CI
 
 on:
-  pull_request_target: # zizmor: ignore[dangerous-triggers] Trusted main code; native metadata only, never PR checkout.
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
-  workflow_run: # zizmor: ignore[dangerous-triggers] Only native blocked PR run metadata is consumed.
+  workflow_run: # zizmor: ignore[dangerous-triggers] Trusted main uses only native run and PR metadata.
     workflows: [Build Finite, CodeQL Advanced, Verify maintainer decision authority]
     types: [completed]
 
@@ -19,8 +17,8 @@ jobs:
   discover:
     if: >-
       github.repository == 'closure-labs/finite' &&
-      (github.event_name == 'pull_request_target' ||
-       ((github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'pull_request_review') &&
+      github.event_name == 'workflow_run' &&
+      (((github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'pull_request_review') &&
         (github.event.workflow_run.conclusion == 'action_required' ||
          (github.event.workflow_run.name == 'Build Finite' &&
           github.event.workflow_run.event == 'pull_request_review' &&
