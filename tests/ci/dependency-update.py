@@ -305,10 +305,11 @@ class Integration(unittest.TestCase):
                     if not official:
                         self.source.pull['user'] = {'login': 'imposter[bot]', 'id': 9, 'type': 'Bot'}
                     # Forged event identity is a wake-up, never author authority.
-                    event = {'number': 7, 'sender': deepcopy(dependency.BOT),
-                             'pull_request': {'head': {'sha': HEAD}, 'user': deepcopy(dependency.BOT)}}
+                    event = {'sender': deepcopy(dependency.BOT),
+                             'workflow_run': {'id': 40, 'actor': deepcopy(dependency.BOT),
+                                              'triggering_actor': deepcopy(dependency.BOT)}}
                     env = {'GITHUB_REPOSITORY': dependency.REPOSITORY,
-                           'GITHUB_EVENT_NAME': 'pull_request_target',
+                           'GITHUB_EVENT_NAME': 'workflow_run',
                            'GITHUB_ACTOR': actor['login'], 'GITHUB_ACTOR_ID': str(actor['id']),
                            'GITHUB_TRIGGERING_ACTOR': triggering_actor['login']}
                     with self.subTest(actor=actor, triggering_actor=triggering_actor, official=official), \
