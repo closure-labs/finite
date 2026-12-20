@@ -353,58 +353,12 @@ def native_workflow_changed(event_name, event, paths):
         return True  # Older layouts and incomplete comparisons qualify conservatively.
 
 
-def added_acceptances(event_name, event, paths):
-    """Identify accepted snapshots for scheduling only. Publication still needs live authority."""
-    if (event_name != 'push' or os.environ.get('GITHUB_REPOSITORY') != 'closure-labs/finite'
-            or os.environ.get('GITHUB_REF') != 'refs/heads/main'
-            or event.get('after') != os.environ.get('GITHUB_SHA')):
-        return {}
-    candidates = {path for path in paths or () if re.fullmatch(r'automation/decisions/security/[0-9a-f]{64}\.json', path)}
-    if not candidates:
-        return {}
-    comparison = revisions(event_name, event)
-    if comparison is None:
-        return {}
-    base, head, _ = comparison
-    added = subprocess.check_output(['git', 'diff', '--diff-filter=A', '--no-renames', '--name-only', '-z',
-                                     base, head, '--', 'automation/decisions/security'])
-    # Keep the ordinary path selector importable in narrow Nix source closures.
-    import security_admission
-    accepted = {}
-    for path in sorted(candidates.intersection(os.fsdecode(added).split('\0'))):
-        raw = subprocess.check_output(['git', 'show', f'{head}:{path}'])
-        try:
-            record = security_admission.authority.decode_document(raw)
-            if security_admission.authority.proposal_path(record) != path:
-                continue
-            payload = security_admission.validate_proposal(record, 'closure-labs/finite')
-        except (KeyError, TypeError, ValueError):
-            continue
-        if payload['disposition'] == 'accepted':
-            accepted[path] = payload
-    return accepted
-
-
-def route_acceptances(plan, paths, accepted):
-    for payload in accepted.values():
-        producer = payload['packet']['producer']['workflow'].removeprefix('.github/workflows/')
-        # Audits describe already published bytes. Only a candidate needs a new
-        # qualification run. Never remove work selected by other changed inputs.
-        if payload['profiles'] == ['finite-native-dev'] and producer != 'image-security.yml':
-            plan['profiles'] = sorted(set(plan['profiles']) | {'finite-native-dev'})
-        # Vintage candidate recovery belongs to the decision coordinator. The
-        # independent drift schedule remains active even for audit-only merges.
-        if len(paths) == 1 and producer in ('build.yml', 'image-security.yml', 'native-production-validation.yml'):
-            plan['acceptance_only'] = True
-
-
 def main():
     try:
         event_name, event = os.environ['GITHUB_EVENT_NAME'], json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
         paths = changed_paths(event_name, event)
         plan = product_plan(paths or [], event_pins(event_name, event, paths),
                             native_jobs_changed=native_workflow_changed(event_name, event, paths))
-        route_acceptances(plan, paths, added_acceptances(event_name, event, paths))
     except (KeyError, ValueError, OSError, subprocess.CalledProcessError) as error:
         print(f'::warning::Change detection unavailable; running full validation ({type(error).__name__}).')
         plan = product_plan([])

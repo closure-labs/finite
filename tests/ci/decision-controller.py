@@ -166,6 +166,7 @@ class Controller(unittest.TestCase):
     def test_audit_replay_is_scheduled_under_the_same_eligible_job_lock(self):
         import yaml
         workflow = yaml.safe_load((ROOT / '.github/workflows/decision-proposals.yml').read_text())
+        self.assertTrue(workflow[True]['schedule'])
         self.assertEqual(workflow[True]['workflow_run']['branches'], ['main'])
         self.assertNotIn('concurrency', workflow)
         job = workflow['jobs']['reconcile']
@@ -641,60 +642,68 @@ touch scanned
                 self.assertRaises(mod.NoImageWork):
             mod.collect(7, Path('/unused'))
 
-    def test_only_a_new_accepted_native_decision_on_protected_main_selects_native(self):
+    def test_security_decision_pushes_keep_source_checks_and_only_report_changed_image_inputs(self):
         import impact
-        event = {'before': 'b' * 40, 'after': HEAD}
-        contexts = {'GITHUB_EVENT_NAME': 'push', 'GITHUB_REF': 'refs/heads/main',
-                    'GITHUB_REPOSITORY': mod.REPOSITORY, 'GITHUB_SHA': HEAD}
-        for disposition, profiles, expected in (('accepted', ['finite-native-dev'], True),
-                                                ('rejected', ['finite-native-dev'], False),
-                                                ('revoked', ['finite-native-dev'], False),
-                                                ('accepted', list(mod.PROFILES), False)):
-            record = proposal()
-            record['payload'].update(profiles=profiles, disposition=disposition)
-            if disposition == 'revoked':
-                record['kind'] = 'security-revocation'
-                record['payload']['supersedes'] = ['b' * 64]
-            path = mod.authority.proposal_path(record)
-            added = path.encode() + b'\0'
-            with self.subTest(disposition=disposition, profiles=profiles), mock.patch.dict(impact.os.environ, contexts), \
-                    mock.patch.object(impact.subprocess, 'check_output', side_effect=[added, json.dumps(record)]) as read:
-                paths = [path, 'recipes/finite.yml']
-                accepted = impact.added_acceptances('push', event, paths)
-                plan = impact.product_plan(paths)
-                impact.route_acceptances(plan, paths, accepted)
-                self.assertEqual('finite-native-dev' in plan['profiles'], expected)
-                self.assertIn('finite', plan['profiles'])
-                self.assertNotIn('acceptance_only', plan)
-                plan = impact.product_plan([path])
-                impact.route_acceptances(plan, [path], accepted)
-                self.assertEqual(plan.get('acceptance_only', False), disposition == 'accepted')
-                self.assertIn('--diff-filter=A', read.call_args_list[0].args[0])
-                self.assertEqual(read.call_args.args[0], ['git', 'show', f'{HEAD}:{path}'])
-        with mock.patch.dict(impact.os.environ, contexts), mock.patch.object(impact.subprocess, 'check_output', return_value=b''):
-            self.assertFalse(impact.added_acceptances('push', event, [path]))
-        for name, context in (('pull_request', {}), ('push', {'GITHUB_REF': 'refs/heads/topic'}),
-                              ('push', {'GITHUB_SHA': 'c' * 40}), ('push', {'GITHUB_REPOSITORY': 'fork/finite'})):
-            with self.subTest(context=context), mock.patch.dict(impact.os.environ, {**contexts, **context}), \
-                    mock.patch.object(impact.subprocess, 'check_output') as read:
-                self.assertFalse(impact.added_acceptances(name, event, [path]))
-                read.assert_not_called()
+        import security_admission
 
-    def test_published_audit_never_selects_a_new_candidate_by_itself(self):
-        import impact
-        for profiles in (['finite-native-dev'], ['finite-native'], list(mod.PROFILES)):
-            record = proposal()
-            record['payload'].update(profiles=profiles)
-            record['payload']['reviewScope'] = 'published-audit'
-            record['payload']['packet']['producer']['workflow'] = mod.PUBLISHED_AUDIT
-            path = mod.authority.proposal_path(record)
-            for paths in ([path], [path, 'recipes/finite-native-dev.yml']):
-                with self.subTest(profiles=profiles, paths=paths):
-                    plan = impact.product_plan(paths)
-                    impact.route_acceptances(plan, paths, {path: record['payload']})
-                    self.assertEqual(plan['profiles'], [] if len(paths) == 1 else ['finite-native-dev'])
-                    self.assertEqual(plan.get('acceptance_only', False), len(paths) == 1)
-                    self.assertTrue(plan['checks'])
+        def tree():
+            return subprocess.check_output(['git', 'write-tree'], text=True).strip()
+
+        def check_push(before, profiles=(), native=(), nix=False):
+            head = tree()
+            Path('event').write_text(json.dumps({'before': before, 'after': head}))
+            Path('output').write_text('')
+            with mock.patch.dict(os.environ, GITHUB_EVENT_NAME='push', GITHUB_REPOSITORY=mod.REPOSITORY,
+                                 GITHUB_REF='refs/heads/main', GITHUB_SHA=head, GITHUB_EVENT_PATH='event',
+                                 GITHUB_OUTPUT='output', GITHUB_STEP_SUMMARY='summary'):
+                impact.main()
+            outputs = dict(line.split('=', 1) for line in Path('output').read_text().splitlines())
+            self.assertEqual({k: json.loads(v) for k, v in outputs.items()}, {
+                'checks': True, 'nix': nix, 'profiles': list(profiles), 'native_profiles': list(native),
+            })
+
+        with tempfile.TemporaryDirectory() as temporary, contextlib.chdir(temporary):
+            subprocess.run(['git', 'init', '-q'], check=True)
+            base = tree()
+            ledger = Path('automation/decisions/security')
+            ledger.mkdir(parents=True)
+            for workflow, scope in (('build.yml', mod.CANDIDATE), (mod.NATIVE_PRODUCTION, mod.CANDIDATE),
+                                    (mod.PUBLISHED_AUDIT, mod.PUBLISHED)):
+                groups = (('finite-native-dev',),) if workflow == mod.NATIVE_PRODUCTION else mod.AUDIT_REVIEW_SCOPES
+                for profiles in groups:
+                    with self.subTest(workflow=workflow, profiles=profiles):
+                        record = proposal()
+                        payload = record['payload']
+                        payload.update(profiles=list(profiles), reviewScope=scope)
+                        producer = payload['packet']['producer']
+                        producer['workflow'] = workflow
+                        prefix = 'published-security' if scope == mod.PUBLISHED else 'security'
+                        producer['artifacts'] = [dict(item, name=f'{prefix}-{profile}-7-2')
+                                                 for item, profile in zip(producer['artifacts'], profiles)]
+                        security_admission.validate_proposal(record, mod.REPOSITORY)
+                        before = tree()
+                        Path(mod.authority.proposal_path(record)).write_text(json.dumps(record))
+                        subprocess.run(['git', 'add', str(ledger)], check=True)
+                        check_push(before)
+            check_push(base)
+            # The path selector must leave validation of mixed and unreadable
+            # records to the independent security checks.
+            for disposition in ('rejected', 'revoked'):
+                record = proposal()
+                record['payload']['disposition'] = disposition
+                if disposition == 'revoked':
+                    record['kind'] = 'security-revocation'
+                    record['payload']['supersedes'] = [mod.canonical_hash(proposal())]
+                Path(mod.authority.proposal_path(record)).write_text(json.dumps(record))
+            (ledger / ('a' * 64 + '.json')).write_text('{')
+            subprocess.run(['git', 'add', str(ledger)], check=True)
+            check_push(base)
+            Path('recipes').mkdir()
+            Path('recipes/finite.yml').touch()
+            Path('recipes/finite-native.yml').touch()
+            Path('flake.lock').touch()
+            subprocess.run(['git', 'add', 'recipes', 'flake.lock'], check=True)
+            check_push(base, ('finite',), ('finite-native',), nix=True)
 
     def test_no_image_detection_never_hides_wrong_attempt_or_partial_scan_archives(self):
         for values in ([{**artifacts()[0], 'name': 'security-finite-7-1'}], artifacts()[:1]):

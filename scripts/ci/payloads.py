@@ -74,7 +74,6 @@ def main():
     matrix = {'include': [{'profile': profile, 'channel': PROFILES[profile]} for profile in selected if profile in PROFILES]}
     with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
         print(f'images={str(bool(matrix["include"])).lower()}', file=output)
-        print(f'native_dev={str("finite-native-dev" in selected).lower()}', file=output)
         print('matrix=' + json.dumps(matrix, separators=(',', ':')), file=output)
     with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
         summary.write('### Image selection\n\n' + (', '.join(selected) or 'No image inputs changed.') + '\n')
