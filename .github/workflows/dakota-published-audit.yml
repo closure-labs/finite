@@ -1,0 +1,38 @@
+name: Verify published Finite GNOME integrity
+
+on:
+  schedule:
+    - cron: "23 10 * * *"
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: finite-gnome-published-audit
+  cancel-in-progress: false
+env:
+  FINITE_CI_VARS: ${{ toJSON(vars) }}
+
+jobs:
+  audit:
+    if: >-
+      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: controller
+      - name: Verify release provenance and the public signed bootc origin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_published_audit.py
