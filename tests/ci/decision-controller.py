@@ -830,7 +830,7 @@ touch scanned
                 mock.patch.object(mod.authority, 'document_at', return_value=document):
             self.assertIsNone(mod.pending_proposal([], ['b' * 64]))
 
-    def test_pending_pair_covers_one_profile_only_while_exposure_is_unchanged(self):
+    def test_pending_audit_covers_single_candidate_only_while_exposure_is_unchanged(self):
         def scan(profile, location):
             observation = {'component': 'pkg:generic/kernel@1', 'advisory': 'CVE-2026-12345',
                            'aliases': [], 'severity': 'High', 'knownExploited': False,
@@ -838,6 +838,7 @@ touch scanned
             return mod.normalize_findings({'status': 'pass', 'observations': [observation]}, profile)
 
         document = proposal()
+        document['payload']['packet']['producer']['workflow'] = mod.PUBLISHED_AUDIT
         document['payload']['findings'] = scan('finite', '/kernel/1') + scan('finite-dev', '/kernel/1')
         path = mod.authority.proposal_path(document)
         pull = {'number': 12, 'user': {'type': 'Bot', 'login': 'finite-review[bot]'}, 'state': 'open',

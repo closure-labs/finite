@@ -40,6 +40,11 @@ the new baseline. A stale proposal needs fresh evidence and approval of the
 new head. Pending reviews grant no authority. See the
 [worked example](ci-cd-audit.md#why-the-reviews-repeat).
 
+If an open audit already covers a later candidate's findings, the candidate
+can wait without a separate review. Merging the audit does not restart the
+candidate. Use [scheduled recovery or an explicit build](ci-and-releases.md)
+when the channel still needs qualification.
+
 ## Test a native developer remediation
 
 To check a remediation before merging it, dispatch **Validate remediation prerequisites** on the fix branch with `native_dev_root` enabled. The `diagnostic-finite-native-dev-RUN-ATTEMPT` artifact contains the scan result and source provenance for the exact unpublished root manifest. Compare its observations with the last accepted developer scan. Production sealing adds boot artifacts and changes the manifest digest. The protected `Build Finite` workflow scans that sealed digest on `main` before signing and promotion.

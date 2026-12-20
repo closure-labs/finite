@@ -66,9 +66,16 @@ Ordinary main pushes also reconcile public image identities
 with the approved checkout, so a newer docs push cannot hide a superseded pending
 image build. A push adding only one validated acceptance leaves unrelated drift
 to scheduled recovery. A Vintage candidate uses the decision coordinator and a
-Native Dev candidate selects qualification directly. Published audits have no
-waiting candidate. Independent release selection still applies. The daily schedule refreshes floating DNF and
+Native Dev candidate selects qualification directly. Independent release
+selection still applies. The daily schedule refreshes floating DNF and
 BlueBuild module inputs while retaining the approved base digests.
+
+A pending public audit can cover a later candidate's findings and prevent
+a duplicate review. The audit identifies the published digest, so accepting
+it cannot resume that candidate. The four-hour Bluefin poll can recover a
+drifted image. Otherwise wait for the daily refresh of the channels listed
+above or dispatch **Build Finite** on main for the affected channel.
+Native Stable still requires explicit qualification.
 Missing comparison data selects full validation. Renames include both paths,
 so moving an image input into documentation still triggers image builds.
 
