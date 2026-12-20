@@ -112,7 +112,7 @@ follow the existing single-profile consolidation path.
 
 Optional `original-security-result.json` and `reuse-provenance.json` files remain bounded transport metadata. Their contents never establish human approval. Current valid native evidence may continue unattended when live human admission covers its findings.
 
-An uncovered reused scan cannot become a new decision packet by assigning it the later transport run's timestamps. The controller requests one full, two-profile build without resume inputs to produce a fresh native snapshot. A failed fresh full build stops on its technical error; it does not trigger a consolidation loop. A covered single-profile resumed scan needs no additional build or review request.
+An uncovered reused scan cannot become a new decision packet by assigning it the later transport run's timestamps. For uncovered Vintage findings the controller first checks for a paired pending proposal that covers the observed risk and supersedes the current ledger. That check also precedes consolidation from a single-profile scan. A match avoids redundant build work and grants no authority. Otherwise the controller requests one full, two-profile build without resume inputs to produce a fresh native snapshot. A failed fresh full build stops on its technical error; it does not trigger a consolidation loop. A covered single-profile resumed scan needs no additional build or review request.
 
 The resume coordinator reconstructs the approved historical snapshot from its
 native Grype evidence at the recorded scan time, including CVSS omitted by older

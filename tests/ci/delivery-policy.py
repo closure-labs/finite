@@ -164,7 +164,9 @@ class DeliveryPolicy(unittest.TestCase):
     def test_reconciliation_is_added_only_at_trusted_push_boundary(self):
         steps = workflow('build')['jobs']['impact']['steps']
         reconcile = next(step for step in steps if step.get('id') == 'reconcile')
-        self.assertEqual(reconcile['if'], "steps.target.outputs.publication_only != 'true' && (inputs.reconcile || (github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.event_name == 'push'))")
+        self.assertEqual(reconcile['if'], "steps.target.outputs.publication_only != 'true' && steps.impact.outputs.acceptance_only != 'true' && (inputs.reconcile || (github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.event_name == 'push'))")
+        setup = next(step for step in steps if step.get('uses', '').endswith('/setup-nix'))
+        self.assertEqual(setup['if'], reconcile['if'])
         self.assertEqual(reconcile['env']['IMPACT'], '${{ toJSON(steps.impact.outputs) }}')
         impact = next(step for step in steps if step.get('id') == 'impact')
         self.assertEqual(impact['if'], "${{ !inputs.reconcile && steps.target.outputs.selected != 'true' }}")

@@ -29,25 +29,29 @@ def audit_journal():
 
 def propose_findings(args, origin, findings, directory):
     profiles = controller.scan_profiles(origin)
+    admission = None
     if args.disposition == 'accepted':
         admission = controller.current_admission(directory, profiles)
         if all(result['status'] == 'covered' for result in admission.values()):
             return {'status': 'covered', 'profiles': list(profiles), 'proposalRequired': False}
-    if any(controller.has_reused_evidence(directory / profile) for profile in profiles):
-        if len(profiles) == 1 and profiles[0] in controller.NATIVE_PROFILES:
-            raise ValueError('Native proposals require fresh same-run scan evidence')
+    reused = any(controller.has_reused_evidence(directory / profile) for profile in profiles)
+    if reused and len(profiles) == 1 and profiles[0] in controller.NATIVE_PROFILES:
+        raise ValueError('Native proposals require fresh same-run scan evidence')
+    # Deduplicate before asking for a fresh paired build for reused evidence.
+    prior = controller.decision_ids(profiles)
+    if args.disposition == 'accepted':
+        pending = controller.pending_proposal(findings, prior, profiles)
+        if pending:
+            return pending
+    if reused:
         return controller.request_fresh_scans(origin)
     # Every current profile leaf must be explicitly superseded by this full snapshot.
-    prior = controller.decision_ids(profiles)
-    pending = controller.pending_proposal(findings, prior, profiles) if args.disposition == 'accepted' else None
-    if pending:
-        return pending
     packet = decision_packets.push(directory, origin)
     proposal = {'schema': 1, 'kind': 'security-findings', 'payload': {
         'profiles': list(profiles), 'findings': findings, 'disposition': args.disposition,
         'supersedes': prior, 'packet': packet,
         'rationale': args.rationale or 'Proposed acceptance of the complete native scan snapshot. A human maintainer must assess exposure and approve this PR.'}}
-    return {'pullRequest': controller.propose(proposal, directory)}
+    return {'pullRequest': controller.propose(proposal, directory, admission=admission)}
 
 
 def collect_published(args, origin, *, audit=None, journal=None):
@@ -171,7 +175,7 @@ def main():
                               'proposalRequired': False, 'authorizesPublication': False}))
             return
         except controller.ConsolidationRequired as required:
-            print(json.dumps(controller.request_consolidation(required.origin)))
+            print(json.dumps(controller.request_consolidation(required.origin, check_pending=args.disposition == 'accepted')))
             return
         print(json.dumps(propose_findings(args, origin, findings, args.packet_directory)))
         return

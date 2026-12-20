@@ -157,11 +157,11 @@ jobs:
       - uses: $/.github/actions/setup-nix
         with:
           job-profile: controller
-        if: steps.target.outputs.publication_only != 'true' && (inputs.reconcile || (github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.event_name == 'push'))
-      # A newer pending push can replace an older image-changing push. Compare
-      # public channels as well as this push diff before deciding to skip builds.
+        if: steps.target.outputs.publication_only != 'true' && steps.impact.outputs.acceptance_only != 'true' && (inputs.reconcile || (github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.event_name == 'push'))
+      # Avoid competing with decision recovery on a single acceptance. Mixed
+      # pushes and the scheduled Bluefin recovery still check public drift.
       - id: reconcile
-        if: steps.target.outputs.publication_only != 'true' && (inputs.reconcile || (github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.event_name == 'push'))
+        if: steps.target.outputs.publication_only != 'true' && steps.impact.outputs.acceptance_only != 'true' && (inputs.reconcile || (github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.event_name == 'push'))
         env:
           IMPACT: ${{ toJSON(steps.impact.outputs) }}
         run: nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py reconcile

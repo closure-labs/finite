@@ -1,0 +1,344 @@
+# Finite CI and delivery audit
+
+20 December 2026 · [Reviewed main revision](https://github.com/closure-labs/finite/commit/7ecbd919fd1fad0ee90e4c91bc0d7fbd46c582ee) · Workload sample through 18:05 UTC
+
+**CL Decider repeatedly compares different images against one active approval per scope.**
+An older published system and a newer candidate can each introduce files missing
+from the other's snapshot. Accepting either replaces the other's baseline.
+An acceptance merge could itself produce another build, scan and review.
+Meanwhile, failed qualification keeps the published image behind the candidate.
+
+The routing changes remove avoidable builds and repeated API reads.
+They retain daily scans, required checks, live authorization and independent
+release qualification. The remaining policy question is whether to give
+published and candidate evidence separate review histories. Until that is
+decided, the two images can still generate competing PRs.
+
+**Do not bulk-approve the backlog.** Prioritize the Native Stable provenance
+failure, Vintage first-login failure and missing review workflow starts below.
+Keep GNOME in the [physical pilot](dakota-physical-pilot.md) until it has
+equivalent security evidence and a tested migration path.
+
+## Why the reviews repeat
+
+The checked-in [image policy](../automation/security/image-policy.json)
+uses maintainer decisions. The 24-hour evidence age and 48-hour database
+age constrain scanner freshness. Human acceptance has no automatic expiry.
+The 7/30-day renewal report is informational. CodeQL, Dependabot, Gitleaks
+and repository policy drift have separate triggers and outputs.
+
+```mermaid
+flowchart TD
+  S[Daily or explicit build and ordinary main changes] --> C[Build Finite]
+  U[Bluefin drift recovery every four hours] --> C
+  C --> B[Candidate digest and scan artifacts]
+  A[Daily signed public digest audit] --> D[Review controller]
+  B --> D
+  R[Six-hour audit replay for missed scopes] --> D
+  D --> E{Live acceptance covers risk?}
+  E -->|Yes| N[No review request]
+  E -->|No| P{Covering pending review?}
+  P -->|Yes| W[Wait without granting approval]
+  P -->|No| H[CL Decider PR and exact-head human review]
+  H --> Q[CI gate and authority check in merge queue]
+  Q --> L[Replace active snapshot for this scope]
+  L -->|Candidate recovery| C
+  L -->|Published audit only| X[No candidate dispatch]
+  B --> G[Live admission and digest-bound qualification]
+  G -->|Pass| T[Promote verified signed digest]
+  G -->|Fail| F[Prior public image stays in service]
+  F --> A
+  T --> A
+  K[Dakota qualification branch] --> M[Both Nix providers and installed ISO tests]
+  M --> V[Governed merge and protected GNOME origin signing]
+  V --> I[Attested pilot ISO and hardware review]
+```
+
+- [Build](../.github/workflows/build.yml#L8) and [audit](../.github/workflows/image-security.yml#L3)
+  request daily starts at 08:17 and 08:41 UTC. Hosted starts can be hours late.
+  The audit verifies each signed digest and checks the tag again after scanning.
+  The [controller](../.github/workflows/decision-proposals.yml#L3) collects
+  trusted main evidence even when a later signing or VM job failed.
+- [Admission](../scripts/ci/security_admission.py#L249) selects one active
+  decision per profile. Vintage pairs `finite` with `finite-dev`. Native Stable
+  and Dev each stand alone. Both producers use those same scopes.
+  The [comparator](../scripts/ci/security_decisions.py#L193) checks component,
+  advisory, severity, CVSS, known exploitation and exact shipped paths. A
+  version-only change carries forward, but a different versioned path can
+  expand exposure. Missing previously known CVSS fails closed.
+- [Proposal creation](../scripts/ci/decision-controller.py#L30) checks current
+  coverage and [pending proposals](../scripts/ci/decision_controller.py#L531).
+  It binds the complete snapshot, prior records and producer packet into the
+  proposal hash. A matching pending proposal grants no signing authority.
+  [Queue verification](../scripts/ci/decision-check.py#L80) rejects stale or
+  conflicting leaves. The PRs can coexist until that check.
+- The [replay journal](../scripts/ci/decision-controller.py#L57) records
+  completed collection per producer attempt and scope. A partial failure can
+  retry one scope without generating the other PRs again. [Scheduled replay](https://github.com/closure-labs/finite/actions/runs/50627097949/job/156217368721)
+  reported both other scopes already collected. A repeated run is not
+  necessarily a repeated request for approval.
+
+### Two observed chains
+
+1. [#735](https://github.com/closure-labs/finite/pull/735) and
+   [#740](https://github.com/closure-labs/finite/pull/740) contain the same
+   660 normalized findings. Between them [#738](https://github.com/closure-labs/finite/pull/738)
+   audited published kernel 7.3.8 against a 7.3.9 build. It added 386 findings
+   and expanded exposure for 227. Returning to the candidate removed 386 but
+   expanded 163 relative to the audit, including different kernel module paths.
+   Both #738 and #740 came from revision `dd023719`. Removing path checks would
+   hide real shipped-file changes.
+2. [#745](https://github.com/closure-labs/finite/pull/745) accepted a Native
+   Dev public audit. Its only change was a decision file. The resulting
+   [main push](https://github.com/closure-labs/finite/actions/runs/50503839739)
+   selected Native Dev and both drifted Vintage profiles. The paired scans
+   produced [#746](https://github.com/closure-labs/finite/pull/746). Its
+   [push](https://github.com/closure-labs/finite/actions/runs/50509118795)
+   selected both Vintage profiles again. Both signing jobs exhausted API
+   quota. Decider separately dispatched [Vintage](https://github.com/closure-labs/finite/actions/runs/50514356329)
+   and [Vintage Dev](https://github.com/closure-labs/finite/actions/runs/50521910974)
+   recovery. Both reached VM qualification and failed. Another chain ran from
+   #683 through #688, #691 and #693. Each transition required a merge.
+
+### Open review triage
+
+The [audit callback](https://github.com/closure-labs/finite/actions/runs/50640852054/job/156260503832)
+opened #748 and #749. The [build callback](https://github.com/closure-labs/finite/actions/runs/50649322874/job/156287060515)
+opened #750 and #751. The build logs show [Vintage](https://github.com/closure-labs/finite/actions/runs/50637632414/job/156257752388)
+and [Native Dev](https://github.com/closure-labs/finite/actions/runs/50637632414/job/156286134380)
+stopped before signing for lack of acceptance.
+
+The table compares exact PR-head JSON against the checkout's latest scope
+records (#746 and #745). Counts are normalized occurrences, not distinct CVEs
+or a live authorization verdict. Every worsening here was a path expansion.
+
+| PR | Source | Scope | Total | New | Worse | Interpretation at observation time |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| [744](https://github.com/closure-labs/finite/pull/744) | Audit | Vintage pair | 1,066 | 396 | 227 | Missing #746 in supersession list. #748 covers this snapshot |
+| [747](https://github.com/closure-labs/finite/pull/747) | Build | Native Dev | 366 | 0 | 77 | #750 covers the findings and adds ten |
+| [748](https://github.com/closure-labs/finite/pull/748) | Audit | Vintage pair | 1,085 | 415 | 227 | Conflicts with #751 |
+| [749](https://github.com/closure-labs/finite/pull/749) | Audit | Native Dev | 577 | 10 | 0 | Conflicts with #750 |
+| [750](https://github.com/closure-labs/finite/pull/750) | Build | Native Dev | 376 | 10 | 77 | 77 expansions even against #749 |
+| [751](https://github.com/closure-labs/finite/pull/751) | Build | Vintage pair | 689 | 19 | 0 | 163 expansions even against #748 |
+
+Recheck the head and current ledger before acting. The two newer pairs are
+incomparable in both directions. Review the public risk separately from
+candidate readiness. Regenerate stale proposals against the post-merge ledger.
+No PR was closed, approved, edited or merged during this audit.
+
+## Findings and remediation order
+
+The findings describe the audited revision and the proposed patch set.
+The credential changes (P2.2) and experimental builder cleanup (P2.3)
+are independent companion changes. Line numbers refer to the combined patch. **H** means confirmed by code,
+history or run records. **M** means an inference needing hosted validation.
+Effort and regression risk are relative estimates for the proposed change.
+
+| ID and confidence | Evidence and impact | Action, verification and risk |
+| --- | --- | --- |
+| P0.1 H | Shared authority in [admission](../scripts/ci/security_admission.py#L249) and competing recovery in [build selection](../.github/workflows/build.yml#L157). Five accepted proposals in the sampled week traced to builds on decision-only merges. | **Patched** [selection](../scripts/ci/impact.py#L380) and [recovery](../scripts/ci/reconcile-decisions.py#L250). No audit dispatch, no unrelated drift on a single acceptance. Check the next main run for the expected jobs. Medium effort, low risk of delayed drift repair until the next poll. |
+| P0.2 H | [Native Stable collection](https://github.com/closure-labs/finite/actions/runs/50640852054/job/156260503832) repeatedly receives 404 for #723 during [merge verification](../scripts/ci/decision-authority.py#L424). Healthy scanner output cannot reach review. | Seek provider correction using the evidence below. Verify the exact file at the reported merge, live review and ancestry before replay. External dependency, high risk if bypassed. |
+| P0.3 H | [Repository security drift #591](https://github.com/closure-labs/finite/issues/591) reports deviations for verified action publishers, workflow PR approval permission and the Native ISO environment. [Policy](../automation/github/repository-security.json#L2) also defines [environment protections](../automation/github/repository-security.json#L122). | Administrator should compare live settings, restore approved restrictions and rerun [the audit](https://github.com/closure-labs/finite/actions/runs/50645520755). Settings reads returned 403 and the environment lookup returned 404 here. Actual values remain unverified. Medium effort and risk to publishers. |
+| P1.1 H | [Vintage](https://github.com/closure-labs/finite/actions/runs/50514356329/job/155871703505), [Dev](https://github.com/closure-labs/finite/actions/runs/50521910974/job/155894970569) and [drift retry](https://github.com/closure-labs/finite/actions/runs/50587214428/job/156100567312) all log missing `nh` at `fresh/initialize`. [The shared recipe](../recipes/shared/base.yml#L8) and [bootstrap](../files/system/usr/libexec/finite/home-init#L3) invoke Foundation without provisioning that tool explicitly. | Package the same pinned [GNOME tool](../scripts/dakota/home-tools.nix#L15) in the legacy login environment. Verify availability inside the user scope, cold home initialization, upgrade and rollback on both channels. Medium effort and image risk. Do not skip the [functional gate](../scripts/bluebuild/qualification-context.py#L159). |
+| P1.2 H | [Both](https://github.com/closure-labs/finite/actions/runs/50509118795/job/155855443988) [signers](https://github.com/closure-labs/finite/actions/runs/50509118795/job/155857889977) hit HTTP 403 with zero quota. Each Vintage profile revalidated the same 71 retired records. | **Patched** [paired collection](../scripts/ci/decision_controller.py#L509) and [initial recovery](../scripts/ci/reconcile-decisions.py#L214) to share retired provenance within one operation and immutable revision. Verify changed heads and revoked approvals still stop dispatch. Signers stay independent. Low effort and risk. |
+| P1.3 H | [Authority](../.github/workflows/decision-authority.yml#L4) and [CI admission](../.github/workflows/ci-run-admission.yml#L3) had 169 and 157 `pull_request_target` startup failures respectively. GitHub explicitly [blocked authority](https://github.com/closure-labs/finite/actions/runs/50650732071) and [admission](https://github.com/closure-labs/finite/actions/runs/50650733264) under its [public repository default policy](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target). Review and queue callbacks still ran. | Evaluate an administrator-approved [Actions policy](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution) scoped to these two workflows. Preserve their other events. Verify one draft, ready transition and fork with trusted main code only. Preserve scheduled recovery and both required checks. Medium effort, high privilege risk. |
+| P1.4 H | [Single-profile recovery](../scripts/ci/decision_controller.py#L579) and [reused evidence](../scripts/ci/decision-controller.py#L30) could request a paired rebuild before checking for a pending review. The old PR summary hid the cause below up to 150 rows. | **Patched** pending checks before automatic rebuilds. [Summaries](../scripts/ci/decision_controller.py#L757) show source attempt, baseline, new and worsened findings. Verify an expanded path still requests review. Low effort and risk. |
+| P2.1 H | Twelve Dakota-only paths forced legacy selection. The [GNOME workflow](../.github/workflows/dakota-pilot.yml#L1) has a separate trigger. Ordinary PR success alone does not qualify that pilot. | **Patched** [exact paths](../scripts/ci/impact.py#L201) and pilot guidance. Verify mixed changes and both Nix providers. Keep unknown files conservative. Low effort and risk. |
+| P2.2 H | [Bootc updater](../.github/workflows/update-bootc-runtime.yml#L22) installed Nix before a standard-library probe and repeated setup on changes. [Image audit](../.github/workflows/image-security.yml#L31) exported the read token throughout the job. | **Companion patch** with one conditional setup, pinned credential mapper, post-use cleanup and scan-step token. Verify no-change and update branches. Low effort, medium integration risk until hosted. |
+| P2.3 H | ShellCheck 0.12 flagged recursive removal of `/opt` in the [disposable builder](../experiments/containerfile/build.sh#L11). | **Companion patch** with empty-directory or link removal and destination check. Test unexpected leftovers and changed links. Low effort. Unexpected contents now stop the experiment. |
+| P2.4 M | [Drift recovery](../scripts/ci/bluefin-upstream.py#L393) checks active work but can retry the same broken revision every poll. One [Native root job](https://github.com/closure-labs/finite/actions/runs/50503839739/job/155837309604) also hit a GHCR throttle. | Distinguish repeated functional failures from transient registry failures. Consider bounded backoff by input identity and failing phase, reset on changed inputs or manual retry. Preserve daily coverage and signature checks. Medium effort and risk. |
+| P3.1 M | GNOME [promotion](../scripts/ci/dakota_native_origin.py#L85) verifies vendor inputs, digest, OIDC signature and public visibility. The four-channel [scan matrix](../.github/workflows/image-security.yml#L28) omits GNOME. No equivalent recurring Finite digest admission was found there. | Establish separate GNOME inventory, vulnerability and release evidence before reducing legacy support. Pilot on a validation digest and verify the signed stable alias. High effort and migration risk. |
+
+### Native Stable evidence for GitHub Support
+
+[PR #723](https://github.com/closure-labs/finite/pull/723) reports merged
+and its approved head is `15d34e0c29ac57ca9ebdc74a3768113b9235d2a4`. The REST
+response's `merge_commit_sha` is [403b5a43](https://github.com/closure-labs/finite/commit/403b5a43113928228e68737e49d1249892299c0d),
+which merged #724 and lacks the proposal. The [verified child merge](https://github.com/closure-labs/finite/commit/3f3c95c462d7870205bef05ba6577d6c6b5a81eb)
+has that SHA and the reviewed head as its two parents. The reviewed head,
+child and audited main all contain blob `f762d10bf61d244ec06f4913e57ba35c7bfc37fd`.
+The parent returns 404 for the same path. [Replay](https://github.com/closure-labs/finite/actions/runs/50627097949)
+failed on the same record. The [merge group](https://github.com/closure-labs/finite/actions/runs/50122756885)
+and [authority run](https://github.com/closure-labs/finite/actions/runs/50124032938)
+point to the child. GitHub's PR API associates neither the child with #723
+nor the approved file with the reported merge. Reproduce with read-only requests.
+
+```bash
+repo=closure-labs/finite
+file=automation/decisions/security/f0eb2036abdc599e455bcf1045d54838d887b62a2d6f9706e8a3e961c4254da0.json
+gh api "repos/$repo/pulls/723" --jq '[.merged,.head.sha,.merge_commit_sha]'
+gh api "repos/$repo/commits/3f3c95c462d7870205bef05ba6577d6c6b5a81eb" --jq '[.commit.verification.verified,.parents[].sha]'
+gh api "repos/$repo/contents/$file?ref=403b5a43113928228e68737e49d1249892299c0d" --jq .sha
+```
+
+Keep the gate closed while the records disagree. A new approval alone would
+still traverse [historical provenance](../scripts/ci/security_admission.py#L96).
+Do not hardcode a SHA exception, mark failed collection complete or trust an
+old approval. If provider repair proves impossible, review a separate policy
+for proving exact signed merge ancestry with negative tests for ambiguous PRs.
+
+## Workload and expected savings
+
+The GitHub Actions REST query used `created=2026-12-13..2026-12-19` in UTC.
+GitHub reported 2,500 runs across the repository. The following are workflow
+runs including skipped callbacks, not runner jobs. Counts use the latest
+recorded conclusion. The 1,000-result filter limit affected CI admission,
+so its startup failures were counted with a separate event filter.
+
+| Workflow | Observed in seven days | Interpretation |
+| --- | ---: | --- |
+| Build Finite | 382 | 103 PRs, 84 review events, 66 merge groups, 65 main pushes, 8 scheduled, 56 dispatches |
+| Main pushes adding only security decisions | 27 of 65 | 17 public audits and 10 candidate acceptances. 24 failed and three succeeded |
+| Build dispatches | 56 of 56 failed | 16 Decider requests and 40 GitHub Actions targets including 14 Vintage, 12 Vintage Dev and 14 Native Dev |
+| Published image security | 8 successful | Four channels per matrix, 32 channel selections |
+| Reconcile maintainer decisions | 140 | 78 successful, 47 failed and 15 canceled. A failed run can still produce valid proposals for healthy scopes |
+| Update Bluefin upstream | 19 successful | Resolver success does not imply a successful dispatched build |
+
+The ledger has 103 accepted records and 95 distinct normalized finding arrays.
+The eight repeats include historical conflict resolution. There are 72 Vintage
+pairs, 20 Native Dev records and 11 Native Stable records. GNOME hardware
+reviews are separate. The daily build normally selects 21 legacy candidates
+per seven scheduled starts and the public audit selects 28 channels. Keep
+these refreshes while the products remain supported.
+
+- **Observed opportunity.** Summing `completed_at - started_at` for non-skipped
+  image, staging and Native tool jobs gives 63.9 runner-minutes on the #745
+  push and 46.0 on #746. The revised selector removes those routes for these
+  two diffs, about **110 gross runner-minutes** before later recovery,
+  release overrides or retries. Checks, concurrent jobs and billing rounding
+  make this different from elapsed time or net cost. No weekly extrapolation.
+- **Read volume.** A paired check against #746 has 71 retired ancestors per
+  profile. Initial reads under an unchanged main revision can reuse the first
+  71 historical validations instead of repeating them. Savings vary on a moving
+  main. No cache crosses an invocation or replaces the final dispatch check.
+- **Other reductions.** One avoided Nix setup per bootc updater run, nominally
+  seven per week. A first-parent replay from November 19 found #679 and #681
+  no longer forced legacy selection from Dakota-only paths. Payload or
+  independent drift checks may still select work.
+- **Measure after rollout.** Compare the next seven full days by actor, event,
+  SHA, image, proposal scope and source attempt. Track signed delivery age,
+  scanner health, approval-to-publication time, rate-limit failures, duplicate
+  finding arrays and job seconds. Preserve the 36-hour audit freshness alarm.
+  Hosted savings and the remaining approval count are unmeasured.
+
+## Execution matrix
+
+| Event | Before | With this patch |
+| --- | --- | --- |
+| Contributor or fork PR | Read-only source validation, incoming secrets and CodeQL. Execution holds may apply | Same. No PR code in privileged recovery |
+| PR review and merge queue | Review metadata or assembled tree checks. CI gate and App authority required for queue | Same. Exact reviewed head, one all-green merge at a time |
+| Docs-only PR or ordinary main push | Text checks, PR secrets, main can repair drift | Same |
+| One accepted published audit on main | Drift rebuild, possible Native Dev qualification and Vintage recovery dispatch | Source checks and audit verification. No forced candidate or unrelated push drift |
+| One accepted candidate on main | Push drift and decision recovery can compete | Vintage coordinator owns resume or rebuild. Native Dev directly qualifies. Native Stable remains explicit |
+| Mixed changes, malformed record, rejection or revocation | Normal impact and drift rules | Same. No acceptance exemption |
+| Full or single-profile scan and pending review | Full fresh scans deduplicate. Reused or partial scans can request another pair first | Check pending coverage before automatic paired refresh or consolidation. New or worse risk stays actionable |
+| Daily refresh, signed public audit, advisory update | Fresh observations and human review for uncovered risk | Same scope and thresholds. PRs surface changes and producer run |
+| Dependabot, Foundation and Bluefin | Grouped Actions updates, pinned inputs, independent drift polling | Same. Bootc alone skips Nix if unchanged |
+| Dakota-only vs shared changes | Some pilot files force legacy work | Twelve exact paths corrected. Shared inputs, unknown files and changed Nix payloads remain conservative |
+| Vintage or Native recipe only | Product path selection plus independent recovery | Same. Stable Native requires explicit protected qualification |
+| Manual dispatch, release proposal or tag | Explicit targets and recovery, prepared pair publication. No Build Finite tag trigger | Same. Unprepared version can still select both Vintage profiles independently |
+| GNOME publication | Exact qualification branch, protected promotion and separate ISO hardware review | Same. Manual qualification on main remains validation only |
+
+## GNOME transition and compatibility
+
+[GNOME](../sources/dakota.json#L3) uses `ghcr.io/closure-labs/finite-gnome:stable`.
+[Vintage and Native](../scripts/ci/image_identity.py#L15) use the separate
+`ghcr.io/closure-labs/finite` package. Vintage retains the `finite` and `latest`
+aliases, Vintage Dev retains `finite-dev`, and Native has its own
+`finite-native` and `finite-native-dev` tags. Keep the four profile identifiers,
+historical decisions and signed release receipts stable. Redirecting an
+OSTree alias to a different boot architecture could strand existing users.
+
+At the audited revision a case-insensitive literal search found 24 files for
+`finite-gnome`, 166 for `finite-native`, 26 for `finite-vintage` and 161 for
+`dakota`, with 327 distinct paths including history and fixtures. Reproduce
+the line inventory with `git grep -inIE 'finite-(gnome|native|vintage)|dakota' 7ecbd919`.
+Review semantic aliases in the [selector](../scripts/ci/release-selection.py),
+[registry mapping](../scripts/ci/image_identity.py), [recipes](../recipes),
+[installed update tools](../files/system/usr/bin) and [release policy](ci-and-releases.md)
+before retiring any path. Downstream private deployments cannot be counted here.
+
+**Proposed sequence, subject to maintainer approval.** Dates start after
+GNOME readiness. These are planning intervals, not support commitments.
+
+1. **Now, establish parity.** Keep the [qualification branch](../.github/workflows/dakota-pilot.yml#L1),
+   both Nix providers, installed desktop checks, exact digest promotion,
+   [ISO attestation and withdrawal](../.github/workflows/dakota-iso-reconciliation.yml#L43).
+   Resolve the [hardware review](https://github.com/closure-labs/finite/pull/743).
+   Add signed SBOM and provenance tied to the promoted digest and installed
+   payload, daily public scan, rescan on advisory changes, distinct GNOME
+   review scope and tested rollback. Require a clean fresh install and
+   successful upgrade and rollback for each supported route.
+2. **First two green release cycles.** Make GNOME the recommended new install
+   only after parity. Publish per-channel backup, restore, secure boot,
+   recovery media and data migration instructions. Use a tested reinstall
+   where an in-place transition is unsupported. Validate both developer and
+   standard setups. Keep public aliases, legacy installers and recovery.
+3. **Proposed 90-day notice after readiness.** Announce support dates and
+   maintenance owners. Reduce discretionary experiments and duplicate retries
+   first. Move feature builds behind manual dispatch only with approval.
+   Keep vulnerability response, supported-channel refresh, signing, VM tests
+   and fresh public audits. Review the paired Vintage release contract before
+   changing either half.
+4. **After the notice and a restore drill.** Confirm downstream consumers have
+   migrated, then retire publishing per family. Remove unused matrix entries,
+   cache writers and stale documentation together with health expectations.
+   Retain signed images, approvals and rollback evidence. Preserve shared
+   [memory monitoring](../scripts/native-installer/watch-memory.py),
+   [UKI tooling](../scripts/dakota/qualify-uki-providers.sh), Foundation, Nix
+   and the Dakota upstream watcher. Never bulk-delete by matching “native”.
+
+A separate policy design should isolate public audit decisions from candidate
+publication authority. Require explicit migration of revocations, rejections,
+scope selection, queue conflict detection and old records. Test that neither
+scope can authorize the other. Keep the current policy until that design has
+human approval. Do not normalize away versioned paths or union old snapshots.
+
+## Verification and rollback
+
+- Reviewed all 49 workflow files, local composite actions, release paths,
+  security policy, dependency updates and relevant scripts. The live rules
+  required `CI gate` and `Maintainer decision authority`, with up to three
+  speculative builds and one all-green entry per merge. Reviewed workflow
+  action references were SHA-pinned. CodeQL uses separate Python and Actions
+  categories. Default CodeQL settings were inaccessible (403). No evidence
+  implicated CodeQL in creating these decision PRs.
+- Replayed all 103 first-parent decision diffs through the protected-push
+  selector. All 38 audit records avoided forced image work, all 14 Native Dev
+  candidate acceptances retained qualification, 50 Vintage candidate records
+  used the coordinator route and one Native Stable candidate stayed manual.
+  Compared the open PR snapshots with `security_decisions.compare_findings`.
+  These comparisons identify changes only and grant no approval.
+- Local validation of the combined changes covered 49 Python test files including controller,
+  admission, authority, revocation, replay, release selection, updater,
+  recovery, security, image identity and GNOME qualification fixtures.
+  1,106 passed and two required a Nix store fixture or packaged credential
+  wrapper. Actionlint 1.7.12 used the repository projection. ShellCheck 0.12,
+  Gitleaks 8.30.1 fixtures, SecretSpec 0.19.1 and offline Zizmor 1.33.1 ran.
+  Existing Zizmor ignores and suppressions still apply.
+- The initial audit dispatched no hosted workflow. No full Nix build, signed image,
+  registry update, hardware install, VM cycle or live credential mutation
+  was performed. The startup policy diagnostic appeared in the run annotations.
+  Branch controls, review eligibility, ledger history, publication gates,
+  release tags and existing PRs were left in place.
+- On a regression revert the affected scheduling, summary, updater or
+  selector change separately. Use the existing explicit channel dispatch
+  if a candidate needs immediate recovery. Verify the next healthy four-way
+  audit, actual reviewer check and release readiness before declaring success.
+  Never roll back by deleting decision records.
+
+### Upstream references
+
+- GitHub documents [event filters and privileged triggers](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)
+  and [concurrency](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency).
+  The default pending slot permits replacement. Retain scoped replay and
+  measure cancellations before changing queue behavior.
+- GitHub's [REST guidance](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api)
+  favors bounded reads and respecting rate limits. The [PR](https://docs.github.com/en/rest/pulls/pulls#get-a-pull-request)
+  and [commit comparison](https://docs.github.com/en/rest/commits/commits#compare-two-commits)
+  contracts explain the independent provenance checks.
+- [Secure use of Actions](https://docs.github.com/en/actions/reference/security/secure-use)
+  supports full commit pins, least privilege and separation of untrusted PR
+  code from credentials. For GNOME parity use [SLSA provenance](https://slsa.dev/spec/v1.2/provenance)
+  and [Cosign verification](https://docs.sigstore.dev/cosign/verifying/verify/)
+  alongside vulnerability evidence.
