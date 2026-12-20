@@ -141,14 +141,12 @@ class DownloadTests(unittest.TestCase):
             ('native-iso-validation.yml', 'media'),
             ('native-lifecycle-validation.yml', 'lifecycle'),
             ('native-migration-rehearsal.yml', 'rehearsal'),
-            ('native-recovery-sign.yml', 'sign'),
             ('publication.yml', 'sign'),
             ('qualification.yml', 'phase'),
-            ('remediation-transaction.yml', 'transaction'),
             ('vm-acceptance.yml', 'vm'),
         ])
         for workflow, job, step in calls:
-            if (workflow in ('desktop-security-evidence.yml', 'native-recovery-sign.yml', 'publication.yml')
+            if (workflow in ('desktop-security-evidence.yml', 'publication.yml')
                     or job in ('native-exact-media', 'native-registry-sign')):
                 with self.subTest(workflow=workflow, job=job):
                     self.assertEqual(step['with']['cosign-release'], release)
