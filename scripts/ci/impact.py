@@ -12,30 +12,6 @@ PROFILES = {profile: profile for profile in PRODUCTS if profile not in NATIVE_PR
 # These files qualify an existing immutable image; they are not filesystem
 # inputs. Keep source/security checks while reusing already validated builds.
 QUALIFICATION_ONLY = {
-    # Local-only alternative builder: never production filesystem inputs.
-    'experiments/containerfile/Containerfile',
-    'experiments/containerfile/LICENSE.bluebuild',
-    'experiments/containerfile/build.sh',
-    'experiments/containerfile/image-config.py',
-    'experiments/containerfile/parity.json',
-    'experiments/containerfile/prepare.py',
-    'experiments/containerfile/signing-policy.json',
-    '.github/workflows/containerfile-experiment.yml',
-    'tests/ci/containerfile-experiment.py',
-    # The Fedora Nix pilot produces a separate local-validation image.
-    '.github/workflows/fedora-nix-pilot.yml',
-    'experiments/native-nix/README.md',
-    'experiments/native-nix/backport.Containerfile',
-    'experiments/native-nix/fedora-nix-2.35.6-completed-resume.patch',
-    'experiments/native-nix/hosted-preflight.sh',
-    'experiments/native-nix/hosted-roundtrip.sh',
-    'experiments/native-nix/install-backport.sh',
-    'experiments/native-nix/preflight.py',
-    'experiments/native-nix/prepare.py',
-    'experiments/native-nix/qualify-roundtrip.py',
-    'experiments/native-nix/roundtrip-guest.service',
-    'experiments/native-nix/test_pilot.py',
-    'experiments/native-nix/test_roundtrip.py',
     # Static analysis scheduling does not change or qualify OS image inputs.
     '.github/workflows/codeql.yml',
     'scripts/ci/lint-workflows.py',
@@ -65,7 +41,6 @@ QUALIFICATION_ONLY = {
     'scripts/bluebuild/publication-current.py',
     'scripts/bluebuild/qualification-context.py', 'scripts/bluebuild/reuse-qualification.py',
     'scripts/bluebuild/prune-qualified-isos.py', 'scripts/bluebuild/reuse-predecessor-iso.py',
-    'scripts/ci/build-native-recovery-addon.sh', 'scripts/ci/sign-native-recovery-addon.sh',
     'scripts/ci/inventory-evidence.py', 'scripts/ci/reuse-image-inventory.py',
     'scripts/ci/nix-cache.py', 'scripts/ci/cache-publish.py', 'scripts/ci/devenv_cache.py',
     'scripts/ci/cache-sqlite.py', 'scripts/ci/runtime-cache.py', '.github/workflows/runtime-cache.yml',

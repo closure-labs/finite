@@ -145,7 +145,7 @@ Effort and regression risk are relative estimates for the proposed change.
 | P1.4 H | [Single-profile recovery](../scripts/ci/decision_controller.py#L579) and [reused evidence](../scripts/ci/decision-controller.py#L30) could request a paired rebuild before checking for a pending review. The old PR summary hid the cause below up to 150 rows. | **Patched** pending checks before automatic rebuilds. [Summaries](../scripts/ci/decision_controller.py#L757) show source attempt, baseline, new and worsened findings. Verify an expanded path still requests review. Low effort and risk. |
 | P2.1 H | Twelve Dakota-only paths forced legacy selection. The [GNOME workflow](../.github/workflows/dakota-pilot.yml#L1) has a separate trigger. Ordinary PR success alone does not qualify that pilot. | **Patched** [exact paths](../scripts/ci/impact.py#L201) and pilot guidance. Verify mixed changes and both Nix providers. Keep unknown files conservative. Low effort and risk. |
 | P2.2 H | [Bootc updater](../.github/workflows/update-bootc-runtime.yml#L22) installed Nix before a standard-library probe and repeated setup on changes. [Image audit](../.github/workflows/image-security.yml#L31) exported the read token throughout the job. | **Companion patch** with one conditional setup, pinned credential mapper, post-use cleanup and scan-step token. Verify no-change and update branches. Low effort, medium integration risk until hosted. |
-| P2.3 H | ShellCheck 0.12 flagged recursive removal of `/opt` in the [disposable builder](../experiments/containerfile/build.sh#L11). | **Companion patch** with empty-directory or link removal and destination check. Test unexpected leftovers and changed links. Low effort. Unexpected contents now stop the experiment. |
+| P2.3 H | ShellCheck 0.12 flagged recursive removal of `/opt` in the [disposable builder](https://github.com/closure-labs/finite/blob/55c75e514a42552b01a6da773f1b1f8c70a82152/experiments/containerfile/build.sh#L16). | The patch restricted removal to empty directories and links. The unpublished builder has since been retired. |
 | P2.4 M | [Drift recovery](../scripts/ci/bluefin-upstream.py#L393) checks active work but can retry the same broken revision every poll. One [Native root job](https://github.com/closure-labs/finite/actions/runs/50503839739/job/155837309604) also hit a GHCR throttle. | Distinguish repeated functional failures from transient registry failures. Consider bounded backoff by input identity and failing phase, reset on changed inputs or manual retry. Preserve daily coverage and signature checks. Medium effort and risk. |
 | P3.1 M | GNOME [promotion](../scripts/ci/dakota_native_origin.py#L85) verifies vendor inputs, digest, OIDC signature and public visibility. The four-channel [scan matrix](../.github/workflows/image-security.yml#L28) omits GNOME. No equivalent recurring Finite digest admission was found there. | Establish separate GNOME inventory, vulnerability and release evidence before reducing legacy support. Pilot on a validation digest and verify the signed stable alias. High effort and migration risk. |
 
@@ -238,6 +238,17 @@ these refreshes while the products remain supported.
 | Vintage or Native recipe only | Product path selection plus independent recovery | Same. Stable Native requires explicit protected qualification |
 | Manual dispatch, release proposal or tag | Explicit targets and recovery, prepared pair publication. No Build Finite tag trigger | Same. Unprepared version can still select both Vintage profiles independently |
 | GNOME publication | Exact qualification branch, protected promotion and separate ISO hardware review | Same. Manual qualification on main remains validation only |
+
+### Retired manual jobs
+
+The unpublished Bluefin Containerfile comparison, Fedora Nix backport pilot
+and targeted RPM transaction test have been removed. The installer no longer
+accepts validation archives from either Fedora Nix pilot branch.
+
+The one-time Native image and console add-on signers depended on a fixed
+image and kernel. Their reviewed records remain in the [archive](../archive/README.md).
+Current ISO validation, migration rehearsal and Dakota qualification continue
+through their own workflows.
 
 ## GNOME transition and compatibility
 

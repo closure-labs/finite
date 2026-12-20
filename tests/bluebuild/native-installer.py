@@ -10,6 +10,7 @@ import json
 import dataclasses
 import os
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import sys
@@ -441,6 +442,18 @@ class Media(unittest.TestCase):
         self.assertIn('--volume "$payload_archive:/run/finite-payload.oci.tar:ro"', script)
         self.assertNotIn('--bootc-installer-payload-ref', script)
         self.assertNotIn('anaconda-iso', script)
+
+    def test_vm_signed_media_is_limited_to_live_validation_branches(self):
+        import yaml
+        branches = set()
+        for workflow in ('native-iso-validation', 'native-lifecycle-validation', 'native-migration-rehearsal'):
+            source = (ROOT / '.github/workflows' / f'{workflow}.yml').read_text()
+            document = yaml.safe_load(source)
+            branches.update(document.get('on', document.get(True))['push']['branches'])
+        script = (self.directory / 'build-iso.sh').read_text()
+        selector = script.split('case ${GITHUB_REF:-} in', 1)[1].split('esac', 1)[0]
+        self.assertEqual(set(re.findall(r'refs/heads/([^|)\s]+)', selector)), branches)
+        self.assertIn('*) exit 2 ;;', selector)
 
     def test_migration_rescue_supplies_the_ostree_default_for_legacy_install(self):
         container = (self.directory / 'Containerfile').read_text()

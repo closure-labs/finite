@@ -13,9 +13,7 @@
       ../.github
       ../.tack
       ../automation
-      ../experiments/containerfile
       ../experiments/dakota-foundation
-      ../experiments/native-nix
       ../recipes
       ../files/dakota
       ../files/scripts
@@ -98,9 +96,6 @@ in {
     export PYTHONDONTWRITEBYTECODE=1
     export FINITE_TEST_DAKOTA_APPARMOR=${foundation.packages.${pkgs.stdenv.hostPlatform.system}.dakota-apparmor}
     python3 tests/automation/bluefin-upstream.py
-    python3 tests/ci/containerfile-experiment.py
-    python3 experiments/native-nix/test_pilot.py
-    python3 experiments/native-nix/test_roundtrip.py
     python3 tests/ci/native-nix-selection.py
     python3 tests/ci/native-backport-watch.py
     python3 tests/ci/dakota-uki-watch.py
@@ -162,7 +157,6 @@ in {
     python3 tests/ci/security-admission.py
     python3 tests/ci/security-integrations.py
     python3 tests/ci/publication-authority.py
-    python3 tests/ci/native-recovery-sign.py
     python3 tests/ci/release-set.py
     python3 tests/ci/prepare-release-set.py
     python3 tests/ci/recovery-completion.py
@@ -291,7 +285,7 @@ in {
     python3 tests/ci/cosign-download.py
     python3 scripts/ci/lint-workflows.py
     zizmor --offline --no-config --collect=all .github
-    shellcheck --exclude=SC1091 files/scripts/*.sh scripts/bluebuild/*.sh experiments/containerfile/build.sh
+    shellcheck --exclude=SC1091 files/scripts/*.sh scripts/bluebuild/*.sh
     shellcheck -s bash files/installer/install_finite_fstab
     shellcheck scripts/workstation/capture-recovery.sh scripts/workstation/backup-local.sh scripts/native-installer/*.sh
     shellcheck files/system/usr/libexec/finite/check-initramfs
