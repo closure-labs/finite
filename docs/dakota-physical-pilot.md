@@ -92,8 +92,23 @@ or the release or registry alias changes during verification. If a promotion
 is in progress, wait for both publication steps to finish and rerun the
 check. Otherwise compare the release receipt, the qualified source pin and
 the public alias before distributing the ISO. The audit has read access only.
-It does not scan packages for vulnerabilities, download the ISO parts or
-open approval requests.
+The daily check skips ISO downloads. It does not scan packages for
+vulnerabilities or open approval requests.
+
+### Verify the permanent GNOME installer
+
+Select **verify_iso** on **Verify published Finite GNOME integrity** or run
+`gh workflow run dakota-published-audit.yml --ref main -f verify_iso=true`.
+This optional check downloads the public ISO parts and supporting files for
+the newest pilot with embedded Nix. It checks each asset against the attested
+inventory, verifies `SHA256SUMS` and computes the whole ISO digest in part
+order. It checks that the public receipts identify the qualified installer,
+the same embedded payload and successful desktop activation for both providers
+at the Foundation revision selected by the qualification merge.
+
+The runner deletes the downloaded files after verification. It never mounts
+or boots the image. An older pilot with a separate Nix kit cannot pass this
+check. Verify your own download before writing installation media.
 
 ### Inspect the public GNOME package inventory
 
