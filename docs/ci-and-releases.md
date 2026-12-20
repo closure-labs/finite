@@ -549,6 +549,37 @@ Both drift and unavailable evidence fail the audit. Partial coverage alone
 does not. If GitHub withholds ruleset bypass actors from the read-only App,
 the report lists them under `excluded` for a separate administrator CLI audit.
 
+### Resolve Actions and Native ISO drift
+
+For [#591](https://github.com/closure-labs/finite/issues/591), a repository
+administrator should run the CLI audit above from a trusted checkout of
+`main`. Compare current settings with the [reviewed policy](../automation/github/repository-security.json).
+Keep the audit App read-only. If access fails or an organization rule blocks
+a change, resolve that with the administrator before proceeding.
+
+1. In **Settings → Actions → General → Actions permissions**, allow
+   `closure-labs` and selected external actions. Keep GitHub-owned actions
+   enabled, require full commit SHAs and preserve all reviewed
+   `patterns_allowed`, including the [nested Nix installer](dependency-review.md#an-action-bump-is-one-pr).
+   Check nested dependencies again if pins have changed. Clear **Allow actions
+   created by Marketplace verified creators**.
+2. Under **Workflow permissions**, select **Read repository contents and
+   packages permissions** and clear **Allow GitHub Actions to create and
+   approve pull requests**. Reopen the page after saving and verify both
+   sections. The PR workflows use separate App or personal access tokens.
+3. In **Settings → Environments**, check the full list for
+   `native-iso-publication`. A single API 404 cannot establish absence.
+   Hold Native Stable dispatches during setup. If absent, create the environment.
+   Under **Deployment branches and tags**, choose **Selected branches and tags**
+   and allow only the branch `main`, with no tags or wildcards. Disable
+   administrator bypass. Escalate any extra protections for review before
+   removing them. Keep secrets untouched. The [ISO transport checks](native-stable-promotion.md#configure-the-stable-iso-transport)
+   separately require the matching recipient and environment identity.
+4. Repeat the administrator audit and check for `status: pass`,
+   `coverage: complete` and empty `drift`. Run **Actions → Audit repository
+   security policy → Run workflow** on `main`. A clean comparison closes the
+   tracking issue automatically.
+
 ## Hosted diagnostic checks
 
 All six benchmark workflows run on demand. Use them for a specific diagnostic

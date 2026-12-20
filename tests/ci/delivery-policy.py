@@ -65,6 +65,9 @@ class DeliveryPolicy(unittest.TestCase):
         policy = json.loads((ROOT / 'automation/github/repository-security.json').read_text())['actions']
         selected = policy['selected_actions']
         self.assertFalse(selected['verified_allowed'])
+        # determinate-nix-action invokes the installer inside its upstream
+        # composite. Scanning local uses entries cannot discover this dependency.
+        self.assertIn('DeterminateSystems/nix-installer-action@*', selected['patterns_allowed'])
         for path in (ROOT / '.github').rglob('*.yml'):
             for action in re.findall(r'\buses:\s*([^\s#]+)', path.read_text()):
                 if action.startswith('$/'):

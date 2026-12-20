@@ -51,12 +51,21 @@ mutate_and_reject() {
 	jq -e --arg path "$expected_path" '.status == "drift" and any(.drift[]; startswith($path))' <<<"$result" >/dev/null
 }
 # The accepted fixture is independent; a missing, narrowed or widened pattern is drift.
+mutate_and_reject '.actions.selected_actions.patterns_allowed -= ["DeterminateSystems/nix-installer-action@*"]' 'actions.selected_actions.patterns_allowed'
 mutate_and_reject '.actions.selected_actions.patterns_allowed -= ["step-security/harden-runner@*"]' 'actions.selected_actions.patterns_allowed'
 mutate_and_reject '.actions.selected_actions.patterns_allowed -= ["sigstore/cosign-installer@*"]' 'actions.selected_actions.patterns_allowed'
 mutate_and_reject '.actions.selected_actions.patterns_allowed |= map(if . == "step-security/harden-runner@*" then "step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c" else . end)' 'actions.selected_actions.patterns_allowed'
 mutate_and_reject '.actions.selected_actions.patterns_allowed |= map(if . == "step-security/harden-runner@*" then "step-security/*" else . end)' 'actions.selected_actions.patterns_allowed'
 mutate_and_reject '.actions.selected_actions.verified_allowed = true' 'actions.selected_actions.verified_allowed'
+mutate_and_reject '.actions.workflow_permissions.default_workflow_permissions = "write"' 'actions.workflow_permissions.default_workflow_permissions'
+mutate_and_reject '.actions.workflow_permissions.can_approve_pull_request_reviews = true' 'actions.workflow_permissions.can_approve_pull_request_reviews'
 mutate_and_reject '.actions.sha_pinning_required = false' 'actions.sha_pinning_required'
+mutate_and_reject 'del(.environments["native-iso-publication"])' 'environments.native-iso-publication'
+mutate_and_reject '.environments["native-iso-publication"].can_admins_bypass = true' 'environments.native-iso-publication.can_admins_bypass'
+mutate_and_reject '.environments["native-iso-publication"].deployment_branch_policy = null' 'environments.native-iso-publication.deployment_branch_policy'
+mutate_and_reject '.environments["native-iso-publication"].deployment_branches = []' 'environments.native-iso-publication.deployment_branches'
+mutate_and_reject '.environments["native-iso-publication"].deployment_branches[0].name = "*"' 'environments.native-iso-publication.deployment_branches'
+mutate_and_reject '.environments["native-iso-publication"].deployment_branches += [{"type":"tag","name":"main"}]' 'environments.native-iso-publication.deployment_branches'
 mutate_and_reject 'del(.environments["boot-signing"])' 'environments.boot-signing'
 mutate_and_reject '.environments["boot-signing"].can_admins_bypass = true' 'environments.boot-signing.can_admins_bypass'
 mutate_and_reject '.environments["boot-signing"].deployment_branches[0].name = "*"' 'environments.boot-signing.deployment_branches'
@@ -201,6 +210,21 @@ with patch.object(audit.subprocess, "run", side_effect=fake_run):
         assert report["coverage"] == "partial" and report["unavailable"] == []
         assert any("repos/closure-labs/finite/rulesets/20912451.bypass_actors" in item
                    and "administrator CLI audit" in item for item in report["excluded"])
+        # A missing environment in a complete listing is drift, even if the
+        # read-only App cannot inspect ruleset bypass actors.
+        listing = responses["/environments?per_page=100&page=1"]
+        remaining = [e for e in listing["environments"] if e["name"] != "native-iso-publication"]
+        with patch.dict(listing, environments=remaining):
+            code, report = read_only_report()
+            assert code == 2 and report["coverage"] == "incomplete" and report["drift"] == []
+        with patch.dict(listing, total_count=len(remaining), environments=remaining), \
+                patch.dict(responses["/actions/permissions/selected-actions"], verified_allowed=True), \
+                patch.dict(responses["/actions/permissions/workflow"], can_approve_pull_request_reviews=True):
+            code, report = read_only_report()
+            assert code == 1 and report["status"] == "drift" and report["coverage"] == "partial"
+            assert report["drift"] == ["actions.selected_actions.verified_allowed",
+                                       "actions.workflow_permissions.can_approve_pull_request_reviews",
+                                       "environments.native-iso-publication"]
         # The exception applies only to this permission-sensitive field.
         detail["enforcement"] = "disabled"
         code, report = read_only_report()
