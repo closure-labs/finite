@@ -96,7 +96,7 @@ def payload_scope(payload):
 @lru_cache(maxsize=1)
 def retired_acceptances():
     """Exact pre-cutover accepted blobs only. These grant no authority in either scope."""
-    index = load_json(ROOT / 'automation/security/retired-acceptances.json')
+    index = load_json(ROOT / 'automation/security/retired/acceptances.json')
     # Pin the complete one-time inventory, including its source revision.
     # A later file edit must never be able to retire a live revocation.
     if canonical_hash(index) != 'b4c8afd18c094a4acc7da8bf247e06e02fbf906a08e299c8447e3b49a4d958aa':

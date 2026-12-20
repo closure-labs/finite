@@ -36,7 +36,7 @@ The merge queue rejects missing parents, cross-scope edges and competing
 leaves. Revocations inherit the exact scope and snapshot of the accepted
 parent. The controller compares open requests within that scope only.
 
-The [cutover inventory](../../automation/security/retired-acceptances.json)
+The [cutover inventory](../../automation/security/retired/acceptances.json)
 identifies all 104 unscoped acceptances at `c55343d3` by canonical identity
 and exact Git blob. There were no rejections or revocations at that revision.
 The verifier pins this inventory and rejects mismatches. These frozen files

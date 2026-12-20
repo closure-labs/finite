@@ -168,7 +168,7 @@ class AdmissionTests(unittest.TestCase):
             module.payload_scope(module.load_json(path)['payload'])
 
     def test_inventory_file_cannot_silently_retire_another_decision(self):
-        inventory = module.load_json(ROOT / 'automation/security/retired-acceptances.json')
+        inventory = module.load_json(ROOT / 'automation/security/retired/acceptances.json')
         inventory['records']['f' * 64] = 'a' * 40
         with patch.object(module, 'load_json', return_value=inventory), self.assertRaisesRegex(TechnicalError, 'reviewed cutover'):
             module.retired_acceptances.__wrapped__()
