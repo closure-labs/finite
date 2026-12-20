@@ -3,4 +3,15 @@ set -euo pipefail
 export FINITE_FOUNDATION_SOURCE="${FINITE_FOUNDATION_SOURCE:-/usr/share/finite/foundation}"
 export FINITE_FOUNDATION_METADATA="${FINITE_FOUNDATION_METADATA:-/usr/share/finite/foundation-source.json}"
 export FINITE_FOUNDATION_CATALOG="${FINITE_FOUNDATION_CATALOG:-/usr/share/finite/home-profile-catalog.json}"
-exec /usr/bin/python3 "$FINITE_FOUNDATION_SOURCE/scripts/home.py" init "$@"
+
+# Before the first activation no user profile supplies nh. Use the same
+# locked package as Foundation's home commands and keep capability probes offline.
+runner=()
+for arg in "$@"; do
+    if [[ $arg == --profile || $arg == --profile=* ]]; then
+        runner=("${FINITE_NIX_COMMAND:-nix}" shell --no-update-lock-file --no-write-lock-file
+                "path:$FINITE_FOUNDATION_SOURCE#lib.inputs.nixpkgs-weekly.legacyPackages.x86_64-linux.nh" --command)
+        break
+    fi
+done
+exec "${runner[@]}" /usr/bin/python3 "$FINITE_FOUNDATION_SOURCE/scripts/home.py" init "$@"

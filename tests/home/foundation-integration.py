@@ -14,6 +14,47 @@ CAPABILITIES = {"schema": 1, "initializeSchemas": [4], "normalizeSchemas": [4], 
 
 
 class FoundationIntegration(unittest.TestCase):
+    def test_bootstrap_uses_bundled_foundation_nh_only_for_profile_initialization(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / 'foundation'
+            (source / 'scripts').mkdir(parents=True)
+            (source / 'scripts/home.py').write_text(
+                'import json, shutil, sys\nprint(json.dumps([shutil.which("nh"), *sys.argv[1:]]))\n')
+            tools = root / 'tools'
+            tools.mkdir()
+            (tools / 'nh').touch(mode=0o755)
+            nix = root / 'selected-nix'
+            nix.write_text(f'#!{sys.executable}\n' + '''
+import os, sys
+expected = "path:" + os.environ["FINITE_FOUNDATION_SOURCE"] + "#lib.inputs.nixpkgs-weekly.legacyPackages.x86_64-linux.nh"
+assert sys.argv[1:6] == ["shell", "--no-update-lock-file", "--no-write-lock-file", expected, "--command"]
+if "NIX_FAILURE" in os.environ:
+    sys.exit(9)
+os.environ["PATH"] = os.path.join(os.environ["PATH"], "tools")
+os.execv(sys.argv[6], sys.argv[6:])
+''')
+            nix.chmod(0o755)
+            shim = root / 'home-init'
+            shim.write_text((ROOT / 'files/system/usr/libexec/finite/home-init').read_text().replace(
+                '/usr/bin/python3', sys.executable))
+
+            def initialize(*args, **overrides):
+                return subprocess.run([shutil.which('bash'), str(shim), *args], capture_output=True, text=True,
+                                      env=dict(os.environ, PATH=str(root), FINITE_FOUNDATION_SOURCE=str(source),
+                                               FINITE_NIX_COMMAND=str(nix), **overrides))
+
+            query = initialize('--capabilities', NIX_FAILURE='1')
+            self.assertEqual(query.returncode, 0, query.stderr)
+            self.assertEqual(json.loads(query.stdout), [None, 'init', '--capabilities'])
+            for args in (['--profile', 'a profile.json'], ['--check', '--profile=seed.yaml']):
+                result = initialize(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), [str(tools / 'nh'), 'init', *args])
+            failed = initialize('--profile', 'seed.yaml', NIX_FAILURE='1')
+            self.assertEqual(failed.returncode, 9)
+            self.assertEqual(failed.stdout, '')
+
     def test_shims_delegate_to_the_selected_source(self):
         with tempfile.TemporaryDirectory() as temp:
             source = Path(temp)
