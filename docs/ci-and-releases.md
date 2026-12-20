@@ -2,7 +2,7 @@
 
 For **Finite GNOME**, follow the [Dakota qualification and publication guide](dakota-physical-pilot.md#qualify-and-publish-an-image).
 The [CI audit](ci-cd-audit.md) traces recurring security decisions and describes
-the proposed transition from Vintage and Native.
+the transition from Vintage and Native.
 
 BlueBuild uses authenticated Bluefin and Bluefin DX `latest` manifests pinned
 as `image-version: latest@sha256:…`. The OSTree and native recipes for each
@@ -10,8 +10,8 @@ base share its channel and digest. The updater follows the channel recorded
 in the recipes. Each profile publishes independently to `ghcr.io/closure-labs/finite`.
 
 `finite-dev` and `finite-native-dev` follow Bluefin DX. Finite Vintage Dev (`finite-vintage-dev`)
-is the OSTree Dell XPS workstation channel and gets its own regular Dev
-updates. The standard profiles share the Bluefin Classic base. All four
+is the OSTree Dell XPS workstation channel. The standard profiles share
+the Bluefin Classic base. All four
 can reuse the same trusted Foundation payload when its derivation matches.
 
 For human findings decisions, start with [security review](security-review.md).
@@ -40,52 +40,43 @@ PR head; it grants no merge or publication approval.
 If a late review leaves an old rejection visible, use the [approval recheck](approval-recheck.md) action; periodic metadata reconciliation also repairs stale authority checks.
 
 [Build Finite](https://github.com/closure-labs/finite/actions/workflows/build.yml)
-runs on pull requests, merge groups, main pushes, daily schedules and manual
-dispatches. Each PR and assembled merge group runs the incoming secret scan,
-governed-tree checks, text and link checks, and the selected Nix/runtime
-contracts. A documentation-only change can skip the Nix aggregate. Image
-assembly, signing and production VM qualification begin on protected main.
+validates pull requests, merge groups and main pushes. It records review
+events separately for maintainer authority. Each PR and assembled merge group
+runs the incoming secret scan, governed-tree checks, text and link checks, and
+the selected Nix/runtime contracts. A documentation-only change can skip the
+Nix aggregate. Missing comparison data selects full validation. Renames include
+both paths.
 
-| Change or event | Image work on protected main |
+**Vintage and Native builds require manual dispatch.** Main pushes still
+check source changes, including recipe edits, release versions and security
+decisions. They skip legacy payload staging and image builds. Merging an
+approved release proposal still starts publication of the reviewed pair.
+Daily security audits continue on all four published channels. Operators must
+request rebuilds for new packages, base updates and security fixes.
+
+| Manual action on protected main | Result |
 | --- | --- |
-| Documentation or control-plane change | Reconcile outstanding image changes without forcing an image build |
-| Single accepted security snapshot | Keep source checks. Recover a candidate through its decision path. An audit alone requests no build |
-| Product recipe change | Select the affected product |
-| Nix or Foundation inputs | Compare the old and new payload derivations. A changed payload selects its consumers |
-| Shared system inputs | Select the affected OSTree and native products |
-| Daily schedule | Refresh both OSTree channels and the native developer channel |
-| New eligible release version | Qualify the two OSTree products and retain both ISOs for paired publication |
-| Merged release proposal | Publish the approved pair using its immutable products |
-| Manual native target | Qualify the requested native channel using its own sealing and media checks |
+| **Build Finite**, target `automatic` | Qualify both Vintage profiles and prepare a paired proposal when the version is eligible |
+| **Build Finite**, target `finite-vintage` or `finite-vintage-dev` | Qualify one Vintage channel, also selectable as `finite` or `finite-dev` |
+| **Build Finite**, target `finite-native` or `finite-native-dev` | Qualify one Native channel with its own sealing and media checks |
+| **Reconcile maintainer decisions**, `operation=resume-candidates` | Recover at most one Vintage channel after candidate approval |
+| **Update Bluefin upstream**, `legacy_operation=update` | Propose authenticated Classic and DX recipe pins |
+| **Update Bluefin upstream**, `legacy_operation=recover` | Check delivery against approved inputs and dispatch eligible channels with drift |
 
-The regular protected native publication channel is `finite-native-dev`.
-The standard native candidate remains available through explicit qualification.
-An open paired release proposal suppresses the version's forced qualification
-while ordinary image changes continue to select the affected channels.
-Ordinary main pushes also reconcile public image identities
-with the approved checkout, so a newer docs push cannot hide a superseded pending
-image build. A push adding only one validated acceptance leaves unrelated drift
-to scheduled recovery. A Vintage candidate uses the decision coordinator and a
-Native Dev candidate selects qualification directly. Independent release
-selection still applies. The daily schedule refreshes floating DNF and
-BlueBuild module inputs while retaining the approved base digests.
+For example, run `gh workflow run build.yml --ref main -f target=finite-vintage-dev`
+to qualify and publish Vintage Dev. Leave `manual_recovery`, `decision_request`
+and `recovery_revision` at their defaults for direct builds. The recovery
+workflows supply a marker and a decision or revision binding so requests from
+older automated controllers stop before image selection. Every publication
+still requires current security evidence, applicable human decisions and
+successful qualification.
 
-Before rebuilding an older Vintage candidate, the decision coordinator checks
-for an open paired review from a build of the current main revision. It defers
-only the channel whose fresh scan matches the proposal and shows new or
-worsened findings for the current build inputs. It records no dispatch or
-approval. The next reconciliation checks again. Closing the review, stale
-evidence or changed inputs restore normal recovery. A compatible retained
-candidate can still resume through its existing checks.
-
-A pending public audit can cover a later candidate's findings and prevent
-a duplicate review. The audit identifies the published digest, so accepting
-it cannot resume that candidate. The four-hour Bluefin poll can recover a
-drifted image. Otherwise wait for the daily refresh of the channels listed
-above or dispatch **Build Finite** on main for the affected channel.
-Native Stable still requires explicit qualification.
-Missing comparison data selects full validation. Renames include both paths,
-so moving an image input into documentation still triggers image builds.
+Before rebuilding an older Vintage candidate, the coordinator checks for an
+open paired candidate review from a build of the current main revision. It
+defers only the channel whose fresh scan matches that proposal and shows new
+or worsened findings for the current build inputs. A compatible retained
+candidate can still resume through its existing checks. Run recovery again
+for the next channel. A published audit cannot authorize a candidate build.
 
 Governed workflow, signing, policy and tooling updates require an eligible
 submitter as well as human review. Official Dependabot remains the author of
@@ -200,21 +191,11 @@ timeout and three download attempts. The stall timeout measures inactivity,
 not total transfer duration. Verbose Nix output reports fetch and evaluation
 activity during checks; test and evaluation failures remain fatal.
 
-For Nix changes, CI evaluates `image-payload.drvPath` at the base revision and the actual checked-out
-PR, merge-queue or main revision. These identities include their declared Nix
-dependencies. Matching identities skip the corresponding image rebuilds;
-changed identities select the payload consumers. Evaluation uses the committed lock file and records both identities
-in the job summary. It evaluates the dependency graph without building payloads.
-
-The Nix comparison adds to images selected by recipe and system-file changes.
-An evaluation failure selects all products. The daily full build also
-checks floating package and BlueBuild inputs outside Nix's dependency graph.
-
-The premerge gate validates the source change and its selected product plan.
-On protected main, both image formats share the payload producer. Each image
-retains its own digest and boot evidence before its channel can advance.
-Action pin changes run source checks. Recipe, shared filesystem and boot changes
-in the same diff still select their affected products.
+The premerge and main source checks retain the affected product plan for
+recipe, shared filesystem, boot and Nix inputs. Only a manual build selects
+images for assembly. Both image formats share the payload producer on protected
+main. Each image retains its own digest and boot evidence before its channel
+can advance.
 
 Hosted checks evaluate the aggregate derivation in one process, then build that
 exact derivation in a separate process. This releases the Home Manager evaluation
@@ -223,7 +204,7 @@ build retries reuse the evaluated derivation. The successful aggregate remains
 rooted for post-job cache collection. Job summaries report evaluation and build
 time separately, including retries; no lock updates are allowed during evaluation.
 
-The required `CI gate` runs for every event. It requires success from selected
+The required `CI gate` runs for each source check and manual build. It requires success from selected
 jobs and verifies that other jobs were explicitly skipped. Failures,
 cancellations and missing selection outputs block merging. Merge-queue checks
 use the queue's base and proposed merge revisions.
@@ -309,13 +290,16 @@ advance when its exact digest verifies. The check evidence records each held
 digest and the retained pin. Other signature, registry and metadata failures
 stop the proposal.
 
-Changed digests produce one `automation/decider-update-bluefin` PR. The
+Scheduled runs observe both families and can propose GNOME qualification.
+The default manual choice, `legacy_operation=observe`, behaves the same way.
+Run `gh workflow run update-bluefin.yml --ref main -f legacy_operation=update`
+to propose changed legacy digests in one `automation/decider-update-bluefin` PR. The
 configured Decider App opens it and supplies the commit author and committer
 identity. The dedicated branch keeps earlier human-authored
 `automation/update-bluefin` PRs intact. A separate queue credential requests
 native auto-merge on the exact current App-authored PR head. Required checks
-and maintainer authority still apply. Existing change selection builds only the
-profiles whose foundation digest changed. A successful short resolution job records the
+and maintainer authority still apply. After the PR merges, dispatch a build
+or request recovery to publish updated images. The resolution job records the
 observed digests and check time in its summary and a 14-day evidence artifact,
 independently of the longer PR validation job. Observation, proposal validation,
 and recovery use independent concurrency groups. A proposal rechecks the observed
@@ -329,22 +313,21 @@ qualification eligible. The updater workflow, resolver, recipe pins and trust
 policy remain release inputs for this check. Maintainer approval still covers
 the exact governed PR and merge-queue trees.
 
-A separate job checks all four profiles against the approved image inputs on
-main independently of upstream observation and PR validation. It
-reports missing or mismatched tags and differences between each Vintage tag and its compatibility aliases.
+A manual `legacy_operation=recover` request checks all four profiles against
+the approved image inputs on main independently of upstream observation and
+PR validation. It reports missing or mismatched tags and differences between each Vintage tag and its compatibility aliases.
 It dispatches per-profile recovery for `finite`, `finite-dev`, and
 `finite-native-dev` when that profile has no matching active publication.
 If a run at the same revision is still selecting the relevant publication jobs,
-recovery defers that profile until the next check. Matching labels and alias
+recovery defers that profile until the next manual request. Matching labels and alias
 digests require Finite signature verification before the report marks delivery
 `signed-current`. An unverifiable signature is reported as `signature-unverified`
 and does not trigger an automatic replacement. The status describes the signed
 public image observed in GHCR. Promotion receipts remain the record of how it
 was published.
 Each dispatch records the main revision it observed. Native stable drift is
-reported as `awaiting-protected-qualification`. Failed post-merge publication can
-be retried on the next poll. Ordinary code changes and floating dependencies
-retain the daily full-build safety net.
+reported as `awaiting-protected-qualification`. Use **Build Finite** with
+`target=finite-native` to qualify it explicitly.
 
 Registry reads use four attempts at most, each bounded to 30 seconds, with 2, 4
 and 8-second retry delays for transient errors. Authentication failures, invalid
@@ -395,10 +378,8 @@ the merge queue until qualification succeeds and a human approves the exact head
 runs daily at 07:11 UTC. It requires both the Classic and DX signature
 confirmation and a successful Dakota check in the last 24 hours. The two
 jobs may succeed in separate runs, even if proposal validation fails.
-GitHub can delay scheduled
-workflows; this monitor exposes stale checks when it runs but cannot guarantee
-alerts during a platform-wide Actions outage. The daily full build remains at
-08:17 UTC.
+GitHub can delay scheduled workflows. This monitor exposes stale checks when
+it runs but cannot guarantee alerts during a platform-wide Actions outage.
 
 To inspect state locally without publishing or dispatching workflows:
 
@@ -406,10 +387,10 @@ To inspect state locally without publishing or dispatching workflows:
 nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py reconcile
 ```
 
-To run the same per-profile recovery pass on GitHub:
+To request per-profile recovery builds on GitHub, run
 
 ```bash
-gh workflow run update-bluefin.yml --ref main
+gh workflow run update-bluefin.yml --ref main -f legacy_operation=recover
 ```
 
 [Dakota stable installer UKI tracker](https://github.com/closure-labs/finite/actions/workflows/dakota-uki-watch.yml)
@@ -469,8 +450,9 @@ entry through the protected queue.
 
 1. Update `VERSION` and add a dated entry to `CHANGELOG.md` in a PR. The version
    also identifies the staged Home Manager template.
-2. Pass `CI gate` and merge through the queue. Wait for successful signed main
-   builds, exact-digest qualification and promotion for the selected channels.
+2. Pass `CI gate` and merge through the queue. Run
+   `gh workflow run build.yml --ref main -f target=automatic`. Wait for signed
+   builds, exact-digest qualification and promotion for both Vintage channels.
 3. **Build Finite** starts its **Prepare release** job after both
    images qualify at the same revision with preserved ISOs. It creates one
    immutable proposal for tags such as `finite-0.8.2` and `finite-dev-0.8.2`, or
@@ -490,8 +472,8 @@ signed-checksum assets, and resolve to the same source commit. A partial stable
 release cannot start the cycle. The PR changes only `VERSION` and `CHANGELOG.md`,
 adding the development notice and an initial versioned entry. It must pass the
 normal queue. The scheduled health run can recover a missed development PR.
-Once merged, both images build and qualify before a separate paired prerelease
-proposal is prepared for review.
+Once merged, dispatch **Build Finite** with `target=automatic` to qualify
+both images and prepare a separate paired prerelease proposal for review.
 
 Prereleases set GitHub's `prerelease` flag and explicitly disable `make_latest`
 through the [GitHub release API](https://docs.github.com/en/rest/releases/releases#create-a-release).
@@ -509,8 +491,9 @@ newer partial, reserved-tag or visible draft stable pair blocks preparation inst
 to an older pair. A skipped prerelease never supplies the stable baseline, and
 its payload, tags, assets and version reservation retain their original identity.
 
-The channel tags continue to receive daily builds. Release records identify
-specific source revisions and image digests for reproducibility.
+Release records identify specific source revisions and image digests for
+reproducibility. Channel tags stay on their last successful promotion between
+manual builds.
 
 ## Maintain dependencies and repository policy
 
@@ -724,7 +707,8 @@ Source lookups use at most four GET attempts, with a 30-second attempt timeout,
 at 2, 4 and 8 seconds; a larger `Retry-After` is honored only if it fits within
 the budget. Authentication, permission and malformed-release errors fail without
 retrying. Missing future branches or HTTP 404 mirrors report no change; outages
-fail the update. Existing Determinate pins are replaced only after complete,
+fail the update. The weekly Determinate job checks backport status. Request
+a manual run for a legacy pin update. Pins change only after complete,
 nonempty asset downloads and metadata validation.
 
 Lock generation preserves file content and appends a missing final newline
@@ -813,7 +797,7 @@ Super Admin; covered findings continue unattended. The
 [rollout status](ci-maintainer-decisions.md#bootstrap-and-cutover) identifies the
 activation boundary. Technical verification failures stop publication.
 
-**Audit published image security** rescans both active channels daily and can
+**Audit published image security** rescans all four published channels daily and can
 run manually. CL Decider monitors audit health and maintains a recovery issue.
 Release preparation also collects fresh scan evidence for its exact digest.
 
@@ -875,8 +859,9 @@ state. Unexpected file types fail with a named diagnostic.
 **Delivery and decision pipeline health** runs every six hours and on demand.
 Its read-only publisher monitor and its separate issue reporter run independently.
 The summary links the latest recorded qualification and promotion for
-all four channels, reports failing jobs, and flags legacy promotions at least
-36 hours old. Native Stable and Native Dev report observed VM and promotion jobs
+all four channels and reports failing jobs. Manual channels have no promotion
+deadline. Missing signed public audits still trigger alerts. Native Stable
+and Native Dev report observed VM and promotion jobs
 from the same bounded main build history, with links to exact run attempts. The
 latest run's phase states appear alongside older successful observations, so a
 skipped phase remains separate from the last recorded success. Check the
@@ -890,8 +875,8 @@ partial and missing publishers make health fail even when builds succeeded;
 native environment approval waits are informational blockers. These observations
 never authorize approval or publication. See [publication recovery](release-set-controller.md#upload-and-publication-recovery).
 
-For a new stable `VERSION` such as `0.8.2`, trusted main builds select both
-images and force fresh qualification. After both profiles succeed and preserve
+For a new stable `VERSION` such as `0.8.2`, dispatch **Build Finite** on main
+with `target=automatic` to select both images and force fresh qualification. After both profiles succeed and preserve
 their qualified ISOs at that revision, **Build Finite** proceeds directly to
 **Prepare release**. Preparation checks readiness before
 installing tools or downloading products. A development version such as
@@ -907,7 +892,7 @@ qualified producer at the same revision. Use `RUN_ID/ATTEMPT` to select the
 original attempt after a failed-job rerun. Its CI gate, both promotions, both
 qualifications and ISO artifacts must match. A failure confined to the separate
 native lane or the subsequent release preparation can be recovered this way.
-If the original OSTree producer failed, start a fresh automatic main build.
+If the original OSTree producer failed, dispatch a fresh main build with `target=automatic`.
 Paired preparation can reuse authenticated inventory bytes from trusted main
 builds; vulnerability databases, findings and policy results are scanned anew.
 

@@ -173,6 +173,24 @@ class BluefinTests(unittest.TestCase):
         self.assertEqual(upstream.recipe('finite-native', self.root)['digest'], NEW)
         self.assertEqual(upstream.recipe('finite-dev', self.root)['digest'], self.approved['finite-dev']['digest'])
 
+    def test_upstream_schedule_observes_both_families_but_only_proposes_gnome(self):
+        workflow = yaml.safe_load((ROOT / '.github/workflows/update-bluefin.yml').read_text())
+        events = workflow.get('on', workflow.get(True))
+        self.assertIn('schedule', events)
+        operation = events['workflow_dispatch']['inputs']['legacy_operation']
+        self.assertEqual(operation['default'], 'observe')
+        self.assertEqual(operation['options'], ['observe', 'update', 'recover'])
+        jobs = workflow['jobs']
+        protected = "github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main'"
+        for job in ('check', 'dakota'):
+            self.assertEqual(jobs[job]['if'], protected)
+        self.assertEqual(jobs['dakota-proposal']['needs'], 'dakota')
+        self.assertEqual(jobs['dakota-proposal']['if'], protected + " && needs.dakota.outputs.changed == 'true'")
+        self.assertEqual(jobs['update']['if'], "github.event_name == 'workflow_dispatch' && "
+                         "inputs.legacy_operation == 'update' && needs.check.outputs.changed == 'true'")
+        self.assertEqual(jobs['recover']['if'], "github.event_name == 'workflow_dispatch' && "
+                         "inputs.legacy_operation == 'recover' && " + protected)
+
     def test_observation_and_recovery_do_not_queue_behind_proposal_validation(self):
         workflow = yaml.safe_load((ROOT / '.github/workflows/update-bluefin.yml').read_text())
         self.assertNotIn('concurrency', workflow)
@@ -514,7 +532,7 @@ class BluefinTests(unittest.TestCase):
             self.assertEqual(states['finite-native-dev'], 'dispatched')
             run.assert_called_once_with(['gh', 'workflow', 'run', 'build.yml', '--repo', upstream.PROJECT,
                                          '--ref', 'main', '-f', 'target=finite-native-dev',
-                                         '-f', 'recovery_revision=' + REVISION], check=True, timeout=90)
+                                         '-f', 'manual_recovery=true', '-f', 'recovery_revision=' + REVISION], check=True, timeout=90)
 
     def test_automatic_run_defers_only_unresolved_lanes_before_matrix_jobs_appear(self):
         pending = {'finite', 'finite-dev', 'finite-native-dev'}

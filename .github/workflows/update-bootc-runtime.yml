@@ -1,7 +1,5 @@
 name: Update native bootc to an official release
 on:
-  schedule:
-    - cron: "47 8 * * *"
   workflow_dispatch:
 permissions:
   contents: read
@@ -68,7 +66,7 @@ jobs:
             verifying that its immutable tag commit contains the XBOOTLDR fix.
             Verifies the archive version and records its source checksum.
 
-            Both profiles and the installer consume the same runtime source.
+            Both Native profiles and the Native installer consume this runtime.
             Normal pull-request checks and protected review still apply.
       - name: Clear queue credential
         if: always() && steps.queue-credentials.outcome != 'skipped'

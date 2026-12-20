@@ -3,8 +3,10 @@
 import json
 import fnmatch
 import importlib.util
+import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -161,15 +163,65 @@ class DeliveryPolicy(unittest.TestCase):
             with self.subTest(operation=forbidden):
                 self.assertNotIn(forbidden, helper)
 
-    def test_reconciliation_is_added_only_at_trusted_push_boundary(self):
-        steps = workflow('build')['jobs']['impact']['steps']
+    def test_automatic_events_preserve_checks_without_selecting_legacy_images(self):
+        build = workflow('build')
+        events = build.get('on', build.get(True))
+        self.assertEqual(events['push'], {'branches': ['main']})
+        self.assertNotIn('schedule', events)
+        jobs = build['jobs']
+        steps = jobs['impact']['steps']
         reconcile = next(step for step in steps if step.get('id') == 'reconcile')
-        self.assertEqual(reconcile['if'], "steps.target.outputs.publication_only != 'true' && steps.impact.outputs.acceptance_only != 'true' && (inputs.reconcile || (github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.event_name == 'push'))")
+        self.assertEqual(reconcile['if'], "github.event_name == 'workflow_dispatch' && inputs.reconcile")
         setup = next(step for step in steps if step.get('uses', '').endswith('/setup-nix'))
         self.assertEqual(setup['if'], reconcile['if'])
         self.assertEqual(reconcile['env']['IMPACT'], '${{ toJSON(steps.impact.outputs) }}')
         impact = next(step for step in steps if step.get('id') == 'impact')
         self.assertEqual(impact['if'], "${{ !inputs.reconcile && steps.target.outputs.selected != 'true' }}")
+
+        release = next(step for step in steps if step.get('id') == 'release')
+        self.assertTrue(release['if'].startswith("github.event_name == 'workflow_dispatch' && "))
+        # Merging an approved packet can still publish existing signed bytes.
+        self.assertIn("needs.impact.outputs.proposal != ''", jobs['release-prepare']['if'])
+        checks = {step.get('id'): step for step in jobs['checks']['steps']}
+        self.assertEqual(checks['selection']['if'], "github.event_name == 'workflow_dispatch'")
+        self.assertEqual(checks['native']['if'],
+                         "github.event_name == 'workflow_dispatch' && github.repository == 'closure-labs/finite' && "
+                         "github.ref == 'refs/heads/main' && (inputs.target == 'finite-native' || inputs.target == 'finite-native-dev')")
+        self.assertEqual(jobs['gate']['env']['TRUSTED_PUBLICATION'],
+                         "${{ github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && "
+                         "github.event_name == 'workflow_dispatch' }}")
+
+    def test_obsolete_automatic_recovery_requests_stop_before_selection(self):
+        build = workflow('build')
+        events = build.get('on', build.get(True))
+        marker = events['workflow_dispatch']['inputs']['manual_recovery']
+        self.assertEqual(marker['type'], 'boolean')
+        self.assertIs(marker['default'], False)
+        steps = build['jobs']['impact']['steps']
+        guard = next(step for step in steps if step.get('name') == 'Validate decision reconciliation request')
+        self.assertLess(steps.index(guard), next(i for i, step in enumerate(steps) if step.get('id') == 'target'))
+        self.assertEqual(guard['env']['MANUAL_RECOVERY'], '${{ inputs.manual_recovery || false }}')
+        # Nix provides Bash on the build PATH, outside /bin and /usr/bin.
+        env = {'PATH': os.environ['PATH'],
+               'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_REPOSITORY': 'closure-labs/finite',
+               'GITHUB_REF': 'refs/heads/main', 'GITHUB_ACTOR': 'decider[bot]', 'DECISION_REQUEST': '',
+               'RECOVERY_REVISION': '', 'MANUAL_RECOVERY': 'false'}
+
+        def allowed(**change):
+            return subprocess.run(['bash', '-eu', '-c', guard['run']], env=env | change, capture_output=True).returncode == 0
+
+        self.assertTrue(allowed(GITHUB_ACTOR='maintainer'))
+        self.assertTrue(allowed(GITHUB_EVENT_NAME='push'))
+        self.assertFalse(allowed())  # old unbound consolidation or scan refresh
+        self.assertFalse(allowed(MANUAL_RECOVERY='true'))
+        for binding in ({'DECISION_REQUEST': 'a' * 64},
+                        {'GITHUB_ACTOR': 'github-actions[bot]', 'RECOVERY_REVISION': 'b' * 40}):
+            for marker in ('', 'false', '1', 'True'):
+                self.assertFalse(allowed(**binding, MANUAL_RECOVERY=marker))
+            self.assertTrue(allowed(**binding, MANUAL_RECOVERY='true'))
+            self.assertFalse(allowed(**binding, MANUAL_RECOVERY='true', GITHUB_EVENT_NAME='push'))
+        self.assertFalse(allowed(MANUAL_RECOVERY='true', DECISION_REQUEST='invalid'))
+        self.assertFalse(allowed(MANUAL_RECOVERY='true', DECISION_REQUEST='a' * 64, GITHUB_REF='refs/heads/other'))
 
     def test_audit_is_read_only_and_never_uses_update_credential(self):
         audit = workflow('repository-security')

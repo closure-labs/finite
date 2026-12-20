@@ -60,7 +60,11 @@ jobs:
 
       - name: Resolve latest Determinate Nix release
         id: resolve
-        if: steps.backport.outputs.status == 'released' || steps.backport.outputs.status == 'retired'
+        # The weekly watcher reports evidence only. A manual run rechecks
+        # upstream before it can propose any Vintage or Native pin change.
+        if: >-
+          github.event_name == 'workflow_dispatch' &&
+          (steps.backport.outputs.status == 'released' || steps.backport.outputs.status == 'retired')
         env:
           # Set only for the exact release the watcher proved; the updater then
           # bumps to it and sets nativeBackport to null in the same change.

@@ -87,7 +87,7 @@ class AdmissionTests(unittest.TestCase):
                     'runId': '1', 'runAttempt': '1', 'headSha': 'a' * 40,
                     'artifacts': [{'id': 10, 'name': 'security-finite-1-1', 'digest': 'sha256:' + 'c' * 64}]}
         return {'schema': 1, 'kind': 'security-revocation' if disposition == 'revoked' else 'security-findings',
-                'payload': {'profiles': profiles, 'findings': findings, 'disposition': disposition,
+                'payload': {'reviewScope': 'candidate', 'profiles': profiles, 'findings': findings, 'disposition': disposition,
                             'supersedes': supersedes or [], 'rationale': 'Reviewed actual exposure',
                             'packet': {'reference': 'ghcr.io/closure-labs/finite-decisions@sha256:' + 'd' * 64,
                                        'sha256': 'e' * 64, 'producer': producer}}}
@@ -101,6 +101,92 @@ class AdmissionTests(unittest.TestCase):
 
     def verify(self, current=None, profile='finite', **options):
         return module.verify(current or scan(), profile, 'closure-labs/finite', 'finite-review[bot]', self.records, **options)
+
+    def audit(self, **kwargs):
+        proposal = self.proposal(**kwargs)
+        proposal['payload']['reviewScope'] = 'published-audit'
+        proposal['payload']['packet']['producer']['workflow'] = 'image-security.yml'
+        return proposal
+
+    def test_audit_never_authorizes_signing_even_for_identical_findings(self):
+        audit = self.write(self.audit())
+        self.assertEqual(self.verify()['status'], 'review-required')
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.verify(scope='published-audit')['decision']['proposalHash'], audit)
+        candidate = self.write(self.proposal())
+        self.assertEqual(self.verify()['decision']['proposalHash'], candidate)
+        self.assertEqual(self.verify(scope='published-audit')['decision']['proposalHash'], audit)
+
+    def test_candidate_never_covers_audit_and_revocation_cannot_fall_back_to_audit(self):
+        candidate = self.write(self.proposal())
+        self.assertEqual(self.verify(scope='published-audit')['status'], 'review-required')
+        self.write(self.audit())
+        self.write(self.proposal('revoked', [candidate]))
+        self.assertEqual(self.verify()['status'], 'revoked')
+        self.assertEqual(self.verify(scope='published-audit')['status'], 'covered')
+
+    def test_rejected_audit_remains_rejected_after_candidate_acceptance(self):
+        self.write(self.audit(disposition='rejected'))
+        self.write(self.proposal())
+        self.assertEqual(self.verify(scope='published-audit')['status'], 'rejected')
+        self.assertEqual(self.verify()['status'], 'covered')
+
+    def test_new_approval_cannot_supersede_a_record_in_the_other_scope(self):
+        audit = self.write(self.audit())
+        self.write(self.proposal(supersedes=[audit]))
+        for scope in ('candidate', 'published-audit'):
+            with self.assertRaisesRegex(TechnicalError, 'different review scope'):
+                self.verify(scope=scope)
+        self.assertEqual(self.calls, [])
+
+    def test_unknown_or_unscoped_records_cannot_bootstrap_acceptance(self):
+        for scope in (None, 'future', 'published-audit'):
+            proposal = self.proposal()
+            if scope is None:
+                del proposal['payload']['reviewScope']
+            else:
+                proposal['payload']['reviewScope'] = scope
+            with self.assertRaises(TechnicalError):
+                module.validate_proposal(proposal, 'closure-labs/finite')
+        with self.assertRaises(TechnicalError):
+            self.verify(scope='legacy')
+
+    def test_retirement_snapshot_is_exclusively_pre_cutover_acceptances(self):
+        directory = ROOT / 'automation/decisions/security'
+        retired = module.retired_acceptances()
+        self.assertEqual(len(retired), 104)
+        for identity, expected in retired.items():
+            raw = (directory / (identity + '.json')).read_bytes()
+            self.assertEqual(hashlib.sha1(b'blob ' + str(len(raw)).encode() + b'\0' + raw).hexdigest(), expected)
+            proposal = module.authority.decode_document(raw)
+            self.assertEqual(canonical_hash(proposal), identity)
+            self.assertEqual(proposal['kind'], 'security-findings')
+            self.assertEqual(proposal['payload']['disposition'], 'accepted')
+            self.assertNotIn('reviewScope', proposal['payload'])
+        # A stale proposal merged alongside the cutover must fail validation.
+        for path in module.active_paths(directory):
+            module.payload_scope(module.load_json(path)['payload'])
+
+    def test_inventory_file_cannot_silently_retire_another_decision(self):
+        inventory = module.load_json(ROOT / 'automation/security/retired/acceptances.json')
+        inventory['records']['f' * 64] = 'a' * 40
+        with patch.object(module, 'load_json', return_value=inventory), self.assertRaisesRegex(TechnicalError, 'reviewed cutover'):
+            module.retired_acceptances.__wrapped__()
+
+    def test_retired_records_require_fresh_reviews_and_no_historical_api_reads(self):
+        identity = next(iter(module.retired_acceptances()))
+        file = self.records / (identity + '.json')
+        file.write_bytes((ROOT / 'automation/decisions/security' / file.name).read_bytes())
+        for scope in ('candidate', 'published-audit'):
+            self.assertEqual(self.verify(scope=scope)['status'], 'review-required')
+        self.assertEqual(self.calls, [])
+        tree = self.tree()
+        tree['tree'][0]['sha'] = 'a' * 40
+        with patch.object(self, 'tree', return_value=tree), self.assertRaisesRegex(TechnicalError, 'changed a retired'):
+            self.verify()
+        file.write_bytes(file.read_bytes() + b' ')
+        with self.assertRaisesRegex(TechnicalError, 'cutover inventory'):
+            self.verify()
 
     def chain(self, length=8):
         identities = []

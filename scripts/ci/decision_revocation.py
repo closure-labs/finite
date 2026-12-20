@@ -12,7 +12,7 @@ def records(repository, directory):
     directory = Path(directory)
     if directory.is_symlink() or not directory.is_dir():
         raise ValueError('Revocation requires an existing regular decision ledger')
-    paths = sorted(directory.glob('*.json'))
+    paths = security_admission.active_paths(directory)
     if len(paths) > 10000:
         raise ValueError('Revocation ledger exceeds record bound')
     result = {}
@@ -25,6 +25,7 @@ def records(repository, directory):
         if path.name != identity + '.json':
             raise ValueError('Revocation parent filename does not bind its contents')
         result[identity] = proposal
+    security_admission.validate_scopes(result)
     return result
 
 
@@ -39,14 +40,16 @@ def validate(proposal, repository, bot_login, records_path=ROOT / 'automation/de
     parent = ledger[identity]
     if parent['payload']['disposition'] != 'accepted':
         raise ValueError('Revocation target must be accepted')
-    for field in ('profiles', 'findings', 'packet'):
+    for field in ('reviewScope', 'profiles', 'findings', 'packet'):
         if payload[field] != parent['payload'][field]:
             raise ValueError('Revocation cannot replace, narrow or expand the accepted snapshot')
-    # The accepted parent must be the unique current leaf for every scope it
-    # covers. Ignore this proposal itself if validating after it was merged.
+    # Each profile can have independent candidate and published-audit leaves.
+    # Exclude only this revocation when validating it after merge.
     own = canonical_hash(proposal)
     for profile in payload['profiles']:
-        relevant = {key for key, item in ledger.items() if profile in item['payload']['profiles'] and key != own}
+        relevant = {key for key, item in ledger.items()
+                    if key != own and item['payload']['reviewScope'] == payload['reviewScope']
+                    and profile in item['payload']['profiles']}
         superseded = {key for item_id in relevant for key in ledger[item_id]['payload']['supersedes'] if key in relevant}
         if relevant - superseded != {identity}:
             raise ValueError('Revocation target is no longer the unique active accepted decision')

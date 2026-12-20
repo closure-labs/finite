@@ -214,7 +214,7 @@ class Reconciliation(unittest.TestCase):
         policy.write_text(json.dumps({'mode': 'maintainer-decision'}))
         self.origin = {'workflow': 'build.yml', 'runId': 123, 'runAttempt': 1, 'headSha': SHA}
         proposal = {'schema': 1, 'kind': 'security-findings',
-                    'payload': {'profiles': ['finite'], 'supersedes': [],
+                    'payload': {'reviewScope': 'candidate', 'profiles': ['finite'], 'supersedes': [],
                                 'packet': {'reference': 'packet', 'sha256': 'c' * 64, 'producer': self.origin}}}
         self.identity = reconcile.canonical_hash(proposal)
         self.proposal = proposal
@@ -245,6 +245,7 @@ class Reconciliation(unittest.TestCase):
                         patch.object(reconcile, 'verify', side_effect=self.verify),
                         patch.dict(os.environ, {'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': 'closure-labs/finite',
                                                 'GITHUB_REF': 'refs/heads/main', 'GITHUB_SHA': SHA,
+                                                'GITHUB_EVENT_NAME': 'workflow_dispatch', 'DECISION_OPERATION': 'resume-candidates',
                                                 'FINITE_REVIEW_BOT_LOGIN': 'finite-decisions[bot]'})]
         for item in self.patches:
             item.start()
@@ -268,20 +269,18 @@ class Reconciliation(unittest.TestCase):
         self.identity = reconcile.canonical_hash(self.proposal)
         (ledger / (self.identity + '.json')).write_text(json.dumps(self.proposal))
 
-    def test_published_audit_checks_authority_without_creating_candidate_work(self):
+    def test_published_audit_is_never_a_recovery_candidate(self):
         for prefix in ('', '.github/workflows/'):
             self.origin['workflow'] = prefix + 'image-security.yml'
+            self.proposal['payload']['reviewScope'] = 'published-audit'
             self.two_profile_proposal()
             with self.subTest(prefix=prefix), patch.object(reconcile, 'build_inputs') as inputs:
-                self.assertEqual(self.execute(), [{'profile': profile, 'status': 'published-audit'}
-                                                  for profile in reconcile.controller.PROFILES])
+                self.assertEqual(self.execute(), [])
                 inputs.assert_not_called()
                 self.assertEqual(self.dispatched, [])
                 self.assertIsNone(self.journal.state)
-        self.assertEqual(self.verifications, 4)
-        self.verify_results = [{'status': 'covered', 'decision': {'proposalHash': 'f' * 64}}]
-        with self.assertRaisesRegex(ValueError, 'authenticated active decision'):
-            self.execute()
+        self.assertEqual(self.verifications, 0)
+        self.assertEqual(self.fetches, [])
 
     def test_enabled_observations_preserve_two_profile_behavior_and_cleanup(self):
         self.two_profile_proposal()
@@ -564,6 +563,7 @@ class Reconciliation(unittest.TestCase):
         self.assertEqual(self.verifications, 2)
         self.assertEqual(self.dispatched[0]['inputs']['resume_run'], '123')
         self.assertEqual(self.dispatched[0]['inputs']['resume_digest'], IMAGE.split('@')[1])
+        self.assertIs(self.dispatched[0]['inputs']['manual_recovery'], True)
         self.assertRegex(self.dispatched[0]['inputs']['decision_request'], r'^[0-9a-f]{64}$')
         self.assertEqual(self.journal.state['status'], 'dispatched')
 
@@ -736,7 +736,7 @@ class Reconciliation(unittest.TestCase):
     def test_incompatible_retained_candidate_dispatches_fresh_build(self):
         reconcile.current_build_identity.return_value = 'v1:' + 'a' * 64
         self.assertEqual(self.execute()[0]['status'], 'dispatched')
-        self.assertEqual(set(self.dispatched[0]['inputs']), {'target', 'decision_request'})
+        self.assertEqual(set(self.dispatched[0]['inputs']), {'target', 'decision_request', 'manual_recovery'})
         self.assertEqual(self.verifications, 2)
 
     def pending_candidate(self):
@@ -762,7 +762,7 @@ class Reconciliation(unittest.TestCase):
         scan = dict(self.native_scan, observations=[observation])
         for profile in controller.PROFILES:
             findings.extend(controller.normalize_findings(scan, profile))
-        payload = {'profiles': list(controller.PROFILES), 'supersedes': [self.identity], 'findings': findings,
+        payload = {'reviewScope': 'candidate', 'profiles': list(controller.PROFILES), 'supersedes': [self.identity], 'findings': findings,
                    'disposition': 'accepted', 'rationale': 'Review candidate',
                    'packet': {'reference': 'ghcr.io/closure-labs/finite-decisions@sha256:' + '1' * 64,
                               'sha256': 'a' * 64, 'producer': origin}}
@@ -847,7 +847,7 @@ class Reconciliation(unittest.TestCase):
         reconcile.current_build_identity.return_value = 'v1:' + 'a' * 64
         self.execute()
         self.assertEqual(len(self.dispatched), 2)
-        self.assertEqual(set(self.dispatched[-1]['inputs']), {'target', 'decision_request'})
+        self.assertEqual(set(self.dispatched[-1]['inputs']), {'target', 'decision_request', 'manual_recovery'})
         self.assertNotEqual(first, self.dispatched[-1]['inputs']['decision_request'])
         self.execute()
         self.assertEqual(len(self.dispatched), 2)
@@ -880,6 +880,16 @@ class Reconciliation(unittest.TestCase):
         self.assertEqual(self.execute()[0]['status'], 'review-required')
         self.assertEqual(self.journal.calls, 0)
         self.assertEqual(self.dispatched, [])
+
+    def test_automatic_events_cannot_recover_legacy_candidates(self):
+        for event, operation in (('push', 'resume-candidates'), ('schedule', 'resume-candidates'),
+                                 ('workflow_run', 'resume-candidates'), ('workflow_dispatch', 'reconcile')):
+            with self.subTest(event=event), patch.dict(os.environ, GITHUB_EVENT_NAME=event, DECISION_OPERATION=operation):
+                with self.assertRaisesRegex(ValueError, 'explicit manual dispatch'):
+                    self.execute()
+        self.assertEqual(self.dispatched, [])
+        self.assertEqual(self.fetches, [])
+        self.assertEqual(self.journal.calls, 0)
 
     def test_untrusted_context_stops_before_api_or_packet_fetch(self):
         with patch.dict(os.environ, {'GITHUB_REF': 'refs/heads/branch'}), self.assertRaises(ValueError): self.execute()

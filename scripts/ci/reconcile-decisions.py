@@ -18,7 +18,7 @@ import decision_controller as controller
 import decision_packets
 from recovery_completion import completion, current_build_identity
 from release_set import GitHubClient
-from security_admission import authority, validate_proposal, verify
+from security_admission import CANDIDATE, active_paths, authority, validate_proposal, validate_scopes, verify
 from security_decisions import canonical_hash, load_json
 
 
@@ -224,6 +224,8 @@ def reconcile(now=time.time, observer=None, historical_workers=1):
 
 def _reconcile(now, observer, historical_workers=1):
     controller.trusted_context()
+    if os.environ.get('GITHUB_EVENT_NAME') != 'workflow_dispatch' or os.environ.get('DECISION_OPERATION') != 'resume-candidates':
+        raise ValueError('Candidate recovery requires an explicit manual dispatch')
     mode = load_json(controller.ROOT / 'automation/security/image-policy.json').get('mode', 'fixable-severity')
     if mode not in ('fixable-severity', 'upstream-maintained-risk', 'desktop-critical-only', 'maintainer-decision'):
         raise ValueError('Unknown checked-in image security policy mode')
@@ -233,11 +235,8 @@ def _reconcile(now, observer, historical_workers=1):
     ledger = controller.ROOT / 'automation/decisions/security'
     if ledger.is_symlink():
         raise ValueError('Decision ledger must not be a symlink')
-    paths = sorted(ledger.glob('*.json')) if ledger.exists() else []
-    if len(paths) > 10000:
-        raise ValueError('Decision reconciliation ledger exceeds bounded record count')
     records = {}
-    for path in paths:
+    for path in active_paths(ledger):
         if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 8 * 1024**2:
             raise ValueError('Decision reconciliation requires bounded regular proposal files')
         proposal = load_json(path)
@@ -245,6 +244,10 @@ def _reconcile(now, observer, historical_workers=1):
         if path.is_symlink() or path.name != identity + '.json' or identity in records:
             raise ValueError('Invalid immutable decision ledger identity')
         records[identity] = proposal
+    validate_scopes(records)
+    # Only a candidate review can be a source of publication work. Filter
+    # before considering leaves, pending proposals or downloading evidence.
+    records = {key: item for key, item in records.items() if item['payload']['reviewScope'] == CANDIDATE}
     journal = GitHubClient(controller.REPOSITORY, 'automation/decision-journal')
     with ExitStack() as staging, authority.immutable_documents():
         try:
@@ -313,11 +316,6 @@ def _reconcile_profiles(records, bot, journal, now, staging, observer, historica
                 or admission['decision'].get('proposalHash') != identity):
             raise ValueError('Reconciliation decision differs from authenticated active decision')
         origin = packet['producer']
-        if origin['workflow'].removeprefix('.github/workflows/') == controller.PUBLISHED_AUDIT:
-            # A published digest has no waiting candidate. Turning it into a
-            # fresh build can immediately displace the just-reviewed snapshot.
-            actions.append({'profile': profile, 'status': 'published-audit'})
-            continue
         request_id = canonical_hash({'decision': identity, 'profile': profile, 'image': scan['image']})
         state, version = observer.call('journal-read', journal.read_journal, request_id)
         inputs = observer.call('producer-inputs', build_inputs, profile, origin, scan.get('approvedBaseline'))
@@ -399,13 +397,13 @@ def _reconcile_profiles(records, bot, journal, now, staging, observer, historica
         if observer.call('publication-busy', publication_busy):
             actions.append({'profile': profile, 'status': 'publisher-busy'})
             continue
-        inputs = {**inputs, 'decision_request': binding}
+        inputs = {**inputs, 'decision_request': binding, 'manual_recovery': True}
         observer.call('dispatch', controller.api, f'repos/{controller.REPOSITORY}/actions/workflows/build.yml/dispatches', 'POST',
                       {'ref': 'main', 'inputs': inputs})
         observer.call('journal-write', journal.write_journal, request_id, {**claim, 'status': 'dispatched', 'leaseUntil': 0}, version)
         actions.append({'profile': profile, 'status': 'dispatched'})
-        # The workflow's hourly/completed-build reconciler handles the next
-        # profile after this run. Multiple POSTs can replace queued publishers.
+        # One operator request starts at most one publisher. A second POST
+        # could replace the first queued publisher.
         break
     return actions
 

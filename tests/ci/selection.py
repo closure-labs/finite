@@ -524,7 +524,7 @@ class Gate(unittest.TestCase):
             'impact': {'result': 'success', 'outputs': {'checks': str(checks).lower(), 'nix': 'false', 'profiles': json.dumps(selected)}},
             'docs': {'result': 'success'},
             'repository-secrets': {'result': 'skipped' if publish else 'success'},
-            'checks': {'result': 'success' if checks else 'skipped', 'outputs': {'images': str(bool(selected)).lower(), 'matrix': json.dumps(matrix)} if checks else {}},
+            'checks': {'result': 'success' if checks else 'skipped', 'outputs': {'images': str(bool(selected)).lower(), 'matrix': json.dumps(matrix)} if checks and publish else {}},
             'payload': {'result': 'success' if selected and publish else 'skipped'},
             'images': {'result': 'skipped'},
             'publish': {'result': 'success' if selected and publish else 'skipped'},
@@ -533,7 +533,7 @@ class Gate(unittest.TestCase):
     def test_all_valid_routes(self):
         for checks, selected in [(False, []), (True, []), (True, ['finite']), (True, sorted(impact.PROFILES))]:
             for publish in (False, True):
-                self.assertEqual(gate.failures(self.needs(checks, selected, publish), publish, 'push' if publish else 'merge_group'), [])
+                self.assertEqual(gate.failures(self.needs(checks, selected, publish), publish, 'workflow_dispatch' if publish else 'merge_group'), [])
 
     def test_failed_cancelled_or_unexpectedly_skipped_jobs_block(self):
         for publish in (False, True):
@@ -542,7 +542,7 @@ class Gate(unittest.TestCase):
                 for result in ('failure', 'cancelled', 'skipped'):
                     needs = copy.deepcopy(good)
                     needs[job]['result'] = result
-                    self.assertTrue(gate.failures(needs, publish, 'push' if publish else 'merge_group'), (job, result))
+                    self.assertTrue(gate.failures(needs, publish, 'workflow_dispatch' if publish else 'merge_group'), (job, result))
         needs = self.needs(False, [])
         needs['impact']['outputs'] = {}
         self.assertTrue(gate.failures(needs, False, 'merge_group'))
@@ -559,28 +559,36 @@ class Gate(unittest.TestCase):
         needs['checks']['result'] = 'failure'
         self.assertEqual(gate.failures(needs, False, 'merge_group'), ['checks: expected success, got failure'])
 
-    def test_pr_and_queue_check_sources_without_any_image_work(self):
-        for event in ('pull_request', 'merge_group'):
+    def test_automatic_source_validation_forbids_image_selection_and_execution(self):
+        for event in ('pull_request', 'merge_group', 'push'):
             for selected in ([], ['finite'], sorted(impact.PROFILES)):
                 needs = self.needs(True, selected)
-                needs['checks']['outputs'] = {}  # no payload comparison runs on these events
+                needs['impact']['outputs'].update(nix='true', native_profiles='["finite-native-dev"]')
+                if event == 'push':
+                    needs['repository-secrets']['result'] = 'skipped'
+                needs['checks']['outputs'] = {'images': '', 'matrix': '', 'native_channel': ''}
                 self.assertEqual(gate.failures(needs, False, event), [])
-                for job in ('payload', 'images', 'publish'):
+                self.assertTrue(gate.failures(needs, True, event))
+                for key, value in (('images', 'true'), ('matrix', '{"include":[]}'), ('native_channel', 'finite-native-dev')):
                     bad = copy.deepcopy(needs)
-                    bad[job]['result'] = 'success'
+                    bad['checks']['outputs'][key] = value
+                    self.assertTrue(gate.failures(bad, False, event))
+                for job, result in (('checks', 'skipped'), ('payload', 'success'), ('images', 'success'), ('publish', 'success')):
+                    bad = copy.deepcopy(needs)
+                    bad[job]['result'] = result
                     self.assertTrue(gate.failures(bad, False, event))
 
     def test_native_only_main_still_requires_shared_payload(self):
         needs = self.needs(True, [], publish=True)
         needs['checks']['outputs']['native_channel'] = 'finite-native-dev'
-        self.assertTrue(gate.failures(needs, True, 'push'))
+        self.assertTrue(gate.failures(needs, True, 'workflow_dispatch'))
         needs['payload']['result'] = 'success'
-        self.assertEqual(gate.failures(needs, True, 'push'), [])
+        self.assertEqual(gate.failures(needs, True, 'workflow_dispatch'), [])
         needs['checks']['outputs']['native_channel'] = 'invalid'
-        self.assertTrue(gate.failures(needs, True, 'push'))
+        self.assertTrue(gate.failures(needs, True, 'workflow_dispatch'))
 
     def test_unknown_events_and_premerge_publication_fail_closed(self):
-        for event in ('', 'pull_request_target', 'workflow_run', 'unknown'):
+        for event in ('', 'pull_request_target', 'workflow_run', 'schedule', 'unknown'):
             self.assertTrue(gate.failures(self.needs(False, []), False, event))
         for event in ('pull_request', 'merge_group'):
             self.assertTrue(gate.failures(self.needs(True, sorted(impact.PROFILES), True), True, event))
@@ -735,10 +743,10 @@ class Gate(unittest.TestCase):
     def test_missing_matrix_and_omitted_explicit_image_block(self):
         needs = self.needs(True, ['finite'], publish=True)
         needs['checks']['outputs'] = {}
-        self.assertTrue(gate.failures(needs, True, 'push'))
+        self.assertTrue(gate.failures(needs, True, 'workflow_dispatch'))
         needs = self.needs(True, ['finite'], publish=True)
         needs['checks']['outputs'] = {'images': 'false', 'matrix': '{"include":[]}'}
-        self.assertTrue(gate.failures(needs, True, 'push'))
+        self.assertTrue(gate.failures(needs, True, 'workflow_dispatch'))
 
 
 if __name__ == '__main__':

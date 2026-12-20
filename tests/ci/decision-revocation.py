@@ -16,14 +16,17 @@ import decision_controller as controller
 from security_decisions import canonical_hash
 
 
-def accepted():
+def accepted(scope='candidate'):
+    workflow = {'candidate': 'build.yml', 'published-audit': 'image-security.yml'}[scope]
+    prefix = 'published-security' if scope == 'published-audit' else 'security'
     return {'schema': 1, 'kind': 'security-findings', 'payload': {
+        'reviewScope': scope,
         'profiles': ['finite', 'finite-dev'], 'findings': [], 'disposition': 'accepted', 'supersedes': [],
         'rationale': 'Original human acceptance', 'packet': {
             'reference': 'ghcr.io/closure-labs/finite-decisions@sha256:' + 'a' * 64, 'sha256': 'b' * 64,
-            'producer': {'repository': 'closure-labs/finite', 'workflow': 'build.yml', 'runId': 1,
+            'producer': {'repository': 'closure-labs/finite', 'workflow': workflow, 'runId': 1,
                          'runAttempt': 1, 'headSha': 'c' * 40,
-                         'artifacts': [{'id': 10, 'name': 'security-finite-1-1', 'digest': 'sha256:' + 'd' * 64}]}}}}
+                         'artifacts': [{'id': 10, 'name': f'{prefix}-finite-1-1', 'digest': 'sha256:' + 'd' * 64}]}}}}
 
 
 class Revocations(unittest.TestCase):
@@ -47,14 +50,14 @@ class Revocations(unittest.TestCase):
         (self.records / (identity + '.json')).write_text(json.dumps(proposal))
         return identity
 
-    def create(self):
-        return module.create(self.identity, 'Withdraw acceptance after incident review',
+    def create(self, identity=None):
+        return module.create(identity or self.identity, 'Withdraw acceptance after incident review',
                              'closure-labs/finite', 'review[bot]', self.records)
 
     def test_revocation_copies_exact_snapshot_without_live_artifact_or_former_reviewer(self):
         with patch.object(module.security_admission.authority, 'verify_proposal', side_effect=AssertionError('No current parent approver required')):
             proposal = self.create()
-        for field in ('profiles', 'findings', 'packet'):
+        for field in ('reviewScope', 'profiles', 'findings', 'packet'):
             self.assertEqual(proposal['payload'][field], self.parent['payload'][field])
         self.assertEqual(proposal['kind'], 'security-revocation')
         self.assertEqual(proposal['payload']['supersedes'], [self.identity])
@@ -63,9 +66,47 @@ class Revocations(unittest.TestCase):
         # authorized publication receipt is synthesized here.
         self.assertNotIn('authority', proposal)
 
+    def test_each_scope_can_revoke_the_same_profiles_independently(self):
+        audit = self.write(accepted('published-audit'))
+        for scope, identity in (('candidate', self.identity), ('published-audit', audit)):
+            with self.subTest(scope=scope):
+                revocation = self.create(identity)
+                self.assertEqual(revocation['payload']['reviewScope'], scope)
+                self.assertEqual(revocation['payload']['supersedes'], [identity])
+                self.write(revocation)
+                module.validate(revocation, 'closure-labs/finite', 'review[bot]', self.records)
+                with self.assertRaisesRegex(ValueError, 'unique active'):
+                    module.create(identity, 'Second revocation', 'closure-labs/finite', 'review[bot]', self.records)
+
+    def test_revocation_cannot_retarget_a_different_scope(self):
+        audit = self.write(accepted('published-audit'))
+        revocation = self.create()
+        revocation['payload']['supersedes'] = [audit]
+        with self.assertRaisesRegex(ValueError, 'accepted snapshot'):
+            module.validate(revocation, 'closure-labs/finite', 'review[bot]', self.records)
+
+    def test_cross_scope_or_missing_ledger_parent_stops_revocation_before_authority_reads(self):
+        for parent in (self.identity, 'e' * 64):
+            with self.subTest(parent=parent):
+                audit = accepted('published-audit')
+                audit['payload']['supersedes'] = [parent]
+                identity = self.write(audit)
+                with self.assertRaises(ValueError):
+                    self.create(identity)
+                self.historical.assert_not_called()
+                (self.records / (identity + '.json')).unlink()
+
+    def test_retired_acceptances_are_not_available_as_revocation_targets(self):
+        with patch.object(module.security_admission, 'active_paths', return_value=[]):
+            with self.assertRaisesRegex(ValueError, 'target is missing'):
+                self.create()
+        self.historical.assert_not_called()
+
     def test_partial_scope_or_alternate_packet_cannot_be_smuggled_into_revocation(self):
         proposal = self.create()
         for mutate in (lambda p: p['payload'].update(profiles=['finite']),
+                       lambda p: p['payload'].pop('reviewScope'),
+                       lambda p: p['payload'].update(reviewScope='published-audit'),
                        lambda p: p['payload']['packet'].update(sha256='e' * 64),
                        lambda p: p['payload'].update(disposition='accepted')):
             changed = copy.deepcopy(proposal)
@@ -108,6 +149,7 @@ class Revocations(unittest.TestCase):
                 patch.object(controller, 'propose', return_value='https://example.test/review') as propose:
             cli.main()
         proposal = propose.call_args.args[0]
+        self.assertEqual(proposal['payload']['reviewScope'], 'candidate')
         self.assertEqual(proposal['payload']['disposition'], 'rejected')
         self.assertEqual(proposal['payload']['rationale'], 'Reject actual exposed risk')
         self.assertEqual(proposal['payload']['supersedes'], [self.identity])

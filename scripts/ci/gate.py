@@ -8,14 +8,15 @@ from impact import NATIVE_PRODUCTS, PROFILES
 
 def failures(needs, publish, event, resume=False):
     errors = []
-    if event not in ('pull_request', 'merge_group', 'push', 'schedule', 'workflow_dispatch'):
+    if event not in ('pull_request', 'merge_group', 'push', 'workflow_dispatch'):
         return [f'Unsupported validation event: {event!r}']
-    premerge = event in ('pull_request', 'merge_group')
-    native_channel = needs.get('checks', {}).get('outputs', {}).get('native_channel', '')
+    manual = event == 'workflow_dispatch'
+    selection = needs.get('checks', {}).get('outputs', {})
+    if not manual and (publish or any(selection.get(name) for name in ('images', 'matrix', 'native_channel'))):
+        return ['Only a manual dispatch can select or publish images']
+    native_channel = selection.get('native_channel', '')
     if native_channel and (native_channel not in NATIVE_PRODUCTS or not publish):
         return ['Unsupported native channel or untrusted publication event']
-    if publish and premerge:
-        return ['Premerge validation cannot authorize publication']
     if type(resume) is not bool or (resume and (not publish or event != 'workflow_dispatch')):
         return ['Candidate resume requires the trusted manual publication path']
     # Native needs binds this real job to the same workflow execution/head.
@@ -42,8 +43,7 @@ def failures(needs, publish, event, resume=False):
         explicit = json.loads(outputs['profiles'])
         if not isinstance(explicit, list) or not set(explicit) <= set(PROFILES):
             raise ValueError('Invalid explicit profiles')
-        if checks and not premerge:
-            selection = needs['checks'].get('outputs', {})
+        if checks and manual:
             rows = json.loads(selection['matrix'])['include']
             selected = [row['profile'] for row in rows]
             if len(selected) != len(set(selected)) or any(row != {'profile': row['profile'], 'channel': PROFILES[row['profile']]} for row in rows):
@@ -61,8 +61,8 @@ def failures(needs, publish, event, resume=False):
         errors.append('Candidate resume requires a selected image')
     expected = {
         'checks': checks,
-        'payload': (images or bool(native_channel)) and not premerge and not resume,
-        'images': images and not publish and event == 'workflow_dispatch',
+        'payload': (images or bool(native_channel)) and not resume,
+        'images': images and not publish,
         'publish': images and publish,
     }
     for job, required in expected.items():

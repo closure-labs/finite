@@ -35,7 +35,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def queued_security_records(api, repository, target, queued, checked_documents):
     """Read the complete queued ledger, reusing only SHA-bound checkout blobs."""
-    from security_admission import supersession_fields
+    from security_admission import payload_scope, retired_acceptances, supersession_fields
+    retired = retired_acceptances()
     records = {}
     paths = [path for path in queued if path.startswith(SECURITY_LEDGER + '/')]
     if len(paths) > MAX_LEDGER_RECORDS:
@@ -48,6 +49,11 @@ def queued_security_records(api, repository, target, queued, checked_documents):
         kind, mode, blob_sha = queued[path]
         if not match or kind != 'blob' or mode != '100644':
             raise authority.AuthorityError('Merge-group security ledger requires canonical, regular proposal files')
+        identity = match[2]
+        if identity in retired:
+            if blob_sha != retired[identity] or path in checked_documents:
+                raise authority.AuthorityError('Retired security acceptance changed or was proposed again')
+            continue
         document = checked_documents.get(path)
         if document is None:
             local = ROOT / path
@@ -65,12 +71,22 @@ def queued_security_records(api, repository, target, queued, checked_documents):
         if authority.proposal_path(document) != path:
             raise authority.AuthorityError('Merge-group security record differs from its canonical proposal identity')
         profiles, parents = supersession_fields(document['payload'])
-        records[match[2]] = (set(profiles), set(parents))
+        scope = payload_scope(document['payload'])
+        records[identity] = ({(scope, profile) for profile in profiles}, set(parents))
+    # Validate every edge before computing leaves. A cross-scope parent
+    # would otherwise let an audit hide a live candidate (or vice versa).
+    for covered, parents in records.values():
+        unknown = parents - records.keys()
+        if unknown:
+            raise authority.AuthorityError('Security proposal names missing or retired supersession records: '
+                                           + ', '.join(sorted(unknown)))
+        if any(not covered.intersection(records[parent][0]) for parent in parents):
+            raise authority.AuthorityError('Security proposal supersedes an unrelated review scope or profile')
     return records
 
 
-def security_leaves(records, profile):
-    relevant = {identity for identity, (profiles, _) in records.items() if profile in profiles}
+def security_leaves(records, scope_profile):
+    relevant = {identity for identity, (covered, _) in records.items() if scope_profile in covered}
     superseded = {parent for identity in relevant for parent in records[identity][1]}
     return relevant - superseded
 
@@ -83,21 +99,18 @@ def check_security_supersession(api, repository, target, queued, checked_documen
     prior = {identity: record for identity, record in records.items() if identity not in proposals}
     affected = set()
     for identity in sorted(proposals):
-        profiles, parents = records[identity]
-        unknown = parents - records.keys()
-        if unknown:
-            raise authority.AuthorityError('Security proposal names missing supersession records: ' + ', '.join(sorted(unknown)))
-        affected.update(profiles)
-        for profile in sorted(profiles):
-            missing = security_leaves(prior, profile) - parents
+        covered, parents = records[identity]
+        affected.update(covered)
+        for scope, profile in sorted(covered):
+            missing = security_leaves(prior, (scope, profile)) - parents
             if missing:
                 raise authority.AuthorityError(
-                    f'Security proposal must explicitly supersede current {profile} decision leaves: '
+                    f'Security proposal must explicitly supersede current {scope} {profile} decision leaves: '
                     + ', '.join(sorted(missing)) + '. Regenerate the proposal and obtain approval of its new head.')
-    for profile in sorted(affected):
-        leaves = security_leaves(records, profile)
+    for scope, profile in sorted(affected):
+        leaves = security_leaves(records, (scope, profile))
         if len(leaves) != 1 or not leaves <= proposals:
-            raise authority.AuthorityError(f'Queued security proposals must leave one live {profile} decision. '
+            raise authority.AuthorityError(f'Queued security proposals must leave one live {scope} {profile} decision. '
                                            'Combine overlapping proposals and obtain approval of the new head.')
 
 

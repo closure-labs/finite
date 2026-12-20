@@ -909,9 +909,12 @@ class Media(unittest.TestCase):
             ('stable-promote', 'Decrypt and verify the authorized exact ISO locally', 'FINITE_NATIVE_ISO_AGE_IDENTITY'),
         ])
         triggers = document.get('on', document.get(True))
-        self.assertIn('schedule', triggers)
+        self.assertNotIn('schedule', triggers)
         self.assertIn('workflow_dispatch', triggers)
-        self.assertIn("github.event_name == 'schedule'", seal['if'])
+        for name, job in jobs.items():
+            self.assertIn("github.event_name == 'workflow_dispatch'", job['if'], name)
+            self.assertNotIn("github.event_name == 'schedule'", job['if'], name)
+            self.assertNotIn("github.event_name == 'push'", job['if'], name)
         self.assertIn('finite-native-candidate-', jobs['root']['concurrency']['group'])
         self.assertNotIn('concurrency', seal)
         self.assertIn('needs.checks.outputs.native_channel', jobs['promote']['concurrency']['group'])

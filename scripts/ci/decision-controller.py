@@ -9,6 +9,7 @@ import subprocess
 
 import decision_controller as controller
 import decision_packets
+from security_admission import producer_scope
 from release_set import GitHubClient
 from security_decisions import canonical_hash, load_json
 
@@ -29,26 +30,27 @@ def audit_journal():
 
 def propose_findings(args, origin, findings, directory):
     profiles = controller.scan_profiles(origin)
+    scope = producer_scope(origin)
     admission = None
     if args.disposition == 'accepted':
-        admission = controller.current_admission(directory, profiles)
+        admission = controller.current_admission(directory, profiles, scope=scope)
         if all(result['status'] == 'covered' for result in admission.values()):
             return {'status': 'covered', 'profiles': list(profiles), 'proposalRequired': False}
     reused = any(controller.has_reused_evidence(directory / profile) for profile in profiles)
     if reused and len(profiles) == 1 and profiles[0] in controller.NATIVE_PROFILES:
         raise ValueError('Native proposals require fresh same-run scan evidence')
     # Deduplicate before asking for a fresh paired build for reused evidence.
-    prior = controller.decision_ids(profiles)
+    prior = controller.decision_ids(profiles, scope=scope)
     if args.disposition == 'accepted':
-        pending = controller.pending_proposal(findings, prior, profiles)
+        pending = controller.pending_proposal(findings, prior, profiles, scope=scope)
         if pending:
             return pending
     if reused:
-        return controller.request_fresh_scans(origin)
+        return controller.fresh_scan_status(origin)
     # Every current profile leaf must be explicitly superseded by this full snapshot.
     packet = decision_packets.push(directory, origin)
     proposal = {'schema': 1, 'kind': 'security-findings', 'payload': {
-        'profiles': list(profiles), 'findings': findings, 'disposition': args.disposition,
+        'reviewScope': scope, 'profiles': list(profiles), 'findings': findings, 'disposition': args.disposition,
         'supersedes': prior, 'packet': packet,
         'rationale': args.rationale or 'Proposed acceptance of the complete native scan snapshot. A human maintainer must assess exposure and approve this PR.'}}
     return {'pullRequest': controller.propose(proposal, directory, admission=admission)}
@@ -123,7 +125,7 @@ def replay_audits(args, journal):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('collect', 'propose', 'revoke', 'propose-cutover', 'replay-audits'))
+    parser.add_argument('command', choices=('collect', 'propose', 'revoke', 'replay-audits'))
     parser.add_argument('--run', type=int)
     parser.add_argument('--native-build-scan', action='store_true', help='Collect the native scope of a unified build')
     parser.add_argument('--audit-scope', choices=('automatic', 'legacy', *controller.NATIVE_PROFILES), default='automatic')
@@ -142,12 +144,6 @@ def main():
                 or any(value is not None for value in (args.run, args.kind, args.proposal, args.rationale, args.decision_hash))):
             raise ValueError('Published audit replay requires a scheduled reconciliation without explicit decision inputs')
         replay_audits(args, audit_journal())
-        return
-    if args.command == 'propose-cutover':
-        if (args.run is None or args.kind is not None or args.proposal is not None
-                or args.decision_hash is not None or args.rationale is not None or args.disposition != 'accepted'):
-            raise ValueError('Cutover accepts only a producer run and local native-evidence directory')
-        print(json.dumps(controller.propose_cutover(args.run, args.packet_directory)))
         return
     if args.command == 'revoke':
         import decision_revocation
@@ -175,7 +171,7 @@ def main():
                               'proposalRequired': False, 'authorizesPublication': False}))
             return
         except controller.ConsolidationRequired as required:
-            print(json.dumps(controller.request_consolidation(required.origin, check_pending=args.disposition == 'accepted')))
+            print(json.dumps(controller.consolidation_status(required.origin, check_pending=args.disposition == 'accepted')))
             return
         print(json.dumps(propose_findings(args, origin, findings, args.packet_directory)))
         return

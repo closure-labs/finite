@@ -8,12 +8,15 @@ use Nix and Home Manager to keep your settings across system updates.
 **Finite GNOME** is available as a [Dakota pilot for spare hardware](docs/dakota-physical-pilot.md).
 The pilot ISO offers Determinate or community Nix and a pinned Foundation flake.
 Connect to the internet at first login so Home Manager can install your apps.
-Keep existing installations on their current update channels during the pilot.
 
-Choose Finite Vintage (`finite-vintage`) for the Bluefin OSTree desktop or
-Finite Vintage Dev (`finite-vintage-dev`) for Bluefin DX. Both images use
-`ghcr.io/closure-labs/finite`. Existing installations can keep the `finite`,
-`latest`, and `finite-dev` tags.
+**Vintage and Native are winding down.** Their published images still receive
+daily security scans. New builds and package updates require a
+[manual request](docs/ci-and-releases.md) and may be interrupted.
+There is no automatic migration to GNOME.
+
+Existing Vintage systems use `finite-vintage` for Bluefin or
+`finite-vintage-dev` for Bluefin DX at `ghcr.io/closure-labs/finite`.
+The `finite`, `latest`, and `finite-dev` tags remain available.
 
 - [Download, verify, and install an ISO](docs/installation.md)
 - [Switch an existing native installation to Finite Dev](docs/installation.md#switch-an-existing-native-installation-to-finite-dev)

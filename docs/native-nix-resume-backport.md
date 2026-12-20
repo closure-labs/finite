@@ -166,10 +166,10 @@ the same revision string from the pin that was previously a literal.
 ### What retiring entails
 
 1. Flip the switch to `null`, normally together with the installer bump to the
-   release that contains the fix. The watcher described in "Upstream watcher"
-   proposes exactly this change.
-2. That change touches `sources/determinate-nix.json`, so it takes the full
-   path: both images and the Secure Boot VMs. The signed-NAR complete-body/416
+   release that contains the fix. A manual run of the updater described in
+   "Upstream watcher" proposes exactly this change.
+2. Before merging a change to `sources/determinate-nix.json`, qualify both
+   images and run the Secure Boot VMs. The signed-NAR complete-body/416
    control then runs against stock Nix and is the guest verification this
    document requires. It must pass before merge.
 3. Prerequisite: `scripts/bluebuild/shared-payload.py` must already accept a
@@ -184,8 +184,13 @@ the same revision string from the pin that was previously a literal.
 
 ## Upstream watcher
 
-`.github/workflows/update-determinate-nix.yml` runs weekly and on dispatch.
-Before it resolves the installer release it runs
+`.github/workflows/update-determinate-nix.yml` checks upstream weekly. Scheduled
+runs report evidence without resolving an installer, requesting queue credentials
+or opening a pull request. To update the Vintage and Native installer pin, run
+`gh workflow run update-determinate-nix.yml --ref main` in `closure-labs/finite`.
+GNOME uses the separate `sources/dakota-determinate-successor.json` pin.
+
+Both scheduled and manual runs execute
 `finite-source-update native-backport-watch`, which is
 `scripts/ci/native-backport-watch.py`. The watcher is read-only and reports
 `released` only when all four conditions hold, checked in this order:
@@ -227,7 +232,7 @@ covers inconclusive results, including timeouts and unrelated errors. Stock
 Determinate Nix 3.24.3 exits 1 with `HTTP error 416`. The fixture can test any
 installed Nix.
 
-### What the workflow does with the result
+### What a manual run does with the result
 
 - Not released: one summary line, for example "Native Nix backport: fix not
   released; upstream is still open (...)". The workflow skips installer

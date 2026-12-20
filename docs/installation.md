@@ -1,6 +1,11 @@
 # Install and update
 
-Install Finite on an x86-64 UEFI system. For the OSTree edition, choose
+For Finite GNOME, follow the [Dakota pilot guide](dakota-physical-pilot.md)
+on spare hardware. The instructions below cover legacy images on x86-64 UEFI
+systems. Vintage and Native builds now run on demand and updates may pause.
+Back up your system before testing GNOME. There is no automatic migration.
+
+For the OSTree edition, choose
 `finite-vintage` for the Bluefin GNOME desktop or `finite-vintage-dev` for the
 Bluefin DX developer environment. On a Dell XPS 13 9350, also follow the
 [hardware guide](dell-xps-9350.md).

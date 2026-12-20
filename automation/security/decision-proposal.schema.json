@@ -50,6 +50,7 @@
           "enum": [
             "finite",
             "finite-dev",
+            "finite-native",
             "finite-native-dev"
           ]
         },
@@ -126,7 +127,8 @@
         "packet",
         "disposition",
         "supersedes",
-        "rationale"
+        "rationale",
+        "reviewScope"
       ],
       "properties": {
         "profiles": {
@@ -259,6 +261,12 @@
             "type": "string",
             "pattern": "^[0-9a-f]{64}$"
           }
+        },
+        "reviewScope": {
+          "enum": [
+            "candidate",
+            "published-audit"
+          ]
         }
       }
     }
@@ -268,7 +276,10 @@
       "if": {
         "properties": {
           "kind": {
-            "const": "security-findings"
+            "enum": [
+              "security-findings",
+              "security-revocation"
+            ]
           }
         }
       },

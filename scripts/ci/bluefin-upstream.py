@@ -420,7 +420,7 @@ def recover(root=ROOT):
                 states[profile] = 'superseded'
             else:
                 subprocess.run(['gh', 'workflow', 'run', 'build.yml', '--repo', PROJECT, '--ref', 'main',
-                                '-f', f'target={profile}', '-f', f'recovery_revision={revision}'],
+                                '-f', f'target={profile}', '-f', 'manual_recovery=true', '-f', f'recovery_revision={revision}'],
                                check=True, timeout=90)
                 states[profile] = 'dispatched'
     return {'sourceRevision': revision, 'channels': states}

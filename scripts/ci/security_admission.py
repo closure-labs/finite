@@ -7,6 +7,7 @@ import importlib.util
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
+from functools import lru_cache
 from pathlib import Path
 import re
 
@@ -68,12 +69,83 @@ def supersession_fields(payload):
     return profiles, parents
 
 
-def validate_proposal(proposal, repository):
+CANDIDATE = 'candidate'
+PUBLISHED = 'published-audit'
+
+
+def producer_scope(producer):
+    if not isinstance(producer, dict) or not isinstance(producer.get('workflow'), str):
+        raise TechnicalError('Invalid security review producer')
+    workflow = producer['workflow'].removeprefix('.github/workflows/')
+    if workflow == 'image-security.yml':
+        return PUBLISHED
+    if workflow in ('build.yml', 'native-production-validation.yml'):
+        return CANDIDATE
+    raise TechnicalError('Unknown security review producer')
+
+
+def payload_scope(payload):
+    if not isinstance(payload, dict) or not isinstance(payload.get('packet'), dict):
+        raise TechnicalError('Security review scope requires its producer packet')
+    expected = producer_scope(payload['packet'].get('producer'))
+    if payload.get('reviewScope') != expected:
+        raise TechnicalError('Explicit review scope must match the authenticated scan producer')
+    return expected
+
+
+@lru_cache(maxsize=1)
+def retired_acceptances():
+    """Exact pre-cutover accepted blobs only. These grant no authority in either scope."""
+    index = load_json(ROOT / 'automation/security/retired/acceptances.json')
+    # Pin the complete one-time inventory, including its source revision.
+    # A later file edit must never be able to retire a live revocation.
+    if canonical_hash(index) != 'b4c8afd18c094a4acc7da8bf247e06e02fbf906a08e299c8447e3b49a4d958aa':
+        raise TechnicalError('Retired acceptance inventory differs from the reviewed cutover')
+    return index['records']
+
+
+def active_paths(directory):
+    paths = sorted(directory.glob('*.json')) if directory.exists() else []
+    if len(paths) > 10000:
+        raise TechnicalError('Security decision ledger exceeds bounded record count')
+    retired = retired_acceptances()
+    active = []
+    for path in paths:
+        if path.stem not in retired:
+            active.append(path)
+            continue
+        if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 8 * 1024**2:
+            raise TechnicalError('Retired acceptance must be a bounded regular file')
+        raw = path.read_bytes()
+        if hashlib.sha1(b'blob ' + str(len(raw)).encode() + b'\0' + raw).hexdigest() != retired[path.stem]:
+            raise TechnicalError('Retired acceptance differs from the exact cutover inventory')
+    return active
+
+
+def validate_scopes(records):
+    """Check every edge before selecting a scope, including revocations."""
+    for record in records.values():
+        payload = record['payload']
+        scope = payload_scope(payload)
+        for parent in payload['supersedes']:
+            if parent not in records:
+                raise TechnicalError('Superseded security decision is missing from ledger')
+            previous = records[parent]['payload']
+            if payload_scope(previous) != scope:
+                raise TechnicalError('Decision supersedes a different review scope')
+            if not set(payload['profiles']).intersection(previous['profiles']):
+                raise TechnicalError('Decision supersedes an unrelated profile')
+
+
+def validate_proposal(proposal, repository, *, historical_format=False):
     authority.proposal_path(proposal)
     if proposal['kind'] not in ('security-findings', 'security-revocation'):
         raise TechnicalError('Non-security decision in security ledger')
     payload = proposal['payload']
-    if set(payload) != {'profiles', 'findings', 'disposition', 'supersedes', 'packet', 'rationale'}:
+    fields = {'profiles', 'findings', 'disposition', 'supersedes', 'packet', 'rationale'}
+    if not historical_format or 'reviewScope' in payload:
+        fields.add('reviewScope')
+    if set(payload) != fields:
         raise TechnicalError('Unsupported security decision payload fields')
     profiles, parents = supersession_fields(payload)
     findings = validate_normalized(payload['findings'])
@@ -88,6 +160,8 @@ def validate_proposal(proposal, repository):
     if not isinstance(payload['rationale'], str) or not payload['rationale'].strip() or len(payload['rationale']) > 20000:
         raise TechnicalError('Human decision rationale is required')
     validate_packet(payload['packet'], repository)
+    if 'reviewScope' in payload:
+        payload_scope(payload)
     return payload
 
 
@@ -172,6 +246,11 @@ def live_ledger(records, repository, github=None):
                     or not isinstance(entry.get('sha'), str) or not SHA.fullmatch(entry['sha'])
                     or type(entry.get('size')) is not int or not 0 < entry['size'] <= 8 * 1024 * 1024):
                 raise TechnicalError('Current main ledger contains a noncanonical or nonregular security record')
+            retired = retired_acceptances().get(name[:-5])
+            if retired is not None:
+                if entry['sha'] != retired:
+                    raise TechnicalError('Current main changed a retired acceptance')
+                continue
             inventory[name[:-5]] = entry
     if len(inventory) > 10000 or set(inventory) != set(records):
         raise TechnicalError('Local security ledger differs from complete current main inventory')
@@ -210,7 +289,7 @@ def historical_batch(records, identities, repository, bot_login, github=None, wo
 
 
 def _verify(scan_result, profile, repository, bot_login,
-           records_path=ROOT / 'automation/decisions/security', github=None, *, historical_workers=1, historical=None):
+           records_path=ROOT / 'automation/decisions/security', github=None, *, historical_workers=1, historical=None, scope=CANDIDATE):
     """Return covered/review-required/rejected/revoked and fresh authority receipts.
 
     Packet authenticity is established by the required App check before a human
@@ -218,6 +297,8 @@ def _verify(scan_result, profile, repository, bot_login,
     live PR/reviewer authority; historical Actions artifacts need not remain live.
     Branching chains are intentionally ambiguous instead of selecting by clocks.
     """
+    if scope not in (CANDIDATE, PUBLISHED):
+        raise TechnicalError('Unsupported review scope')
     if profile not in PROFILES:
         raise TechnicalError('Unsupported publication profile')
     if type(historical_workers) is not int or historical_workers not in (1, 4):
@@ -228,9 +309,7 @@ def _verify(scan_result, profile, repository, bot_login,
     path = Path(records_path)
     if path.is_symlink() or (path.exists() and not path.is_dir()):
         raise TechnicalError('Security decision ledger must be a regular directory')
-    candidates = sorted(path.glob('*.json')) if path.exists() else []
-    if len(candidates) > 10000:
-        raise TechnicalError('Security decision ledger exceeds bounded record count')
+    candidates = active_paths(path)
     records = {}
     for candidate in candidates:
         if candidate.is_symlink() or not candidate.is_file() or candidate.stat().st_size > 8 * 1024 * 1024:
@@ -244,10 +323,12 @@ def _verify(scan_result, profile, repository, bot_login,
         blob_sha = hashlib.sha1(b'blob ' + str(len(raw)).encode() + b'\0' + raw).hexdigest()
         records[identity] = {'proposal': proposal, 'payload': payload, 'blobSha': blob_sha, 'sourcePath': candidate}
     head = live_ledger(records, repository, github)
-    relevant = {key for key, value in records.items() if profile in value['payload']['profiles']}
+    validate_scopes(records)
+    relevant = {key for key, record in records.items()
+                if record['payload']['reviewScope'] == scope and profile in record['payload']['profiles']}
     if not relevant:
         live_ledger(records, repository, github)
-        return {**initial, 'authority': None, 'decision': None}
+        return {**initial, 'reviewScope': scope, 'authority': None, 'decision': None}
     superseded = {parent for identity in relevant for parent in records[identity]['payload']['supersedes']
                   if parent in relevant}
     leaves = relevant - superseded
@@ -314,16 +395,16 @@ def _verify(scan_result, profile, repository, bot_login,
     final_head = live_ledger(records, repository, github)
     if historical is not None and final_head == head:
         cache.setdefault(key, {}).update(fresh)
-    return {**result, 'authority': receipts[identity],
+    return {**result, 'reviewScope': scope, 'authority': receipts[identity],
             'authorityChain': [receipts[key] for key in sorted(receipts)],
             'decision': {'proposalHash': identity, 'disposition': disposition,
                          'packet': payload['packet']}}
 
 
 def verify(scan_result, profile, repository, bot_login,
-           records_path=ROOT / 'automation/decisions/security', github=None, *, historical_workers=1, historical=None):
+           records_path=ROOT / 'automation/decisions/security', github=None, *, historical_workers=1, historical=None, scope=CANDIDATE):
     # A single admission operation shares only cryptographically bound bytes.
     # Main, complete ledger inventory, PRs, reviews and live roles are still read.
     with authority.immutable_documents():
         return _verify(scan_result, profile, repository, bot_login, records_path, github,
-                       historical_workers=historical_workers, historical=historical)
+                       historical_workers=historical_workers, historical=historical, scope=scope)

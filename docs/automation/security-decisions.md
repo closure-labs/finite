@@ -24,7 +24,25 @@ Exit codes: `0` covered, `3` human decision required or revoked, `2` technical f
 
 A proposal has exactly `schema`, `kind` and `payload`. Hash the entire document using UTF-8 JSON with sorted keys, compact separators and no nonfinite numbers. The proposal does not include its own hash, PR number or later approval receipt. The path is `automation/decisions/security/<hash>.json` for security decisions and `automation/decisions/releases/<hash>.json` for a release set.
 
-Security payloads contain both profiles' normalized findings, a content-addressed evidence packet reference and producer identity, disposition (`accepted`, `rejected`, or `revoked`), and rationale. Release-set payload semantics are independently validated by release preparation. Evidence provenance and applicability are validated by the controller before it asks for approval; authority verification validates the review boundary, not scanner correctness.
+Security payloads bind normalized findings for the Vintage pair or one
+Native profile to a content-addressed packet, a producer, a disposition,
+a rationale and a `reviewScope`. The authenticated workflow determines scope.
+`image-security.yml` produces `published-audit` decisions. Build scans produce
+`candidate` decisions. Only candidate approval can authorize publication.
+Release-set approval remains independent.
+
+A decision must supersede current leaves for the same scope and profiles.
+The merge queue rejects missing parents, cross-scope edges and competing
+leaves. Revocations inherit the exact scope and snapshot of the accepted
+parent. The controller compares open requests within that scope only.
+
+The [cutover inventory](../../automation/security/retired/acceptances.json)
+identifies all 104 unscoped acceptances at `c55343d3` by canonical identity
+and exact Git blob. There were no rejections or revocations at that revision.
+The verifier pins this inventory and rejects mismatches. These frozen files
+remain in the append-only directory and supply no baseline or supersession
+parents. Neither scope inherits approval. An unlisted unscoped record fails
+validation. Recollect old open proposals and review the new heads.
 
 `decision-authority.py` requires a configured trusted GitHub App bot login. The configured App, active `closure-labs/maintainers` members and active `closure-labs/super-admins` members may submit same-repository main-targeting proposals. Human submitters require current write, maintain or admin repository access and pinned team identities (Maintainers `20196828`, Super Admins `20196962`). It verifies PR identity; the exact proposal at the current reviewed PR head; allowed changed paths; an active `closure-labs/super-admins` member's human approval on that exact head; current maintain/admin reviewer permission and pinned team membership; absence of later unresolved eligible changes requests; and, for runtime authorization, merged state, identical proposal in the merge commit, merge ancestry of current main and unchanged proposal on current main. It derives the origin PR from file commit history when no PR is supplied. Renames, deletions, missing pagination, API failure and changed PR state fail closed. Governed code and workflow PRs use the same submitter and Super Admin approval restrictions; ordinary PRs keep their existing checks.
 
@@ -112,7 +130,12 @@ follow the existing single-profile consolidation path.
 
 Optional `original-security-result.json` and `reuse-provenance.json` files remain bounded transport metadata. Their contents never establish human approval. Current valid native evidence may continue unattended when live human admission covers its findings.
 
-An uncovered reused scan cannot become a new decision packet by assigning it the later transport run's timestamps. For uncovered Vintage findings the controller first checks for a paired pending proposal that covers the observed risk and supersedes the current ledger. That check also precedes consolidation from a single-profile scan. A match avoids redundant build work and grants no authority. Otherwise the controller requests one full, two-profile build without resume inputs to produce a fresh native snapshot. A failed fresh full build stops on its technical error; it does not trigger a consolidation loop. A covered single-profile resumed scan needs no additional build or review request.
+An uncovered reused scan cannot become a new decision packet by assigning it the later transport run's timestamps. For uncovered Vintage findings the controller first checks for a paired pending proposal that covers the observed risk and supersedes the current ledger. That check also precedes consolidation from a single-profile scan. A match avoids redundant build work and grants no authority. Otherwise the controller reports that an operator must run a full two-profile build without resume inputs to produce a fresh native snapshot. A covered single-profile resumed scan needs no additional build or review request.
+
+Dispatch **Reconcile maintainer decisions** on main with
+`operation=resume-candidates` and no producer or decision inputs to recover
+at most one Vintage candidate. Automatic callbacks and scheduled audit replay have
+read-only Actions access and cannot request another build.
 
 The resume coordinator reconstructs the approved historical snapshot from its
 native Grype evidence at the recorded scan time, including CVSS omitted by older
@@ -138,23 +161,3 @@ and rejects altered scope, findings, packet identity or a stale parent. The new
 revocation itself requires current human approval; historical parent provenance
 never grants publication authority. Dismissing an existing qualifying review
 also withdraws that review's authority immediately on the next boundary check.
-
-## Activating the human decision policy
-
-After the required App check is live and a human has approved the initial
-findings baseline, dispatch **Reconcile maintainer decisions** on main with
-`operation: propose-cutover` and a complete, fresh two-profile `producer_run`.
-Leave disposition accepted and rationale/decision hash empty. The controller
-rechecks authenticated native health and current human admission for both
-profiles before creating any branch or PR. Missing authority, expired native
-health, incomplete producer evidence, or an unbound App check stops the request.
-
-The App authors a draft PR that changes only
-`automation/security/image-policy.json` to the exact native health fields and
-`maintainer-decision` mode. It marks the PR ready and enables auto-merge; a
-Super Admin with maintain/admin access must still approve that exact head. Creating the PR grants no
-risk acceptance and does not remove release environment reviewers. This allows
-a sole maintainer to review the App's proposal. An equivalent existing bot PR
-is reused only after its complete file inventory, repository, head and policy
-content are verified; divergent branches are never overwritten. Once the mode
-is active, the command reports `already-active` and creates nothing.

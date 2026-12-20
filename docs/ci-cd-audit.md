@@ -2,7 +2,12 @@
 
 20 December 2026 · [Reviewed main revision](https://github.com/closure-labs/finite/commit/7ecbd919fd1fad0ee90e4c91bc0d7fbd46c582ee) · Workload sample through 18:05 UTC
 
-**CL Decider repeatedly compares different images against one active approval per scope.**
+**Cutover update.** [Security reviews](security-review.md) now separate public
+audits and candidates. [Vintage and Native builds](ci-and-releases.md) require
+manual dispatch. The diagram and measurements below describe the original
+incident at the reviewed revision.
+
+**CL Decider compared different images against one active approval per scope.**
 An older published system and a newer candidate can each introduce files missing
 from the other's snapshot. Accepting either replaces the other's baseline.
 An acceptance merge could itself produce another build, scan and review.
@@ -10,9 +15,8 @@ Meanwhile, failed qualification keeps the published image behind the candidate.
 
 The routing changes remove avoidable builds and repeated API reads.
 They retain daily scans, required checks, live authorization and independent
-release qualification. The remaining policy question is whether to give
-published and candidate evidence separate review histories. Until that is
-decided, the two images can still generate competing PRs.
+release qualification. Separate review histories address competing PRs
+when public and candidate evidence differ.
 
 **Do not bulk-approve the backlog.** Prioritize the Native Stable provenance
 failure, Vintage first-login failure and missing review workflow starts below.

@@ -91,9 +91,10 @@ class Integrations(unittest.TestCase):
                     self.assertNotIn('merge-queue-token', step.get('with', {}))
         self.assertIn("github.event_name == 'workflow_dispatch'", jobs['images']['if'])
         for guard in ("github.repository == 'closure-labs/finite'", "github.ref == 'refs/heads/main'",
-                      "github.event_name == 'push'", "github.event_name == 'schedule'",
                       "github.event_name == 'workflow_dispatch'"):
             self.assertIn(guard, jobs['publish']['if'])
+        for event in ('schedule', 'push'):
+            self.assertNotIn(f"github.event_name == '{event}'", jobs['publish']['if'])
         self.assertEqual(jobs['gate']['if'], "always() && github.event_name != 'pull_request_review'")
         self.assertEqual(set(jobs['gate']['needs']), {'impact', 'docs', 'checks', 'payload', 'images', 'publish', 'repository-secrets'})
         scanner = document('incoming-secret-scan')
