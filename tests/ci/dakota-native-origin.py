@@ -1,10 +1,12 @@
 """Exercise native image promotion using synthetic registry responses only."""
 import argparse
 import base64
+from copy import deepcopy
 import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import sys
 import tempfile
 import unittest
@@ -15,6 +17,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts/ci'))
 import dakota_native_origin as origin
 import dakota_published_audit as audit
+import dakota_release_transport as transport
 
 IDS = 720, 2, 37
 REVISION = 'b' * 40
@@ -367,6 +370,35 @@ class PublishedIntegrityTests(unittest.TestCase):
                 audit.main()
             self.assertEqual(run.call_args.kwargs['output'], Path(directory) / 'gnome-inventory')
 
+    def test_installer_must_be_explicit_and_manual(self):
+        with (patch.dict(os.environ, self.env), patch.object(audit, 'audit', return_value='verified') as run,
+              tempfile.TemporaryDirectory() as directory):
+            os.environ['GITHUB_STEP_SUMMARY'] = str(Path(directory) / 'summary')
+            for event, requested in (('schedule', 'true'), ('workflow_dispatch', 'yes')):
+                with patch.dict(os.environ, GITHUB_EVENT_NAME=event, GNOME_VERIFY_ISO=requested), self.assertRaises(ValueError):
+                    audit.main()
+            run.assert_not_called()
+            with patch.dict(os.environ, GNOME_VERIFY_ISO='true'):
+                audit.main()
+            self.assertTrue(run.call_args.kwargs['verify_iso'])
+            self.assertIsNone(run.call_args.kwargs['output'])
+
+    def test_installer_uses_foundation_at_qualification_merge_then_rechecks_latest_release(self):
+        path = 'sources/foundation.json'
+        record = self.record(json.dumps({'rev': 'd' * 40}).encode())
+        record.update(path=path, url=record['url'].replace(audit.PIN_PATH, path))
+        with (patch.object(audit.attestation, 'read_attested_publication', return_value=self.publication),
+              patch.object(audit, 'live_publication') as live, patch.object(origin, 'command') as registry,
+              patch.object(audit.installer, 'verify_installer', return_value='installer verified') as verify):
+            self.client.api.side_effect = [[self.release], self.record(), record, [self.older]]
+            registry.return_value = Mock(returncode=0, stdout=RAW)
+            with self.assertRaisesRegex(ValueError, 'changed during verification'):
+                audit.audit(self.client, verify_iso=True)
+            self.assertEqual(self.client.api.call_args_list[2].args, ('contents/' + path + '?ref=' + REVISION,))
+            self.assertEqual(verify.call_args.args[:3], (self.publication, self.pin, {'rev': 'd' * 40}))
+            self.assertNotIn('GH_TOKEN', verify.call_args.args[3])
+            live.assert_called_once_with(self.client, self.publication)
+
     def test_read_only_protected_workflow_is_independent_of_decisions(self):
         import impact
         workflow = '.github/workflows/dakota-published-audit.yml'
@@ -383,12 +415,16 @@ class PublishedIntegrityTests(unittest.TestCase):
         self.assertEqual(str(job).count('github.token'), 1)
         self.assertEqual(job['steps'][-2]['run'], 'nix develop --file lib/ci-tools.nix release --command python3 ' + helper)
         self.assertIs(events['workflow_dispatch']['inputs']['inventory']['default'], False)
-        for step in (job['steps'][-3], job['steps'][-1]):
-            self.assertIn("github.event_name == 'workflow_dispatch' && inputs.inventory", step['if'])
+        self.assertIs(events['workflow_dispatch']['inputs']['verify_iso']['default'], False)
+        self.assertEqual(job['steps'][-2]['env']['GNOME_VERIFY_ISO'], '${{ inputs.verify_iso || false }}')
+        self.assertIn("github.event_name == 'workflow_dispatch' && (inputs.inventory || inputs.verify_iso)",
+                      job['steps'][-3]['if'])
+        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.inventory", job['steps'][-1]['if'])
         self.assertIn('success()', job['steps'][-1]['if'])
         self.assertEqual(job['steps'][-1]['with']['if-no-files-found'], 'error')
         self.assertEqual(job['steps'][-1]['with']['retention-days'], 14)
-        self.assertEqual(impact.product_plan([workflow, helper]), {'checks': True, 'nix': False, 'profiles': []})
+        self.assertEqual(impact.product_plan([workflow, helper, 'scripts/ci/dakota_installer_audit.py']),
+                         {'checks': True, 'nix': False, 'profiles': []})
         self.assertEqual(impact.product_plan([helper, 'recipes/finite-dev.yml'])['profiles'], ['finite-dev'])
         with (patch.dict(os.environ, self.env), patch.object(audit, 'audit', return_value='verified') as run,
               tempfile.TemporaryDirectory() as directory):
@@ -403,6 +439,110 @@ class PublishedIntegrityTests(unittest.TestCase):
                 with self.subTest(key=key), patch.dict(os.environ, {key: 'other'}), self.assertRaises(ValueError):
                     audit.main()
             self.assertEqual(run.call_count, 2)
+
+
+class InstallerIntegrityTests(unittest.TestCase):
+    def setUp(self):
+        # Reuse the publisher's complete two-provider qualification and boot evidence.
+        fixture = runpy.run_path(str(Path(__file__).with_name('dakota-release-candidate.py')))
+        pins, pilot, evidence = fixture['fixture']()
+        self.pin, self.foundation = pins['dakota.json'], pins['foundation.json']
+        self.files = {'iso-integrity.json': pilot['iso/iso-integrity.json'],
+                      'dakota-iso-qualification.json': evidence['dakota-iso-qualification.json']}
+        self.media, self.qualification = map(json.loads, self.files.values())
+        self.enterContext(patch.object(transport, 'PART_BYTES', 13))
+        raw = pilot['iso/dakota-live.iso']
+        for index, name in enumerate(transport.asset_names(len(raw))[0]):
+            self.files[name] = raw[index * 13:(index + 1) * 13]
+        digest = lambda data: hashlib.sha256(data).hexdigest()
+        self.files['SHA256SUMS'] = (f'{digest(raw)}  {transport.ISO}\n' + ''.join(
+            f'{digest(data)}  {name}\n' for name, data in sorted(self.files.items()))).encode()
+        producer = fixture['ORIGIN']
+        self.publication = dict(schema=2, kind=transport.KIND, releaseId=17,
+                                tag=f'finite-gnome-pilot-{producer.run}-{producer.attempt}',
+                                producerRun=producer.run, producerAttempt=producer.attempt, qualificationPr=producer.pull_request,
+                                sourceRevision=producer.revision, qualificationMerge=producer.merge,
+                                isoSize=len(raw), isoSha256=digest(raw), baseManifest=self.pin['nativeDigest'],
+                                updateManifest=self.pin['update']['nativeDigest'], baseRelease=self.pin['release'],
+                                pilotArtifactId=1, pilotArtifactDigest='sha256:' + '4' * 64,
+                                evidenceArtifactId=2, evidenceArtifactDigest='sha256:' + '5' * 64,
+                                publisherRun=21, publisherAttempt=1, publisherRevision='c' * 40,
+                                qualificationSha256=digest(self.files['dakota-iso-qualification.json']),
+                                assets=[dict(name=name, id=i, size=len(data), sha256=digest(data))
+                                        for i, (name, data) in enumerate(sorted(self.files.items()), 1)])
+        self.enterContext(patch.dict(os.environ, DISPATCH))
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'public'
+        self.public = origin.isolated_environment(self.home)
+        self.fetch = self.enterContext(patch.object(audit.installer.subprocess, 'run', side_effect=self.download))
+
+    def download(self, command, **options):
+        self.assertEqual(command[:2], ['curl', '--disable'])
+        self.assertEqual(command[command.index('--proto-redir') + 1], '=https')
+        self.assertEqual(options['env'], self.public)
+        self.assertNotIn('GH_TOKEN', options['env'])
+        self.assertNotIn('ACTIONS_ID_TOKEN_REQUEST_TOKEN', options['env'])
+        self.assertNotIn('fixture', str(command))
+        item = self.publication['assets'][int(command[-1].split('/')[-1]) - 1]
+        self.assertEqual(command[-1], f'https://api.github.com/repos/closure-labs/finite/releases/assets/{item["id"]}')
+        self.assertEqual(command[command.index('--max-filesize') + 1], str(item['size']))
+        self.assertLessEqual(options['timeout'], 1800)
+        options['stdout'].write(self.files[item['name']])
+        return Mock(returncode=0)
+
+    def verify(self):
+        return audit.installer.verify_installer(self.publication, self.pin, self.foundation, self.public)
+
+    def test_permanent_public_iso_is_verified_and_deleted_without_execution(self):
+        summary = self.verify()
+        self.assertIn(self.publication['isoSha256'], summary)
+        self.assertIn(self.foundation['rev'], summary)
+        self.assertEqual(self.fetch.call_count, len(self.files))
+        self.assertEqual(list(self.home.iterdir()), [self.home / 'config.json'])
+
+    def test_wrong_whole_hash_corrupted_files_or_truncated_parts_fail_closed(self):
+        for name in self.files:
+            data = self.files[name]
+            with self.subTest(name=name), patch.dict(self.files, {name: b'!' + data[1:]}), self.assertRaises(ValueError):
+                self.verify()
+        with patch.dict(self.files, {transport.ISO + '.part00': b''}), self.assertRaisesRegex(ValueError, 'fetch'):
+            self.verify()
+        with patch.dict(self.publication, isoSha256='0' * 64), self.assertRaisesRegex(ValueError, 'qualified input'):
+            self.verify()
+        with patch.dict(self.publication['assets'][0], sha256='0' * 64), self.assertRaisesRegex(ValueError, 'attestation'):
+            self.verify()
+        self.assertEqual(list(self.home.iterdir()), [self.home / 'config.json'])
+
+    def test_rejects_unsupported_legacy_oversized_and_invalid_assets_before_download(self):
+        old_kit = dict(name='nix-provisioning.tar.gz', id=22, size=5, sha256='a' * 64)
+        with (patch.dict(self.publication, schema=1, assets=[*self.publication['assets'], old_kit]),
+              self.assertRaisesRegex(ValueError, 'schema 2')):
+            self.verify()
+        for change in ({'size': audit.installer.MAX_EVIDENCE + 1}, {'id': True}, {'name': '../bad'}):
+            with self.subTest(change=change), patch.dict(self.publication['assets'][0], change), self.assertRaises(ValueError):
+                self.verify()
+        with patch.object(audit.installer, 'MAX_PILOT', 20), self.assertRaisesRegex(ValueError, 'size'):
+            self.verify()
+        self.fetch.assert_not_called()
+
+    def test_rejects_mismatched_installer_and_provider_receipts(self):
+        for path, key, bad in (
+                ('media', 'isoBytes', True), ('media.upstream', 'installerRevision', 'e' * 40),
+                ('media', 'foundationRevision', 'e' * 40), ('media', 'nixPayloadSha256', 'f' * 64),
+                ('qualification', 'isoSha256', 'f' * 64), ('qualification', 'providers', {}),
+                ('qualification.providers.determinate.uki', 'runAttempt', '2'),
+                ('qualification.providers.community.stock', 'sourceRevision', 'e' * 40),
+                ('qualification.providers.community.uki', 'appArmorEnforcing', False),
+                ('qualification.providers.determinate.stock.result.desktop.foundation', 'activated', False),
+                ('qualification.providers.community.stock.result.bootTests.updated', 'secureBoot', False),
+                ('qualification.providers.community.stock.result.bootTests.stage.bootFiles', 'initrdSha256', 'f' * 64)):
+            with self.subTest(path=path, key=key):
+                inputs = deepcopy({'media': self.media, 'qualification': self.qualification})
+                target = inputs
+                for part in path.split('.'):
+                    target = target[part]
+                target[key] = bad
+                with self.assertRaises(ValueError):
+                    audit.installer.verify_receipts(self.publication, self.pin, self.foundation, **inputs)
 
 
 if __name__ == '__main__':

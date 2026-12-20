@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import tempfile
 
+import dakota_installer_audit as installer
 import dakota_native_origin as origin
 import dakota_release_attestation as attestation
 from dakota_release_candidate import REPOSITORY, object_json, require, stamp
@@ -48,14 +49,14 @@ def latest_pilot(client):
     return pilots[0]
 
 
-def qualified_pin(client, publication):
+def qualified_source(client, publication, path):
     # Main may already contain a newer candidate. Only the attested merge
     # identifies the sources used for this particular published image.
     merge = publication['qualificationMerge']
     require(isinstance(merge, str) and attestation.SHA.fullmatch(merge), 'Invalid GNOME qualification merge')
-    endpoint = f'contents/{PIN_PATH}?ref={merge}'
+    endpoint = f'contents/{path}?ref={merge}'
     record = client.api(endpoint)
-    require(isinstance(record, dict) and record.get('path') == PIN_PATH and record.get('type') == 'file'
+    require(isinstance(record, dict) and record.get('path') == path and record.get('type') == 'file'
             and record.get('url') == f'https://api.github.com/repos/{REPOSITORY}/{endpoint}'
             and record.get('encoding') == 'base64' and positive(record.get('size')) and record['size'] <= PIN_LIMIT
             and isinstance(record.get('content'), str) and len(record['content']) <= 2 * PIN_LIMIT,
@@ -63,7 +64,11 @@ def qualified_pin(client, publication):
     raw = base64.b64decode(record['content'].replace('\n', ''), validate=True)
     blob = hashlib.sha1(f'blob {len(raw)}\0'.encode() + raw, usedforsecurity=False).hexdigest()
     require(len(raw) == record['size'] and blob == record.get('sha'), 'Dakota source pin differs from its Git blob')
-    pin = object_json(raw)
+    return object_json(raw)
+
+
+def qualified_pin(client, publication):
+    pin = qualified_source(client, publication, PIN_PATH)
     origin.check_pin(pin)
     require(type(pin.get('schema')) is int and pin['schema'] == 1
             and pin.get('image') == 'ghcr.io/projectbluefin/dakota'
@@ -116,7 +121,7 @@ def inventory(pin, publication, public, output):
     return count
 
 
-def audit(client, *, output=None):
+def audit(client, *, output=None, verify_iso=False):
     selected = latest_pilot(client)
     published, tag, release_id = selected
     publication = attestation.read_attested_publication(client, tag)
@@ -128,10 +133,13 @@ def audit(client, *, output=None):
         public = origin.isolated_environment(Path(directory) / 'public')
         origin.verify_origin(pin, ids, public)
         note = ''
+        if verify_iso:
+            foundation = qualified_source(client, publication, 'sources/foundation.json')
+            note += installer.verify_installer(publication, pin, foundation, public)
         if output is not None:
             count = inventory(pin, publication, public, output)
-            note = (f'- Syft identified {count} packages in the signed origin. The inventory excludes '
-                    'the installed Nix store and grants no security approval.\n')
+            note += (f'- Syft identified {count} packages in the signed origin. The inventory excludes '
+                     'the installed Nix store and grants no security approval.\n')
         # Recheck tag target, complete asset inventory and publication ordering
         # after signature verification, then reread the anonymous registry alias.
         live_publication(client, publication)
@@ -157,7 +165,10 @@ def main():
     require(requested == 'false' or (requested == 'true' and os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch'),
             'Package inventory requires an explicit manual request')
     output = Path(os.environ['RUNNER_TEMP']) / 'gnome-inventory' if requested == 'true' else None
-    summary = audit(GitHubClient(REPOSITORY), output=output)
+    verify_iso = os.environ.get('GNOME_VERIFY_ISO', 'false')
+    require(verify_iso == 'false' or (verify_iso == 'true' and os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch'),
+            'Installer verification requires an explicit manual request')
+    summary = audit(GitHubClient(REPOSITORY), output=output, verify_iso=verify_iso == 'true')
     print(summary)
     with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as output:
         output.write(summary)
