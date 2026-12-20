@@ -363,6 +363,31 @@ class Contract(unittest.TestCase):
             with self.assertRaises(ValueError):
                 prepare.rpm_inventory(invalid)
 
+    def test_opt_cleanup_requires_an_empty_directory_or_expected_link(self):
+        script = (ROOT / 'experiments/containerfile/build.sh').read_text()
+        self.assertNotIn('rm -rf /opt', script)
+        setup = script[script.index('if [[ -L /opt ]]'):script.index('ln -s /usr/lib/opt /opt')]
+        cleanup = script[script.index('[[ -L /opt &&'):script.index('# Explicit image-root cleanup')]
+        with tempfile.TemporaryDirectory() as directory:
+            opt = Path(directory) / 'opt'
+            def run(fragment):
+                command = fragment.replace(' /opt', ' "$1"')
+                return subprocess.run(['bash', '-ec', command, 'test', str(opt)], capture_output=True).returncode
+            opt.mkdir()
+            (opt / '.unexpected').touch()
+            self.assertNotEqual(run(setup), 0)
+            self.assertTrue((opt / '.unexpected').is_file())
+            (opt / '.unexpected').unlink()
+            self.assertEqual(run(setup), 0)
+            self.assertFalse(opt.exists())
+            opt.symlink_to(directory)
+            self.assertNotEqual(run(cleanup), 0)
+            self.assertTrue(opt.is_symlink())
+            self.assertEqual(run(setup), 0)
+            opt.symlink_to('/usr/lib/opt')
+            self.assertEqual(run(cleanup), 0)
+            self.assertFalse(opt.is_symlink())
+
     def test_cleanup_retains_old_hidden_entry_semantics(self):
         script = (ROOT / 'experiments/containerfile/build.sh').read_text()
         cleanup = next(line for line in script.splitlines() if line.startswith('find /var '))

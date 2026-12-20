@@ -13,7 +13,13 @@ mkdir -p /var/roothome /var/opt /var/lib/alternatives /var/usrlocal /usr/lib/opt
 shopt -s nullglob
 opt_entries=(/opt/*)
 if ((${#opt_entries[@]})); then mv -- "${opt_entries[@]}" /usr/lib/opt/; fi
-rm -rf /opt
+# Remove only a link or an emptied directory. Unexpected leftover files
+# must stop the experiment before changing the image's /opt layout.
+if [[ -L /opt ]]; then
+  unlink /opt
+elif [[ -d /opt ]]; then
+  rmdir /opt
+fi
 ln -s /usr/lib/opt /opt
 
 install -Dm755 "$CONFIG_DIRECTORY/scripts/upstream-kernel.py" /usr/libexec/finite/check-upstream-kernel
@@ -64,7 +70,9 @@ for optdir in /usr/lib/opt/*; do
   opt=$(basename "$optdir")
   printf 'L+?  "%s"  -  -  -  -  %s\n' "/opt/$opt" "$optdir" >"/usr/lib/tmpfiles.d/99-bluebuild-optfix-$opt.conf"
 done
-rm -rf /tmp/* /opt
+rm -rf /tmp/*
+[[ -L /opt && $(readlink /opt) == /usr/lib/opt ]]
+unlink /opt
 # Explicit image-root cleanup, matching the old non-hidden /var/* glob.
 find /var -mindepth 1 -maxdepth 1 ! -name '.*' -exec rm -rf -- {} +
 ln -s /var/opt /opt
