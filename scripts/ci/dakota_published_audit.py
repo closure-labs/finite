@@ -1,6 +1,8 @@
 """Check the newest public Finite GNOME pilot against its signed bootc origin."""
 import base64
 import hashlib
+import json
+import subprocess
 import os
 from pathlib import Path
 import tempfile
@@ -74,7 +76,47 @@ def qualified_pin(client, publication):
     return pin
 
 
-def audit(client):
+def read_inventory_file(path):
+    require(not path.is_symlink() and path.is_file() and 0 < path.stat().st_size <= 128 * 1024**2,
+            'Missing, irregular or oversized GNOME inventory')
+    raw = path.read_bytes()
+    return object_json(raw), hashlib.sha256(raw).hexdigest()
+
+
+def inventory(pin, publication, public, output):
+    """Catalog the signed origin only. No ISO, installed Nix store or release decisions."""
+    digest = pin['nativeDigest']
+    reference = f'{origin.IMAGE}@{digest}'
+    output.mkdir(mode=0o700)
+    native = output / 'sbom.syft.json'
+    spdx = output / 'sbom.spdx.json'
+    # Pull by immutable manifest with an isolated home and no GitHub token.
+    subprocess.run(['syft', 'scan', 'registry:' + reference, '--scope', 'squashed',
+                    '-o', f'syft-json={native}', '-o', f'spdx-json={spdx}'],
+                   env={**public, 'SYFT_CHECK_FOR_APP_UPDATE': 'false'}, cwd=public['HOME'],
+                   stdin=subprocess.DEVNULL, timeout=1500, check=True)
+    document, syft_sha = read_inventory_file(native)
+    source, packages = document.get('source'), document.get('artifacts')
+    require(isinstance(source, dict) and source.get('type') == 'image'
+            and isinstance(source.get('metadata'), dict) and source['metadata'].get('manifestDigest') == digest,
+            'Syft source differs from the signed GNOME manifest')
+    require(isinstance(packages, list) and packages and all(
+        isinstance(package, dict) and isinstance(package.get('name'), str) and package['name'].strip()
+        for package in packages), 'Empty or malformed GNOME package inventory')
+    count = len(packages)
+    del document, packages
+    exchange, spdx_sha = read_inventory_file(spdx)
+    require(isinstance(exchange.get('spdxVersion'), str) and exchange['spdxVersion'].startswith('SPDX-2.')
+            and exchange.get('SPDXID') == 'SPDXRef-DOCUMENT' and isinstance(exchange.get('packages'), list)
+            and exchange['packages'], 'Invalid GNOME SPDX inventory')
+    receipt = {'schema': 1, 'image': reference, 'release': publication['tag'],
+               'qualificationMerge': publication['qualificationMerge'], 'packages': count,
+               'sha256': {native.name: syft_sha, spdx.name: spdx_sha}}
+    (output / 'inventory.json').write_text(json.dumps(receipt, indent=2) + '\n')
+    return count
+
+
+def audit(client, *, output=None):
     selected = latest_pilot(client)
     published, tag, release_id = selected
     publication = attestation.read_attested_publication(client, tag)
@@ -85,6 +127,11 @@ def audit(client):
     with tempfile.TemporaryDirectory(prefix='finite-gnome-audit-') as directory:
         public = origin.isolated_environment(Path(directory) / 'public')
         origin.verify_origin(pin, ids, public)
+        note = ''
+        if output is not None:
+            count = inventory(pin, publication, public, output)
+            note = (f'- Syft identified {count} packages in the signed origin. The inventory excludes '
+                    'the installed Nix store and grants no security approval.\n')
         # Recheck tag target, complete asset inventory and publication ordering
         # after signature verification, then reread the anonymous registry alias.
         live_publication(client, publication)
@@ -97,7 +144,7 @@ def audit(client):
             f'- Attested release receipt and immutable GitHub asset inventory verified\n'
             f'- Anonymous `{origin.IMAGE}:stable` and qualification signature verified at `{pin["nativeDigest"]}`\n'
             f'- Dakota `{pin["release"]}` with signed vendor digest `{pin["digest"]}`\n'
-            f'- Qualified update manifest `{publication["updateManifest"]}`\n')
+            f'- Qualified update manifest `{publication["updateManifest"]}`\n' + note)
 
 
 def main():
@@ -106,7 +153,11 @@ def main():
             and os.environ.get('GITHUB_REF') == 'refs/heads/main' and os.environ.get('GITHUB_REF_PROTECTED') == 'true'
             and os.environ.get('GITHUB_EVENT_NAME') in ('workflow_dispatch', 'schedule')
             and os.environ.get('GITHUB_WORKFLOW_REF') == workflow, 'GNOME integrity audit requires protected main')
-    summary = audit(GitHubClient(REPOSITORY))
+    requested = os.environ.get('GNOME_INVENTORY', 'false')
+    require(requested == 'false' or (requested == 'true' and os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch'),
+            'Package inventory requires an explicit manual request')
+    output = Path(os.environ['RUNNER_TEMP']) / 'gnome-inventory' if requested == 'true' else None
+    summary = audit(GitHubClient(REPOSITORY), output=output)
     print(summary)
     with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as output:
         output.write(summary)
