@@ -1,10 +1,16 @@
 """Qualification needs four successful jobs bound to one prepared kit."""
 from copy import deepcopy
+import hashlib
+import io
 import json
 from pathlib import Path
+import runpy
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from unittest.mock import Mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/ci'))
@@ -18,6 +24,81 @@ FOUNDATION = dict(revision=json.loads((ROOT / 'sources/foundation.json').read_by
 CHECKPOINT = dict(sourceRevision='c' * 40, runId='1234', runAttempt='2', files={
     'nix-provisioning.tar.gz': {'sha256': KIT}, 'pilot/iso/dakota-live.iso': {'sha256': ISO},
 })
+
+
+class HomeClosure(unittest.TestCase):
+    harness = runpy.run_path(str(ROOT / 'scripts/dakota/qualify-dakota-iso.py'))
+    generation = '/nix/store/' + 'a' * 32 + '-home-manager-generation'
+    dependency = '/nix/store/' + 'b' * 32 + '-home-manager-path'
+
+    def capture(self, data, *, root=None, failure=''):
+        # Exercise the actual guest encoder, substituting only the VM's user
+        # session. Refuse any command other than the read-only store query.
+        command = """
+            source "$1"
+            root=$2 failure=$3
+            session() {
+                if [[ $* == '/usr/bin/readlink -e -- /home/finite-desktop/.local/state/home-manager/gcroots/current-home' ]]; then
+                    if [[ $failure == moved && -s records ]]; then echo /changed; else echo "$root"; fi
+                else
+                    [[ $* == "/usr/bin/timeout 120 /usr/bin/env NIX_CONF_DIR=/var/lib/finite-nix/control/config /var/lib/finite-nix/runtime-bin/nix-store --store daemon --query --requisites $root" ]] || return 1
+                    cat
+                    [[ $failure != failed ]]
+                fi
+            }
+            emit_home_closure /home/finite-desktop records
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            run = subprocess.run(['bash', '-c', command, 'qa', ROOT / 'scripts/dakota/qualify-iso-home.sh',
+                                  root or self.generation, failure], input=data, text=True, capture_output=True,
+                                 cwd=directory, timeout=10)
+            self.assertNotIn('private-value', run.stdout + run.stderr)
+            if run.returncode:
+                return None
+            lines = (Path(directory) / 'records').read_bytes().splitlines(keepends=True)
+        self.assertTrue(all(len(line) <= self.harness['ISO']['MAX_RECORD_BYTES'] for line in lines))
+        return lines
+
+    def test_recursive_inventory_crosses_page_boundaries_without_exposing_other_metadata(self):
+        paths = [self.generation] + [self.dependency + f'-{i:03}' + 'x' * 180 for i in range(256)]
+        records = self.capture(''.join(path + '\n' for path in reversed(paths)))
+        self.assertEqual([json.loads(line)['value']['offset'] for line in records], [0, 128, 256])
+        # Exercise the real bounded reader without launching a VM. The
+        # original desktop receipt must remain the very next record.
+        guest = object.__new__(self.harness['InstalledGuest'])
+        guest.deadline = time.monotonic() + 10
+        desktop = b'{"marker":"FINITE_DAKOTA_DESKTOP","value":{"provider":"community"}}\n'
+        guest.records = io.BytesIO(b''.join(records) + desktop)
+        self.assertEqual(self.harness['home_closure'](guest),
+                         {'generation': self.generation, 'pathCount': len(paths), 'paths': paths})
+        self.assertEqual(guest.record('FINITE_DAKOTA_DESKTOP'), {'provider': 'community'})
+        guest.records = io.BytesIO(records[0] + records[2] + desktop)
+        with self.assertRaises(ValueError):
+            self.harness['home_closure'](guest)
+
+    def test_unstable_failed_and_unbounded_queries_cannot_complete(self):
+        valid = self.generation + '\n' + self.dependency + '\n'
+        for data in ('', self.generation + '\n', valid.rstrip(), valid + 'private-value\n',
+                     valid + 'x' * 4194304, self.dependency + '\n' + self.generation + '/private-value\n'):
+            with self.subTest(size=len(data)):
+                self.assertIsNone(self.capture(data))
+        self.assertIsNone(self.capture(valid, root=self.dependency))
+        for failure in ('moved', 'failed'):
+            self.assertIsNone(self.capture(valid, failure=failure))
+
+    def test_host_rejects_missing_duplicate_or_untrusted_guest_paths(self):
+        good = json.loads(self.capture(self.generation + '\n' + self.dependency + '\n')[0])['value']
+        for change in ({'offset': False}, {'offset': 1}, {'count': 3}, {'count': 16385}, {'count': True},
+                       {'generation': self.dependency}, {'unexpected': 'private-value'},
+                       {'paths': [self.generation, self.generation]},
+                       {'paths': [self.dependency, self.dependency + '-extra']},
+                       {'paths': [self.generation, self.dependency + '/private-value']},
+                       {'paths': [self.generation, self.dependency + '\nprivate-value']}):
+            guest = Mock()
+            guest.record.return_value = good | change
+            with self.subTest(change=change), self.assertRaises(ValueError) as error:
+                self.harness['home_closure'](guest)
+            self.assertNotIn('private-value', str(error.exception))
 
 
 class Qualification(unittest.TestCase):
@@ -49,6 +130,26 @@ class Qualification(unittest.TestCase):
         path = directory / f'{target}-qualification.json'
         path.write_text(json.dumps(record))
         return path
+
+    def test_home_inventory_is_bound_to_the_exact_stock_receipt_without_changing_it(self):
+        script = (ROOT / 'scripts/dakota/qualify-hosted.sh').read_text()
+        collect = script[script.index('stock_sha=$(sha256sum'):].split('exit 0', 1)[0]
+        closure = dict(generation=HomeClosure.generation, pathCount=2,
+                       paths=[HomeClosure.generation, HomeClosure.dependency])
+        (self.root / 'home-closure.json').write_text(json.dumps(closure))
+        for provider in evidence.PROVIDERS:
+            folder = self.root / f'finite-gnome-stock-{provider}-1234-2'
+            receipt = folder / 'stock-qualification.json'
+            raw = receipt.read_bytes()
+            subprocess.run(['bash', '-eu', '-c', 'work=$1 evidence=$2\n' + collect,
+                            'qa', self.root, folder], check=True)
+            inventory = json.loads((folder / 'home-closure.json').read_bytes())
+            self.assertEqual(inventory, dict(closure, schema=1, scope='installed-vm-home-manager-generation',
+                             sourceRevision=CHECKPOINT['sourceRevision'], runId='1234', runAttempt='2',
+                             provider=provider, isoSha256=ISO, authorizesPublication=False,
+                             bootID=json.loads(raw)['result']['desktop']['bootID'],
+                             stockQualificationSha256=hashlib.sha256(raw).hexdigest()))
+            self.assertEqual(receipt.read_bytes(), raw)
 
     def test_partial_retry_reuses_prior_successes_only_after_preparation(self):
         self.write('stock', 'community', '3')

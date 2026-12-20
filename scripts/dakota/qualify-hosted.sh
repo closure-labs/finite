@@ -46,12 +46,20 @@ if [[ $1 != prepare ]]; then
 		--iso-integrity "$pilot/iso/iso-integrity.json" \
 		--integrity "$pilot/integrity.json" --update "$prepared/update.oci.tar" \
 		--update-integrity "$prepared/iso-update-integrity.json" \
-		--scratch "$work" --output "$work/stock.json"
+		--scratch "$work" --output "$work/stock.json" --home-closure "$work/home-closure.json"
 	jq -n --arg provider "$2" --arg revision "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
 		--slurpfile checkpoint "$prepared/prepared-inputs.json" --slurpfile result "$work/stock.json" \
 		'{schema:1, provider:$provider, sourceRevision:$revision, runId:$run, runAttempt:$attempt,
 		  kitSha256:$checkpoint[0].files["nix-provisioning.tar.gz"].sha256, result:$result[0]}' \
 		>"$evidence/stock-qualification.json"
+	# Keep the inventory outside the strictly validated release receipt.
+	stock_sha=$(sha256sum < "$evidence/stock-qualification.json")
+	jq -e --arg sha "${stock_sha%% *}" --slurpfile stock "$evidence/stock-qualification.json" '
+		$stock[0] as $s |
+		{schema:1, scope:"installed-vm-home-manager-generation", authorizesPublication:false,
+		 sourceRevision:$s.sourceRevision, runId:$s.runId, runAttempt:$s.runAttempt, provider:$s.provider,
+		 isoSha256:$s.result.isoSha256, bootID:$s.result.desktop.bootID, stockQualificationSha256:$sha,
+		 generation, pathCount, paths}' "$work/home-closure.json" >"$evidence/home-closure.json"
 	exit 0
 fi
 

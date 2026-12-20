@@ -285,6 +285,27 @@ check_home_unit() {
   step=$label
 }
 
+# Only the disposable desktop user's activated generation. Keep the Nix
+# process off the evidence port and limit each record to 128 store paths.
+emit_home_closure() {
+  local link=$1/.local/state/home-manager/gcroots/current-home generation
+  generation=$(session /usr/bin/readlink -e -- "$link")
+  [[ $generation =~ ^/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-home-manager-generation$ ]]
+  session /usr/bin/timeout 120 /usr/bin/env NIX_CONF_DIR=/var/lib/finite-nix/control/config \
+    /var/lib/finite-nix/runtime-bin/nix-store --store daemon --query --requisites "$generation" |
+    head -c 4194305 |
+    jq -Rsec --arg generation "$generation" '
+      if utf8bytelength > 4194304 or (endswith("\n") | not) then error("Invalid closure size") else . end |
+      .[:-1] | split("\n") | sort | length as $n |
+      if $n < 2 or $n > 16384 or
+          any(.[]; test("^/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-[A-Za-z0-9+._?=-]{1,211}$") | not)
+      then error("Invalid store paths") else . end |
+      range(0; $n; 128) as $i |
+      {marker:"FINITE_DAKOTA_HOME_CLOSURE",value:{generation:$generation,count:$n,offset:$i,paths:.[$i:$i+128]}}
+    ' > "$2"
+  [[ $(session /usr/bin/readlink -e -- "$link") == "$generation" ]]
+}
+
 if [[ ${BASH_SOURCE[0]} != "$0" ]]; then return; fi
 umask 077
 phase=${1:?expected installed Dakota qualification phase}
@@ -493,6 +514,8 @@ as_user /usr/bin/bash -peuo pipefail -c "$(declare -f check_foundation_pin check
 receipt=$(jq -cn --arg revision "$revision" --argjson activated "$activated" \
   '{revision:$revision, preset:"bluefin-gnomeos", user:"finite-desktop", seeded:true, sessionStore:true, activated:$activated}')
 if [[ $phase == desktop ]]; then
+  step='home-closure'
+  emit_home_closure "$home" /dev/virtio-ports/org.finite.qualification
   jq -cn --arg boot "$(< /proc/sys/kernel/random/boot_id)" --arg provider "$provider" --argjson foundation "$receipt" \
     '{marker:"FINITE_DAKOTA_DESKTOP",value:{bootID:$boot,provider:$provider,foundation:$foundation}}' \
     > /dev/virtio-ports/org.finite.qualification
