@@ -12,6 +12,7 @@ import tempfile
 
 from github_api import GitHubReadError, read_decider_json
 import decision_packets
+from security_admission import CANDIDATE, PUBLISHED, active_paths, payload_scope, validate_scopes
 from security_decisions import canonical_hash, load_json, normalize_findings, compare_findings, validate_normalized
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -469,31 +470,24 @@ def has_reused_evidence(directory):
                ('original-security-result.json', 'reuse-provenance.json'))
 
 
-def request_fresh_scans(origin):
+def fresh_scan_status(origin):
     """Uncovered reused bytes need a fresh two-profile snapshot, not an inferred chain."""
     trusted_context()
     require_live_authority_rule()
     live = producer(origin['runId'], {'build.yml'})
     if any(live[key] != origin[key] for key in ('repository', 'workflow', 'runId', 'runAttempt', 'headSha')):
         raise ValueError('Producer changed before fresh consolidated scan request')
-    # Omitting resume inputs runs the native scanners for both channels. This
-    # new run produces no security-reuse metadata, so it cannot recurse here.
-    api(f'repos/{REPOSITORY}/actions/workflows/build.yml/dispatches', 'POST',
-        {'ref': 'main', 'inputs': {'target': 'automatic', 'reconcile': 'false'}})
     return {'schema': 1, 'status': 'fresh-scans-required', 'sourceRun': live['runId'],
-            'requestedProfiles': list(PROFILES), 'authorizesPublication': False}
+            'manualBuildRequired': True, 'requestedProfiles': list(PROFILES), 'authorizesPublication': False}
 
 
-def decision_ids(profiles=PROFILES):
+def decision_ids(profiles=PROFILES, *, scope=CANDIDATE):
     import security_admission
     directory = ROOT / 'automation/decisions/security'
     if directory.is_symlink():
         raise ValueError('Decision ledger cannot be a symlink')
-    paths = sorted(directory.glob('*.json')) if directory.exists() else []
-    if len(paths) > 10000:
-        raise ValueError('Decision ledger exceeds record bound')
-    result = []
-    for path in paths:
+    records = {}
+    for path in active_paths(directory):
         if path.is_symlink() or not path.is_file() or path.stat().st_size > 8 * 1024**2:
             raise ValueError('Decision record must be a bounded regular file')
         proposal = load_json(path)
@@ -501,12 +495,13 @@ def decision_ids(profiles=PROFILES):
         identity = canonical_hash(proposal)
         if path.name != identity + '.json':
             raise ValueError('Decision record filename differs from canonical identity')
-        if set(payload['profiles']).intersection(profiles):
-            result.append(identity)
-    return result
+        records[identity] = proposal
+    validate_scopes(records)
+    return [key for key, record in records.items() if record['payload']['reviewScope'] == scope
+            and set(record['payload']['profiles']).intersection(profiles)]
 
 
-def current_admission(directory, profiles=PROFILES):
+def current_admission(directory, profiles=PROFILES, *, scope=CANDIDATE):
     """Never create another approval request when live authority covers the scans."""
     import security_admission
     bot = os.environ.get('FINITE_REVIEW_BOT_LOGIN')
@@ -520,7 +515,7 @@ def current_admission(directory, profiles=PROFILES):
         # applies here. The PR check separately supports historical snapshots.
         native = native_result(Path(directory) / profile, profile=profile)
         try:
-            result[profile] = security_admission.verify(native, profile, REPOSITORY, bot, historical=historical)
+            result[profile] = security_admission.verify(native, profile, REPOSITORY, bot, historical=historical, scope=scope)
         except security_admission.authority.HumanDecisionRequired as error:
             # Lost/dismissed authorization needs a new human decision. API,
             # integrity and configuration errors must continue to fail closed.
@@ -528,7 +523,7 @@ def current_admission(directory, profiles=PROFILES):
     return result
 
 
-def pending_acceptances(supersedes, profiles=PROFILES):
+def pending_acceptances(supersedes, profiles=PROFILES, *, scope=CANDIDATE):
     """Discover open App proposals at immutable PR heads. These grant no authority."""
     bot = os.environ.get('FINITE_REVIEW_BOT_LOGIN')
     authority.validate_context(REPOSITORY, bot)
@@ -552,17 +547,18 @@ def pending_acceptances(supersedes, profiles=PROFILES):
         if authority.proposal_path(proposal) != path or proposal['kind'] != 'security-findings':
             continue
         payload = proposal['payload']
-        if (payload.get('profiles') != list(profiles) or payload.get('disposition') != 'accepted'
+        if (payload.get('reviewScope') != scope or payload_scope(payload) != scope
+                or payload.get('profiles') != list(profiles) or payload.get('disposition') != 'accepted'
                 or not isinstance(payload.get('supersedes'), list)
-                or not set(supersedes).issubset(payload['supersedes'])):
+                or set(supersedes) != set(payload['supersedes'])):
             continue
         yield pull, proposal
 
 
-def pending_proposal(findings, supersedes, profiles=PROFILES):
+def pending_proposal(findings, supersedes, profiles=PROFILES, *, scope=CANDIDATE):
     """Deduplicate requests only; an unmerged PR never authorizes publication."""
     validate_normalized(findings)
-    for pull, proposal in pending_acceptances(supersedes, profiles):
+    for pull, proposal in pending_acceptances(supersedes, profiles, scope=scope):
         comparison = compare_findings(findings, proposal['payload'].get('findings'))
         if not comparison['new'] and not comparison['worsened']:
             return {'status': 'pending-review', 'pullRequest': pull.get('html_url'),
@@ -582,8 +578,8 @@ def completed_publication_build(jobs, profile):
                and group[0].get('conclusion') == 'success' for group in groups)
 
 
-def request_consolidation(origin, *, check_pending=True):
-    """One full build after a proven single-profile run; never retry a failed full build."""
+def consolidation_status(origin, *, check_pending=True):
+    """Identify incomplete evidence without starting a second legacy build."""
     trusted_context()
     require_live_authority_rule()
     live = producer(origin['runId'], {'build.yml'})
@@ -626,18 +622,13 @@ def request_consolidation(origin, *, check_pending=True):
         if admission.get('status') == 'covered':
             return {'schema': 1, 'status': 'covered', 'profiles': [profile], 'proposalRequired': False}
     # A paired review may already include this single-profile scan. This
-    # suppresses only another consolidation dispatch, never the signer's gate.
+    # avoids a duplicate recommendation and grants no signing authority.
     if check_pending:
         pending = pending_proposal(findings, decision_ids(PROFILES), PROFILES)
         if pending:
             return pending
-    # Manual automatic selection has no revision comparison, and therefore
-    # selects both profiles. Any subsequent missing scan has both intended
-    # jobs and fails the single-profile predicate above, stopping recursion.
-    api(f'repos/{REPOSITORY}/actions/workflows/build.yml/dispatches', 'POST',
-        {'ref': 'main', 'inputs': {'target': 'automatic', 'reconcile': 'false'}})
     return {'schema': 1, 'status': 'consolidation-required', 'sourceRun': live['runId'],
-            'requestedProfiles': list(PROFILES)}
+            'manualBuildRequired': True, 'requestedProfiles': list(PROFILES), 'authorizesPublication': False}
 
 
 def validate_proposal_packet(proposal):
@@ -665,12 +656,13 @@ def validate_proposal_packet(proposal):
                                      ROOT / 'automation/decisions/security', github=api)
         return
     payload = proposal['payload']
-    if (set(payload) != {'profiles', 'findings', 'disposition', 'supersedes', 'packet', 'rationale'}
+    if (set(payload) != {'reviewScope', 'profiles', 'findings', 'disposition', 'supersedes', 'packet', 'rationale'}
             or payload['disposition'] not in ('accepted', 'rejected', 'revoked')
             or not isinstance(payload['rationale'], str) or not payload['rationale'].strip()
             or not isinstance(payload['supersedes'], list)
             or any(not re.fullmatch(r'[0-9a-f]{64}', p) for p in payload['supersedes'])):
         raise ValueError('Unsupported complete security decision proposal')
+    payload_scope(payload)
     packet = payload['packet']
     live = producer(packet['producer']['runId'], SCAN_PRODUCERS)
     # Build Finite can produce both disjoint scopes. The exact run artifact
@@ -777,6 +769,10 @@ def summary(proposal, admission=None):
                   else 'Candidate scan')
         run = f"https://github.com/{REPOSITORY}/actions/runs/{producer['runId']}/attempts/{producer['runAttempt']}"
         lines += [f"[{source} · run {producer['runId']}, attempt {producer['runAttempt']}]({run})", '']
+        if payload.get('reviewScope') == PUBLISHED:
+            lines += ['This review covers the published image only. It cannot authorize a candidate build.', '']
+        elif payload.get('reviewScope') == CANDIDATE:
+            lines += ['This review covers candidate builds only. Published image audits require separate review.', '']
         changes = {}
         if admission:
             lines += ['Changes since the active acceptance at collection time', '']
@@ -880,105 +876,6 @@ def proposal_branch(proposal, path, branch):
                  {'message': 'review: maintainer decision ' + canonical_hash(proposal)[:12], 'tree': tree['sha'], 'parents': [main]})
     api(f'repos/{REPOSITORY}/git/refs', 'POST', {'ref': 'refs/heads/' + branch, 'sha': commit['sha']})
 
-
-def cutover_scope(config, head, main):
-    """A recovered cutover branch may change only the fixed regular policy file."""
-    path = 'automation/security/image-policy.json'
-    if not isinstance(head, str) or not re.fullmatch(r'[0-9a-f]{40}', head):
-        raise ValueError('Cutover branch lacks immutable head identity')
-    comparison = api(f'repos/{REPOSITORY}/compare/{main}...{head}')
-    files = comparison.get('files') if isinstance(comparison, dict) else None
-    total = comparison.get('total_commits') if isinstance(comparison, dict) else None
-    if (not isinstance(files, list) or len(files) != 1 or not isinstance(files[0], dict) or files[0].get('filename') != path
-            or files[0].get('status') != 'modified' or files[0].get('previous_filename')
-            or type(total) is not int or not 1 <= total <= 100
-            or not isinstance(comparison.get('commits'), list) or len(comparison['commits']) != total):
-        raise ValueError('Cutover branch must contain only the fixed policy change with complete comparison evidence')
-    tree = api(f'repos/{REPOSITORY}/git/trees/{head}?recursive=1')
-    if not isinstance(tree, dict) or tree.get('truncated') is not False or not isinstance(tree.get('tree'), list):
-        raise ValueError('Cutover branch requires a complete Git tree')
-    matching = [entry for entry in tree['tree'] if isinstance(entry, dict) and entry.get('path') == path]
-    if len(matching) != 1 or matching[0].get('type') != 'blob' or matching[0].get('mode') != '100644':
-        raise ValueError('Cutover policy must be one regular nonexecutable Git file')
-    if canonical_hash(authority.document_at(api, REPOSITORY, path, head)) != canonical_hash(config):
-        raise ValueError('Cutover branch policy differs from exact generated native-health configuration')
-
-
-def propose_cutover(run_id, directory):
-    """Create only a human-reviewable policy activation PR after both images are covered."""
-    trusted_context()
-    require_live_authority_rule()
-    bot = os.environ.get('FINITE_REVIEW_BOT_LOGIN')
-    authority.validate_context(REPOSITORY, bot)
-    if type(run_id) is not int or run_id < 1:
-        raise ValueError('Cutover requires a positive trusted producer run')
-    path = 'automation/security/image-policy.json'
-    source = load_json(ROOT / path)
-    policy = module('cutover_native_policy', ROOT / 'scripts/bluebuild/security-policy.py')
-    config = native_observation_policy(policy, ROOT / path)
-    if source.get('mode') == policy.DECISION_MODE:
-        return {'status': 'already-active', 'policyChanged': False}
-    collect(run_id, Path(directory))
-    def require_covered():
-        admissions = current_admission(directory)
-        if set(admissions) != set(PROFILES) or any(admissions[p].get('status') != 'covered' for p in PROFILES):
-            raise ValueError('Cutover requires current healthy scans and live human-covered admission for both profiles')
-    require_covered()
-    main = api(f'repos/{REPOSITORY}/git/ref/heads/main')['object']['sha']
-    if canonical_hash(authority.document_at(api, REPOSITORY, path, main)) != canonical_hash(source):
-        raise ValueError('Current main policy changed; reassess cutover from a fresh trusted checkout')
-    branch = 'automation/maintainer-policy-cutover-' + canonical_hash(config)
-    pulls = collection(f'repos/{REPOSITORY}/pulls?state=all&head=closure-labs:{branch}')
-    from release_set import GitHubClient
-    existing = GitHubClient(REPOSITORY).api('git/ref/heads/' + branch, missing=True)
-    head = existing.get('object', {}).get('sha') if existing is not None else None
-    if existing is not None:
-        cutover_scope(config, head, main)
-    if pulls:
-        if len(pulls) != 1:
-            raise ValueError('Cutover branch has ambiguous pull request provenance')
-        pull = api(f'repos/{REPOSITORY}/pulls/{pulls[0]["number"]}')
-        files = collection(f'repos/{REPOSITORY}/pulls/{pull["number"]}/files')
-        if (pull.get('state') != 'open' or pull.get('user', {}).get('type') != 'Bot'
-                or pull['user'].get('login') != bot or pull.get('base', {}).get('ref') != 'main'
-                or pull.get('base', {}).get('repo', {}).get('full_name') != REPOSITORY
-                or pull.get('head', {}).get('repo', {}).get('full_name') != REPOSITORY
-                or pull.get('head', {}).get('sha') != head or existing is None
-                or pull.get('changed_files') != 1 or len(files) != 1 or not isinstance(files[0], dict) or files[0].get('filename') != path
-                or files[0].get('status') != 'modified' or files[0].get('previous_filename')):
-            raise ValueError('Existing cutover PR differs from the exact bot-authored single-policy proposal')
-        require_covered()
-    else:
-        # Inventory and live human authority may change while inspecting branch/PR
-        # state. Recheck immediately before the first repository mutation.
-        require_covered()
-        if existing is None:
-            base = api(f'repos/{REPOSITORY}/git/commits/{main}')
-            tree = api(f'repos/{REPOSITORY}/git/trees', 'POST', {'base_tree': base['tree']['sha'],
-                       'tree': [{'path': path, 'mode': '100644', 'type': 'blob',
-                                 'content': json.dumps(config, indent=2) + '\n'}]})
-            commit = api(f'repos/{REPOSITORY}/git/commits', 'POST',
-                         {'message': 'security: propose human decision policy activation', 'tree': tree['sha'], 'parents': [main]})
-            head = commit['sha']
-            api(f'repos/{REPOSITORY}/git/refs', 'POST', {'ref': 'refs/heads/' + branch, 'sha': head})
-        pull = api(f'repos/{REPOSITORY}/pulls', 'POST', {
-            'title': 'Activate maintainer security decisions', 'head': branch, 'base': 'main', 'draft': True,
-            'body': 'Both profiles have authenticated, current native scans covered by existing human decisions. '
-                    'Producer: https://github.com/' + REPOSITORY + '/actions/runs/' + str(run_id) + '\n\n'
-                    'This PR changes only the image policy to native-health fields and maintainer-decision mode. '
-                    'A current human member of closure-labs/super-admins with maintain/admin access must approve this exact PR head. '
-                    'This proposal grants no approval and does not remove release environment reviewers.'})
-        if (pull.get('user', {}).get('type') != 'Bot' or pull['user'].get('login') != bot
-                or pull.get('head', {}).get('sha') != head
-                or pull.get('head', {}).get('repo', {}).get('full_name') != REPOSITORY
-                or pull.get('base', {}).get('ref') != 'main'
-                or pull.get('base', {}).get('repo', {}).get('full_name') != REPOSITORY):
-            raise ValueError('Cutover proposal was not authored by the configured App at the expected repository head')
-    if pull.get('draft'):
-        subprocess.run(['gh', 'pr', 'ready', str(pull['number']), '--repo', REPOSITORY], check=True, timeout=60)
-    subprocess.run(['gh', 'pr', 'merge', str(pull['number']), '--auto', '--merge', '--match-head-commit', head, '--repo', REPOSITORY], check=True, timeout=60)
-    return {'status': 'pending-review', 'pullRequest': pull['html_url'], 'policyChanged': False,
-            'authorizesPublication': False, 'profiles': list(PROFILES)}
 
 def propose(proposal, packet_directory=None, *, admission=None):
     trusted_context()

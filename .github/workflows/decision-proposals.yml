@@ -1,23 +1,20 @@
 name: Reconcile maintainer decisions
 on:
   workflow_run: # zizmor: ignore[dangerous-triggers] Only trusted main code handles authenticated native artifacts.
-    workflows: [Build Finite, Audit published image security, Qualify protected production native candidate]
+    workflows: [Build Finite, Audit published image security]
     branches: [main]
     types: [completed]
-  push:
-    branches: [main]
-    paths: ['automation/decisions/security/**']
   schedule:
     - cron: '37 */6 * * *'
   workflow_dispatch:
     inputs:
       operation:
-        description: Reconcile decisions or propose the narrow human-reviewed policy activation
+        description: Collect decisions or explicitly recover one previously approved Vintage candidate
         type: choice
-        options: [reconcile, propose-cutover]
+        options: [reconcile, resume-candidates]
         default: reconcile
       producer_run:
-        description: Trusted main producer run to propose; empty runs health and reconciliation
+        description: Trusted main producer run to propose, leave empty for recovery or revocation
         type: string
         default: ''
       disposition:
@@ -46,17 +43,15 @@ env:
   FINITE_CI_VARS: ${{ toJSON(vars) }}
 jobs:
   reconcile:
-    # Bootstrap is additive: existing image/release enforcement remains active
-    # until the review App and an explicit human baseline have been installed.
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
       vars.FINITE_REVIEW_APP_ID != '' &&
       (github.event_name != 'workflow_run' ||
        (github.event.workflow_run.head_branch == 'main' &&
         github.event.workflow_run.head_repository.full_name == github.repository &&
-        (github.event.workflow_run.event == 'push' ||
-         github.event.workflow_run.event == 'schedule' ||
-         github.event.workflow_run.event == 'workflow_dispatch')))
+        (github.event.workflow_run.event == 'workflow_dispatch' ||
+         (github.event.workflow_run.event == 'schedule' &&
+          github.event.workflow_run.name == 'Audit published image security'))))
     concurrency:
       group: finite-decision-reconciliation
       cancel-in-progress: false
@@ -101,8 +96,7 @@ jobs:
           permissions: |
             contents: write
             pull-requests: write
-            actions: write
-            issues: write
+            actions: ${{ github.event_name == 'workflow_dispatch' && inputs.operation == 'resume-candidates' && 'write' || 'read' }}
             administration: read
             members: read
       - name: Propose findings or reconcile approved decisions
@@ -123,15 +117,15 @@ jobs:
         run: |
           nix develop --file lib/ci-tools.nix release --command bash <<'CONTROLLER'
           set -euo pipefail
-          if [[ $DECISION_OPERATION == propose-cutover ]]; then
-            [[ $GITHUB_EVENT_NAME == workflow_dispatch && $PRODUCER_RUN =~ ^[1-9][0-9]*$ ]]
+          trap 'oras logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          printf '%s' "$REGISTRY_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          if [[ $DECISION_OPERATION == resume-candidates ]]; then
+            [[ $GITHUB_EVENT_NAME == workflow_dispatch && -z $PRODUCER_RUN ]]
             [[ $PROPOSAL_DISPOSITION == accepted && -z $DECISION_RATIONALE && -z $DECISION_HASH && $AUDIT_SCOPE == automatic ]]
-            python3 scripts/ci/decision-controller.py propose-cutover --run "$PRODUCER_RUN" --packet-directory .bluebuild/cutover-native
+            python3 scripts/ci/reconcile-decisions.py --historical-read-workers "$DECISION_HISTORY_WORKERS"
             exit 0
           fi
           [[ $DECISION_OPERATION == reconcile ]]
-          trap 'oras logout ghcr.io >/dev/null 2>&1 || true' EXIT
-          printf '%s' "$REGISTRY_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           collection_status=0
           if [[ $PROPOSAL_DISPOSITION == revoked ]]; then
             [[ -z $PRODUCER_RUN && -n $DECISION_HASH && -n $DECISION_RATIONALE && $AUDIT_SCOPE == automatic ]]
@@ -154,7 +148,6 @@ jobs:
               python3 scripts/ci/decision-controller.py replay-audits --packet-directory .bluebuild/audit-replay || collection_status=1
             fi
           fi
-          python3 scripts/ci/reconcile-decisions.py --historical-read-workers "$DECISION_HISTORY_WORKERS"
           exit "$collection_status"
           CONTROLLER
       - name: Retain bounded reconciliation costs including failures

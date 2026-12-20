@@ -32,7 +32,8 @@ def proposal_lines(raw, path):
     if (decision_controller.authority.proposal_path(value) != path or value['kind'] != 'security-findings'
             or raw != (json.dumps(value, indent=2, allow_nan=False) + '\n').encode()):
         raise ValueError('Noncanonical security packet')
-    security_admission.validate_proposal(value, decision_controller.REPOSITORY)
+    # Historical secret-scan fingerprints must still parse the pre-cutover format.
+    security_admission.validate_proposal(value, decision_controller.REPOSITORY, historical_format=True)
     marked = copy.deepcopy(value)
     markers = []
     for index, finding in enumerate(value['payload']['findings']):

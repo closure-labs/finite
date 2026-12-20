@@ -60,7 +60,7 @@ def proposal():
     origin = copy.deepcopy(ORIGIN)
     origin['artifacts'] = [{k: a[k] for k in ('id', 'name', 'digest')} for a in artifacts()]
     return {'schema': 1, 'kind': 'security-findings', 'payload': {
-        'profiles': list(mod.PROFILES), 'findings': [], 'disposition': 'accepted', 'supersedes': [],
+        'reviewScope': 'candidate', 'profiles': list(mod.PROFILES), 'findings': [], 'disposition': 'accepted', 'supersedes': [],
         'rationale': 'Human review required', 'packet': {'reference': 'ghcr.io/closure-labs/finite-decisions@sha256:' + 'f' * 64, 'sha256': 'a' * 64, 'producer': origin}}}
 
 
@@ -219,6 +219,7 @@ class Controller(unittest.TestCase):
         self.assertIn('Files changed tab and immutable scan packet', rendered)
         self.assertIn('Candidate scan', rendered)
         self.assertIn('/actions/runs/7/attempts/2', rendered)
+        document['payload']['reviewScope'] = 'published-audit'
         document['payload']['packet']['producer']['workflow'] = mod.PUBLISHED_AUDIT
         findings = document['payload']['findings']
         delta = {'decision': {'proposalHash': 'a' * 64, 'disposition': 'accepted'},
@@ -239,8 +240,9 @@ class Controller(unittest.TestCase):
         with mock.patch.dict(mod.os.environ, {'FINITE_REVIEW_BOT_LOGIN': 'cl-decider[bot]'}), \
                 mock.patch.object(mod, 'native_result', return_value={}), \
                 mock.patch('security_admission.verify', return_value={'status': 'covered'}) as verify:
-            for _ in range(2):
-                self.assertEqual(set(mod.current_admission('/unused')), set(mod.PROFILES))
+            for scope in ('candidate', 'published-audit'):
+                self.assertEqual(set(mod.current_admission('/unused', scope=scope)), set(mod.PROFILES))
+        self.assertEqual([call.kwargs['scope'] for call in verify.call_args_list], ['candidate'] * 2 + ['published-audit'] * 2)
         self.assertEqual([call.args[1] for call in verify.call_args_list], list(mod.PROFILES) * 2)
         histories = [call.kwargs['historical'] for call in verify.call_args_list]
         self.assertIs(histories[0], histories[1])
@@ -368,6 +370,7 @@ class Controller(unittest.TestCase):
         archives = artifacts()
         if published is not None:
             origin = AUDIT_ORIGIN
+            document['payload']['reviewScope'] = 'published-audit'
             profiles = published
             archives = audit_artifacts()
             document['payload']['profiles'] = list(profiles)
@@ -523,7 +526,7 @@ touch scanned
                     self.assertEqual(result.returncode, status, result.stderr)
                     self.assertEqual((directory / 'scanned').exists(), scanned)
 
-    def test_single_profile_consolidation_dispatches_both_once(self):
+    def test_single_profile_consolidation_requires_manual_build(self):
         jobs = [{**{'run_id': 7, 'run_attempt': 2, 'head_sha': HEAD, 'status': 'completed', 'conclusion': 'success'},
                  'name': f'Publish (finite) / {name}'} for name in ('build / build', 'security')]
         window = (datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2026, 1, 1, 2, tzinfo=timezone.utc))
@@ -537,22 +540,21 @@ touch scanned
                 mock.patch.object(mod, 'decision_ids', return_value=['a' * 64]), \
                 mock.patch.object(mod, 'pending_proposal', return_value=None) as pending, \
                 mock.patch.object(mod, 'api') as api:
-            result = mod.request_consolidation(ORIGIN)
+            result = mod.consolidation_status(ORIGIN)
             pending.assert_called_once_with([], ['a' * 64], mod.PROFILES)
             self.assertEqual(result['status'], 'consolidation-required')
-            self.assertEqual(api.call_args.args[1], 'POST')
-            self.assertEqual(api.call_args.args[2]['inputs'], {'target': 'automatic', 'reconcile': 'false'})
-            api.assert_called_once()
-            api.reset_mock()
+            self.assertTrue(result['manualBuildRequired'])
+            self.assertFalse(result['authorizesPublication'])
+            api.assert_not_called()
             mod.collection.side_effect = [jobs, artifacts()[:1]]
             pending.return_value = {'status': 'pending-review', 'authorizesPublication': False}
-            self.assertEqual(mod.request_consolidation(ORIGIN), pending.return_value)
+            self.assertEqual(mod.consolidation_status(ORIGIN), pending.return_value)
             api.assert_not_called()
         jobs.append({**jobs[0], 'name': 'Publish (finite-dev) / build / build', 'conclusion': 'failure'})
         with mock.patch.object(mod, 'trusted_context'), mock.patch.object(mod, 'require_live_authority_rule'), \
                 mock.patch.object(mod, 'producer', return_value=ORIGIN), mock.patch.object(mod, 'collection', return_value=jobs), \
                 mock.patch.object(mod, 'api') as api, self.assertRaises(ValueError):
-            mod.request_consolidation(ORIGIN)
+            mod.consolidation_status(ORIGIN)
         api.assert_not_called()
 
     def test_native_build_completion_requires_both_build_and_signer(self):
@@ -577,7 +579,7 @@ touch scanned
                 mock.patch.object(mod, 'has_reused_evidence', return_value=True), \
                 mock.patch.object(mod, 'native_result', return_value={'status': 'complete', 'scannerHealth': 'healthy', 'observations': []}) as native, \
                 mock.patch('security_admission.verify', return_value={'status': 'covered'}), mock.patch.object(mod, 'api') as api:
-            result = mod.request_consolidation(ORIGIN)
+            result = mod.consolidation_status(ORIGIN)
             self.assertEqual(result['status'], 'covered')
             self.assertFalse(result['proposalRequired'])
             self.assertEqual(native.call_args.kwargs['profile'], 'finite')
@@ -683,6 +685,7 @@ touch scanned
         for profiles in (['finite-native-dev'], ['finite-native'], list(mod.PROFILES)):
             record = proposal()
             record['payload'].update(profiles=profiles)
+            record['payload']['reviewScope'] = 'published-audit'
             record['payload']['packet']['producer']['workflow'] = mod.PUBLISHED_AUDIT
             path = mod.authority.proposal_path(record)
             for paths in ([path], [path, 'recipes/finite-native-dev.yml']):
@@ -717,7 +720,7 @@ touch scanned
                 mock.patch.object(mod, 'producer', return_value=ORIGIN), \
                 mock.patch.object(mod, 'collect', side_effect=mod.NoImageWork(ORIGIN)), \
                 mock.patch.object(mod, 'current_admission') as admission, \
-                mock.patch.object(mod, 'request_consolidation') as dispatch, \
+                mock.patch.object(mod, 'consolidation_status') as dispatch, \
                 mock.patch.object(mod, 'propose') as propose, \
                 contextlib.redirect_stdout(io.StringIO()) as output:
             cli.main()
@@ -728,8 +731,35 @@ touch scanned
         admission.assert_not_called()
         dispatch.assert_not_called()
         propose.assert_not_called()
-        workflow = (ROOT / '.github/workflows/decision-proposals.yml').read_text()
-        self.assertLess(workflow.index('decision-controller.py collect'), workflow.index('reconcile-decisions.py'))
+
+    def test_manual_recovery_is_the_only_action_write_path(self):
+        import yaml
+        document = yaml.safe_load((ROOT / '.github/workflows/decision-proposals.yml').read_text())
+        events = document[True]
+        self.assertNotIn('push', events)
+        self.assertEqual(events['workflow_run']['workflows'], ['Build Finite', 'Audit published image security'])
+        condition = document['jobs']['reconcile']['if']
+        self.assertNotIn("workflow_run.event == 'push'", condition)
+        self.assertIn("workflow_run.name == 'Audit published image security'", condition)
+        operation = events['workflow_dispatch']['inputs']['operation']
+        self.assertEqual(operation['default'], 'reconcile')
+        self.assertEqual(operation['options'], ['reconcile', 'resume-candidates'])
+        steps = document['jobs']['reconcile']['steps']
+        permissions = next(step['with']['permissions'] for step in steps if step.get('id') == 'review-token')
+        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.operation == 'resume-candidates' && 'write' || 'read'", permissions)
+        script = next(step['run'] for step in steps if 'DECISION_OPERATION' in step.get('env', {}))
+        self.assertEqual(script.count('reconcile-decisions.py'), 1)
+        recovery = script.split('if [[ $DECISION_OPERATION == resume-candidates ]]; then')[1].split('\nfi')[0]
+        self.assertIn('$GITHUB_EVENT_NAME == workflow_dispatch && -z $PRODUCER_RUN', recovery)
+        self.assertIn('reconcile-decisions.py', recovery)
+        self.assertIn('exit 0', recovery)
+
+    def test_producer_scope_cannot_be_overridden_in_packet_validation(self):
+        document = proposal()
+        document['payload']['reviewScope'] = 'published-audit'
+        with mock.patch.object(mod, 'producer') as reader, self.assertRaisesRegex(ValueError, 'review scope'):
+            mod.validate_proposal_packet(document)
+        reader.assert_not_called()
 
     def test_native_developer_scope_requires_its_exact_attempt_and_profile(self):
         native = {**ORIGIN, 'workflow': mod.NATIVE_PRODUCTION}
@@ -781,10 +811,14 @@ touch scanned
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary, 'automation/decisions/security')
             directory.mkdir(parents=True)
-            for document in (legacy, native):
+            audit = proposal()
+            audit['payload'].update(reviewScope='published-audit', disposition='rejected')
+            audit['payload']['packet']['producer']['workflow'] = mod.PUBLISHED_AUDIT
+            for document in (legacy, native, audit):
                 (directory / (mod.canonical_hash(document) + '.json')).write_text(json.dumps(document))
             with mock.patch.object(mod, 'ROOT', Path(temporary)):
                 self.assertEqual(mod.decision_ids(), [mod.canonical_hash(legacy)])
+                self.assertEqual(mod.decision_ids(scope='published-audit'), [mod.canonical_hash(audit)])
                 self.assertEqual(mod.decision_ids(('finite-native-dev',)), [mod.canonical_hash(native)])
         native['payload']['profiles'] = ['finite-dev', 'finite-native-dev']
         with self.assertRaisesRegex(ValueError, 'explicit and unique'):
@@ -830,7 +864,7 @@ touch scanned
                 mock.patch.object(mod.authority, 'document_at', return_value=document):
             self.assertIsNone(mod.pending_proposal([], ['b' * 64]))
 
-    def test_pending_audit_covers_single_candidate_only_while_exposure_is_unchanged(self):
+    def test_pending_audit_never_suppresses_candidate_and_requires_unchanged_exposure(self):
         def scan(profile, location):
             observation = {'component': 'pkg:generic/kernel@1', 'advisory': 'CVE-2026-12345',
                            'aliases': [], 'severity': 'High', 'knownExploited': False,
@@ -838,6 +872,7 @@ touch scanned
             return mod.normalize_findings({'status': 'pass', 'observations': [observation]}, profile)
 
         document = proposal()
+        document['payload']['reviewScope'] = 'published-audit'
         document['payload']['packet']['producer']['workflow'] = mod.PUBLISHED_AUDIT
         document['payload']['findings'] = scan('finite', '/kernel/1') + scan('finite-dev', '/kernel/1')
         path = mod.authority.proposal_path(document)
@@ -845,22 +880,22 @@ touch scanned
                 'base': {'ref': 'main'}, 'head': {'sha': HEAD, 'repo': {'full_name': mod.REPOSITORY}}}
         files = [{'filename': path, 'status': 'added'}]
         with mock.patch.dict(mod.os.environ, {'FINITE_REVIEW_BOT_LOGIN': 'finite-review[bot]'}), \
-                mock.patch.object(mod, 'collection', side_effect=[[pull], files] * 3), \
+                mock.patch.object(mod, 'collection', side_effect=[[pull], files] * 4), \
                 mock.patch.object(mod.authority, 'document_at', return_value=document):
-            pending = mod.pending_proposal(scan('finite', '/kernel/1'), [])
+            self.assertIsNone(mod.pending_proposal(scan('finite', '/kernel/1'), []))
+            pending = mod.pending_proposal(scan('finite', '/kernel/1'), [], scope='published-audit')
             self.assertFalse(pending['authorizesPublication'])
-            self.assertIsNone(mod.pending_proposal(scan('finite', '/kernel/2'), []))
+            self.assertIsNone(mod.pending_proposal(scan('finite', '/kernel/2'), [], scope='published-audit'))
             self.assertIsNone(mod.pending_proposal(scan('finite-native-dev', '/kernel/1'), [], ('finite-native-dev',)))
 
-    def test_uncovered_reused_scan_requests_fresh_full_build_without_resume(self):
+    def test_uncovered_reused_scan_reports_manual_full_build(self):
         with mock.patch.object(mod, 'trusted_context'), mock.patch.object(mod, 'require_live_authority_rule'), \
                 mock.patch.object(mod, 'producer', return_value=ORIGIN), mock.patch.object(mod, 'api') as api:
-            result = mod.request_fresh_scans(ORIGIN)
+            result = mod.fresh_scan_status(ORIGIN)
             self.assertEqual(result['status'], 'fresh-scans-required')
             self.assertFalse(result['authorizesPublication'])
-            self.assertEqual(api.call_args.args[2]['inputs'], {'target': 'automatic', 'reconcile': 'false'})
-            self.assertNotIn('resume_run', api.call_args.args[2]['inputs'])
-            api.assert_called_once()
+            self.assertTrue(result['manualBuildRequired'])
+            api.assert_not_called()
 
     def test_reused_presence_only_signals_refresh_and_cannot_grant_authority(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -880,7 +915,7 @@ touch scanned
                 mock.patch.object(mod, 'has_reused_evidence', return_value=True), \
                 mock.patch.object(mod, 'decision_ids', return_value=[]), \
                 mock.patch.object(mod, 'pending_proposal', return_value=None) as pending, \
-                mock.patch.object(mod, 'request_fresh_scans', return_value={'status': 'fresh-scans-required'}) as fresh, \
+                mock.patch.object(mod, 'fresh_scan_status', return_value={'status': 'fresh-scans-required'}) as fresh, \
                 mock.patch.object(cli.decision_packets, 'push') as push, mock.patch.object(mod, 'propose') as propose, \
                 contextlib.redirect_stdout(io.StringIO()):
             cli.main()
@@ -1133,193 +1168,6 @@ class BootstrapNativeObservations(unittest.TestCase):
                 path.write_text(json.dumps(value))
                 with self.assertRaises((ValueError, KeyError)):
                     mod.native_result(directory, self.now, self.now, 'finite')
-
-
-class PolicyCutover(unittest.TestCase):
-    PATH = 'automation/security/image-policy.json'
-    BOT = 'cl-decider[bot]'
-    MAIN = 'b' * 40
-
-    def setUp(self):
-        import release_set
-        self.stack = contextlib.ExitStack()
-        self.addCleanup(self.stack.close)
-        self.stack.enter_context(mock.patch.dict('os.environ', FINITE_REVIEW_BOT_LOGIN=self.BOT))
-        policy = mod.module('fixture_cutover_policy', ROOT / 'scripts/bluebuild/security-policy.py')
-        self.config = mod.native_observation_policy(policy, ROOT / self.PATH)
-        # Exercise the historical bootstrap even after production activates it.
-        # The active-mode no-op has its own explicit fixture below.
-        self.source = policy.load_policy(ROOT / 'tests/fixtures/legacy-image-security-policy.json')
-        self.trust = self.stack.enter_context(mock.patch.object(mod, 'trusted_context'))
-        self.binding = self.stack.enter_context(mock.patch.object(mod, 'require_live_authority_rule'))
-        self.stack.enter_context(mock.patch.object(mod.authority, 'validate_context'))
-        self.load = self.stack.enter_context(mock.patch.object(mod, 'load_json', return_value=self.source))
-        self.collect = self.stack.enter_context(mock.patch.object(mod, 'collect', return_value=(ORIGIN, [])))
-        self.admit = self.stack.enter_context(mock.patch.object(mod, 'current_admission', return_value={p: {'status': 'covered'} for p in mod.PROFILES}))
-        self.document = self.stack.enter_context(mock.patch.object(mod.authority, 'document_at', side_effect=lambda api, repo, path, sha: self.source if sha == self.MAIN else self.config))
-        self.branch = self.stack.enter_context(mock.patch.object(release_set.GitHubClient, 'api', return_value=None))
-        self.collections = self.stack.enter_context(mock.patch.object(mod, 'collection', return_value=[]))
-        self.commands = self.stack.enter_context(mock.patch.object(mod.subprocess, 'run'))
-        self.calls = []
-        self.pull = {'number': 12, 'state': 'open', 'draft': True, 'changed_files': 1,
-                     'html_url': 'https://github.com/closure-labs/finite/pull/12',
-                     'user': {'type': 'Bot', 'login': self.BOT},
-                     'base': {'ref': 'main', 'repo': {'full_name': mod.REPOSITORY}},
-                     'head': {'sha': HEAD, 'repo': {'full_name': mod.REPOSITORY}}}
-        self.files = [{'filename': self.PATH, 'status': 'modified'}]
-        self.comparison = {'total_commits': 1, 'commits': [{'sha': HEAD}], 'files': self.files}
-        def github(path, method='GET', body=None):
-            self.calls.append((path, method, body))
-            if path.endswith('git/ref/heads/main'): return {'object': {'sha': self.MAIN}}
-            if '/compare/' in path: return self.comparison
-            if path.endswith('?recursive=1'): return {'truncated': False, 'tree': [{'path': self.PATH, 'type': 'blob', 'mode': '100644'}]}
-            if path.endswith('git/commits/' + self.MAIN): return {'tree': {'sha': 'base-tree'}}
-            if path.endswith('/git/trees') and method == 'POST': return {'sha': 'new-tree'}
-            if path.endswith('/git/commits') and method == 'POST': return {'sha': HEAD}
-            if path.endswith('/git/refs') and method == 'POST': return {}
-            if path.endswith('/pulls') and method == 'POST': return self.pull
-            if path.endswith('/pulls/12'): return self.pull
-            raise AssertionError((path, method, body))
-        self.api = self.stack.enter_context(mock.patch.object(mod, 'api', side_effect=github))
-
-    def mutations(self):
-        return [call for call in self.calls if call[1] != 'GET']
-
-    def existing(self):
-        self.branch.return_value = {'object': {'sha': HEAD}}
-        self.collections.side_effect = lambda path: self.files if path.endswith('/files') else [self.pull]
-
-    def test_creates_only_fixed_health_policy_and_queues_without_granting_approval(self):
-        result = mod.propose_cutover(7, '/tmp/native')
-        self.assertEqual(result['status'], 'pending-review')
-        self.assertFalse(result['authorizesPublication'])
-        self.assertFalse(result['policyChanged'])
-        tree = next(body for path, method, body in self.mutations() if path.endswith('/git/trees'))
-        self.assertEqual(len(tree['tree']), 1)
-        entry = tree['tree'][0]
-        self.assertEqual(entry['path'], self.PATH)
-        self.assertEqual(json.loads(entry['content']), self.config)
-        self.assertEqual(set(json.loads(entry['content'])), set(self.config))
-        self.assertEqual(self.config['mode'], 'maintainer-decision')
-        pr = next(body for path, method, body in self.mutations() if path.endswith('/pulls'))
-        self.assertTrue(pr['draft'])
-        self.assertIn('grants no approval', pr['body'])
-        self.assertIn('must approve this exact PR head', pr['body'])
-        self.assertIn('--match-head-commit', self.commands.call_args.args[0])
-        self.assertIn(HEAD, self.commands.call_args.args[0])
-
-    def test_missing_baseline_or_technical_failure_prevents_every_mutation(self):
-        for profile in mod.PROFILES:
-            with self.subTest(profile=profile):
-                self.admit.return_value = {p: {'status': 'review-required' if p == profile else 'covered'} for p in mod.PROFILES}
-                with self.assertRaisesRegex(ValueError, 'both profiles'):
-                    mod.propose_cutover(7, '/tmp/native')
-                self.assertEqual(self.mutations(), [])
-                self.commands.assert_not_called()
-        self.collect.side_effect = ValueError('native database stale')
-        with self.assertRaisesRegex(ValueError, 'database stale'):
-            mod.propose_cutover(7, '/tmp/native')
-        self.assertEqual(self.mutations(), [])
-
-    def test_incomplete_profile_admission_and_changed_main_policy_cannot_create_pr(self):
-        self.admit.return_value = {'finite': {'status': 'covered'}}
-        with self.assertRaisesRegex(ValueError, 'both profiles'):
-            mod.propose_cutover(7, '/tmp/native')
-        self.assertEqual(self.mutations(), [])
-        self.admit.return_value = {p: {'status': 'covered'} for p in mod.PROFILES}
-        self.document.side_effect = None
-        self.document.return_value = self.config
-        with self.assertRaisesRegex(ValueError, 'main policy changed'):
-            mod.propose_cutover(7, '/tmp/native')
-        self.assertEqual(self.mutations(), [])
-        self.commands.assert_not_called()
-
-    def test_cutover_rechecks_live_admission_before_any_mutation_or_queue(self):
-        covered = {p: {'status': 'covered'} for p in mod.PROFILES}
-        revoked = {p: {'status': 'revoked'} for p in mod.PROFILES}
-        for existing in (False, True):
-            with self.subTest(existing=existing):
-                if existing:
-                    self.existing()
-                self.admit.side_effect = [covered, revoked]
-                self.calls.clear()
-                with self.assertRaisesRegex(ValueError, 'both profiles'):
-                    mod.propose_cutover(7, '/tmp/native')
-                self.assertEqual(self.mutations(), [])
-                self.commands.assert_not_called()
-
-    def test_context_and_bound_check_are_required_before_collect(self):
-        for guard in (self.trust, self.binding):
-            guard.side_effect = ValueError('untrusted or unbound')
-            with self.assertRaisesRegex(ValueError, 'untrusted'):
-                mod.propose_cutover(7, '/tmp/native')
-            self.collect.assert_not_called()
-            self.assertEqual(self.mutations(), [])
-            guard.side_effect = None
-
-    def test_active_mode_is_noop(self):
-        self.load.return_value = self.config
-        with mock.patch.object(mod, 'native_observation_policy', return_value=self.config):
-            self.assertEqual(mod.propose_cutover(7, '/tmp/native')['status'], 'already-active')
-        self.collect.assert_not_called()
-        self.api.assert_not_called()
-        self.commands.assert_not_called()
-
-    def test_existing_equivalent_bot_pr_is_reused_without_branch_writes(self):
-        self.existing()
-        result = mod.propose_cutover(7, '/tmp/native')
-        self.assertEqual(result['pullRequest'], self.pull['html_url'])
-        self.assertEqual(self.mutations(), [])
-        self.assertEqual(self.commands.call_count, 2)
-
-    def test_branch_or_pr_divergence_is_rejected_before_ready_or_queue(self):
-        cases = ('extra-branch-file', 'incomplete-comparison', 'extra-pr-file', 'wrong-author', 'wrong-base', 'wrong-head', 'wrong-policy')
-        for case in cases:
-            with self.subTest(case=case):
-                self.existing()
-                self.calls.clear()
-                self.commands.reset_mock()
-                with contextlib.ExitStack() as local:
-                    if case == 'extra-branch-file':
-                        local.enter_context(mock.patch.dict(self.comparison, files=self.files + [{'filename': 'evil.py', 'status': 'added'}]))
-                    elif case == 'incomplete-comparison':
-                        local.enter_context(mock.patch.dict(self.comparison, total_commits=2))
-                    elif case == 'extra-pr-file':
-                        local.enter_context(mock.patch.dict(self.pull, changed_files=2))
-                    elif case == 'wrong-author':
-                        local.enter_context(mock.patch.dict(self.pull, user={'login': 'human', 'type': 'User'}))
-                    elif case == 'wrong-base':
-                        local.enter_context(mock.patch.dict(self.pull, base={'ref': 'feature'}))
-                    elif case == 'wrong-head':
-                        local.enter_context(mock.patch.dict(self.pull, head={'sha': 'c' * 40}))
-                    elif case == 'wrong-policy':
-                        local.enter_context(mock.patch.object(mod.authority, 'document_at', side_effect=lambda api, repo, path, sha: self.source))
-                    with self.assertRaises(ValueError):
-                        mod.propose_cutover(7, '/tmp/native')
-                self.assertEqual(self.mutations(), [])
-                self.commands.assert_not_called()
-
-    def test_cli_rejects_incompatible_inputs(self):
-        cli = mod.module('fixture_cutover_cli', ROOT / 'scripts/ci/decision-controller.py')
-        for extra in ([], ['--kind', 'security-findings'], ['--rationale', 'accept'], ['--disposition', 'rejected'], ['--decision-hash', 'a'*64], ['--proposal', '/tmp/proposal.json']):
-            args = ['decision-controller.py', 'propose-cutover'] + ([] if not extra else ['--run', '7']) + extra
-            with self.subTest(extra=extra), mock.patch.object(sys, 'argv', args), mock.patch.object(mod, 'propose_cutover') as create:
-                with self.assertRaises(ValueError):
-                    cli.main()
-                create.assert_not_called()
-
-    def test_workflow_requires_explicit_dispatch_and_keeps_default_reconcile(self):
-        workflow = (ROOT / '.github/workflows/decision-proposals.yml').read_text()
-        self.assertIn('options: [reconcile, propose-cutover]', workflow)
-        self.assertIn('default: reconcile', workflow)
-        operation = workflow.index('if [[ $DECISION_OPERATION == propose-cutover ]]')
-        login = workflow.index('oras login ghcr.io')
-        self.assertLess(operation, login)
-        block = workflow[operation:login]
-        self.assertIn('$GITHUB_EVENT_NAME == workflow_dispatch', block)
-        self.assertIn('$PRODUCER_RUN =~ ^[1-9][0-9]*$', block)
-        self.assertIn('-z $DECISION_RATIONALE && -z $DECISION_HASH', block)
-        self.assertIn('exit 0', block)
 
 
 if __name__ == '__main__':

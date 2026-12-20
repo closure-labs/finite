@@ -1,15 +1,11 @@
 # CI and publication implementation
 
-The pipeline retains native Grype/Syft image coverage, signed Bluefin provenance,
-Cosign signatures, fresh-install and upgrade/rollback qualification, authenticated
-inventory reuse, and the daily full rebuild. Floating DNF/BlueBuild inputs are not
-completely represented by the Nix graph, so a passing source-input comparison is
-not a reason to remove daily builds.
-
-Changes limited to the reviewed proposal workflow, decision controller entrypoint
-and module, or admission module retain source and Nix/runtime contract checks
-without rebuilding OS images. Mixed payload changes and unknown helpers remain
-conservative; scheduled and manual full builds still select both profiles.
+Vintage and Native builds now require [manual dispatch](ci-and-releases.md).
+Operators must request rebuilds to pick up floating DNF and BlueBuild inputs.
+Publication still requires healthy scans, signed Bluefin provenance, Cosign
+signatures, and fresh-install and upgrade/rollback qualification. Scheduled
+audits continue for published images. GNOME uses its own
+[qualification workflow](dakota-physical-pilot.md).
 
 Full native SPDX SBOMs are retained as immutable OCI referrers. A signed
 [SBOM-reference predicate](automation/sbom-reference-v1.md) binds each full
@@ -35,7 +31,7 @@ native image scanning.
 ## Human decisions
 
 The default-branch App controller creates bot-authored review PRs. The complete
-security proposal includes both profiles, all severities including Unknown,
+security proposal includes its scope, covered profiles, all severities including Unknown,
 normalized CVE/component/exposure records, risk ceilings, and an immutable GHCR
 packet. Review summaries link vulnerabilities; the full packet contains native
 reports and authenticated producer identities and hashes.
@@ -51,10 +47,9 @@ older-attempt evidence, also keeps strict collection and validation.
 
 This skip records the failed producer conclusion; it does not certify scan
 health or authorize publication. Independent delivery health still observes
-the build failure. Successful builds, security audits, decision-file pushes,
-scheduled reconciliation and explicit manual operations keep their existing
-behavior. The scheduled reconciler continues checking existing decisions even
-when a failed build supplied no new evidence.
+the build failure. Only manual builds and public audits feed collection.
+Scheduled reconciliation replays missed audits. A merge of a security decision
+does not trigger the controller.
 
 Only a current human member of `closure-labs/super-admins` (team ID `20196962`)
 with effective maintain/admin access may approve the exact PR head. The App-origin `Maintainer decision authority` check verifies current role,
@@ -143,8 +138,8 @@ minimumRpmPackages, requiredProviders, and coverageProbePackage. Remove obsolete
 AI review/exception fields when constructing that cutover policy. Activation must
 fail closed if the App, baseline, or verifier is unavailable.
 
-The decision coordinator resumes retained candidates after approval, with fresh
-scans when evidence expires. Its six-hourly health check maintains one issue for an
+Operators can request recovery of an approved candidate after a fresh review.
+The six-hourly health check maintains one issue for an
 audit missing more than 36 hours or a human decision pending more than 72 hours.
 Neither timeout approves nor rejects risk. All diagnostic/cache benchmarks remain
 on demand. New caches require three comparable measurements before activation.

@@ -19,10 +19,10 @@ access can authorize a decision. Approval applies to the exact reviewed PR head.
 4. Let the required **Maintainer decision authority** and **CI gate** checks
    finish. The merge queue then integrates the approved proposal.
 
-An accepted decision lets covered builds continue unattended. New or worsened
-risk opens another decision; unchanged or reduced risk carries forward.
-Acceptance has no renewal timer. Current scan health, signatures and exact-image
-boot qualification are checked independently for every publication.
+Approval carries forward within the same profile and review scope for unchanged
+or reduced risk. New or worsened risk requires a new decision. Current scan
+health, signatures and exact-image boot qualification are checked independently
+for every publication. Merging an acceptance starts no legacy builds.
 
 ## When several reviews arrive together
 
@@ -33,17 +33,21 @@ at collection time. A changed file location can expand exposure even when the
 advisory and package name are unchanged. Inspect the complete packet before
 approving.
 
-Both producers compare against one active decision per scope. Two PRs can
-therefore cover different images and compete to replace the same decision.
-Do not bulk-approve them. After a merge, check the remaining proposal against
-the new baseline. A stale proposal needs fresh evidence and approval of the
-new head. Pending reviews grant no authority. See the
-[worked example](ci-cd-audit.md#why-the-reviews-repeat).
+Each scope needs a fresh decision after the cutover, even for an empty
+snapshot. The 104 older acceptances no longer grant permission. Expect up
+to three initial public reviews, one for the Vintage pair and one per Native
+channel. Candidate reviews arise separately when an operator builds a channel.
+Review each PR against the evidence from its own producer. A public audit
+cannot approve a candidate, even with identical findings. Pending reviews
+grant no authority. See the [original incident](ci-cd-audit.md#why-the-reviews-repeat).
 
-If an open audit already covers a later candidate's findings, the candidate
-can wait without a separate review. Merging the audit does not restart the
-candidate. Use [scheduled recovery or an explicit build](ci-and-releases.md)
-when the channel still needs qualification.
+After a Vintage candidate approval merges, use **Reconcile maintainer decisions** on
+`main` with `operation=resume-candidates` for one eligible recovery. If the
+controller reports incomplete or reused evidence that requires fresh scans,
+run **Build Finite** with `target=automatic` for a fresh Vintage pair.
+For Native, dispatch the same Native target again after its approval merges.
+Start these requests from current main. Older workflow attempts use the old
+review policy. See the [manual build options](ci-and-releases.md).
 
 ## Test a native developer remediation
 

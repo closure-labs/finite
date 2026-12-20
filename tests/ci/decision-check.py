@@ -22,13 +22,14 @@ spec.loader.exec_module(fixtures)
 REPO, BOT, HEAD, MERGE = fixtures.REPO, fixtures.BOT, fixtures.HEAD, fixtures.MERGE
 
 
-def security_proposal(rationale, profiles=('finite',), supersedes=()):
+def security_proposal(rationale, profiles=('finite',), supersedes=(), *, scope='candidate'):
+    workflow = 'image-security.yml' if scope == 'published-audit' else 'build.yml'
     return {'schema': 1, 'kind': 'security-findings',
-            'payload': {'profiles': list(profiles), 'findings': [], 'disposition': 'accepted',
+            'payload': {'reviewScope': scope, 'profiles': list(profiles), 'findings': [], 'disposition': 'accepted',
                         'supersedes': list(supersedes), 'rationale': rationale,
                         'packet': {'reference': 'ghcr.io/closure-labs/finite-decisions@sha256:' + 'f' * 64,
                                    'sha256': 'd' * 64, 'producer': {
-                                       'repository': REPO, 'workflow': 'build.yml', 'runId': 1, 'runAttempt': 1,
+                                       'repository': REPO, 'workflow': workflow, 'runId': 1, 'runAttempt': 1,
                                        'headSha': HEAD, 'artifacts': [
                                            {'id': 10, 'name': 'security-finite-1-1', 'digest': 'sha256:' + 'c' * 64}]}}}}
 
@@ -277,6 +278,79 @@ class Checks(unittest.TestCase):
         second = security_proposal('Second legacy sibling')
         api.queued_proposal(security_proposal('Native Dev decision', ('finite-native-dev',)), (first, second))
         self.assertEqual(mod.check_pr(REPO, 7, BOT, MERGE, api)['status'], 'authorized')
+
+    def test_queue_keeps_one_leaf_per_review_scope_and_profile(self):
+        for scope, other in [('candidate', 'published-audit'), ('published-audit', 'candidate')]:
+            with self.subTest(scope=scope):
+                api = GitHub()
+                previous = security_proposal('Previous', scope=scope)
+                opposite = security_proposal('Other review', scope=other)
+                fresh = security_proposal('Fresh', scope=scope)
+                api.queued_proposal(fresh, (opposite,))
+                self.assertEqual(mod.check_pr(REPO, 7, BOT, MERGE, api)['status'], 'authorized')
+                api.queued_proposal(fresh, (opposite, previous))
+                with self.assertRaisesRegex(mod.authority.AuthorityError, 'must explicitly supersede.*' + scope):
+                    mod.check_pr(REPO, 7, BOT, MERGE, api)
+                fresh['payload']['supersedes'] = [mod.canonical_hash(previous)]
+                api.queued_proposal(fresh, (opposite, previous))
+                self.assertEqual(mod.check_pr(REPO, 7, BOT, MERGE, api)['status'], 'authorized')
+                fresh['payload']['supersedes'].append(mod.canonical_hash(opposite))
+                api.queued_proposal(fresh, (opposite, previous))
+                with self.assertRaisesRegex(mod.authority.AuthorityError, 'unrelated review scope'):
+                    mod.check_pr(REPO, 7, BOT, MERGE, api)
+
+    def test_audit_review_cannot_replace_or_displace_candidate_revocation(self):
+        api = GitHub()
+        accepted = security_proposal('Candidate')
+        revoked = security_proposal('Withdraw candidate', supersedes=[mod.canonical_hash(accepted)])
+        revoked['kind'] = 'security-revocation'
+        revoked['payload']['disposition'] = 'revoked'
+        audit = security_proposal('Audit', scope='published-audit')
+        api.queued_proposal(audit, (accepted, revoked))
+        self.assertEqual(mod.check_pr(REPO, 7, BOT, MERGE, api)['status'], 'authorized')
+        stale = security_proposal('Stale candidate', supersedes=[mod.canonical_hash(accepted)])
+        api.queued_proposal(stale, (accepted, revoked, audit))
+        with self.assertRaisesRegex(mod.authority.AuthorityError, 'must explicitly supersede.*' + mod.canonical_hash(revoked)):
+            mod.check_pr(REPO, 7, BOT, MERGE, api)
+
+    def test_queue_rejects_unrelated_historical_parents_and_forged_scopes(self):
+        for parent in (security_proposal('Different profile', ('finite-native-dev',)),
+                       security_proposal('Different scope', scope='published-audit')):
+            api = GitHub()
+            bad = security_proposal('Invalid ancestor', supersedes=[mod.canonical_hash(parent)])
+            api.queued_proposal(security_proposal('Child', supersedes=[mod.canonical_hash(bad)]), (parent, bad))
+            with self.assertRaisesRegex(mod.authority.AuthorityError, 'unrelated review scope'):
+                mod.check_pr(REPO, 7, BOT, MERGE, api)
+        for scope in (None, 'unexpected', 'published-audit'):
+            api = GitHub()
+            forged = security_proposal('Candidate evidence')
+            if scope is None:
+                del forged['payload']['reviewScope']
+            else:
+                forged['payload']['reviewScope'] = scope
+            api.queued_proposal(forged)
+            with self.subTest(scope=scope), self.assertRaises(ValueError):
+                mod.check_pr(REPO, 7, BOT, MERGE, api)
+
+    def test_only_unchanged_retired_blobs_are_excluded_from_queue_history(self):
+        retired = security_proposal('Pre-cutover approval')
+        del retired['payload']['reviewScope']
+        identity = mod.canonical_hash(retired)
+        path = mod.authority.proposal_path(retired)
+        with mock.patch('security_admission.retired_acceptances', return_value={identity: blob_sha(proposal_bytes(retired))}):
+            api = GitHub()
+            api.queued_proposal(PROPOSAL, (retired,))
+            self.assertEqual(mod.check_pr(REPO, 7, BOT, MERGE, api)['status'], 'authorized')
+            self.assertNotIn(f'repos/{REPO}/contents/{path}?ref={MERGE}', api.calls)
+            api.queue_tree['tree'][0]['sha'] = '0' * 40
+            with self.assertRaisesRegex(mod.authority.AuthorityError, 'Retired security acceptance'):
+                mod.check_pr(REPO, 7, BOT, MERGE, api)
+            api.queued_proposal(retired)
+            with self.assertRaisesRegex(mod.authority.AuthorityError, 'Retired security acceptance'):
+                mod.check_pr(REPO, 7, BOT, MERGE, api)
+            api.queued_proposal(security_proposal('Reusing old approval', supersedes=[identity]), (retired,))
+            with self.assertRaisesRegex(mod.authority.AuthorityError, 'retired supersession records'):
+                mod.check_pr(REPO, 7, BOT, MERGE, api)
 
     def test_queue_only_reuses_checkout_records_matching_the_authenticated_blob(self):
         api = GitHub()
