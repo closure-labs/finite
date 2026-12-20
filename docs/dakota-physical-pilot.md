@@ -92,8 +92,9 @@ or the release or registry alias changes during verification. If a promotion
 is in progress, wait for both publication steps to finish and rerun the
 check. Otherwise compare the release receipt, the qualified source pin and
 the public alias before distributing the ISO. The audit has read access only.
-The daily check skips the large downloads and vulnerability matching.
-Neither daily nor manual runs open approval requests.
+The daily check also scans packages in the signed image. Installer downloads
+and the upstream build inventory are optional. Neither daily nor manual runs
+open approval requests.
 
 ### Verify the permanent GNOME installer
 
@@ -112,7 +113,8 @@ check. Verify your own download before writing installation media.
 
 ### Triage packages in the public GNOME origin
 
-Select **inventory** on **Verify published Finite GNOME integrity** or run
+The scheduled job updates the package evidence daily. To rescan after an
+advisory, select **inventory** on **Verify published Finite GNOME integrity** or run
 `gh workflow run dakota-published-audit.yml --ref main -f inventory=true`.
 Syft catalogs the merged filesystem by signed digest. The job validates
 the embedded manifest and configuration, updates Grype once in an isolated
@@ -126,6 +128,9 @@ Download `gnome-inventory-RUN-ATTEMPT` within 14 days. Match the digest in
 against the Syft, SPDX and Grype files. The schema 2 receipt separates
 matches from suppressed matches. It counts occurrences and distinct primary
 advisory IDs separately because several binaries can embed one dependency.
+The `cpeOnly` count flags matches based only on product and version.
+The `distroIdentified` field indicates whether Grype named a distribution.
+Even a recognized distribution may have gaps in advisory coverage.
 Check affected paths, versions, aliases, fixes and any known exploitation
 in `vulnerabilities.json` before deciding which findings need follow-up.
 
@@ -133,6 +138,24 @@ A successful run means the scan completed. The public Dakota origin lacks
 a Fedora RPM inventory. Language packages, kernel metadata and detected
 binaries provide partial coverage. Even zero matches cannot establish OS,
 installer, installed Nix or hardware safety. No result authorizes publication.
+
+### Verify the upstream build inventory
+
+Select **vendor_inventory** on the same workflow or run
+`gh workflow run dakota-published-audit.yml --ref main -f vendor_inventory=true`.
+Download `gnome-vendor-RUN-ATTEMPT` within 14 days. The job locates the
+SPDX attachment on the exact qualified Dakota digest. It verifies the
+publisher identity, Sigstore signature, manifest subject, layer hash and
+source revision. It rejects ambiguous attachments and incomplete graphs.
+Check the pilot tag, qualification merge and Finite digest in
+`vendor-inventory.json` against the job summary. Keep the receipt with
+`vendor.spdx.json`.
+
+Use the BuildStream element paths for version checks against upstream
+advisories. For example, kernel headers and the booted Linux kernel can
+have different versions. The graph includes build tools. Confirm affected
+components in the shipped system before making a risk decision. A missing or
+invalid attachment fails this manual check. Daily origin scans can still run.
 
 ## Download, verify, and install Dakota
 

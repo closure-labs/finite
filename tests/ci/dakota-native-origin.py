@@ -220,7 +220,8 @@ class OriginTriageTests(unittest.TestCase):
     def setUp(self):
         self.now = datetime.now(timezone.utc)
         self.packages = audit.triage.indexed_packages(catalog(), DIGEST)
-        self.match = {'artifact': PACKAGE.copy(), 'vulnerability': {'id': 'GHSA-example', 'severity': 'High'},
+        self.match = {'matchDetails': [{'type': 'exact-direct-match'}],
+                      'artifact': PACKAGE.copy(), 'vulnerability': {'id': 'GHSA-example', 'severity': 'High'},
                       'relatedVulnerabilities': [{'id': 'CVE-2026-1234', 'knownExploited': [{'example': True}]}]}
 
     def test_verified_bytes_and_distinct_package_identities(self):
@@ -238,10 +239,15 @@ class OriginTriageTests(unittest.TestCase):
         doc = grype(self.now)
         doc.update(matches=[self.match, self.match], ignoredMatches=[self.match])
         report = audit.triage.summarize(doc, DIGEST, self.packages, self.now)
-        self.assertEqual(report['matches'], {'instances': 2, 'advisoryIds': 1, 'bySeverity': {'High': 2},
+        self.assertEqual(report['matches'], {'instances': 2, 'advisoryIds': 1, 'cpeOnly': 0, 'bySeverity': {'High': 2},
                                              'knownExploitedIds': ['CVE-2026-1234']})
         self.assertEqual(report['ignoredMatches']['instances'], 1)
         self.assertEqual(report['unknownVersions'], 1)
+        self.assertFalse(report['distroIdentified'])
+        doc.update(distro={'name': 'example'}, matches=[{**self.match, 'matchDetails': [{'type': 'cpe-match'}]}])
+        result = audit.triage.summarize(doc, DIGEST, self.packages, self.now)
+        self.assertTrue(result['distroIdentified'])
+        self.assertEqual(result['matches']['cpeOnly'], 1)
 
     def test_grype_requires_fresh_providers_and_exact_source(self):
         bad_time = (self.now - timedelta(hours=49)).isoformat()
@@ -251,6 +257,7 @@ class OriginTriageTests(unittest.TestCase):
             ('descriptor.timestamp', (self.now + timedelta(hours=1)).isoformat()),
             ('descriptor.timestamp', self.now.replace(tzinfo=None).isoformat()), ('matches', None),
             ('ignoredMatches', [{**self.match, 'artifact': {**PACKAGE, 'version': 'new'}}]),
+            ('matches', [{**self.match, 'matchDetails': []}]), ('distro', 'unexpected'),
             ('matches', [{**self.match, 'vulnerability': {'severity': 'unknown', 'id': 'id'}}]),
         ):
             doc = grype(self.now)
@@ -451,22 +458,46 @@ class PublishedIntegrityTests(unittest.TestCase):
                     audit.inventory(self.pin, self.publication, {'HOME': temporary}, output)
                 self.assertFalse((output / 'inventory.json').exists())
 
-    def test_inventory_must_be_explicit_and_manual(self):
+    def test_daily_inventory_and_manual_vendor_scope(self):
         with (patch.dict(os.environ, self.env), patch.object(audit, 'audit', return_value='verified') as run,
               tempfile.TemporaryDirectory() as directory):
             os.environ.update(RUNNER_TEMP=directory, GITHUB_STEP_SUMMARY=str(Path(directory) / 'summary'))
-            for event, requested in (('schedule', 'true'), ('workflow_dispatch', 'yes')):
-                with patch.dict(os.environ, GITHUB_EVENT_NAME=event, GNOME_INVENTORY=requested), self.assertRaises(ValueError):
-                    audit.main()
-            run.assert_not_called()
-            with patch.dict(os.environ, GNOME_INVENTORY='true'):
+            with patch.dict(os.environ, GNOME_INVENTORY='yes'), self.assertRaises(ValueError):
                 audit.main()
-            self.assertEqual(run.call_args.kwargs['output'], Path(directory) / 'gnome-inventory')
+            with patch.dict(os.environ, GITHUB_EVENT_NAME='schedule', GNOME_VENDOR_INVENTORY='true'), self.assertRaises(ValueError):
+                audit.main()
+            run.assert_not_called()
+            for event, requested in (('schedule', 'false'), ('workflow_dispatch', 'true')):
+                with patch.dict(os.environ, GITHUB_EVENT_NAME=event, GNOME_INVENTORY=requested):
+                    audit.main()
+                self.assertEqual(run.call_args.kwargs['output'], Path(directory) / 'gnome-inventory')
+                self.assertIsNone(run.call_args.kwargs['vendor_output'])
+                self.assertFalse(run.call_args.kwargs['verify_iso'])
+            with patch.dict(os.environ, GNOME_VENDOR_INVENTORY='true'):
+                audit.main()
+            self.assertIsNone(run.call_args.kwargs['output'])
+            self.assertEqual(run.call_args.kwargs['vendor_output'], Path(directory) / 'gnome-vendor')
+
+    def test_vendor_inventory_uses_qualified_pin_and_rechecks_publication(self):
+        with (tempfile.TemporaryDirectory() as tmp,
+              patch.object(audit.attestation, 'read_attested_publication', return_value=self.publication),
+              patch.object(audit, 'live_publication') as live, patch.object(origin, 'command') as registry,
+              patch.object(audit.vendor, 'verify', return_value={'manifestDigest': IMAGE_ID, 'elements': 4,
+                                                               'sources': 5}) as verify):
+            self.client.api.side_effect = [[self.release], self.record(), [self.older]]
+            registry.return_value = Mock(returncode=0, stdout=RAW)
+            output = Path(tmp) / 'vendor'
+            with self.assertRaisesRegex(ValueError, 'changed during verification'):
+                audit.audit(self.client, vendor_output=output)
+            self.assertEqual(verify.call_args.args[0], self.pin)
+            self.assertNotIn('GH_TOKEN', verify.call_args.args[1])
+            self.assertEqual(verify.call_args.args[2], output)
+            live.assert_called_once_with(self.client, self.publication)
 
     def test_installer_must_be_explicit_and_manual(self):
         with (patch.dict(os.environ, self.env), patch.object(audit, 'audit', return_value='verified') as run,
               tempfile.TemporaryDirectory() as directory):
-            os.environ['GITHUB_STEP_SUMMARY'] = str(Path(directory) / 'summary')
+            os.environ.update(RUNNER_TEMP=directory, GITHUB_STEP_SUMMARY=str(Path(directory) / 'summary'))
             for event, requested in (('schedule', 'true'), ('workflow_dispatch', 'yes')):
                 with patch.dict(os.environ, GITHUB_EVENT_NAME=event, GNOME_VERIFY_ISO=requested), self.assertRaises(ValueError):
                     audit.main()
@@ -506,25 +537,29 @@ class PublishedIntegrityTests(unittest.TestCase):
         self.assertIn('github.ref_protected', job['if'])
         self.assertIn("github.ref == 'refs/heads/main'", job['if'])
         self.assertEqual(str(job).count('github.token'), 1)
-        self.assertEqual(job['steps'][-2]['run'], 'nix develop --file lib/ci-tools.nix release --command python3 ' + helper)
-        self.assertIs(events['workflow_dispatch']['inputs']['inventory']['default'], False)
-        self.assertIs(events['workflow_dispatch']['inputs']['verify_iso']['default'], False)
-        self.assertEqual(job['steps'][-2]['env']['GNOME_VERIFY_ISO'], '${{ inputs.verify_iso || false }}')
-        self.assertIn("github.event_name == 'workflow_dispatch' && (inputs.inventory || inputs.verify_iso)",
-                      job['steps'][-3]['if'])
-        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.inventory", job['steps'][-1]['if'])
-        self.assertIn('success()', job['steps'][-1]['if'])
-        self.assertEqual(job['steps'][-1]['with']['if-no-files-found'], 'error')
-        self.assertEqual(job['steps'][-1]['with']['retention-days'], 14)
-        self.assertIn('/gnome-inventory/vulnerabilities.json', job['steps'][-1]['with']['path'])
+        space, check, scan, vendor = job['steps'][-4:]
+        self.assertEqual(check['run'], 'nix develop --file lib/ci-tools.nix release --command python3 ' + helper)
+        for key in ('inventory', 'verify_iso', 'vendor_inventory'):
+            self.assertIs(events['workflow_dispatch']['inputs'][key]['default'], False)
+        self.assertEqual(check['env']['GNOME_VERIFY_ISO'], '${{ inputs.verify_iso || false }}')
+        self.assertEqual(check['env']['GNOME_VENDOR_INVENTORY'], '${{ inputs.vendor_inventory || false }}')
+        self.assertEqual(space['if'], "github.event_name == 'schedule' || inputs.inventory || inputs.verify_iso")
+        self.assertEqual(scan['if'], "success() && (github.event_name == 'schedule' || inputs.inventory)")
+        self.assertEqual(vendor['if'], "success() && github.event_name == 'workflow_dispatch' && inputs.vendor_inventory")
+        for step in (scan, vendor):
+            self.assertEqual(step['with']['if-no-files-found'], 'error')
+            self.assertEqual(step['with']['retention-days'], 14)
+        self.assertIn('/gnome-inventory/vulnerabilities.json', scan['with']['path'])
+        self.assertIn('/gnome-vendor/vendor.spdx.json', vendor['with']['path'])
+        self.assertIn('/gnome-vendor/vendor-inventory.json', vendor['with']['path'])
         self.assertEqual(impact.product_plan([workflow, helper, 'scripts/ci/dakota_installer_audit.py',
-                                             'scripts/ci/dakota_triage.py']),
+                                             'scripts/ci/dakota_triage.py', 'scripts/ci/dakota_vendor_inventory.py']),
                          {'checks': True, 'nix': False, 'profiles': []})
         self.assertEqual(impact.product_plan([helper, 'recipes/finite-dev.yml'])['profiles'], ['finite-dev'])
         with (patch.dict(os.environ, self.env), patch.object(audit, 'audit', return_value='verified') as run,
               tempfile.TemporaryDirectory() as directory):
             path = Path(directory) / 'summary'
-            os.environ['GITHUB_STEP_SUMMARY'] = str(path)
+            os.environ.update(RUNNER_TEMP=directory, GITHUB_STEP_SUMMARY=str(path))
             for event in ('schedule', 'workflow_dispatch'):
                 os.environ['GITHUB_EVENT_NAME'] = event
                 audit.main()

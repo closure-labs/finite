@@ -57,6 +57,12 @@ verified the public pilot, asset inventory and signed origin. GNOME remains a
 review and a tested migration remain separate requirements for recommending
 it as an upgrade.
 
+The [GNOME audit](dakota-physical-pilot.md#triage-packages-in-the-public-gnome-origin)
+refreshes digest-bound package evidence daily. It distinguishes product-name
+matches from other evidence and records missing distribution detection.
+Upstream build dependencies and the complete ISO transport can be checked
+on demand. These checks issue no approval or publication decisions.
+
 ## Why the reviews repeat
 
 The checked-in [image policy](../automation/security/image-policy.json)
@@ -268,7 +274,7 @@ The retained daily public audit checks 28 channel digests per seven runs.
 | Accepted public audit | Could trigger drift recovery and displace a candidate approval | Updates only the audit scope. No candidate work |
 | Accepted candidate | Main push and decision recovery could compete | Explicit Vintage recovery or a new manual build for the Native target |
 | Pending or incomplete scan | Reused and partial scans could request another pair | Check for same-scope pending evidence, otherwise report the manual build needed |
-| Scheduled work | Daily candidate rebuilds plus public audits | Daily signed public audits, six-hour missed-audit replay and GNOME integrity checks |
+| Scheduled work | Daily candidate rebuilds plus public audits | Daily signed public audits, six-hour missed-audit replay and GNOME integrity and package checks |
 | Dependency updates | Grouped Actions updates, pinned inputs and drift polling | Keep GNOME and shared input automation. Request legacy Bluefin, bootc and Determinate updates manually |
 | Manual dispatch and release decisions | Explicit targets, recovery and paired release publishing | Approved release merges can still publish a prepared pair. Recheck live candidate authority |
 | GNOME publication | Dedicated qualification branch, protected promotion and ISO hardware review | Same. Manual qualification on main remains validation only |

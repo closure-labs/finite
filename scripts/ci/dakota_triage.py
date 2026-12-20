@@ -54,18 +54,25 @@ def summarize(scan, digest, packages, now):
     for provider in ('github', 'govulndb', 'nvd', 'kev'):
         fresh(db['providers'][provider]['captured'], now, 48)
 
-    result = {'scanner': descriptor['version'], 'scannedAt': descriptor['timestamp'],
+    distro = scan.get('distro')
+    require(distro is None or isinstance(distro, dict), 'Invalid Grype distribution')
+    result = {'distroIdentified': bool(distro and text(distro.get('name'))), 'scanner': descriptor['version'], 'scannedAt': descriptor['timestamp'],
               'databaseBuilt': db['status']['built'], 'packagesByType': Counter(p[0] for p in packages.values()),
               'unknownVersions': sum(v.upper() in ('', 'UNKNOWN') for _, _, v in packages.values())}
     for field, matches in (('matches', scan['matches']), ('ignoredMatches', scan.get('ignoredMatches', []))):
         require(isinstance(matches, list), 'Invalid Grype match list')
         advisories, severities, exploited = set(), Counter(), set()
+        cpe_only = 0
         for match in matches:
             package, advisory = match['artifact'], match['vulnerability']
             require(packages.get(package['id']) == (package['type'], package['name'], package['version']),
                     'Grype package differs from the GNOME catalog')
             require(text(advisory['id']) and advisory['severity'] in
                     ('Unknown', 'Negligible', 'Low', 'Medium', 'High', 'Critical'), 'Invalid Grype advisory')
+            details = match.get('matchDetails')
+            require(isinstance(details, list) and details and all(
+                isinstance(d, dict) and text(d.get('type')) for d in details), 'Missing Grype match details')
+            cpe_only += all(d['type'] == 'cpe-match' for d in details)
             advisories.add(advisory['id'])
             severities[advisory['severity']] += 1
             aliases = match.get('relatedVulnerabilities')
@@ -77,7 +84,7 @@ def summarize(scan, digest, packages, now):
                 if entry.get('knownExploited'):
                     exploited.add(entry['id'])
         result[field] = {'instances': len(matches), 'advisoryIds': len(advisories),
-                         'bySeverity': severities, 'knownExploitedIds': sorted(exploited)}
+                         'cpeOnly': cpe_only, 'bySeverity': severities, 'knownExploitedIds': sorted(exploited)}
     return result
 
 

@@ -9,6 +9,10 @@ on:
         description: Catalog the signed GNOME origin and triage discoverable packages with Grype
         type: boolean
         default: false
+      vendor_inventory:
+        description: Verify the upstream signed BuildStream SPDX attachment for the qualified Dakota base
+        type: boolean
+        default: false
       verify_iso:
         description: Download and verify all public GNOME ISO parts and installer receipts
         type: boolean
@@ -27,7 +31,7 @@ jobs:
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
       github.ref_protected && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ inputs.verify_iso && 80 || 45 }}
+    timeout-minutes: ${{ inputs.verify_iso && 90 || 60 }}
     permissions:
       contents: read
       attestations: read
@@ -41,8 +45,8 @@ jobs:
       - uses: $/.github/actions/setup-nix
         with:
           job-profile: controller
-      - name: Make room for the optional GNOME inventory and installer checks
-        if: github.event_name == 'workflow_dispatch' && (inputs.inventory || inputs.verify_iso)
+      - name: Make room for the GNOME inventory and installer checks
+        if: github.event_name == 'schedule' || inputs.inventory || inputs.verify_iso
         uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
         with:
           skip-if-available: "80G"
@@ -50,10 +54,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GNOME_INVENTORY: ${{ inputs.inventory || false }}
+          GNOME_VENDOR_INVENTORY: ${{ inputs.vendor_inventory || false }}
           GNOME_VERIFY_ISO: ${{ inputs.verify_iso || false }}
         run: nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_published_audit.py
       - name: Retain the checked GNOME inventory
-        if: success() && github.event_name == 'workflow_dispatch' && inputs.inventory
+        if: success() && (github.event_name == 'schedule' || inputs.inventory)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gnome-inventory-${{ github.run_id }}-${{ github.run_attempt }}
@@ -62,5 +67,15 @@ jobs:
             ${{ runner.temp }}/gnome-inventory/sbom.syft.json
             ${{ runner.temp }}/gnome-inventory/sbom.spdx.json
             ${{ runner.temp }}/gnome-inventory/vulnerabilities.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Retain the signed Dakota build inventory
+        if: success() && github.event_name == 'workflow_dispatch' && inputs.vendor_inventory
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gnome-vendor-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/gnome-vendor/vendor.spdx.json
+            ${{ runner.temp }}/gnome-vendor/vendor-inventory.json
           if-no-files-found: error
           retention-days: 14

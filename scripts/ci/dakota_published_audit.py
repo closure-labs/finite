@@ -11,6 +11,7 @@ import dakota_installer_audit as installer
 import dakota_native_origin as origin
 import dakota_release_attestation as attestation
 import dakota_triage as triage
+import dakota_vendor_inventory as vendor
 from dakota_release_candidate import REPOSITORY, object_json, require, stamp
 from dakota_release_transport import live_publication, positive, release_identity
 from release_set import GitHubClient
@@ -122,7 +123,7 @@ def inventory(pin, publication, public, output):
     return count, report
 
 
-def audit(client, *, output=None, verify_iso=False):
+def audit(client, *, output=None, verify_iso=False, vendor_output=None):
     selected = latest_pilot(client)
     published, tag, release_id = selected
     publication = attestation.read_attested_publication(client, tag)
@@ -137,6 +138,12 @@ def audit(client, *, output=None, verify_iso=False):
         if verify_iso:
             foundation = qualified_source(client, publication, 'sources/foundation.json')
             note += installer.verify_installer(publication, pin, foundation, public)
+        if vendor_output is not None:
+            vendor_output.mkdir(mode=0o700)
+            graph = vendor.verify(pin, public, vendor_output, publication)
+            note += (f'- Verified the signed Dakota BuildStream inventory at `{graph["manifestDigest"]}` '
+                     f'with {graph["elements"]} elements and {graph["sources"]} sources. '
+                     'Build inputs can include dependencies absent from the deployed system.\n')
         if output is not None:
             count, report = inventory(pin, publication, public, output)
             matches = report['matches']
@@ -146,6 +153,8 @@ def audit(client, *, output=None, verify_iso=False):
                     f'{matches["bySeverity"]["Critical"]} critical matches and '
                     f'{len(matches["knownExploitedIds"])} known exploited IDs including aliases. '
                     f'Suppressed matches reported separately: {report["ignoredMatches"]["instances"]}.\n'
+                    f'- {matches["cpeOnly"]} matches used only product and version matching (CPE). '
+                    f'Grype identified a distribution: {report["distroIdentified"]}.\n'
                     '- Partial package coverage only. No full OS, installer or installed Nix coverage. '
                     'This scan grants no security approval.\n')
         # Recheck tag target, complete asset inventory and publication ordering
@@ -170,13 +179,16 @@ def main():
             and os.environ.get('GITHUB_EVENT_NAME') in ('workflow_dispatch', 'schedule')
             and os.environ.get('GITHUB_WORKFLOW_REF') == workflow, 'GNOME integrity audit requires protected main')
     requested = os.environ.get('GNOME_INVENTORY', 'false')
-    require(requested == 'false' or (requested == 'true' and os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch'),
-            'Package inventory requires an explicit manual request')
-    output = Path(os.environ['RUNNER_TEMP']) / 'gnome-inventory' if requested == 'true' else None
+    require(requested in ('true', 'false'), 'Invalid inventory request')
+    daily = os.environ['GITHUB_EVENT_NAME'] == 'schedule'
+    output = Path(os.environ['RUNNER_TEMP']) / 'gnome-inventory' if daily or requested == 'true' else None
+    upstream = os.environ.get('GNOME_VENDOR_INVENTORY', 'false')
+    require(upstream == 'false' or (upstream == 'true' and not daily), 'Vendor inventory requires manual dispatch')
+    vendor_output = Path(os.environ['RUNNER_TEMP']) / 'gnome-vendor' if upstream == 'true' else None
     verify_iso = os.environ.get('GNOME_VERIFY_ISO', 'false')
     require(verify_iso == 'false' or (verify_iso == 'true' and os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch'),
             'Installer verification requires an explicit manual request')
-    summary = audit(GitHubClient(REPOSITORY), output=output, verify_iso=verify_iso == 'true')
+    summary = audit(GitHubClient(REPOSITORY), output=output, verify_iso=verify_iso == 'true', vendor_output=vendor_output)
     print(summary)
     with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as output:
         output.write(summary)
