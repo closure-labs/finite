@@ -72,8 +72,18 @@ python3 scripts/ci/dakota_verify_closures.py qualification/ \
 
 The verifier checks each archive against GitHub's digest, compares the
 preparation and final package, then binds each path list to its stock
-qualification, ISO, desktop boot and provider. Inspect `commonPaths` and
-each provider's `onlyPaths`. A difference is a result to investigate.
-Matching paths cannot prove identical installed bytes, completeness of
-the system inventory or vulnerability status. The report grants no
-publication approval.
+qualification, ISO, desktop boot and provider. Both guests must use the
+same evidence schema. Inspect `commonPaths` and each provider's `onlyPaths`.
+
+- **Schema 1** compares path names only. The example from PR #770 uses this
+  format. Matching names cannot prove identical installed bytes.
+- **Schema 2** records that Nix checked the guest files against its local
+  store registrations. The verifier checks that the active generation
+  reaches every listed path and all references resolve. It compares the
+  shared paths counted in `storeComparedPathCount`. For each differing
+  path, `storeMismatches` lists which fields changed between providers
+  (`narHash`, `narSize` or `references`). Inspect the two `store` entries
+  in the original receipts for the values.
+
+This comparison cannot verify publisher signatures, assess vulnerabilities
+or cover other system packages. It grants no publication approval.

@@ -54,12 +54,12 @@ if [[ $1 != prepare ]]; then
 		>"$evidence/stock-qualification.json"
 	# Keep the inventory outside the strictly validated release receipt.
 	stock_sha=$(sha256sum < "$evidence/stock-qualification.json")
-	jq -e --arg sha "${stock_sha%% *}" --slurpfile stock "$evidence/stock-qualification.json" '
+	jq -ce --arg sha "${stock_sha%% *}" --slurpfile stock "$evidence/stock-qualification.json" '
 		$stock[0] as $s |
-		{schema:1, scope:"installed-vm-home-manager-generation", authorizesPublication:false,
+		{schema:2, scope:"installed-vm-home-manager-generation", authorizesPublication:false,
 		 sourceRevision:$s.sourceRevision, runId:$s.runId, runAttempt:$s.runAttempt, provider:$s.provider,
 		 isoSha256:$s.result.isoSha256, bootID:$s.result.desktop.bootID, stockQualificationSha256:$sha,
-		 generation, pathCount, paths}' "$work/home-closure.json" >"$evidence/home-closure.json"
+		 generation, pathCount, paths, store}' "$work/home-closure.json" >"$evidence/home-closure.json"
 	exit 0
 fi
 

@@ -1,5 +1,6 @@
 """Check the original GNOME guest archives as one offline qualification."""
 from argparse import Namespace
+import base64
 from copy import deepcopy
 import hashlib
 import json
@@ -23,6 +24,11 @@ GENERATION = '/nix/store/' + 'a' * 32 + '-home-manager-generation'
 LIBRARY = '/nix/store/' + 'b' * 32 + '-lib-1.0'
 OTHER = '/nix/store/' + 'c' * 32 + '-tool'
 encode = FIXTURE['encoded']
+
+
+def entry(path, *references):
+    digest = base64.b64encode(hashlib.sha256(path.encode()).digest()).decode()
+    return dict(narHash='sha256-' + digest, narSize=240, references=list(references))
 
 
 class GuestEvidence(unittest.TestCase):
@@ -63,8 +69,16 @@ class GuestEvidence(unittest.TestCase):
         self.args.artifacts.write_bytes(encode(self.pack() if rows is None else rows))
         return verifier.verify(self.args)
 
+    def add_store(self, provider, store):
+        files = self.files['home-closure-' + provider]
+        home = json.loads(files[verifier.HOME])
+        files[verifier.HOME] = encode(dict(home, schema=2, paths=sorted(store), pathCount=len(store), store=store))
+
     def test_same_or_different_closures_are_observations_only(self):
         result = self.verify()
+        self.assertEqual(result['schema'], 1)
+        self.assertNotIn('storeComparedPathCount', result)
+        self.assertNotIn('storeMismatches', result)
         self.assertIs(result['authorizesPublication'], False)
         self.assertEqual(result['commonPaths'], [GENERATION, LIBRARY])
         self.assertEqual(result['providers']['community']['onlyPaths'], [])
@@ -73,6 +87,50 @@ class GuestEvidence(unittest.TestCase):
         self.assertEqual(changed['commonPathCount'], 1)
         self.assertEqual(changed['providers']['community']['onlyPaths'], [OTHER])
         self.assertEqual(changed['providers']['determinate']['onlyPaths'], [LIBRARY])
+
+    def test_verified_store_comparison_reports_only_differences_on_shared_paths(self):
+        store = {GENERATION: entry(GENERATION, LIBRARY), LIBRARY: entry(LIBRARY)}
+        for provider in ('community', 'determinate'):
+            self.add_store(provider, store)
+        result = self.verify()
+        self.assertEqual(result['schema'], 2)
+        self.assertEqual(result['storeComparedPathCount'], 2)
+        self.assertEqual(result['storeMismatches'], {})
+        store[OTHER] = entry(OTHER)
+        store[GENERATION]['references'].append(OTHER)
+        store[LIBRARY].update(narHash=entry(OTHER)['narHash'], narSize=320)
+        self.add_store('community', store)
+        changed = self.verify()
+        self.assertIs(changed['authorizesPublication'], False)
+        self.assertEqual(changed['providers']['community']['onlyPaths'], [OTHER])
+        self.assertEqual(changed['commonPaths'], [GENERATION, LIBRARY])
+        self.assertEqual(changed['storeComparedPathCount'], 2)
+        self.assertEqual(changed['storeMismatches'], {GENERATION: ['references'], LIBRARY: ['narHash', 'narSize']})
+
+    def test_store_evidence_cannot_be_mixed_downgraded_or_detached_from_paths(self):
+        store = {GENERATION: entry(GENERATION, LIBRARY), LIBRARY: entry(LIBRARY)}
+        self.add_store('determinate', store)
+        with self.assertRaisesRegex(ValueError, 'same schema'):
+            self.verify()
+        for changes in (dict(schema=2), dict(schema=1, store=store), dict(schema=2.0, store=store),
+                        dict(schema=2, store=store, paths=[GENERATION, OTHER]),
+                        dict(schema=2, store={**store, LIBRARY: entry(LIBRARY, OTHER)}),
+                        dict(schema=2, store={**store, LIBRARY: dict(entry(LIBRARY), narSize=True)}),
+                        dict(schema=2, store={**store, LIBRARY: dict(entry(LIBRARY), narHash='sha256-invalid')})):
+            self.community[verifier.HOME] = encode({**self.home, **changes})
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.verify()
+
+    def test_only_verified_store_inventories_have_the_larger_size_limit(self):
+        size = 6 * 1024**2 + 1
+        self.community[verifier.HOME] = self.community[verifier.HOME].ljust(size)
+        with self.assertRaisesRegex(ValueError, 'schema size limit'):
+            self.verify()
+        for provider in ('community', 'determinate'):
+            self.add_store(provider, {GENERATION: entry(GENERATION, LIBRARY), LIBRARY: entry(LIBRARY)})
+        self.community[verifier.HOME] = self.community[verifier.HOME].ljust(size)
+        self.assertEqual(self.verify()['storeComparedPathCount'], 2)
+        self.assertEqual(verifier.MEMBERS['home-closure-community'][verifier.HOME], 24 * 1024**2)
 
     def test_metadata_and_exact_zip_bytes(self):
         rows = self.pack()
@@ -128,6 +186,11 @@ class GuestEvidence(unittest.TestCase):
             self.community[verifier.HOME] = encode({**self.home, key: value})
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                 self.verify()
+
+    def test_guest_probe_requires_fresh_qualification_without_legacy_images(self):
+        path = 'scripts/dakota/home-store.py'
+        self.assertEqual(impact.product_plan([path]), {'checks': True, 'nix': True, 'profiles': []})
+        self.assertTrue(path.startswith(verifier.candidate.INPUT_ROOTS))
 
     def test_offline_check_does_not_request_images_or_change_producer_inputs(self):
         path = 'scripts/ci/dakota_verify_closures.py'

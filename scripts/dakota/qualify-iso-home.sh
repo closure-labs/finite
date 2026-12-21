@@ -285,24 +285,20 @@ check_home_unit() {
   step=$label
 }
 
-# Only the disposable desktop user's activated generation. Keep the Nix
-# process off the evidence port and limit each record to 128 store paths.
+# Check the installed bytes against the daemon registrations. Local outputs
+# may be unsigned. --no-trust scopes this read-only check to content and
+# leaves the daemon's signature requirements for substitutions intact.
 emit_home_closure() {
   local link=$1/.local/state/home-manager/gcroots/current-home generation
+  local -a nix=(/usr/bin/env NIX_CONF_DIR=/var/lib/finite-nix/control/config NIX_USER_CONF_FILES=/dev/null
+    /var/lib/finite-nix/runtime-bin/nix)
   generation=$(session /usr/bin/readlink -e -- "$link")
   [[ $generation =~ ^/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-home-manager-generation$ ]]
-  session /usr/bin/timeout 120 /usr/bin/env NIX_CONF_DIR=/var/lib/finite-nix/control/config \
-    /var/lib/finite-nix/runtime-bin/nix-store --store daemon --query --requisites "$generation" |
-    head -c 4194305 |
-    jq -Rsec --arg generation "$generation" '
-      if utf8bytelength > 4194304 or (endswith("\n") | not) then error("Invalid closure size") else . end |
-      .[:-1] | split("\n") | sort | length as $n |
-      if $n < 2 or $n > 16384 or
-          any(.[]; test("^/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-[A-Za-z0-9+._?=-]{1,211}$") | not)
-      then error("Invalid store paths") else . end |
-      range(0; $n; 128) as $i |
-      {marker:"FINITE_DAKOTA_HOME_CLOSURE",value:{generation:$generation,count:$n,offset:$i,paths:.[$i:$i+128]}}
-    ' > "$2"
+  session /usr/bin/timeout 900 "${nix[@]}" store verify --store daemon --recursive --no-trust "$generation" >/dev/null
+  # Only the observer writes to the port. Cap both input and projection,
+  # omit signatures and derivations and keep each record below 64 KiB.
+  session /usr/bin/timeout 120 "${nix[@]}" path-info --store daemon --recursive --json --json-format 1 "$generation" |
+    python3 -I "$CREDENTIALS_DIRECTORY/finite-home-store" "$generation" > "$2" 2>/dev/null
   [[ $(session /usr/bin/readlink -e -- "$link") == "$generation" ]]
 }
 

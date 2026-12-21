@@ -402,6 +402,9 @@ systemctl() {
         self.assertEqual(credentials["finite-foundation-revision"], revision.encode())
         self.assertEqual(credentials["finite-dakota-qa"],
                          (ROOT / "scripts/dakota/qualify-iso-home.sh").read_bytes())
+        self.assertEqual(credentials["finite-home-store"], (ROOT / "scripts/dakota/home-store.py").read_bytes())
+        self.assertIn(b"LoadCredential=finite-home-store\n", credentials["systemd.extra-unit.finite-dakota-iso.service"])
+        self.assertLess(sum(len(value) for value in desktop[len(command) + 1::2]), 64 * 1024)
         self.assertIn(b"ExecStart=/usr/bin/bash %d/finite-dakota-qa desktop\n",
                       credentials["systemd.extra-unit.finite-dakota-iso.service"])
         for unsafe in ([], ["-nic", "user"], command + ["-nic", "none"]):
