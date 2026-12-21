@@ -4,7 +4,7 @@
 
 Before enabling stable publication, a repository administrator provisions the
 `native-iso-publication` GitHub environment. Restrict deployments to the `main`
-branch and disable administrator bypass. Native Dev keeps its existing workflow.
+branch and disable administrator bypass. Native Dev publication has ended.
 
 Generate a dedicated classic X25519 `age` identity in a directory accessible only
 to its custodian. With `age` 1.4 or newer, run `age-keygen -pq=false -o identity`
@@ -85,7 +85,7 @@ Moving to Finite GNOME requires a [clean ISO installation](gnome-transition.md).
 
 After a manual Native stable build on protected main, the reconciler checks
 for a published ISO even if the run failed or was cancelled. It skips known
-source-only, single Vintage and Native Dev run titles. Older and unrecognized
+source-only, single Vintage and historical Native Dev run titles. Unrecognized
 titles still go through publication verification. An upload can
 finish before the final receipt is recorded. When it verifies the publication,
 Decider opens a withdrawal proposal under

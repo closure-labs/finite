@@ -514,7 +514,8 @@ class DeliveryHistory(unittest.TestCase):
         self.add_run(1, ready.CHANNELS, age=24 * 30)
         report = self.inspect()
         self.assertTrue(report['healthy'])
-        self.assertEqual(report['manualChannels'], ['finite', 'finite-dev', 'finite-native', 'finite-native-dev'])
+        self.assertEqual(report['manualChannels'], ['finite', 'finite-dev', 'finite-native'])
+        self.assertIn('Native Dev production has ended', delivery.summary(report))
         self.assertIn('Manual delivery has no promotion deadline', delivery.summary(report))
         for channel in ready.CHANNELS:
             self.assertEqual(report['channels'][channel]['promoted']['runId'], 1)

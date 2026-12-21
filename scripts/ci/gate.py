@@ -3,7 +3,7 @@
 import json
 import os
 
-from impact import NATIVE_PRODUCTS, PROFILES
+from impact import PROFILES
 
 
 def failures(needs, publish, event, resume=False):
@@ -15,7 +15,7 @@ def failures(needs, publish, event, resume=False):
     if not manual and (publish or any(selection.get(name) for name in ('images', 'matrix', 'native_channel'))):
         return ['Only a manual dispatch can select or publish images']
     native_channel = selection.get('native_channel', '')
-    if native_channel and (native_channel not in NATIVE_PRODUCTS or not publish):
+    if native_channel and (native_channel != 'finite-native' or not publish):
         return ['Unsupported native channel or untrusted publication event']
     if type(resume) is not bool or (resume and (not publish or event != 'workflow_dispatch')):
         return ['Candidate resume requires the trusted manual publication path']

@@ -182,7 +182,7 @@ class NativePromotion(unittest.TestCase):
 
     def validate(self):
         return self.module['validate_vm'](self.directory, self.record, self.image, '10', '2', self.seal,
-                                          'image-finite-native-dev-10-1')
+                                          'image-finite-native-dev-10-1', profile='finite-native-dev')
 
     def test_first_release_requires_the_same_run_digest_and_production_facts(self):
         self.validate()
@@ -209,7 +209,7 @@ class NativePromotion(unittest.TestCase):
                 record = {**self.record, 'revision': revision}
                 with self.assertRaisesRegex(ValueError, 'exact production encrypted Secure Boot receipt'):
                     validate(self.directory, record, self.image, run, self.proof['producerAttempt'],
-                             self.seal, self.proof['artifact'])
+                             self.seal, self.proof['artifact'], profile=self.proof['profile'])
 
     def test_channel_update_requires_exact_previous_image_update_and_rollback(self):
         self.record['publishedDigest'] = self.previous
@@ -403,15 +403,23 @@ class NativePromotion(unittest.TestCase):
             self.assertEqual([item.args[0][0] for item in command.call_args_list], ['cosign'])
             state.assert_not_called()
 
-    def test_native_developer_promotion_has_no_stable_iso_receipt(self):
-        digest = self.image.split('@')[1]
-        with self.promotion(record=self.record, profile='finite-native-dev',
-                            observed=[None, {'Digest': digest}]) as (main, command, state, _, verified):
-            main()
-            verified.assert_not_called()
-            state.assert_called_once_with(self.record, recheck_main=False)
-            self.assertEqual(command.call_count, 2)
-            self.assertFalse((self.directory / 'native-iso-publication.json').exists())
+    def test_native_developer_can_only_verify_existing_evidence(self):
+        for operation in ('prepare-iso', 'promote', 'record-iso', 'verify'):
+            with self.subTest(operation=operation), self.promotion(
+                    record=self.record, profile='finite-native-dev', operation=operation,
+                    observed=[]) as (main, command, state, inspect, verified):
+                if operation == 'verify':
+                    main()
+                    main.__globals__['prepare'].assert_called_once()
+                else:
+                    with patch('sys.stderr'), self.assertRaises(SystemExit) as rejected:
+                        main()
+                    self.assertEqual(rejected.exception.code, 2)
+                    main.__globals__['prepare'].assert_not_called()
+                command.assert_not_called()
+                inspect.assert_not_called()
+                state.assert_not_called()
+                verified.assert_not_called()
 
     def test_stable_main_must_remain_current_through_tag_preflight(self):
         promotion = self.module['publication'].promotion_state

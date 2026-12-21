@@ -3,8 +3,8 @@
 20 December 2026 · [Reviewed main revision](https://github.com/closure-labs/finite/commit/7ecbd919fd1fad0ee90e4c91bc0d7fbd46c582ee) · Workload sample through 18:05 UTC
 
 **Cutover update.** [Security reviews](security-review.md) now separate public
-audits and candidates. [Vintage and Native builds](ci-and-releases.md) require
-manual dispatch. The diagram and workload sample describe the incident at
+audits and candidates. [Vintage and Native Stable builds](ci-and-releases.md)
+require manual dispatch. Native Dev production has ended. The diagram and workload sample describe the incident at
 the reviewed revision. The [execution matrix](#execution-matrix) reflects
 the cutover.
 
@@ -329,7 +329,7 @@ The retained daily public audit checks 28 channel digests per seven runs.
 | PR review and merge queue | CI gate and App authority required | Same. Verify exact reviewed heads and queue trees |
 | Main pushes, including recipe changes | Source validation plus legacy selection and drift recovery | Validate sources. New image builds need manual dispatch |
 | Accepted public audit | Could trigger drift recovery and displace a candidate approval | Updates only the audit scope. No candidate work |
-| Accepted candidate | Main push and decision recovery could compete | Manual Build Finite for one retained Vintage candidate or a fresh build of the selected channel |
+| Accepted candidate | Main push and decision recovery could compete | Manually resume a retained Vintage candidate or request a fresh Vintage or Native Stable build |
 | Pending or incomplete scan | Reused and partial scans could request another pair | Check for same-scope pending evidence, otherwise report the manual build needed |
 | Scheduled work | Daily candidate rebuilds plus public audits | Daily signed public audits, six-hour missed-audit replay and GNOME integrity and package checks |
 | Dependency updates | Grouped Actions updates, pinned inputs and drift polling | Keep GNOME and shared input automation. Request legacy Bluefin, bootc and Determinate updates manually |

@@ -232,20 +232,21 @@ class ReleaseSelection(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(output, '')
 
-    def test_manual_native_targets_select_only_the_requested_product(self):
-        for channel in ('finite-native', 'finite-native-dev'):
-            with self.subTest(channel=channel):
-                result, output, _ = self.invoke(RELEASE_TARGET=channel, GITHUB_REF='refs/heads/main',
-                                                GITHUB_REPOSITORY='closure-labs/finite')
-                self.assertEqual(result.returncode, 0, result.stderr)
-                values = dict(line.split('=', 1) for line in output.splitlines())
-                self.assertEqual(json.loads(values['native_profiles']), [channel])
-                self.assertEqual(json.loads(values['profiles']), [])
-                self.assertEqual(values['checks'], 'true')
-                for repo, ref in (('fork/finite', 'refs/heads/main'), ('closure-labs/finite', 'refs/heads/wip')):
-                    result, output, _ = self.invoke(RELEASE_TARGET=channel, GITHUB_REF=ref, GITHUB_REPOSITORY=repo)
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertEqual(output, '')
+    def test_only_native_stable_can_be_selected_on_protected_main(self):
+        trusted = {'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_REF': 'refs/heads/main',
+                   'RELEASE_TARGET': 'finite-native'}
+        result, output, _ = self.invoke(**trusted)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        values = dict(line.split('=', 1) for line in output.splitlines())
+        self.assertEqual(json.loads(values['native_profiles']), ['finite-native'])
+        self.assertEqual(json.loads(values['profiles']), [])
+        self.assertEqual(values['checks'], 'true')
+        for changes in ({'RELEASE_TARGET': 'finite-native-dev'}, {'GITHUB_REPOSITORY': 'fork/finite'},
+                        {'GITHUB_REF': 'refs/heads/wip'}, {'RECONCILE': 'true'}, {'GITHUB_EVENT_NAME': 'schedule'}):
+            with self.subTest(changes=changes):
+                result, output, _ = self.invoke(**(trusted | changes))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(output, '')
 
     def test_push_only_routes_a_new_release_manifest_at_its_exact_head(self):
         before, after, proposal = '1' * 40, '2' * 40, '3' * 64

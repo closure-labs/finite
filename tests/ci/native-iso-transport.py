@@ -44,9 +44,10 @@ class NativeIsoTransport(unittest.TestCase):
         media = jobs['native-exact-media']
         encrypted = next(step for step in media['steps'] if step.get('id') == 'encrypted-native-iso')
         self.assertTrue(encrypted['with']['path'].endswith(transport.CIPHERTEXT))
-        developer = next(step for step in media['steps'] if step.get('name') == 'Retain the VM-qualified developer ISO')
-        self.assertIn("== 'finite-native-dev'", developer['if'])
-        self.assertNotIn('environment', jobs['native-promote'])
+        uploads = [step['with']['path'] for step in media['steps']
+                   if step.get('uses', '').startswith('actions/upload-artifact@')]
+        self.assertEqual(uploads, ['.bluebuild/native-production-evidence/', encrypted['with']['path']])
+        self.assertNotIn('native-promote', jobs)
         stable = jobs['native-stable-promote']
         self.assertEqual(stable['environment'], transport.ENVIRONMENT)
         steps = [step.get('name') for step in stable['steps']]

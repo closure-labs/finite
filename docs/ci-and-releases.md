@@ -62,19 +62,23 @@ the selected Nix/runtime contracts. A documentation-only change can skip the
 Nix aggregate. Missing comparison data selects full validation. Renames include
 both paths.
 
-**Vintage and Native builds require manual dispatch.** Main pushes still
+**Vintage and Native Stable builds require manual dispatch.** Main pushes
 check source changes, including recipe edits, release versions and security
 decisions. They skip legacy payload staging and image builds. Merging an
 approved release proposal still starts publication of the reviewed pair.
-Daily security audits continue on all four published channels. Operators must
-request rebuilds for new packages, base updates and security fixes.
+
+Native Dev production has ended. Build Finite rejects `finite-native-dev`
+and no longer uploads Native Dev ISOs or promotes that tag. Daily security
+audits continue on all four published channels. Request rebuilds for fixes
+on the remaining targets. For Native Dev users, follow the
+[clean GNOME installation guide](gnome-transition.md).
 
 | Manual action on protected main | Result |
 | --- | --- |
 | **Build Finite**, default `checks-only` | Run source checks without selecting any image or preparing a release |
 | **Build Finite**, target `finite-vintage-pair` | Qualify both Vintage profiles and prepare a paired proposal when the version is eligible |
 | **Build Finite**, target `finite-vintage` or `finite-vintage-dev` | Qualify one Vintage channel, also selectable as `finite` or `finite-dev` |
-| **Build Finite**, target `finite-native` or `finite-native-dev` | Qualify one Native channel with its own sealing and media checks |
+| **Build Finite**, target `finite-native` | Qualify Native Stable with sealing, media and [publication checks](native-stable-promotion.md) |
 | **Build Finite**, one Vintage target with `resume_run` and `resume_digest` | Requalify an existing candidate from a trusted main build |
 
 For Vintage drift recovery, select `finite-vintage-pair` with `reconcile=true`.
@@ -98,7 +102,7 @@ source ancestry, current build inputs and image identity. If the original
 image evidence has expired or inputs changed, request a fresh build. A
 missing or expired reusable scan can trigger a fresh scan of the same
 digest. Use `finite-vintage-pair` without resume inputs when a new paired
-review is needed. For Native, request a fresh build of the specific channel.
+review is needed. For Native Stable, request a fresh `finite-native` build.
 Every publication still requires current security evidence, applicable human
 decisions and successful qualification. A public audit cannot authorize a
 candidate.
@@ -334,10 +338,11 @@ Review the exact recipe changes in a PR through the protected queue.
 Recipe pins, the resolver, the updater workflow and trust policy remain
 release inputs for in-flight Vintage qualifications.
 After merge, use **Build Finite** on main for each intended target.
-For example, run `gh workflow run build.yml --ref main -f target=finite-native-dev`
-to qualify Native Dev. Each channel still requires its own publication
-checks. To inspect Vintage delivery against approved inputs and public
-aliases locally, run the following read-only check.
+For example, run `gh workflow run build.yml --ref main -f target=finite-native`
+to qualify Native Stable after a Classic update. Updating the DX recipe
+leaves the published Native Dev tag unchanged. To inspect Vintage delivery
+against approved inputs and public aliases locally, run the following
+read-only check.
 
 ```bash
 nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py reconcile
@@ -619,7 +624,7 @@ use comma-separated supported channel names or `all` for a broader rollout.
 Preservation, predecessor ISO reuse and pruning apply only to selected
 channels while the preservation switch is enabled. ISO pruning runs after
 successful **Build Finite** dispatches on `main`. It skips `checks-only`
-and both Native targets.
+and Native runs, including historical Native Dev runs.
 To retry, dispatch [Maintain trusted CI caches](../.github/workflows/cache-maintenance.yml)
 on `main`. Pruning requires two newer verified generations of the same profile.
 
@@ -964,9 +969,9 @@ describes the producer, archive checks and per-run provenance.
 Protected-main OSTree qualification installs the exact signed candidate under
 Secure Boot with encrypted storage and enforcing SELinux. It verifies Nix and
 Home Manager on fresh install and tests upgrade and rollback when a predecessor
-exists. The native lane seals the root and boots its exact installer; the
-native developer channel additionally checks graphical unlock, scans and signs
-the published digest. PR and merge-group jobs run without registry-write or
+exists. Native Stable seals the root, boots its exact installer, verifies
+graphical unlock and requires a scan and signature for the published digest.
+PR and merge-group jobs run without registry-write or
 signing credentials. Explicit diagnostic branch builds stay unprivileged and
 do not supply production release evidence.
 
@@ -982,11 +987,10 @@ Its read-only publisher monitor and its separate issue reporter run independentl
 The summary links the latest recorded qualification and promotion for
 all four channels and reports failing jobs. Manual channels have no promotion
 deadline. Missing signed public audits still trigger alerts. Native Stable
-and Native Dev report observed VM and promotion jobs
-from the same bounded main build history, with links to exact run attempts. The
-latest run's phase states appear alongside older successful observations, so a
-skipped phase remains separate from the last recorded success. Check the
-published-image audit for public tag digests.
+and historical Native Dev results link to exact VM and promotion attempts
+in the same bounded main build history. If the latest run skipped a phase,
+the summary still shows the last success. Check the published-image audit
+for public tag digests.
 Publisher identity artifacts bind each execution to its merged proposal, payload,
 version and native run attempt before preparation transfers. Health verifies the
 native artifact binding, SHA-256 and bounded JSON before reporting queued,

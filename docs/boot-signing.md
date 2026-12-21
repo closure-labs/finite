@@ -114,7 +114,8 @@ new key. See [implementation and remaining gates](v0.9.0-implementation.md).
 
 ## Exact production candidate qualification
 
-Dispatch `build.yml` on `main` with target `finite-native` or `finite-native-dev`. It builds a fresh isolated candidate and verifies
+Dispatch `build.yml` on `main` with target `finite-native` for Native Stable.
+It builds a fresh isolated candidate and verifies
 the canonical importer before the protected job resolves its boot signing
 credential. The consumer has read-only registry and Actions access. It pulls
 the sealed manifest by digest and independently imports it, then compares the
@@ -131,18 +132,19 @@ writable `/etc`. The installed signed UKI retains its command line. QEMU's VGA
 console supplies the installer-generated recovery key during the first boot.
 The checks bind the running UKI and composefs digest to the original seal,
 verify Secure Boot and SELinux, and record the encrypted mounts and EFI update.
-Only a successful qualification uploads the exact ISO. Publication, production
-MOK enrollment through MokManager and physical acceptance remain separate gates.
+Successful qualification uploads only the encrypted ISO. [Stable publication](native-stable-promotion.md),
+production MOK enrollment through MokManager and physical acceptance remain
+separate gates.
 
-Both `finite-native` and `finite-native-dev` require graphical unlock checks.
+Native Stable requires graphical unlock checks.
 After the recovery-key boot, the VM boots the same installed production UKI twice
 with VGA and the legacy UART disabled. It waits 55 seconds at each prompt,
 first using Plymouth's graphical dialog and then pressing Escape to use its
 details view. Both boots must report the sealed UKI and root, Secure Boot,
 encrypted storage, enforcing SELinux and the active display manager. The
 report includes separate boot IDs and retains each prompt before key entry.
-When a public predecessor exists for the developer channel, the first boot
-after upgrading to the candidate also requires the graphical prompt, Plymouth's
+The first boot after upgrading from the signed stable predecessor to the
+candidate also requires the graphical prompt, Plymouth's
 initrd password agent and the active display manager. The VM then rolls back
 and checks the restored predecessor.
 

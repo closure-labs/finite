@@ -135,7 +135,7 @@ def main():
     proposal, publication_only = release_route(os.environ)
     if publication_only:
         plan = {'checks': False, 'nix': False, 'profiles': [], 'native_profiles': []}
-    elif target in ('finite-native', 'finite-native-dev'):
+    elif target == 'finite-native':
         if (os.environ['GITHUB_EVENT_NAME'] != 'workflow_dispatch' or reconcile == 'true'
                 or os.environ.get('GITHUB_REPOSITORY') != 'closure-labs/finite'
                 or os.environ.get('GITHUB_REF') != 'refs/heads/main'):

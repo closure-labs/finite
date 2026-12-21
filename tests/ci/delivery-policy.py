@@ -189,7 +189,8 @@ class DeliveryPolicy(unittest.TestCase):
         self.assertEqual(checks['selection']['if'], "github.event_name == 'workflow_dispatch'")
         self.assertEqual(checks['native']['if'],
                          "github.event_name == 'workflow_dispatch' && github.repository == 'closure-labs/finite' && "
-                         "github.ref == 'refs/heads/main' && (inputs.target == 'finite-native' || inputs.target == 'finite-native-dev')")
+                         "github.ref == 'refs/heads/main' && inputs.target == 'finite-native'")
+        self.assertIn("channel=finite-native'", checks['native']['run'])
         self.assertEqual(jobs['gate']['env']['TRUSTED_PUBLICATION'],
                          "${{ github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && "
                          "github.event_name == 'workflow_dispatch' }}")
