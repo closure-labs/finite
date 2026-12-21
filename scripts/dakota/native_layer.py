@@ -22,10 +22,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import branding
 import vendor_oci as oci
+from dakota_uki import check_apparmor
 from native_oci import CONFIG, LAYER, blob_name, descriptor
 
 MOUNT = ROOT / "experiments/dakota-foundation/native/nix.mount"
 SYSTEM = "usr/lib/systemd/system"
+APPARMOR = ROOT / "files/dakota/apparmor"
+APPARMOR_FILES = {
+    "usr/lib/bootc/kargs.d/20-foundation-apparmor.toml": 0o644,
+    f"{SYSTEM}/apparmor.service.d/10-snap-confine.conf": 0o644,
+    "usr/libexec/foundation-dakota-apparmor-verify": 0o755,
+}
 PROJECT = "https://github.com/closure-labs/finite"
 IDENTITY = {
     "org.opencontainers.image.source": PROJECT,
@@ -67,13 +74,43 @@ class LayerWriter:
         return self.stream.getvalue()
 
 
+def apparmor_files():
+    """Read the pinned Foundation export offline, including during promotion."""
+    files = {}
+    for name, mode in APPARMOR_FILES.items():
+        path = APPARMOR / PurePosixPath(name).name
+        if APPARMOR.is_symlink() or path.is_symlink() or not path.is_file():
+            raise ValueError(f"Missing regular Foundation AppArmor input: {path.name}")
+        data = path.read_bytes()
+        if not data.strip() or b"/nix/store/" in data or b"\0" in data:
+            raise ValueError(f"Invalid Foundation AppArmor input: {path.name}")
+        if mode == 0o755:
+            # writeShellApplication adds a final newline after the script.
+            data += b"\n"
+        files[name] = data
+    return files
+
+
+def check_live_entry(path):
+    """Dakota copies the live kernel arguments to the installed BLS entry."""
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Expected a regular Dakota live boot entry")
+    options = [line for line in path.read_text().splitlines() if line.split(maxsplit=1)[:1] == ["options"]]
+    if len(options) != 1 or not options[0].startswith("options ") or "\0" in options[0]:
+        raise ValueError("Expected one Dakota live options line")
+    command = options[0].removeprefix("options ")
+    check_apparmor(command)
+    if [arg for arg in command.split() if arg.partition("=")[0] == "lockdown"] != ["lockdown=integrity"]:
+        raise ValueError("Expected the vendor kernel lockdown setting")
+
+
 def write_layer(tar, files):
-    """Install the mount, fwupd shim link and branding without replacing parent metadata."""
+    """Install AppArmor, the mount, fwupd shim link and branding."""
     if MOUNT.is_symlink() or not MOUNT.is_file():
         raise ValueError("Expected the reviewed native nix.mount unit")
-    # These two parent directories are absent from both vendor deployments.
-    # Composefs must see their metadata before the artwork file is imported.
-    directories = ["nix"]
+    # Give composefs the new directories before their children. Preserve
+    # the vendor's existing bootc/kargs.d and systemd directory metadata.
+    directories = ["nix", f"{SYSTEM}/apparmor.service.d"]
     if "usr/share/finite/branding/finite.png" in files:
         directories.extend(("usr/share/finite", "usr/share/finite/branding"))
     for name in directories:
@@ -95,17 +132,21 @@ def write_layer(tar, files):
         tar.addfile(link)
     if not all(isinstance(name, str) for name in files):
         raise ValueError("Invalid native branding path")
-    names = {unit, *links, *files}
+    security = apparmor_files()
+    names = {unit, *links, *files, *security}
     if any(str(parent) in names for name in names for parent in PurePosixPath(name).parents):
         raise ValueError("Conflicting native branding paths")
     for name, content in sorted(files.items()):
         path = PurePosixPath(name)
         if (str(path) != name or not name.startswith("usr/") or "\0" in name
                 or any(part == ".." or part.startswith(".wh.") for part in path.parts)
-                or name == unit or name in links
+                or name == unit or name in links or name in security
+                or name.startswith(("usr/lib/bootc/", f"{SYSTEM}/apparmor.service"))
                 or not isinstance(content, bytes) or not content):
             raise ValueError("Invalid native branding entry")
         add(tar, name, len(content), io.BytesIO(content))
+    for name, content in security.items():
+        add(tar, name, len(content), io.BytesIO(content), mode=APPARMOR_FILES[name])
 
 
 def derive(manifest, config, source_digest, branded_files=None):
@@ -118,7 +159,7 @@ def derive(manifest, config, source_digest, branded_files=None):
     layer_desc = descriptor(layer, LAYER + "+gzip")
     diff_id = "sha256:" + writer.digest.hexdigest()
     rootfs = {**config["rootfs"], "diff_ids": [*config["rootfs"]["diff_ids"], diff_id]}
-    history = [*config.get("history", []), {"created_by": "Finite Dakota desktop and native Nix mount"}]
+    history = [*config.get("history", []), {"created_by": "Finite Dakota desktop, AppArmor and native Nix mount"}]
     vendor_labels = config["config"]["Labels"]
     labels = {**vendor_labels, **IDENTITY}
     config_data = oci.encoded({**config, "rootfs": rootfs, "history": history,
@@ -182,9 +223,9 @@ def source_and_delta(image, pin, variant, *, derived):
     return digest, blobs, added
 
 
-def add(tar, name, size, stream):
+def add(tar, name, size, stream, *, mode=0o644):
     member = tarfile.TarInfo(name)
-    member.size, member.mode = size, 0o644
+    member.size, member.mode = size, mode
     tar.addfile(member, stream)
 
 

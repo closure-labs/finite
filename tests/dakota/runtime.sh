@@ -27,6 +27,23 @@ export TEST_INSTALL="$(command -v install)"
 export TEST_CP="$(command -v cp)"
 export TEST_CP_LOG="$test_root/cp.log"
 if [[ ${1:-} == --noexec-payload ]]; then
+	# Rebuilding a protected origin only reads reviewed checkout bytes.
+	# Prove those bytes match the pinned Foundation outputs in qualification.
+	aspect=(--impure --no-update-lock-file --no-write-lock-file --no-link --print-out-paths
+		--file experiments/dakota-foundation/uki/apparmor.nix)
+	apparmor=$(nix build "${aspect[@]}" overlay)
+	verifier=$(nix build "${aspect[@]}" verifier)
+	[[ $apparmor =~ ^/nix/store/[a-z0-9]{32}-foundation-dakota-apparmor$ ]]
+	[[ $verifier =~ ^/nix/store/[a-z0-9]{32}-foundation-dakota-apparmor-verify$ ]]
+	for file in usr/lib/bootc/kargs.d/20-foundation-apparmor.toml \
+		usr/lib/systemd/system/apparmor.service.d/10-snap-confine.conf; do
+		cmp -- "$apparmor/$file" "files/dakota/apparmor/${file##*/}"
+	done
+	# The stock OS has its own Bash before either Nix runtime is provisioned.
+	sed '1s|^#!/nix/store/[^/]*/bin/bash$|#!/usr/bin/bash|' \
+		"$verifier/bin/foundation-dakota-apparmor-verify" >"$test_root/verifier"
+	cmp -- "$test_root/verifier" <(cat files/dakota/apparmor/foundation-dakota-apparmor-verify; echo)
+
 	mkdir "$FINITE_DAKOTA_NIX_PAYLOAD"
 	sudo -n mount -t tmpfs -o "noexec,nodev,nosuid,size=8m,uid=$EUID,gid=$(id -g),mode=0755" \
 		tmpfs "$FINITE_DAKOTA_NIX_PAYLOAD"

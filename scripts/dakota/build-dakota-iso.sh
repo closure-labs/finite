@@ -236,6 +236,18 @@ normal=$esp/loader/entries/dakota-live.conf
 basic=$esp/loader/entries/dakota-live-basic-graphics.conf
 grep -Fxq 'title Finite Live' "$normal"
 grep -Fxq 'title Finite Live (basic graphics)' "$basic"
+# Check the final entries. Dakota's installer carries their kernel selectors
+# through to the installed system, including when basic graphics is selected.
+python3 -IB - "$root" "$normal" "$basic" <<'PYTHON'
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(sys.argv[1]) / "scripts/dakota"))
+from native_layer import check_live_entry
+
+for name in sys.argv[2:]:
+    check_live_entry(Path(name))
+PYTHON
 grep -Eq '^options .* nomodeset( |$)' "$basic"
 if grep -Eq '^options .* nomodeset( |$)' "$normal"; then
     die 'Basic graphics mode cannot be the default'
