@@ -175,6 +175,7 @@ class PublisherHealth(unittest.TestCase):
         self.run.update(path='.github/workflows/build.yml', event='push', conclusion='failure')
         self.public = list(health.CHANNELS)
         self.jobs = [{'name': 'Native production / seal', 'conclusion': 'failure'},
+                     # Historical runs can include the retired version PR job.
                      {'name': 'Publish release / next-development', 'conclusion': 'failure'},
                      {'name': 'Publish release / publish', 'conclusion': 'success'}]
         with patch.object(health.subprocess, 'run', side_effect=self.download):

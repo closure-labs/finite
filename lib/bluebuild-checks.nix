@@ -105,7 +105,6 @@ in {
     python3 tests/ci/github-api.py
     python3 tests/ci/publisher-health.py
     python3 tests/ci/release-readiness.py
-    python3 tests/ci/release-cycle.py
     python3 tests/ci/premerge-vm.py
     python3 tests/ci/vm-tools.py
     python3 tests/ci/vm-host.py

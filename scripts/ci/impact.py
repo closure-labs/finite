@@ -32,7 +32,7 @@ QUALIFICATION_ONLY = {
     'scripts/ci/decision-check.py',
     "scripts/ci/github_api.py", "scripts/ci/release_readiness.py",
     "scripts/ci/release-readiness.py", "scripts/ci/delivery-health.py", "scripts/ci/decision-health.py",
-    'scripts/ci/release_versions.py', 'scripts/ci/release-cycle.py',
+    'scripts/ci/release_versions.py',
     'scripts/ci/release_set.py', 'scripts/ci/release_artifact.py',
     'scripts/ci/release_scans.py',
     'scripts/ci/archive_read.py', 'scripts/ci/publisher_health.py',

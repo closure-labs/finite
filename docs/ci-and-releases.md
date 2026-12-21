@@ -467,25 +467,25 @@ entry through the protected queue.
    publication; see [Durable releases](workstation-qualification.md#durable-releases).
    Do not publish a separate `vVERSION` release before installer qualification.
 
-After a stable pair publishes successfully, **Delivery and decision pipeline
-health** opens a PR for the next patch's development version, for example
-`0.8.1` → `0.8.2-dev`. It checks that both stable pages are published, include
-signed-checksum assets, and resolve to the same source commit. A partial stable
-release cannot start the cycle. The PR changes only `VERSION` and `CHANGELOG.md`,
-adding the development notice and an initial versioned entry. It must pass the
-normal queue. To retry a missed development PR, run
-`gh workflow run delivery-health.yml --ref main`. Scheduled runs only monitor health.
-Once merged, dispatch **Build Finite** with `target=finite-vintage-pair` to qualify
-both images and prepare a separate paired prerelease proposal for review.
+Vintage publication and health checks leave `VERSION` and `CHANGELOG.md`
+unchanged. To start another Vintage development cycle, verify that both
+stable releases are public, include `SHA256SUMS` and `SHA256SUMS.bundle.json`,
+and have tags that resolve to the same commit. Recover a partial pair first.
+Open a PR that changes `VERSION` to the next development version (for example,
+`0.8.1` → `0.8.2-dev`) and updates the development notice and versioned entry
+in `CHANGELOG.md`. Preserve pending changes under Unreleased. After the PR
+passes review and merges through the queue, dispatch **Build Finite** with
+`target=finite-vintage-pair` to qualify both images and prepare a separate
+paired prerelease proposal for review.
 
 Prereleases set GitHub's `prerelease` flag and explicitly disable `make_latest`
 through the [GitHub release API](https://docs.github.com/en/rest/releases/releases#create-a-release).
 They retain the stable publisher's live human authority, security admission,
-signatures, immutable assets and recovery journal. Publishing a prerelease does
-not bump the version again. Each development version identifies one immutable
-pair; subsequent development commits do not replace its tags or assets. The
-six-hourly observer and manual health dispatch reconcile missed completion events.
-The existing published `0.8.1` pair permits the initial `0.8.2-dev` preparation.
+signatures, immutable assets and recovery journal. Each development version
+identifies one immutable pair. Subsequent development commits leave those
+tags and assets in place. The six-hourly observer and manual health dispatch
+report publisher status and any recovery needs.
+
 A manually reviewed version bump may skip a reserved development version, such
 as `0.8.2-dev` → `0.8.3-dev`. Preparation requires the latest earlier stable patch
 in the same major/minor series to have a complete published pair. It discovers

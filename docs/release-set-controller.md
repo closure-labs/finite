@@ -12,7 +12,7 @@ The version is either numeric `MAJOR.MINOR.PATCH` or its development prerelease
 `MAJOR.MINOR.PATCH-dev`. Prerelease identity is derived from this reviewed version,
 not a publication input. Both GitHub pages must retain that prerelease flag and
 cannot become latest. See [the release lifecycle](ci-and-releases.md#publish-a-release)
-for the stable-pair prerequisite and reviewed next-development PR.
+for the stable-pair prerequisite and the manual Vintage version PR.
 
 Only immutable product assets belong in this mapping. Large qualified ISOs are
 deterministically split into 1900 MiB parts before approval; `isoSha256` retains

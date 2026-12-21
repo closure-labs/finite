@@ -1538,16 +1538,3 @@ jobs:
         run: >-
           finite-ci-secrets-run release-set-publishing --
           python3 scripts/ci/execute-release-set.py commit-publication --proposal-hash "$PROPOSAL_HASH"
-
-  release-next-development:
-    name: Publish release / next-development
-    needs: release-publish
-    permissions:
-      contents: read
-      actions: read
-    uses: $/.github/workflows/delivery-health.yml
-    with:
-      after_publication: true
-    secrets:
-      DECIDER_KEY: ${{ secrets.DECIDER_KEY }}
-      DECIDER_CLIENT: ${{ secrets.DECIDER_CLIENT }}

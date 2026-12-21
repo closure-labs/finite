@@ -1,4 +1,4 @@
-"""Canonical stable versions and the next patch's development prerelease."""
+"""Canonical Vintage stable versions, development prereleases and tags."""
 import re
 
 VERSION = re.compile(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-dev)?')
@@ -24,16 +24,6 @@ def canonical_tag(channel, version):
         raise ValueError('Unsupported release channel')
     prerelease(version)
     return channel + '-' + version
-
-
-def next_development(version):
-    if not stable_version(version):
-        raise ValueError('Only a stable release starts a development cycle')
-    major, minor, patch = map(int, version.split('.'))
-    development = f'{major}.{minor}.{patch + 1}-dev'
-    if not release_version(development):
-        raise ValueError('Next development version exceeds the supported version length')
-    return development
 
 
 def previous_stable(version):
