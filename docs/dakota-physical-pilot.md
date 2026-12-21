@@ -474,18 +474,22 @@ read-only `/run` mount and records `resolver-sandbox-verified`. Both stock
 receipts must include the graphical checks. Physical display, firmware and
 input compatibility still require a hardware test.
 
-Each stock guest also reports the recursive Nix store paths of its activated
-Home Manager generation. For seven days, download
+Each stock guest checks the files in the activated Home Manager generation
+and all its dependencies against the Nix store's registered archive hashes.
+This read-only check includes locally built outputs. Cache signature
+requirements for new substitutions remain in force. For seven days, download
 `finite-gnome-home-closure-PROVIDER-RUN-ATTEMPT` from **Qualify Finite GNOME**.
 Check the SHA-256 of the matching `stock-qualification.json` against
 `stockQualificationSha256` in `home-closure.json` and compare provider, ISO
-digest, desktop boot ID and source revision. Use the path list to compare
-the two providers and investigate changes in installed dependencies.
+digest, desktop boot ID and source revision. Use the
+[offline verifier](gnome-closure-verification.md) to compare both providers.
 
-This inventory covers the qualification account's active generation in the VM.
-It excludes unrelated store roots and subsequent user changes. Store path
-names alone cannot establish vulnerability status. The inventory stays
-separate from the release receipt and grants no publication authority.
+Schema 2 records the checked SHA-256 Nix archive hash, registered byte count
+and direct references per path. Earlier schema 1 inventories list paths only.
+Content verification cannot authenticate the build source, prove the reference
+list is complete or establish vulnerability status. This inventory excludes
+unrelated roots and subsequent user changes. It stays separate from the
+release receipt and grants no publication authority.
 
 Both Foundation UKI trials must also prove live AppArmor enforcement,
 service isolation and GC safety. Each successful UKI boot must pass

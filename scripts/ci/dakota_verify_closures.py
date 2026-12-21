@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import runpy
 import zipfile
 import zlib
 
@@ -14,15 +15,17 @@ from decision_packets import decode_json
 from release_set import canonical
 
 
+validate_home_store = runpy.run_path(str(candidate.ROOT / 'scripts/dakota/home-store.py'))['validate_home_store']
 FINAL = 'dakota-iso-qualification.json'
 STOCK = 'stock-qualification.json'
 HOME = 'home-closure.json'
+HOME_LIMITS = {1: 6 * 1024**2, 2: 24 * 1024**2}
 PREFIX = r'/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-'
 MEMBERS = {
     'preparation': {name: MAX_EVIDENCE for name in candidate.EVIDENCE_FILES - {FINAL}},
     'qualification': {name: MAX_EVIDENCE for name in candidate.EVIDENCE_FILES},
     **{'stock-' + provider: {STOCK: MAX_EVIDENCE} for provider in providers.PROVIDERS},
-    **{'home-closure-' + provider: {HOME: 6 * MAX_EVIDENCE} for provider in providers.PROVIDERS},
+    **{'home-closure-' + provider: {HOME: max(HOME_LIMITS.values())} for provider in providers.PROVIDERS},
 }
 
 
@@ -52,18 +55,26 @@ def archives(args):
 def home_paths(raw, stock, record):
     require(canonical(object_json(stock)) == canonical(record), 'Stock receipt differs from final qualification')
     home = object_json(raw)
+    schema = home.get('schema')
+    require(type(schema) is int and schema in HOME_LIMITS, 'Unsupported Home Manager evidence schema')
+    require(len(raw) <= HOME_LIMITS[schema], 'Home Manager evidence exceeds its schema size limit')
     paths, generation = home.pop('paths'), home.pop('generation')
     require(isinstance(paths, list) and 2 <= len(paths) <= 16384
             and all(matches(PREFIX + r'[A-Za-z0-9+._?=-]{1,211}', path) for path in paths)
             and paths == sorted(set(paths)), 'Expected unique sorted Nix store paths')
     require(matches(PREFIX + 'home-manager-generation', generation) and generation in paths,
             'Missing or invalid active Home Manager generation')
-    expected = {key: record[key] for key in ('schema', 'provider', 'sourceRevision', 'runId', 'runAttempt')}
-    expected.update(scope='installed-vm-home-manager-generation', authorizesPublication=False,
+    store = None
+    if schema == 2:
+        store = home.pop('store', None)
+        require(validate_home_store(store, generation) == paths,
+                'Home Manager paths differ from the verified store inventory')
+    expected = {key: record[key] for key in ('provider', 'sourceRevision', 'runId', 'runAttempt')}
+    expected.update(schema=schema, scope='installed-vm-home-manager-generation', authorizesPublication=False,
                     isoSha256=record['result']['isoSha256'], bootID=record['result']['desktop']['bootID'],
                     stockQualificationSha256=hashlib.sha256(stock).hexdigest(), pathCount=len(paths))
     require(canonical(home) == canonical(expected), 'Home Manager evidence differs from the stock desktop receipt')
-    return generation, set(paths)
+    return generation, set(paths), store
 
 
 def verify(args):
@@ -89,19 +100,30 @@ def verify(args):
     providers.validate(combined, receipt, attempt)
     require(len({targets['stock']['result']['desktop']['bootID'] for targets in combined['providers'].values()})
             == len(providers.PROVIDERS), 'Providers reused the same desktop boot')
-    details, paths = {}, {}
+    details, paths, stores = {}, {}, {}
     for provider in providers.PROVIDERS:
         stock = combined['providers'][provider]['stock']
-        generation, paths[provider] = home_paths(files['home-closure-' + provider][HOME],
-                                                 files['stock-' + provider][STOCK], stock)
+        generation, paths[provider], store = home_paths(files['home-closure-' + provider][HOME],
+                                                        files['stock-' + provider][STOCK], stock)
+        if store is not None:
+            stores[provider] = store
         details[provider] = dict(generation=generation, pathCount=len(paths[provider]))
+    require(not stores or stores.keys() == paths.keys(), 'Guest inventories must use the same schema')
     common = paths['community'] & paths['determinate']
     for provider, group in paths.items():
         details[provider]['onlyPaths'] = sorted(group - common)
-    return dict(schema=1, scope='installed-vm-home-manager-path-comparison', authorizesPublication=False,
-                runId=str(args.run), runAttempt=str(attempt), sourceRevision=args.revision,
-                foundationRevision=args.foundation, isoSha256=combined['isoSha256'], kitSha256=combined['kitSha256'],
-                providers=details, commonPathCount=len(common), commonPaths=sorted(common))
+    report = dict(schema=2 if stores else 1, scope='installed-vm-home-manager-path-comparison', authorizesPublication=False,
+                  runId=str(args.run), runAttempt=str(attempt), sourceRevision=args.revision,
+                  foundationRevision=args.foundation, isoSha256=combined['isoSha256'], kitSha256=combined['kitSha256'],
+                  providers=details, commonPathCount=len(common), commonPaths=sorted(common))
+    if stores:
+        mismatches = {}
+        for path in report['commonPaths']:
+            left, right = stores['community'][path], stores['determinate'][path]
+            if left != right:
+                mismatches[path] = [key for key in sorted(left) if left[key] != right[key]]
+        report.update(storeComparedPathCount=len(common), storeMismatches=mismatches)
+    return report
 
 
 def main():

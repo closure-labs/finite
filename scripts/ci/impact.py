@@ -157,7 +157,7 @@ DAKOTA_PILOT_ONLY = {
     'files/dakota/iso/finite-home-first-login.service', 'files/dakota/iso/finite-home-seed.service',
     'files/dakota/iso/home-first-login',
     'scripts/dakota/export-foundation.sh', 'scripts/dakota/home-tools.nix',
-    'scripts/dakota/qualify-iso-home.sh',
+    'scripts/dakota/qualify-iso-home.sh', 'scripts/dakota/home-store.py',
     'files/dakota/iso/select-provider', 'files/dakota/iso/finite-nix.sh', 'files/dakota/iso/90-finite-nix',
     'scripts/dakota/dakota-mok-console.py',
     'scripts/ci/dakota_native_origin.py', '.github/workflows/dakota-native-origin.yml',

@@ -23,6 +23,8 @@ sys.path.insert(0, str(NATIVE))
 ISO = runpy.run_path(str(NATIVE / "qualify-iso.py"))
 TPM_QEMU = ("/usr/bin/python3", "-I", str(HERE / "tpm-qemu.py"))
 PROOF = runpy.run_path(str(HERE.parent / "ci/dakota_provider_evidence.py"))
+HOME_STORE = HERE / "home-store.py"
+home_closure = runpy.run_path(str(HOME_STORE))["home_closure"]
 TARGET = "finite-dakota-target"
 MEMORY_MIB = 6144
 PHASES = ("begin", "tpm", "recovery", "stage", "updated", "rolled-back")
@@ -516,35 +518,6 @@ def validate_nix(nix, provider, payload_sha256, receipts):
         raise ValueError("The Nix witness changed across an OS boot")
 
 
-def home_closure(guest):
-    """Read only bounded Nix path names from the installed desktop boot."""
-    paths = []
-    generation = count = None
-    while count is None or len(paths) < count:
-        page = guest.record("FINITE_DAKOTA_HOME_CLOSURE")
-        if generation is None:
-            generation, count = page.get("generation"), page.get("count")
-            if (not isinstance(generation, str) or not re.fullmatch(
-                    r"/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-home-manager-generation", generation)
-                    or type(count) is not int or not 2 <= count <= 16384):
-                raise ValueError("Invalid installed Home Manager closure identity")
-        entries = page.get("paths")
-        if (page.keys() != {"generation", "count", "offset", "paths"} or page["generation"] != generation
-                or type(page["count"]) is not int or page["count"] != count
-                or type(page["offset"]) is not int or page["offset"] != len(paths)
-                or not isinstance(entries, list) or len(entries) != min(128, count - len(paths))):
-            raise ValueError("Inconsistent installed Home Manager closure page")
-        for path in entries:
-            if (not isinstance(path, str) or not re.fullmatch(
-                    r"/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-[A-Za-z0-9+._?=-]{1,211}", path)
-                    or (paths and path <= paths[-1])):
-                raise ValueError("Invalid or repeated installed Nix store path")
-            paths.append(path)
-    if generation not in paths:
-        raise ValueError("Installed Nix closure lacks its active generation")
-    return {"generation": generation, "pathCount": count, "paths": paths}
-
-
 def desktop_arguments(command, revision):
     # The installation, firmware ceremonies and all six lifecycle trials
     # stay disconnected. Only a separate boot can download desktop packages.
@@ -555,7 +528,8 @@ def desktop_arguments(command, revision):
     result.extend(credentials(
         (HERE / "qualify-iso-home.sh").read_text(),
         "/usr/bin/bash %d/finite-dakota-qa desktop",
-        {"finite-foundation-revision": revision}, stock_installed=True, graphical=True))
+        {"finite-foundation-revision": revision, "finite-home-store": HOME_STORE.read_text()},
+        stock_installed=True, graphical=True))
     return result
 
 
