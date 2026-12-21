@@ -84,6 +84,13 @@ class Qualification(unittest.TestCase):
             + q.sha(iso / 'installation.json') + '  installation.json\n')
         q.bind_phase(self.directory, phase)
 
+    def test_boot_only_evidence_cannot_replace_full_vm_acceptance(self):
+        receipt = {'schema': 1, 'status': 'pass', 'authorizesPublication': False, 'validationOnly': True,
+                   'source': self.candidate, 'profile': self.profile, 'secureBoot': True, 'encryptedRoot': True}
+        (self.directory / 'vm-fresh/acceptance.json').write_text(json.dumps(receipt))
+        with self.assertRaisesRegex(ValueError, 'Required VM phase'):
+            self.aggregate()
+
     def test_functional_receipts_are_required_despite_successful_os_acceptance(self):
         path = self.directory / 'vm-fresh/functional-initialize.json'
         good = path.read_text()

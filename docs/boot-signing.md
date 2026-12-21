@@ -134,9 +134,8 @@ verify Secure Boot and SELinux, and record the encrypted mounts and EFI update.
 Only a successful qualification uploads the exact ISO. Publication, production
 MOK enrollment through MokManager and physical acceptance remain separate gates.
 
-The `finite-native-dev` target always checks graphical unlock. Select
-`graphical_unlock` to run the same check for `finite-native`. After the
-recovery-key boot, the capped VM boots the same installed production UKI twice
+Both `finite-native` and `finite-native-dev` require graphical unlock checks.
+After the recovery-key boot, the VM boots the same installed production UKI twice
 with VGA and the legacy UART disabled. It waits 55 seconds at each prompt,
 first using Plymouth's graphical dialog and then pressing Escape to use its
 details view. Both boots must report the sealed UKI and root, Secure Boot,

@@ -229,7 +229,7 @@ class ReleaseSelection(unittest.TestCase):
         for channel in ('finite-native', 'finite-native-dev'):
             with self.subTest(channel=channel):
                 result, output, _ = self.invoke(RELEASE_TARGET=channel, GITHUB_REF='refs/heads/main',
-                                                GITHUB_REPOSITORY='closure-labs/finite', GRAPHICAL_UNLOCK='true')
+                                                GITHUB_REPOSITORY='closure-labs/finite')
                 self.assertEqual(result.returncode, 0, result.stderr)
                 values = dict(line.split('=', 1) for line in output.splitlines())
                 self.assertEqual(json.loads(values['native_profiles']), [channel])

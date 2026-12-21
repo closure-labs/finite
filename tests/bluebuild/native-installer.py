@@ -850,6 +850,8 @@ class Media(unittest.TestCase):
                       readiness['jobs']['importer-readiness']['if'])
         document = yaml.safe_load((ROOT / '.github/workflows/build.yml').read_text())
         self.assertEqual(document['permissions'], {'contents': 'read'})
+        dispatch = document.get('on', document.get(True))['workflow_dispatch']
+        self.assertNotIn('graphical_unlock', dispatch['inputs'])
         jobs = {name.removeprefix('native-'): job for name, job in document['jobs'].items()
                 if name.startswith('native-')}
         for name in ('root', 'seal', 'exact-media', 'security', 'attest', 'registry-sign', 'promote'):

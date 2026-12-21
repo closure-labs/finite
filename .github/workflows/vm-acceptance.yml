@@ -2,11 +2,6 @@ name: Test ISO in UEFI VM
 env:
   FINITE_CI_VARS: ${{ toJSON(vars) }}
 on:
-  workflow_call:
-    inputs:
-      iso_run:
-        type: string
-        required: true
   workflow_dispatch:
     inputs:
       iso_run:
