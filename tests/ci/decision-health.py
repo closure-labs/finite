@@ -26,12 +26,21 @@ class Health(unittest.TestCase):
     def setUp(self):
         self.runs = [self.run_record(100, 'success', 1)]
         self.jobs = {}
-        self.gnome = dict(self.run_record(200, 'success', 1, attempt=2), repository={'full_name': REPO},
+        self.gnome = dict(self.run_record(200, 'success', 1, attempt=2),
+                          repository={'full_name': REPO, 'id': health.REPOSITORY_ID},
+                          head_repository={'full_name': REPO, 'id': health.REPOSITORY_ID},
                           path='.github/workflows/dakota-published-audit.yml',
                           created_at=(NOW - timedelta(hours=2)).isoformat())
         self.gnome_job = dict(self.job(self.gnome, 'finite'), name='audit',
+                              started_at=(NOW - timedelta(minutes=70)).isoformat(),
                               steps=[{'name': name, 'status': 'completed', 'conclusion': 'success'}
                                      for name in health.GNOME_STEPS])
+        self.inventory = {
+            'id': 300, 'name': 'gnome-inventory-200-2', 'size_in_bytes': 960000, 'digest': 'sha256:' + 'b' * 64,
+            'created_at': (NOW - timedelta(minutes=61)).isoformat(),
+            'expires_at': (NOW + timedelta(days=13)).isoformat(), 'expired': False,
+            'workflow_run': {'id': 200, 'head_sha': self.gnome['head_sha'], 'head_branch': 'main',
+                             'repository_id': health.REPOSITORY_ID, 'head_repository_id': health.REPOSITORY_ID}}
         self.pulls = []
         self.files = {}
         self.issues = []
@@ -70,6 +79,10 @@ class Health(unittest.TestCase):
             return {'total_count': 5 if self.gnome else 0, 'workflow_runs': [deepcopy(self.gnome)] if self.gnome else []}
         if path.endswith('/actions/runs/200/attempts/2/jobs'):
             return {'total_count': 1, 'jobs': [deepcopy(self.gnome_job)]}
+        if path.endswith('/actions/runs/200/artifacts'):
+            self.assertEqual(endpoint.split('?')[1], 'name=gnome-inventory-200-2&per_page=2')
+            artifacts = [deepcopy(self.inventory)] if self.inventory is not None else []
+            return {'total_count': len(artifacts), 'artifacts': artifacts}
         if path.endswith('/jobs'):
             run_id = int(path.split('/')[-2])
             run = next(run for run in self.runs if run['id'] == run_id)
@@ -120,6 +133,8 @@ class Health(unittest.TestCase):
         self.assertEqual(job['permissions'], {'contents': 'read', 'attestations': 'read'})
         for name in health.GNOME_STEPS:
             self.assertEqual(sum(step.get('name') == name for step in job['steps']), 1)
+        upload = next(step for step in job['steps'] if step.get('name') == health.GNOME_STEPS[1])
+        self.assertEqual(upload['with']['name'], 'gnome-inventory-${{ github.run_id }}-${{ github.run_attempt }}')
         self.assertNotIn(health.GNOME_WORKFLOW, health.SCAN_PRODUCERS)
         self.assertFalse(self.inspect()[0]['gnomeAuditFailed'])
 
@@ -148,6 +163,38 @@ class Health(unittest.TestCase):
                 self.assertFalse(report['healthy'])
                 self.assertFalse(report['imageAuditFailed'])
         self.assertTrue(self.inspect()[0]['healthy'])
+
+    def test_gnome_missing_empty_or_expired_inventory_alerts_once_until_restored(self):
+        retained = self.inventory
+        for archive in (None, dict(retained, size_in_bytes=0), dict(retained, expired=True),
+                        dict(retained, expires_at=NOW.isoformat())):
+            with self.subTest(archive=archive):
+                self.inventory = archive
+                report, issues = self.inspect()
+                self.assertTrue(report['gnomeAuditFailed'])
+                self.assertFalse(report['imageAuditFailed'])
+                self.assertIn('inventory archive', report['problems'][0])
+                health.reconcile(REPO, report, issues, self.api)
+                self.assertEqual(len(self.writes), 1)
+                self.assertEqual(self.writes[0][1], 'POST')
+                self.issues = [dict(self.issue(), body=self.writes[0][2]['body'])]
+        self.inventory = retained
+        health.reconcile(REPO, *self.inspect(), self.api)
+        self.assertEqual(self.writes[-1][2]['state'], 'closed')
+
+    def test_gnome_malformed_or_unbound_inventory_aborts_before_issue_changes(self):
+        self.issues = [self.issue()]
+        for record, changes in (
+                (self.inventory, [{'id': True}, {'name': 'gnome-inventory-200-1'}, {'workflow_run': None},
+                                  {'size_in_bytes': True}, {'size_in_bytes': -1}, {'expired': 0}, {'digest': None},
+                                  {'digest': 'sha256:short'}, {'expires_at': 'unknown'},
+                                  {'created_at': self.gnome['created_at']}, {'created_at': NOW.isoformat()}]),
+                (self.inventory['workflow_run'], [{'id': 201}, {'head_sha': 'c' * 40}, {'head_branch': 'other'},
+                                                  {'repository_id': 1}, {'head_repository_id': 1}])):
+            for change in changes:
+                with self.subTest(change=change), patch.dict(record, change), self.assertRaises(health.HealthError):
+                    self.inspect()
+        self.assertEqual(self.writes, [])
 
     def test_gnome_failures_are_stable_across_daily_runs_and_recovery_respects_other_alerts(self):
         for conclusion in ('cancelled', 'timed_out', 'skipped', 'failure'):
@@ -179,9 +226,11 @@ class Health(unittest.TestCase):
                 (self.gnome, [{'event': 'workflow_dispatch'}, {'head_branch': 'topic'}, {'run_attempt': True},
                               {'path': '.github/workflows/image-security.yml'}, {'head_sha': 'short'},
                               {'conclusion': 'unknown'},
+                              {'repository': {'full_name': REPO, 'id': 1}}, {'head_repository': {'full_name': REPO}},
                               {'head_repository': {'full_name': 'fork/finite'}}, {'repository': {'full_name': 'other/repo'}},
                               {'updated_at': (NOW + timedelta(hours=1)).isoformat()}]),
                 (self.gnome_job, [{'run_id': 201}, {'run_attempt': 1}, {'head_sha': 'b' * 40}, {'name': 'other'},
+                                  {'started_at': NOW.isoformat()},
                                   {'status': 'queued'}, {'completed_at': NOW.isoformat()}, {'steps': None},
                                   {'conclusion': None}, {'steps': [{'name': health.GNOME_STEPS[0]}]},
                                   {'steps': self.gnome_job['steps'] * 2}])):
@@ -193,7 +242,9 @@ class Health(unittest.TestCase):
     def test_gnome_metadata_errors_do_not_close_the_health_issue(self):
         self.issues = [self.issue()]
         for suffix, broken in (('dakota-published-audit.yml/runs', {'total_count': 1, 'workflow_runs': []}),
-                               ('/attempts/2/jobs', {'total_count': 2, 'jobs': [self.gnome_job]})):
+                               ('/attempts/2/jobs', {'total_count': 2, 'jobs': [self.gnome_job]}),
+                               ('/artifacts', {'total_count': 1, 'artifacts': []}),
+                               ('/artifacts', {'total_count': 2, 'artifacts': [self.inventory] * 2})):
             def api(endpoint):
                 return broken if endpoint.split('?')[0].endswith(suffix) else self.api(endpoint)
             with self.subTest(suffix=suffix), self.assertRaises(health.HealthError):
