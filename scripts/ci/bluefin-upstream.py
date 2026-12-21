@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Resolve approved Bluefin bases and reconcile their published channels."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib.util
@@ -26,18 +25,6 @@ REPOSITORY = 'ghcr.io/' + PROJECT
 PROFILES = {name: recipe for name, recipe in identity_module.PRODUCTS.items()
             if name not in identity_module.NATIVE_PRODUCTS}
 NATIVE_PROFILES = {name: identity_module.PRODUCTS[name] for name in sorted(identity_module.NATIVE_PRODUCTS)}
-NATIVE_STABLE = 'finite-native'
-NATIVE_DEV = 'finite-native-dev'
-ACTIVE_STATUSES = ('in_progress', 'queued', 'requested', 'waiting', 'pending')
-BUILD_EVENTS = ('push', 'schedule', 'workflow_dispatch')
-REVISION = re.compile(r'[0-9a-f]{40}')
-TARGETS = {name: name for name in identity_module.PRODUCTS}
-TARGETS.update({tag: profile for profile, tag in identity_module.VINTAGE_TAGS.items()})
-TARGET_TITLE = re.compile(r'Build Finite \[target:(' + '|'.join(TARGETS) + r')\]')
-UNRESOLVED_TITLE = re.compile(r'Build Finite(?: \[decision:[0-9a-f]{64}\])?')
-LEGACY_JOB = re.compile(r'Publish \((finite|finite-dev)\) / ')
-LEGACY_SKIPPED = 'Publish (${{ matrix.profile }})'
-NATIVE_SKIPPED = 'Native production / root'
 DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
 CHANNELS = ('stable', 'latest')
 TRANSIENT = re.compile(r'too many requests|429|50[0-9]|timeout|timed out|connection reset|connection refused|temporary failure|no such host|server misbehaving|network is unreachable|unexpected EOF|TLS handshake', re.I)
@@ -186,29 +173,24 @@ def resolve_bases(bases):
     return {base: resolve(base, channel) for base, channel in sorted(bases.items())}
 
 
-def update(root=ROOT, observed=None, *, write=True, recheck=False, hold_unsigned=False):
+def update(root=ROOT, *, write=True):
     approved = recipes(root, include_native=True)
     # Complete every registry read before changing any file. Failures cannot
     # acknowledge a partially observed upstream update.
     bases = {r['base']: r['channel'] for r in approved.values()}
-    if observed is None:
-        observed = resolve_bases(bases)
+    observed = resolve_bases(bases)
     if set(observed) != bases.keys():
         raise ValueError('Observed digests must cover exactly the two approved upstream repositories')
     observed = {base: digest(value) for base, value in observed.items()}
-    if recheck and observed != resolve_bases(bases):
-        raise ValueError('Bluefin inputs changed while their proposal was pending; observe again')
-    # Verify every digest selected for a recipe, including relayed observations.
-    # A vendor can push an alias before signing it. Keep the authenticated pin
-    # for that family while allowing the other signed family to advance.
+    # Observation may report a pending signature. A local edit always requires
+    # both current upstream digests to authenticate before writing any recipe.
     pinned = {recipe['base']: recipe['digest'] for recipe in approved.values()}
     verified, held = [], {}
     for base, value in sorted(observed.items()):
         try:
-            proof = (authenticate(base, value, root, detect_missing=True) if hold_unsigned
-                     else authenticate(base, value, root))
+            proof = authenticate(base, value, root, detect_missing=not write)
         except MissingPublisherSignature:
-            if not hold_unsigned or pinned[base] == value:
+            if write or pinned[base] == value:
                 raise
             proof = authenticate(base, pinned[base], root)
             held[base] = {'observed': value, 'retained': pinned[base]}
@@ -274,17 +256,6 @@ def drifted_profiles(root):
     return sorted(profile for profile, published in matching_publications(root).items() if published is None)
 
 
-def signed_publication(published, root):
-    """Verify the immutable digest observed behind the matching public aliases."""
-    reference = REPOSITORY + '@' + digest(published)
-    try:
-        subprocess.run(['cosign', 'verify', '--new-bundle-format=false', '--key', str(root / 'cosign.pub'), reference],
-                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return True
-
-
 def reconcile(root=ROOT):
     return {'checks': True, 'nix': False, 'profiles': drifted_profiles(root)}
 
@@ -307,129 +278,10 @@ def github(path):
     return get_metadata('repos/' + PROJECT + '/' + path)
 
 
-def complete_inventory(path, collection):
-    response = github(path)
-    items = response[collection]
-    if not isinstance(items, list) or type(response.get('total_count')) is not int or len(items) != response['total_count']:
-        raise ValueError(f'Incomplete {collection} inventory for Bluefin recovery')
-    return items
-
-
-def native_developer_job(name, event):
-    # Push and schedule select only Native Dev. An older explicit dispatch or
-    # a decision request can name stable, so require its developer job label.
-    return name.startswith('Native production / ') and (event in ('push', 'schedule') or ' developer ' in name)
-
-
-def active_publication_profiles(revision, pending):
-    """Correlate active work and defer a second dispatch until selection is visible."""
-    active, selecting, seen = set(), set(), set()
-    # Individual status filters keep completed history out of the inventory.
-    for status in ACTIVE_STATUSES:
-        path = f'actions/workflows/build.yml/runs?branch=main&head_sha={revision}&status={status}&per_page=100'
-        for run in complete_inventory(path, 'workflow_runs'):
-            if (run.get('status') not in ACTIVE_STATUSES or run.get('event') not in BUILD_EVENTS
-                    or run.get('head_sha') != revision or run.get('head_branch') != 'main'
-                    or run.get('path') != '.github/workflows/build.yml'
-                    or run.get('head_repository', {}).get('full_name') != PROJECT):
-                continue
-            run_id, attempt = run['id'], run['run_attempt']
-            if type(run_id) is not int or run_id < 1 or type(attempt) is not int or attempt < 1:
-                raise ValueError('Invalid active Build Finite run identity')
-            if (run_id, attempt) in seen:
-                continue
-            seen.add((run_id, attempt))
-            target = TARGET_TITLE.fullmatch(run.get('display_title', ''))
-            if run['event'] == 'workflow_dispatch' and target:
-                active.add(TARGETS[target[1]])
-                continue
-            endpoint = f'actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100'
-            jobs = complete_inventory(endpoint, 'jobs')
-            if UNRESOLVED_TITLE.fullmatch(run.get('display_title', '')):
-                # Reusable and matrix jobs can be absent until dependencies
-                # finish. GitHub emits skipped placeholder jobs once a lane
-                # has been ruled out. Defer only for a lane still unresolved.
-                if not any(LEGACY_JOB.match(job['name']) or
-                           (job['name'] == LEGACY_SKIPPED and job.get('conclusion') == 'skipped') for job in jobs):
-                    selecting.update(pending & PROFILES.keys())
-                native_selected = any(native_developer_job(job['name'], run['event']) or
-                                      (job['name'] == NATIVE_SKIPPED and job.get('conclusion') == 'skipped')
-                                      for job in jobs)
-                if NATIVE_DEV in pending and not native_selected:
-                    selecting.add(NATIVE_DEV)
-            for job in jobs:
-                if job['status'] not in ACTIVE_STATUSES:
-                    continue
-                name = job['name']
-                if match := LEGACY_JOB.match(name):
-                    active.add(match[1])
-                elif native_developer_job(name, run['event']):
-                    active.add(NATIVE_DEV)
-        if pending <= active:
-            break
-    return active, selecting - active
-
-
-def main_revision():
-    reference = github('git/ref/heads/main')
-    commit = reference.get('object', {})
-    if (reference.get('ref') != 'refs/heads/main' or commit.get('type') != 'commit'
-            or not REVISION.fullmatch(commit.get('sha', ''))):
-        raise ValueError('Invalid protected main reference for Bluefin recovery')
-    return commit['sha']
-
-
-def apply_observation(observed, root=ROOT, env=os.environ):
-    revision = env.get('GITHUB_SHA', '')
-    if (env.get('GITHUB_REPOSITORY') != PROJECT or env.get('GITHUB_REF') != 'refs/heads/main'
-            or not REVISION.fullmatch(revision) or main_revision() != revision):
-        raise ValueError('Protected main changed since the Bluefin observation; observe again')
-    result = update(root, observed, recheck=True, hold_unsigned=True)
-    if main_revision() != revision:
-        raise ValueError('Protected main changed while rechecking the Bluefin observation; observe again')
-    return result
-
-
-def recover(root=ROOT):
-    revision = os.environ.get('GITHUB_SHA', '')
-    if (os.environ.get('GITHUB_REPOSITORY') != PROJECT or os.environ.get('GITHUB_REF') != 'refs/heads/main'
-            or not REVISION.fullmatch(revision)):
-        raise ValueError('Bluefin recovery requires a protected main revision')
-    matched = matching_publications(root, include_native=True)
-    drift = {profile for profile, published in matched.items() if published is None}
-    subjects = sorted({published for published in matched.values() if published is not None})
-    with ThreadPoolExecutor(max_workers=4) as executor:
-        signed = dict(zip(subjects, executor.map(signed_publication, subjects, [root] * len(subjects)), strict=True))
-    states = {}
-    for profile, published in sorted(matched.items()):
-        if published is not None:
-            states[profile] = 'signed-current' if signed[published] else 'signature-unverified'
-            if not signed[published]:
-                print(f'::warning::Cannot authenticate observed public {profile} at {published}', file=sys.stderr)
-    pending = drift - {NATIVE_STABLE}
-    if NATIVE_STABLE in drift:
-        states[NATIVE_STABLE] = 'awaiting-protected-qualification'
-    if pending:
-        active, selecting = active_publication_profiles(revision, pending)
-        for profile in sorted(pending):
-            if profile in active:
-                states[profile] = 'publication-active'
-            elif profile in selecting:
-                states[profile] = 'publication-selection-pending'
-            elif main_revision() != revision:
-                states[profile] = 'superseded'
-            else:
-                subprocess.run(['gh', 'workflow', 'run', 'build.yml', '--repo', PROJECT, '--ref', 'main',
-                                '-f', f'target={profile}', '-f', 'manual_recovery=true', '-f', f'recovery_revision={revision}'],
-                               check=True, timeout=90)
-                states[profile] = 'dispatched'
-    return {'sourceRevision': revision, 'channels': states}
-
-
 def freshness(now=None):
     now = now or datetime.now(timezone.utc)
     cutoff = now - timedelta(hours=24)
-    # The signed resolver runs independently of proposal and manual legacy jobs.
+    # A signed resolution is valid even when its proposal fails.
     runs = github('actions/workflows/update-bluefin.yml/runs?branch=main&per_page=30')['workflow_runs']
     for run in runs:
         if datetime.fromisoformat(run['created_at'].replace('Z', '+00:00')) < cutoff - timedelta(hours=1):
@@ -445,23 +297,21 @@ def freshness(now=None):
             checked = datetime.fromisoformat(job['completed_at'].replace('Z', '+00:00'))
             if cutoff <= checked <= now:
                 return {'dakota_last_success': job['completed_at'], 'dakota_url': job['html_url']}
-    raise RuntimeError('No check verified Dakota stable in the last 24 hours; inspect Update Bluefin upstream')
+    raise RuntimeError('No check verified Dakota stable in the last 24 hours; inspect Update Dakota upstream')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['observe', 'dakota', 'update', 'apply', 'verify', 'stable-pilot',
-                                            'reconcile', 'recover', 'freshness'])
+    parser.add_argument('command', choices=['observe', 'dakota', 'update', 'verify', 'stable-pilot',
+                                            'reconcile', 'freshness'])
     parser.add_argument('--include-native', action='store_true', help='verify foundation pins across all four recipes')
     args = parser.parse_args()
     if args.include_native and args.command != 'verify':
         parser.error('--include-native requires verify')
     if args.include_native:
         result = verify(include_native=True)
-    elif args.command == 'apply':
-        result = apply_observation(json.loads(os.environ['OBSERVED_DIGESTS']))
     elif args.command == 'observe':
-        result = update(write=False, hold_unsigned=True)
+        result = update(write=False)
     elif args.command == 'dakota':
         import dakota_upstream
         result = dakota_upstream.observe(ROOT, inspect)

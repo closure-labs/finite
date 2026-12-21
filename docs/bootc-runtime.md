@@ -25,16 +25,32 @@ Podman storage. Reuse requires matching source, build inputs and RPM bytes.
 Use a fresh output directory after changing the pin or builder. The RPM's low
 release number allows a later official distro RPM to supersede it.
 
-Native runtime updates are manual. To check for a newer release, run
-`gh workflow run update-bootc-runtime.yml --ref main` in `closure-labs/finite`.
-The workflow proposes a newer official release at or above the minimum in
-the pin, including later minor releases. It rejects drafts and prereleases,
-resolves the tag's commit, verifies that the required fix is an ancestor, and
-checks the source archive's declared version before recording its checksum.
-The resulting PR uses an official version tag and normal protected checks.
-The recorded commit and archive checksum still identify the reviewed bytes.
-Run `python3 scripts/ci/update-bootc-runtime.py` to perform the same selection
-locally. The pin stays unchanged if no newer qualifying release is available.
+## Propose a Native runtime update
+
+Start from a clean branch based on current `main`. Use Python 3.11 or later
+and an authenticated GitHub CLI. The updater reads public release metadata
+and edits the local pin. It needs no merge queue credential.
+
+```sh
+python3 scripts/ci/update-bootc-runtime.py
+git diff -- sources/bootc-runtime.json
+python3 tests/bluebuild/bootc-runtime.py
+```
+
+The updater checks the latest official stable release against the minimum
+and current versions. It resolves the tag to a commit, checks that the commit
+contains the required XBOOTLDR fix and verifies the archive's declared
+version before recording its SHA-256. If no newer release qualifies, the pin
+stays unchanged.
+
+For a security update, confirm the release includes the relevant fix. Review
+the tag, commit and checksum, then submit only `sources/bootc-runtime.json`
+through the protected PR queue. After merge, dispatch **Build Finite** on
+`main` separately for `finite-native` and `finite-native-dev` to qualify the
+affected channels. See [stable promotion](native-stable-promotion.md) for the
+installer checks.
+
+## Related components
 
 The [separately pinned OCI importer](../sources/native-bootc.json) verifies
 image integrity. The [Native installer](../scripts/native-installer/README.md)

@@ -34,56 +34,25 @@ NEW = 'sha256:' + 'a' * 64
 IMAGE = 'sha256:' + 'b' * 64
 IDENTITY = 'v1:' + 'c' * 64
 PAYLOAD = '/nix/store/fixture.drv'
-REVISION = 'f' * 40
-RECOVERY_ENV = {'GITHUB_SHA': REVISION, 'GITHUB_REPOSITORY': upstream.PROJECT, 'GITHUB_REF': 'refs/heads/main'}
 
 
-class BluefinProposalIdentity(unittest.TestCase):
+class DakotaProposalIdentity(unittest.TestCase):
     bot = {'id': 42, 'login': 'cl-decider[bot]', 'type': 'Bot'}
-    expected_branch = 'automation/decider-update-bluefin'
 
-    def proposal(self):
-        repo = {'full_name': upstream.PROJECT}
-        return {'state': 'open', 'title': 'sources: update Bluefin base digests', 'user': self.bot,
-                'head': {'ref': self.expected_branch, 'repo': repo}, 'base': {'ref': 'main', 'repo': repo}}
+    def test_bot_identity_matches_live_github_account(self):
+        with patch.object(app_identity.subprocess, 'check_output', return_value=json.dumps(self.bot)) as account:
+            self.assertEqual(app_identity.bot_identity('cl-decider', 'cl-decider[bot]'), self.bot)
+            account.assert_called_once_with(['gh', 'api', 'users/cl-decider%5Bbot%5D'], text=True, timeout=30)
 
-    def test_bot_identity_matches_live_github_account_and_reserved_branch(self):
-        for inventory in ([], [self.proposal()]):
-            with (self.subTest(inventory=inventory),
-                  patch.object(app_identity.subprocess, 'check_output', return_value=json.dumps(self.bot)) as account,
-                  patch.object(app_identity, 'get_json', return_value=inventory) as pulls):
-                self.assertEqual(app_identity.identity('cl-decider', 'cl-decider[bot]'), {
-                    'name': 'cl-decider[bot]', 'email': '42+cl-decider[bot]@users.noreply.github.com',
-                    'pr-author': 'app/cl-decider', 'branch': self.expected_branch})
-                account.assert_called_once_with(['gh', 'api', 'users/cl-decider%5Bbot%5D'], text=True, timeout=30)
-                pulls.assert_called_once_with('repos/closure-labs/finite/pulls?state=open&'
-                                              'head=closure-labs%3Aautomation%2Fdecider-update-bluefin&per_page=2')
-
-    def test_wrong_app_or_invalid_live_bot_identity_fails_before_branch_checks(self):
+    def test_wrong_app_or_invalid_live_bot_identity_fails_before_publication(self):
         with patch.object(app_identity.subprocess, 'check_output') as account:
             with self.assertRaisesRegex(ValueError, 'configured Decider'):
-                app_identity.identity('other-app', 'cl-decider[bot]')
+                app_identity.bot_identity('other-app', 'cl-decider[bot]')
             account.assert_not_called()
         for record in ({**self.bot, 'type': 'User'}, {**self.bot, 'id': True}, {**self.bot, 'login': 'other[bot]'}):
-            with (patch.object(app_identity.subprocess, 'check_output', return_value=json.dumps(record)),
-                  patch.object(app_identity, 'get_json') as pulls):
+            with patch.object(app_identity.subprocess, 'check_output', return_value=json.dumps(record)):
                 with self.assertRaisesRegex(ValueError, 'did not authenticate'):
-                    app_identity.identity('cl-decider', 'cl-decider[bot]')
-                pulls.assert_not_called()
-
-    def test_proposal_conflicts_fail_before_opening_or_updating_a_pr(self):
-        pull = self.proposal()
-        for inventory in (
-                [{**pull, 'user': {'id': 43, 'login': 'declarative-dale', 'type': 'User'}}],
-                [{**pull, 'user': {**self.bot, 'id': 43}}],
-                [{**pull, 'head': {**pull['head'], 'ref': 'automation/update-bluefin'}}],
-                [{**pull, 'base': {**pull['base'], 'ref': 'topic'}}],
-                [pull, pull]):
-            with (self.subTest(inventory=inventory),
-                  patch.object(app_identity.subprocess, 'check_output', return_value=json.dumps(self.bot)),
-                  patch.object(app_identity, 'get_json', return_value=inventory)):
-                with self.assertRaisesRegex(ValueError, 'Bluefin proposal'):
-                    app_identity.identity('cl-decider', 'cl-decider[bot]')
+                    app_identity.bot_identity('cl-decider', 'cl-decider[bot]')
 
 
 class BluefinTests(unittest.TestCase):
@@ -151,58 +120,26 @@ class BluefinTests(unittest.TestCase):
         self.assertEqual(result['profiles'], ['finite', 'finite-native'])
         self.assertEqual(self.snapshot(), before)
 
-    def test_proposal_rejects_main_or_upstream_inputs_that_advanced_while_pending(self):
-        before = self.snapshot()
-        base = self.approved['finite']['base']
-        observed = {**self.observed, base: NEW}
-        with patch.object(upstream, 'main_revision', return_value='e' * 40), \
-                patch.object(upstream, 'resolve_bases') as resolve:
-            with self.assertRaisesRegex(ValueError, 'Protected main changed'):
-                upstream.apply_observation(observed, self.root, RECOVERY_ENV)
-            resolve.assert_not_called()
-        with patch.object(upstream, 'main_revision', return_value=REVISION), \
-                patch.object(upstream, 'resolve_bases', return_value=self.observed):
-            with self.assertRaisesRegex(ValueError, 'inputs changed while their proposal was pending'):
-                upstream.apply_observation(observed, self.root, RECOVERY_ENV)
-        self.assertEqual(self.snapshot(), before)
-        with patch.object(upstream, 'main_revision', return_value=REVISION) as main, \
-                patch.object(upstream, 'resolve_bases', return_value=observed):
-            result = upstream.apply_observation(observed, self.root, RECOVERY_ENV)
-        self.assertEqual(main.call_count, 2)
-        self.assertEqual(result['observed'], observed)
-        self.assertEqual(upstream.recipe('finite-native', self.root)['digest'], NEW)
-        self.assertEqual(upstream.recipe('finite-dev', self.root)['digest'], self.approved['finite-dev']['digest'])
-
-    def test_upstream_schedule_and_default_dispatch_only_check_gnome(self):
+    def test_upstream_schedule_and_dispatch_only_check_gnome(self):
         workflow = yaml.safe_load((ROOT / '.github/workflows/update-bluefin.yml').read_text())
         events = workflow.get('on', workflow.get(True))
-        self.assertIn('schedule', events)
-        operation = events['workflow_dispatch']['inputs']['legacy_operation']
-        self.assertEqual(operation['default'], 'none')
-        self.assertEqual(operation['options'], ['none', 'observe', 'update', 'recover'])
+        self.assertEqual(events, {'schedule': [{'cron': '43 */4 * * *'}], 'workflow_dispatch': None})
         jobs = workflow['jobs']
+        self.assertEqual(set(jobs), {'dakota', 'dakota-proposal'})
         protected = "github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main'"
-        self.assertEqual(jobs['check']['if'], "github.event_name == 'workflow_dispatch' && "
-                         "(inputs.legacy_operation == 'observe' || inputs.legacy_operation == 'update') && " + protected)
         self.assertEqual(jobs['dakota']['if'], protected)
         self.assertEqual(jobs['dakota-proposal']['needs'], 'dakota')
         self.assertEqual(jobs['dakota-proposal']['if'], protected + " && needs.dakota.outputs.changed == 'true'")
-        self.assertEqual(jobs['update']['if'], "github.event_name == 'workflow_dispatch' && "
-                         "inputs.legacy_operation == 'update' && needs.check.outputs.changed == 'true'")
-        self.assertEqual(jobs['recover']['if'], "github.event_name == 'workflow_dispatch' && "
-                         "inputs.legacy_operation == 'recover' && " + protected)
+        self.assertNotEqual(jobs['dakota']['concurrency']['group'], jobs['dakota-proposal']['concurrency']['group'])
 
-    def test_observation_and_recovery_do_not_queue_behind_proposal_validation(self):
-        workflow = yaml.safe_load((ROOT / '.github/workflows/update-bluefin.yml').read_text())
-        self.assertNotIn('concurrency', workflow)
-        observer, proposal, recovery = (workflow['jobs'][name] for name in ('check', 'update', 'recover'))
-        self.assertNotIn('needs', observer)
-        self.assertNotIn('needs', recovery)
-        self.assertNotEqual(proposal['concurrency']['group'], recovery['concurrency']['group'])
-        self.assertEqual(proposal['needs'], 'check')
-        self.assertTrue(any(step.get('run', '').endswith('bluefin-upstream.py observe') for step in observer['steps']))
-        confirms = next(step for step in observer['steps'] if step.get('name') == 'Confirm both configured Bluefin signatures')
-        self.assertEqual(confirms['if'], "steps.resolve.outputs.held_for_signature == '{}'")
+    def test_retired_remote_commands_stop_before_registry_or_github_access(self):
+        for command in ('apply', 'recover'):
+            with (self.subTest(command=command), patch.object(upstream.sys, 'argv', ['upstream', command]),
+                  patch('sys.stderr'), patch.object(upstream.subprocess, 'run') as run,
+                  self.assertRaises(SystemExit) as error):
+                upstream.main()
+            self.assertEqual(error.exception.code, 2)
+            run.assert_not_called()
 
     def test_stable_pilot_compares_only_authenticated_classic_subjects(self):
         before = self.snapshot()
@@ -246,15 +183,17 @@ class BluefinTests(unittest.TestCase):
                          {(recipe['base'], recipe['channel']) for recipe in self.approved.values()})
         self.assertEqual(before, self.snapshot())
 
-    def test_changed_foundation_updates_only_its_active_profile(self):
+    def test_local_update_changes_only_the_matching_vintage_and_native_pair(self):
         self.observed['ghcr.io/ublue-os/bluefin'] = NEW
         before = self.snapshot()
-        result = upstream.update(self.root, self.observed)
-        self.assertEqual(set(result['profiles']), {'finite', 'finite-native'})
-        for name, content in self.snapshot().items():
-            if name.startswith('bluefin-dx'):
-                self.assertEqual(content, before[name])
-        self.assertFalse(upstream.update(self.root, self.observed)['changed'])
+        with patch.object(upstream, 'resolve_bases', return_value=self.observed):
+            result = upstream.update(self.root)
+            self.assertEqual(set(result['profiles']), {'finite', 'finite-native'})
+            self.assertFalse(upstream.update(self.root)['changed'])
+        for profile in ('finite', 'finite-native'):
+            self.assertEqual(upstream.recipe(profile, self.root)['digest'], NEW)
+        for profile in ('finite-dev', 'finite-native-dev'):
+            self.assertEqual(self.snapshot()[profile + '.yml'], before[profile + '.yml'])
 
     def test_second_lookup_failure_changes_nothing(self):
         before = self.snapshot()
@@ -266,26 +205,29 @@ class BluefinTests(unittest.TestCase):
     def test_invalid_observation_changes_nothing(self):
         before = self.snapshot()
         self.observed['ghcr.io/ublue-os/bluefin'] = 'stable'
-        with self.assertRaises(ValueError):
-            upstream.update(self.root, self.observed)
+        with patch.object(upstream, 'resolve_bases', return_value=self.observed), self.assertRaises(ValueError):
+            upstream.update(self.root)
         self.assertEqual(before, self.snapshot())
 
     def test_signature_failure_does_not_change_any_recipe(self):
         before = self.snapshot()
         self.observed['ghcr.io/ublue-os/bluefin'] = NEW
-        with patch.object(upstream, 'authenticate', side_effect=[{'verified': True},
-                          subprocess.CalledProcessError(1, 'cosign')]):
+        failure = subprocess.CalledProcessError(1, 'cosign')
+        with (patch.object(upstream, 'resolve_bases', return_value=self.observed),
+              patch.object(upstream, 'authenticate', side_effect=[{'verified': True}, failure])):
             with self.assertRaises(subprocess.CalledProcessError):
-                upstream.update(self.root, self.observed)
+                upstream.update(self.root)
         self.assertEqual(before, self.snapshot())
 
-    def test_relayed_observations_are_verified_before_apply(self):
-        with patch.object(upstream, 'authenticate', return_value={'verified': True}) as verify:
-            result = upstream.update(self.root, self.observed)
+    def test_local_update_verifies_both_resolved_digests(self):
+        with (patch.object(upstream, 'resolve_bases', return_value=self.observed),
+              patch.object(upstream, 'authenticate', return_value={'verified': True}) as verify):
+            result = upstream.update(self.root)
         self.assertEqual(verify.call_count, 2)
+        self.assertTrue(all(call.kwargs['detect_missing'] is False for call in verify.call_args_list))
         self.assertEqual(len(result['verified']), 2)
 
-    def test_proposal_advances_the_signed_family_and_retains_the_other_pin(self):
+    def test_observation_reports_signed_change_and_retains_approved_unsigned_family_pin(self):
         classic = self.approved['finite']['base']
         dx = self.approved['finite-dev']['base']
         observed = {classic: NEW, dx: IMAGE}
@@ -298,28 +240,24 @@ class BluefinTests(unittest.TestCase):
             return {'image': base + '@' + value}
 
         with (patch.object(upstream, 'resolve_bases', return_value=observed),
-              patch.object(upstream, 'main_revision', return_value=REVISION),
               patch.object(upstream, 'authenticate', side_effect=verify), patch('sys.stderr')):
-            result = upstream.update(self.root, write=False, hold_unsigned=True)
+            result = upstream.update(self.root, write=False)
             self.assertEqual(self.snapshot(), before)
-            self.assertEqual(upstream.apply_observation(result['observed'], self.root, RECOVERY_ENV)['profiles'],
-                             ['finite', 'finite-native'])
+            self.assertEqual(result['profiles'], ['finite', 'finite-native'])
         self.assertEqual(result['held_for_signature'], {dx: {'observed': IMAGE, 'retained': self.observed[dx]}})
         self.assertEqual({proof['image'] for proof in result['verified']}, {classic + '@' + NEW, dx + '@' + self.observed[dx]})
         self.assertEqual(result['observed'], observed)
-        self.assertEqual(upstream.recipe('finite-native', self.root)['digest'], NEW)
-        for profile in ('finite-dev', 'finite-native-dev'):
-            self.assertEqual(self.snapshot()[profile + '.yml'], before[profile + '.yml'])
 
     def test_missing_signature_on_approved_pin_cannot_be_held(self):
         before = self.snapshot()
         classic, dx = 'ghcr.io/ublue-os/bluefin', 'ghcr.io/ublue-os/bluefin-dx'
         missing = upstream.MissingPublisherSignature('signature absent')
         for dx_digest, failures in ((self.observed[dx], [missing]), (IMAGE, [missing, missing])):
-            with self.subTest(dx_digest=dx_digest), \
-                    patch.object(upstream, 'authenticate', side_effect=[{}, *failures]):
+            with (self.subTest(dx_digest=dx_digest),
+                  patch.object(upstream, 'resolve_bases', return_value={classic: NEW, dx: dx_digest}),
+                  patch.object(upstream, 'authenticate', side_effect=[{}, *failures])):
                 with self.assertRaises(upstream.MissingPublisherSignature):
-                    upstream.update(self.root, {classic: NEW, dx: dx_digest}, hold_unsigned=True)
+                    upstream.update(self.root, write=False)
             self.assertEqual(self.snapshot(), before)
 
     def test_retired_profiles_are_rejected_before_reconciliation(self):
@@ -459,148 +397,6 @@ class BluefinTests(unittest.TestCase):
         with patch.object(upstream, 'inspect', side_effect=RuntimeError('outage')):
             with self.assertRaises(RuntimeError):
                 upstream.reconcile(self.root)
-
-    def test_recovery_reports_stable_native_drift_without_dispatch(self):
-        def only_stable_drift(reference, **kwargs):
-            if reference.endswith(':finite-native'):
-                return None
-            return self.published(reference, **kwargs)
-
-        with patch.dict(os.environ, RECOVERY_ENV), patch.object(upstream, 'inspect', side_effect=only_stable_drift), \
-                patch.object(upstream, 'signed_publication', return_value=True) as signature, \
-                patch.object(upstream, 'github') as github, patch.object(upstream.subprocess, 'run') as run:
-            self.assertEqual(upstream.recover(self.root), {'sourceRevision': REVISION, 'channels': {
-                'finite': 'signed-current', 'finite-dev': 'signed-current', 'finite-native': 'awaiting-protected-qualification',
-                'finite-native-dev': 'signed-current',
-            }})
-            signature.assert_called_once_with(IMAGE, self.root)
-            github.assert_not_called()
-            run.assert_not_called()
-
-    def test_matching_labels_with_unverified_signature_do_not_establish_delivery(self):
-        matches = {'finite': IMAGE, 'finite-dev': NEW, 'finite-native': None, 'finite-native-dev': IMAGE}
-        with patch.dict(os.environ, RECOVERY_ENV), patch.object(upstream, 'matching_publications', return_value=matches), \
-                patch.object(upstream, 'signed_publication', side_effect=lambda digest, root: digest == IMAGE), \
-                patch.object(upstream, 'github') as github, patch.object(upstream.subprocess, 'run') as run, \
-                patch('sys.stderr'):
-            states = upstream.recover(self.root)['channels']
-        self.assertEqual(states['finite'], 'signed-current')
-        self.assertEqual(states['finite-dev'], 'signature-unverified')
-        self.assertEqual(states['finite-native'], 'awaiting-protected-qualification')
-        github.assert_not_called()
-        run.assert_not_called()
-
-    def test_publication_signature_uses_finite_key_and_exact_digest(self):
-        with patch.object(upstream.subprocess, 'run') as run:
-            self.assertTrue(upstream.signed_publication(IMAGE, self.root))
-        run.assert_called_once_with(['cosign', 'verify', '--new-bundle-format=false', '--key',
-                                     str(self.root / 'cosign.pub'), upstream.REPOSITORY + '@' + IMAGE],
-                                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
-        for failure in (subprocess.CalledProcessError(1, 'cosign'), subprocess.TimeoutExpired('cosign', 90)):
-            with patch.object(upstream.subprocess, 'run', side_effect=failure):
-                self.assertFalse(upstream.signed_publication(IMAGE, self.root))
-
-    def test_recovery_dispatches_only_the_profile_without_active_publication(self):
-        def inspect(reference, **kwargs):
-            image = self.published(reference, **kwargs)
-            if reference.endswith((':finite-dev', ':finite-native-dev')):
-                image['Labels']['io.finite.build-inputs'] = 'v1:' + 'd' * 64
-            return image
-
-        active = {'id': 23, 'run_attempt': 2, 'event': 'push', 'status': 'in_progress', 'head_sha': REVISION,
-                  'head_branch': 'main', 'path': '.github/workflows/build.yml',
-                  'head_repository': {'full_name': upstream.PROJECT}, 'display_title': 'Build Finite'}
-
-        def github(path):
-            if path.startswith('actions/workflows/'):
-                runs = [active] if '&status=in_progress&' in path else []
-                return {'total_count': len(runs), 'workflow_runs': runs}
-            if path == 'actions/runs/23/attempts/2/jobs?per_page=100':
-                return {'total_count': 3, 'jobs': [
-                    {'name': 'Publish (finite-dev) / qualification / phase (fresh)', 'status': 'in_progress'},
-                    {'name': 'Native production / Verify exact production image and boot its ISO', 'status': 'completed'},
-                    {'name': 'Publish release / publish', 'status': 'in_progress'},
-                ]}
-            if path == 'git/ref/heads/main':
-                return {'ref': 'refs/heads/main', 'object': {'type': 'commit', 'sha': REVISION}}
-            self.fail(f'Unexpected request: {path}')
-
-        with patch.dict(os.environ, RECOVERY_ENV), patch.object(upstream, 'inspect', side_effect=inspect), \
-                patch.object(upstream, 'signed_publication', return_value=True), \
-                patch.object(upstream, 'github', side_effect=github), patch.object(upstream.subprocess, 'run') as run:
-            states = upstream.recover(self.root)['channels']
-            self.assertEqual(states['finite-dev'], 'publication-active')
-            self.assertEqual(states['finite-native-dev'], 'dispatched')
-            run.assert_called_once_with(['gh', 'workflow', 'run', 'build.yml', '--repo', upstream.PROJECT,
-                                         '--ref', 'main', '-f', 'target=finite-native-dev',
-                                         '-f', 'manual_recovery=true', '-f', 'recovery_revision=' + REVISION], check=True, timeout=90)
-
-    def test_automatic_run_defers_only_unresolved_lanes_before_matrix_jobs_appear(self):
-        pending = {'finite', 'finite-dev', 'finite-native-dev'}
-        run = {'id': 47878182409, 'run_attempt': 1, 'event': 'push', 'status': 'in_progress',
-               'head_sha': REVISION, 'head_branch': 'main', 'path': '.github/workflows/build.yml',
-               'head_repository': {'full_name': upstream.PROJECT}, 'display_title': 'Build Finite'}
-        selecting = [{'name': 'Select checks', 'status': 'completed', 'conclusion': 'success'},
-                     {'name': 'Nix and runtime contracts', 'status': 'in_progress'}]
-        legacy = [{'name': 'Publish (finite-dev) / build / build', 'status': 'in_progress'}]
-        native = [{'name': 'Native production / root / build', 'status': 'in_progress'}]
-        native_skipped = [{'name': 'Native production / root', 'status': 'completed', 'conclusion': 'skipped'}]
-        legacy_skipped = [{'name': 'Publish (${{ matrix.profile }})', 'status': 'completed', 'conclusion': 'skipped'}]
-        cases = [([], set(), pending), (selecting, set(), pending),
-                 (legacy, {'finite-dev'}, {'finite-native-dev'}),
-                 (native, {'finite-native-dev'}, {'finite', 'finite-dev'}),
-                 (legacy + native, {'finite-dev', 'finite-native-dev'}, set()),
-                 (legacy + native_skipped, {'finite-dev'}, set()),
-                 (legacy_skipped + native_skipped, set(), set())]
-        for jobs, active, waiting in cases:
-            with self.subTest(jobs=jobs):
-                def github(path):
-                    if path == 'actions/runs/47878182409/attempts/1/jobs?per_page=100':
-                        return {'jobs': jobs, 'total_count': len(jobs)}
-                    runs = [run] if '&status=in_progress&' in path else []
-                    return {'workflow_runs': runs, 'total_count': len(runs)}
-                with patch.object(upstream, 'github', side_effect=github):
-                    self.assertEqual(upstream.active_publication_profiles(REVISION, pending), (active, waiting))
-
-    def test_recovery_defers_dispatch_when_exact_automatic_plan_is_pending(self):
-        with patch.dict(os.environ, RECOVERY_ENV), \
-                patch.object(upstream, 'matching_publications', return_value={'finite-dev': None}), \
-                patch.object(upstream, 'active_publication_profiles', return_value=(set(), {'finite-dev'})), \
-                patch.object(upstream.subprocess, 'run') as run:
-            self.assertEqual(upstream.recover(self.root)['channels']['finite-dev'], 'publication-selection-pending')
-        run.assert_not_called()
-
-    def test_explicit_queued_recovery_is_correlated_by_title_before_jobs_exist(self):
-        active = {'id': 24, 'run_attempt': 1, 'event': 'workflow_dispatch', 'status': 'queued',
-                  'head_sha': REVISION, 'head_branch': 'main', 'path': '.github/workflows/build.yml',
-                  'head_repository': {'full_name': upstream.PROJECT},
-                  'display_title': 'Build Finite [target:finite-native-dev]'}
-
-        def github(path):
-            self.assertIn('actions/workflows/build.yml/runs?', path)
-            self.assertIn(f'head_sha={REVISION}', path)
-            runs = [active] if '&status=queued&' in path else []
-            return {'total_count': len(runs), 'workflow_runs': runs}
-
-        with patch.object(upstream, 'github', side_effect=github):
-            self.assertEqual(upstream.active_publication_profiles(REVISION, {'finite-native-dev'}), ({'finite-native-dev'}, set()))
-
-        workflow = yaml.safe_load((ROOT / '.github/workflows/build.yml').read_text())
-        self.assertIn("format(' [target:{0}]', inputs.target)", workflow['run-name'])
-        self.assertIn("format(' [decision:{0}]', inputs.decision_request)", workflow['run-name'])
-
-    def test_recovery_fails_closed_on_incomplete_run_inventory(self):
-        with patch.object(upstream, 'github', return_value={'total_count': 12, 'workflow_runs': []}):
-            with self.assertRaisesRegex(ValueError, 'Incomplete workflow_runs inventory'):
-                upstream.active_publication_profiles(REVISION, {'finite-native-dev'})
-
-    def test_advanced_main_prevents_stale_recovery_dispatch(self):
-        with patch.dict(os.environ, RECOVERY_ENV), \
-                patch.object(upstream, 'matching_publications', return_value={'finite-native-dev': None}), \
-                patch.object(upstream, 'active_publication_profiles', return_value=(set(), set())), \
-                patch.object(upstream, 'main_revision', return_value='e' * 40), patch.object(upstream.subprocess, 'run') as run:
-            self.assertEqual(upstream.recover(self.root)['channels']['finite-native-dev'], 'superseded')
-            run.assert_not_called()
 
     def dakota_resolution(self, completed_at='2026-09-07T10:05:00Z'):
         workflow = yaml.safe_load((ROOT / '.github/workflows/update-bluefin.yml').read_text())
@@ -1185,9 +981,10 @@ class PublisherAuthentication(unittest.TestCase):
                   subprocess.CalledProcessError(1, 'cosign', stderr='invalid signature'),
                   subprocess.TimeoutExpired('cosign', 150)]
         for error in errors:
-            with self.subTest(error=str(error)), patch.object(upstream.subprocess, 'run', side_effect=[None, error]):
+            with (self.subTest(error=str(error)), patch.object(upstream, 'resolve_bases', return_value=observed),
+                  patch.object(upstream.subprocess, 'run', side_effect=[None, error])):
                 with self.assertRaises(type(error)):
-                    upstream.update(self.root, observed)
+                    upstream.update(self.root)
             self.assertEqual(before, {p.name: p.read_bytes() for p in (self.root / 'recipes').glob('*.yml')})
 
     def test_only_explicit_cosign_signature_absence_is_reported_as_a_hold(self):
