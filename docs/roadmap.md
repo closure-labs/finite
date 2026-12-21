@@ -1,26 +1,24 @@
 # Roadmap
 
-Finite builds on the Bluefin and Bluefin DX desktops. The next delivery work
-focuses on bringing signed UKI and composefs updates to the native stable
-channel, with a tested way back to a working system.
+Finite GNOME targets a fresh installation from the Dakota pilot ISO. The
+[release procedure](dakota-physical-pilot.md#qualify-and-publish-an-image)
+requires both Nix providers, an approved qualification revision and a signed
+origin before ISO publication.
 
 ## Delivery priorities
 
-- [Qualify the first native stable release](native-stable-promotion.md) against
-  the exact signed image, with fresh install, update, rollback, and XPS checks.
-- [Review new or worsened security findings](ci-maintainer-decisions.md) before
-  distributing an affected image.
-- [Keep personal settings portable](configuration.md) so app choices and custom
-  modules carry across Foundation and OS updates.
-- [Measure CI changes](reports.md#releases-and-measurements) on comparable hosted
-  runs before adopting them.
-
-## Hardware and recovery
-
-Keep a working deployment available when changing channels. Record the image
-digest, hardware model, firmware, and test date when you run the
-[physical hardware checklist](workstation-qualification.md#physical-hardware-checklist).
-Use the [Dell guide](dell-xps-9350.md) for XPS-specific display and camera checks.
+- Verify the exact installed desktop, including Home Manager, sandboxing
+  and user tools, during [qualification](../.github/workflows/dakota-pilot.yml).
+  Report UKI and Type 1 results separately.
+- Compare [installed packages](gnome-closure-verification.md) with the
+  [origin and upstream inventories](gnome-inventory.md). A successful scan
+  measures coverage and can still report vulnerabilities.
+- [Record physical results](dakota-physical-pilot.md#record-the-result)
+  against the tested release. Include firmware, Secure Boot, unlock methods,
+  networking, display, camera, suspend and recovery.
+- Retire Vintage and Native automation without repointing their tags or
+  removing verification of published products. Preserve GNOME's shared
+  installer, signature and recovery checks.
 
 ## How to contribute
 

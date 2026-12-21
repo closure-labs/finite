@@ -1,18 +1,33 @@
 # CI and releases
 
-For **Finite GNOME**, follow the [Dakota qualification and publication guide](dakota-physical-pilot.md#qualify-and-publish-an-image).
-The [CI audit](ci-cd-audit.md) traces recurring security decisions and describes
-the transition from Vintage and Native.
+## Finite GNOME release path
 
-BlueBuild uses authenticated Bluefin and Bluefin DX `latest` manifests pinned
-as `image-version: latest@sha256:…`. The OSTree and native recipes for each
-base share its channel and digest. The updater follows the channel recorded
-in the recipes. Each profile publishes independently to `ghcr.io/closure-labs/finite`.
+Use a [clean ISO installation](gnome-transition.md). The GNOME pilot has its
+own registry package, `ghcr.io/closure-labs/finite-gnome`, and its own
+prerelease tags. GitHub's **Latest** badge can select an older Vintage product.
 
-`finite-dev` and `finite-native-dev` follow Bluefin DX. Finite Vintage Dev (`finite-vintage-dev`)
-is the OSTree Dell XPS workstation channel. The standard profiles share
-the Bluefin Classic base. All four
-can reuse the same trusted Foundation payload when its derivation matches.
+| Stage | What to verify |
+| --- | --- |
+| [Qualify Finite GNOME](../.github/workflows/dakota-pilot.yml) | Push a governed change to `fix/dakota-qualification/<topic>` and open a draft against `main`. Wait for preparation, both installed Nix providers, both UKI trials, the community installer and final packaging on that head. |
+| Review and merge | Obtain the eligible human review for the exact head. Check that **Maintainer decision authority** verified that review. Enqueue only after qualification succeeds. A manual validation on main cannot authorize publication. |
+| [Promote the origin](../.github/workflows/dakota-native-origin.yml) | After merge, provide the qualification run, attempt and PR. Verify public access and the keyless Cosign signature on the exact reconstructed digest. |
+| [Publish the ISO](../.github/workflows/dakota-iso-reconciliation.yml) | Use `operation=publish` with the same three identifiers. Verify the attested receipt and release assets. Merging the subsequent hardware PR withdraws the ISO. A passing tester records the result and closes the PR. |
+| [Audit the release](../.github/workflows/dakota-published-audit.yml) | The scheduled job checks the signed origin and scans packages. Request `verify_iso` and `vendor_inventory` for the installer parts and signed upstream inventory. |
+
+Follow the [publication and retry procedure](dakota-physical-pilot.md#qualify-and-publish-an-image).
+Keep [qualification inputs](../scripts/ci/dakota_release_candidate.py) unchanged
+through both publication steps. An unrelated documentation merge can proceed.
+The seven-day qualification artifact window limits retries. Read
+[installed closure measurements](gnome-closure-verification.md) alongside
+[origin package evidence](gnome-inventory.md). A scan can succeed with findings.
+
+## Vintage and Native scope
+
+The manual BlueBuild targets below use the separate `ghcr.io/closure-labs/finite`
+repository. Standard profiles follow Bluefin Classic and Dev profiles follow
+Bluefin DX. Their paired release, image signing and Fedora vulnerability
+policies apply to those legacy channels. The [CI audit](ci-cd-audit.md)
+explains why public audits and candidate scans have separate approval histories.
 
 For human findings decisions, start with [security review](security-review.md).
 [Implementation status](ci-maintainer-decisions.md#bootstrap-and-cutover) tracks
@@ -403,6 +418,9 @@ on the exact candidate in qualification.
 
 ## Image signing
 
+For GNOME, [verify the workflow identity, issuer, qualification and vendor digest](dakota-physical-pilot.md#update-a-native-pilot).
+The following public key and container policy belong to Vintage and Native.
+
 `cosign.pub` is the public trust key. The matching private key belongs in the
 `image-signing` environment's `COSIGN_PRIVATE_KEY` Actions secret. This
 environment admits only `main`. Release-asset signing uses a separate copy in
@@ -441,6 +459,9 @@ and commit the public half. Validate the resulting image and host policy as
 part of key rotation.
 
 ## Publish a release
+
+For GNOME use the [pilot procedure](#finite-gnome-release-path). The paired
+procedure below applies to Vintage only.
 
 Stable `VERSION` values use numeric `MAJOR.MINOR.PATCH`. Development prereleases
 use `MAJOR.MINOR.PATCH-dev`, such as `0.8.2-dev`. Both use the paired preparation
@@ -506,8 +527,8 @@ canonical existing targets and rejects symlinks, then projects only YAML `uses`
 scalars to the older syntax in a temporary tree for static analysis. It preserves
 all Actionlint failures. Zizmor checks the original workflows without new
 suppressions. Remove the projection when the pinned Actionlint supports native
-self-repository references. Current completion work is tracked in the
-[0.8.3 ledger](v0.8.3-release-plan.md).
+self-repository references. The [dependency review guide](dependency-review.md)
+covers action updates and nested dependencies.
 
 Dependency updates use the retained workflows. Weekly lock refreshes and
 Foundation release proposals use repository-scoped Decider tokens for PR
@@ -551,9 +572,16 @@ the report lists them under `excluded` for a separate administrator CLI audit.
 
 ### Resolve Actions and Native ISO drift
 
-For [#591](https://github.com/closure-labs/finite/issues/591), a repository
-administrator should run the CLI audit above from a trusted checkout of
-`main`. Compare current settings with the [reviewed policy](../automation/github/repository-security.json).
+[Issue #591](https://github.com/closure-labs/finite/issues/591) closed on
+21 December 2026 after the [first clean audit](https://github.com/closure-labs/finite/actions/runs/50720892772).
+The [repeat audit](https://github.com/closure-labs/finite/actions/runs/50721516816)
+also found no drift or unavailable endpoints. Both reported partial coverage.
+An independent read of main ruleset `20912451` returned an empty bypass list.
+The Native ISO environment is for legacy media. Both GNOME publishers use
+the protected `release` environment.
+
+If drift recurs, use a trusted checkout of `main` for the administrator audit.
+Compare current settings with the [reviewed policy](../automation/github/repository-security.json).
 Keep the audit App read-only. If access fails or an organization rule blocks
 a change, resolve that with the administrator before proceeding.
 
@@ -575,25 +603,26 @@ a change, resolve that with the administrator before proceeding.
    administrator bypass. Escalate any extra protections for review before
    removing them. Keep secrets untouched. The [ISO transport checks](native-stable-promotion.md#configure-the-stable-iso-transport)
    separately require the matching recipient and environment identity.
-4. Repeat the administrator audit and check for `status: pass`,
-   `coverage: complete` and empty `drift`. Run **Actions → Audit repository
-   security policy → Run workflow** on `main`. A clean comparison closes the
-   tracking issue automatically.
+4. Repeat the administrator audit. Require a passing result with complete
+   coverage and empty drift. Run **Audit repository security policy** on
+   `main` to refresh the issue. If only the read-only App can inspect Actions,
+   check its `excluded` list and have an administrator verify every gap.
+   For an omitted bypass list, require an explicit empty array from the
+   [ruleset API](https://docs.github.com/en/rest/repos/rules#get-a-repository-ruleset).
+   A missing field or failed request leaves that control unverified.
+
+```bash
+ruleset=$(jq -er '.main.ruleset_id' automation/github/repository-security.json) &&
+  gh api "repos/closure-labs/finite/rulesets/$ruleset" | jq -e '.bypass_actors == []'
+```
 
 ## Hosted diagnostic checks
 
-All six benchmark workflows run on demand. Use them for a specific diagnostic
-or a measured comparison, with the tested inputs and results recorded. Daily
-production builds and published-image audits provide the regular coverage.
-
-The **Benchmark image tool setup** workflow can run at a review branch with
-`validation=cache-lanes`. The same entry
-point accepts `validation=qualification` with exact signed candidate/predecessor
-digests, matching profile/channel, build identity and source revision. This
-diagnostic mode runs fresh Secure Boot installation, upgrade/rollback and desktop
-checks using the branch's installer/test code. It never promotes a channel, uses
-distinct diagnostic artifacts, and cannot supply production qualification evidence.
-ISO construction still creates unique installation tags in the existing registry.
+Use **Qualify Finite GNOME** on `main` for an isolated validation and
+**Verify published Finite GNOME integrity** for read-only public checks.
+The [benchmark workflows](../archive/workflows) are archived. Legacy builds
+require manual dispatch. Measure current job costs with
+[Observe workflow costs](../.github/workflows/workflow-costs.yml).
 
 ## SecretSpec and local tasks
 
@@ -807,13 +836,16 @@ Two properties make this safe and are enforced, not assumed:
   is removed, GitHub rebuilds the entries behind it on a new ref.
 
 Each speculative entry validates its own assembled source tree. Production
-image work starts when the corresponding changes reach protected main.
+image work requires a separate qualification push or manual build.
 
 The [CI optimization review](ci-optimization-review.md) records the 30-day
 baseline, confirmed causes, current bottlenecks and ranked follow-up work.
 
 
 ## Image vulnerability gate
+
+The Fedora inventory gate applies to Vintage and Native. Dakota uses the
+[GNOME origin audit](dakota-physical-pilot.md#triage-packages-in-the-public-gnome-origin).
 
 Native Syft inventory and Grype results bind each scan to an immutable image
 and profile. The checked policy requires a substantial RPM inventory, verified
@@ -850,6 +882,9 @@ referrers, with their hash and size bound in the signed
 
 ## Main advancing during publication
 
+GNOME compares the reviewed qualification inputs through promotion and ISO
+publication. The following ancestry rules apply to manual BlueBuild products.
+
 Promotion retains the exact qualified revision and digest. A newer main revision
 is acceptable only when GitHub proves it descends from that revision and the
 complete comparison changes only `README.md`, `CHANGELOG.md`, `.great_cto/tasks.md`
@@ -863,12 +898,12 @@ at the new revision. Sequence those merges after active publication finishes to
 avoid discarding completed work. In particular, a successful diagnostic run does
 not replace the production qualification record.
 
-A main run that was already superseded when its turn arrived fails in `Stage
+A manual build on main that was already superseded when its turn arrived fails in `Stage
 shared image payload`, at the step `Stop obsolete publication before the payload
 build`, before any compilation. This is the same ancestry rule the image,
 security and qualification jobs apply later; it costs about a minute instead of
-the twenty-minute payload build. Such a failure needs no action: the newest main
-run publishes. A run that becomes obsolete after this step still stops at the
+the twenty-minute payload build. Recheck the selected revision before requesting a fresh
+manual build. A push to main runs source checks only. A run that becomes obsolete after this step still stops at the
 next job boundary.
 
 The payload job stages the same locked Nix payload for native and OSTree. With

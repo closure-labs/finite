@@ -10,14 +10,9 @@ media you need.
 Use a spare x86-64-v3 UEFI machine with TPM 2.0, a blank test disk, and trusted
 rescue media. Use the Finite GNOME prerelease linked in the hardware check PR.
 [Download and verify the image](#download-verify-and-install-dakota) before
-booting it. If you use Vintage or Native, start with the
-[backup, restore and return checklist](gnome-transition.md).
-
-**Already installed PR #698?** The ISO in `finite-gnome-pilot-49546074274-1`
-installed stock Bluefin Dakota. Its separate kit provided Nix and left
-Foundation setup to the user. New installer features do not carry over to
-that installation with a Dakota update. Use the
-[guide for that release](https://github.com/closure-labs/finite/blob/04835fb65ba161ab40e0dd5a05c3e4fdd6f78bfc/docs/dakota-physical-pilot.md).
+booting it. Moving from a previous installer, Vintage or Native requires
+[a clean installation from the ISO](gnome-transition.md). Back up the target
+before starting. Changing bootc origins alone cannot install the payload.
 
 ## Qualify and publish an image
 
@@ -347,7 +342,7 @@ The display name is **Finite** and the image name is `finite`. The internal
 Dakota IDs stay the same for bootc, as do the Bluefin Secure Boot key and
 the `bluefin-gnomeos` Foundation preset. The installer keeps the original
 handover logic. After checking the pinned source, Finite updates labels
-and icon paths and adds the camera enrollment option for matching hardware. Both the December 15 image and the rollback
+and icon paths and adds the camera enrollment option for matching hardware. Both the base image and the offline switch
 image keep their original early boot archives and add one Plymouth watermark
 before sealing. CI verifies both archive hashes, the boot menu titles
 and the installed identity.
@@ -399,9 +394,6 @@ publication. A validation artifact alone does not qualify a release.
 If a rollback restores a deployment without Nix units, return to the
 provisioned deployment before continuing. See
 [recovery guidance](troubleshooting.md#finite-gnome-nix-recovery).
-For a legacy Determinate installation with `/var/lib/finite-nix/data`, use
-the [legacy migration instructions](https://github.com/closure-labs/finite/blob/04835fb65ba161ab40e0dd5a05c3e4fdd6f78bfc/docs/dakota-physical-pilot.md#existing-installations)
-with the matching verified kit and a full offline backup.
 
 ## Enable the webcam on a Dell XPS 13 9350 (2024)
 
