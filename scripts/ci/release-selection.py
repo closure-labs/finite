@@ -46,7 +46,7 @@ def validate_recovery_revision(env, target):
             or env.get('GITHUB_REF') != 'refs/heads/main' or target not in RECOVERY_CHANNELS
             or any(env.get(key) for key in ('RESUME_RUN', 'RESUME_DIGEST', 'DECISION_REQUEST',
                                             'PROPOSAL_HASH', 'PREPARE_RUN', 'PACKET_REF'))
-            or any(env.get(key) == 'true' for key in ('DIAGNOSTIC_SECURITY', 'RECONCILE', 'GRAPHICAL_UNLOCK', 'FORCE_QUALIFY'))):
+            or any(env.get(key) == 'true' for key in ('DIAGNOSTIC_SECURITY', 'RECONCILE', 'FORCE_QUALIFY'))):
         raise ValueError('Revision-bound channel recovery requires one automatic publication profile on protected main')
     if not re.fullmatch('[0-9a-f]{40}', revision) or revision != env.get('GITHUB_SHA'):
         raise ValueError('Recovery revision no longer matches protected main; check channel drift again')
@@ -103,7 +103,7 @@ def release_route(env):
         if (env.get('RELEASE_TARGET', 'automatic') != 'automatic'
                 or any(env.get(key) for key in ('RESUME_RUN', 'RESUME_DIGEST', 'DECISION_REQUEST'))
                 or any(env.get(key) == 'true' for key in
-                       ('RECONCILE', 'DIAGNOSTIC_SECURITY', 'GRAPHICAL_UNLOCK', 'FORCE_QUALIFY'))):
+                       ('RECONCILE', 'DIAGNOSTIC_SECURITY', 'FORCE_QUALIFY'))):
             raise ValueError('Release recovery cannot be combined with image qualification options')
         return proposal, True
     if event != 'push' or not protected:
@@ -149,8 +149,6 @@ def main():
             raise ValueError('Native qualification requires an explicit protected main dispatch')
         plan = {'checks': True, 'nix': False, 'profiles': [], 'native_profiles': [target]}
     else:
-        if os.environ.get('GRAPHICAL_UNLOCK') == 'true':
-            raise ValueError('Graphical unlock selection requires an explicit native target')
         plan = select(os.environ['GITHUB_EVENT_NAME'], target, reconcile == 'true')
     validate_resume(os.environ['GITHUB_EVENT_NAME'], target, reconcile == 'true',
                     os.environ.get('RESUME_RUN', ''), os.environ.get('RESUME_DIGEST', ''),

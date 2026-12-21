@@ -533,8 +533,26 @@ The VM used 2 vCPUs and 3072 MiB, with a 3072 MiB host reserve.
 The two producer jobs finished in 11m42s and 22m05s in parallel. The full run
 took 2h28m29s. Image and media assembly took 1h34m22s on this runner before the
 first rescue phase. All guest phases and final checks took about 29 minutes.
-The operator sequence uses the measured geometry and rollback checkpoints.
-[Workstation migration runbook](workstation-native-migration-runbook.md)
+
+### Historical boot trials
+
+The November 2026 XPS trial booted a single OSTree deployment through Fedora
+shim, systemd-boot and systemd-stub `259.10-1.fc44`. The selected entry was
+`finite-trial.conf`. The signed marker, Secure Boot enforcement and kernel
+lockdown matched the trial. Login and unlock were reported by the operator.
+The firmware's BootCurrent value disagreed with the loader path. The trial
+left GRUB as a recovery path and did not qualify updates across deployments.
+[Upstream bootloader limitations](https://bootc.dev/bootc/bootc-bootloaders.7.html)
+
+In later Btrfs VM rehearsals, four of ten staging attempts reported fs-verity
+read errors. [Run 46321492356](https://github.com/closure-labs/finite/actions/runs/46321492356/artifacts/15338712126)
+hit `EIO` on kernel `7.2.11-300.fc45.x86_64`. The [validation](https://github.com/closure-labs/finite/actions/runs/46335847050/artifacts/15345169802)
+and [production](https://github.com/closure-labs/finite/actions/runs/46503896711/artifacts/15420474305)
+rehearsals on `7.3.6-300.fc45.x86_64` each completed 24 stress rounds with
+clean verity and control reads and no new corruption messages. The
+[Btrfs read-range fix](https://linux.googlesource.com/linux/kernel/git/torvalds/linux/+/254e15591ee4590064e0c55285cdcb4f4519133c)
+in [Fedora's kernel](https://packages.fedoraproject.org/pkgs/kernel/kernel-core/fedora-45-updates.html)
+may explain the difference. Each candidate still needs its own evidence.
 
 ## Reviewed importer lifecycle and production signing
 
@@ -602,10 +620,9 @@ VM job.
    Promote native tags only after those gates pass; verify updater selection of
    a qualifying official bootc release without confusing its runtime with the
    independently pinned canonical importer.
-5. After production media qualification, the operator verifies a fresh backup,
-   enrolls the production MOK, test-boots rescue media and follows the runbook.
-   Keep the old GRUB/rEFInd path and default until hardware update and rollback
-   acceptance. The rehearsal used OVMF, synthetic data and synthetic keyslots.
+5. The workstation migration was retired. The VM rehearsal used OVMF,
+   synthetic data and synthetic keyslots. Finite GNOME requires a
+   [clean ISO installation](gnome-transition.md).
 
 The full-flake Home Manager evaluations were not rerun on this 16 GiB host.
 Do not launch parallel builds or VMs to close the remaining gates. Apply the

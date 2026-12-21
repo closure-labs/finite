@@ -66,10 +66,6 @@ on:
       packet_ref:
         description: Optional exact recovery packet for the selected release proposal
         type: string
-      graphical_unlock:
-        description: Compatibility input; explicit native qualification always checks graphical unlock
-        type: boolean
-        default: false
 
 # Bootstrap public options; setup-nix resolves them through SecretSpec.
 env:
@@ -156,7 +152,6 @@ jobs:
           PROPOSAL_HASH: ${{ inputs.proposal_hash }}
           PREPARE_RUN: ${{ inputs.prepare_run }}
           PACKET_REF: ${{ inputs.packet_ref }}
-          GRAPHICAL_UNLOCK: ${{ inputs.graphical_unlock || false }}
           FORCE_QUALIFY: ${{ inputs.qualify || false }}
           DECISION_REQUEST: ${{ inputs.decision_request }}
           RECONCILE: ${{ inputs.reconcile || false }}

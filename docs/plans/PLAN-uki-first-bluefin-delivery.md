@@ -1,10 +1,10 @@
 # Secure delivery plan for UKI-first Finite
 
-Ship `finite-native` on digest-pinned Bluefin Classic with Secure Boot,
-strict composefs integrity, LUKS2, enforcing SELinux, and the pinned
-Determinate Nix runtime. Keep the legacy GRUB route usable throughout the
-workstation cutover. Evaluate Fedora-packaged upstream Nix on a separate
-BlueBuild candidate after the release path is established.
+This plan covers the legacy `finite-native` image on digest-pinned Bluefin
+Classic with Secure Boot, strict composefs integrity, LUKS2, enforcing
+SELinux and the pinned Determinate Nix runtime. Finite has retired the
+workstation conversion procedure. For Finite GNOME, follow the
+[clean ISO installation guide](../gnome-transition.md).
 
 ## 1. Land the staging readback
 
@@ -18,7 +18,7 @@ source checks at `9fd7172`. The readback patch is local as of this plan. The
 historical production rehearsal passed 24 stress rounds on kernel
 `7.3.6-300.fc45.x86_64`, which both Streamline native recipe pins also declare.
 Use those receipts as a baseline for the next qualification.
-[Runbook](../workstation-native-migration-runbook.md)
+[Historical trials](../native-rollout-progress.md#historical-boot-trials)
 [Historical production evidence](https://github.com/closure-labs/finite/actions/runs/46503896711/artifacts/15420474305)
 
 ## 2. Harden the privileged Nix bootstrap
@@ -73,22 +73,11 @@ remediation. A clean rescan cannot clear a failed staging attempt.
 
 ## 4. Promote stable native after hardware acceptance
 
-On the XPS, start with a read-only inventory of deployments, disk layout,
-firmware entries, and BootOrder. Verify the backup and recovery credentials,
-the enrolled production MOK, and the working legacy boot. Test the exact
-qualified rescue media. If the existing native deployment is usable, use it
-to stage the signed candidate by digest. Apply the parallel migration only
-where a workstation still has the matching legacy-only layout and needs it.
-
-Record an attended boot into the signed candidate, the real graphical
-prompt, the return to legacy, and a native update and rollback. For a new
-parallel install, retain the cold readback and one-time BootNext results too.
-Keep the recorded BootOrder during staging and retain the proved legacy
-fallback through acceptance. If a checkpoint fails, pause promotion and
-recover through the legacy route in the runbook. After acceptance, promote
-the approved digest, read back the tag and its signature, and retain the
-previous accepted digest for recovery.
-[Workstation runbook](../workstation-native-migration-runbook.md)
+The original acceptance plan covered the signed candidate, the real graphical
+unlock prompt, a Native update and rollback, and the existing legacy fallback.
+Workstation-layout Btrfs checks remain in the production VM. For the current
+promotion gates, digest and signature checks, and optional XPS checks on an
+existing Native system, see [Native stable promotion](../native-stable-promotion.md).
 
 Record elapsed time from merge to qualification and from approval to public
 tag verification on the first protected-main release. Keep artifact transfer,

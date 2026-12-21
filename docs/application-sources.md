@@ -1,67 +1,146 @@
 # Application sources
 
-Foundation manages Home Manager profiles and user settings. Curated apps use
-Nix, Flatpak, or tools supplied by the image, depending on the selection.
+Finite GNOME uses the `bluefin-gnomeos` Foundation preset on Bluefin Dakota.
+The [live installer](dakota-physical-pilot.md#check-the-image-and-choose-a-provider)
+defaults to **Determinate Nix**. You can select **community Nix** in the live
+session before installation. Both providers use the same Foundation catalog
+and a shared Nix store. Each desktop account has its own Home Manager profile.
+
+Connect to the network at [first desktop login](dakota-physical-pilot.md#first-desktop-login).
+Wait for the first Home Manager generation to activate before changing packages.
 
 ## Choose where to add an app
 
-| Need | Configuration |
+| What you want | Where to look |
 | --- | --- |
-| A curated role or optional package | `finite-configure` |
-| An additional Nix package | `home.packages` in `customize.nix` |
-| A Flathub application | `services.flatpak.packages` in `customize.nix` |
-| A Bluefin or local Homebrew tool | The corresponding Brew configuration |
+| A curated role, capability or package | Run `finite-configure`. |
+| Another Nix package | Use Nix Software Center or add it to `home.packages` in `customize.nix`. |
+| An additional user Flatpak | Add its application ID to `services.flatpak.packages` in `customize.nix`. |
+| A command-line tool from Homebrew | Check the existing installation before adding a formula or maintaining a personal Brewfile. |
 
-Finite prefers pinned chilled Nixpkgs and uses the weekly set for selected
-packages. [Personal configuration](configuration.md#your-personal-configuration)
+Dakota supplies Git, Ghostty, Podman and `just`. The preset uses Dakota's
+system Flatpaks for Firefox and Extension Manager. The default Home Manager
+generation includes Neovim and Nix Software Center. The Developer role adds
+`podman-compose` and `uv`. Its shell integration looks for system Fzf first
+and can use Dakota's Homebrew Fzf.
 
-## Bluefin command-line tools
+Foundation pins Nixpkgs for the catalog. Individual apps can use a separate
+pinned snapshot. See the [profile guide](https://github.com/closure-labs/foundation/blob/7350db496c229ecc82cf4bdb2fc2b09824180da2/docs/PROFILES.md)
+for the selections in this pilot.
 
-Bluefin owns its Homebrew installation and default provisioning. Foundation's
-staged initializer and apply command build one Home Manager generation, wait for
-the image's Brew setup, and use Bluefin's default preinstall service on images
-that ship it. `foundation home check` builds the generation without activating
-it or running host preparation.
+## Identify the active command
 
-Bluefin's shared CLI bundle is optional. Use `ujust bluefin-cli` to opt in to
-tools such as `bat`, `eza`, `fd`, and `ripgrep`. You can also declare your own
-packages through Home Manager or your own Brewfile.
-[Bluefin user environment ownership](https://github.com/closure-labs/foundation/blob/main/docs/bluefin-user-environment.md)
+Run these commands as the desktop user in a fresh terminal after activation.
+
+```bash
+cat /var/home/nix/.finite-provider
+foundation home software inventory
+command -v git
+command -v nvim
+flatpak list --system --app
+flatpak list --user --app
+/home/linuxbrew/.linuxbrew/bin/brew --prefix
+/home/linuxbrew/.linuxbrew/bin/brew --version
+```
+
+The inventory lists providers Foundation recognizes. Shell lookup shows
+which executable will run. Check both Flatpak lists for the same application
+ID. The expected Homebrew prefix is `/home/linuxbrew/.linuxbrew`.
+
+### What the ISO tests cover
+
+Read the [qualification receipt](dakota-physical-pilot.md#check-the-image-and-choose-a-provider)
+for the ISO you installed. The stock tests use an installed GNOME Wayland
+session and check that the activated generation supplies Nix Software Center's
+command and visible launcher. The separate Foundation UKI trials use a
+different boot path.
+
+Stock schema 4 also records a headless Neovim run from the active generation,
+both Flatpak inventory queries, a separate Bubblewrap network isolation test
+and Homebrew's prefix and version. Schema 3 has no stock AppArmor or desktop
+tool probe results. An empty Flatpak list can pass. Test your chosen app,
+desktop portal, Flathub download or formula separately.
+
+### Launch an isolated Flatpak offline
+
+After first login, open a terminal in a trusted Finite checkout and run the
+[offline smoke test](../tests/integration/gnome-flatpak.sh) as the regular
+desktop user. Run it separately on each Nix provider you intend to test.
+
+```bash
+bash tests/integration/gnome-flatpak.sh
+```
+
+The test builds a minimal command-line app and runtime from the host Bash
+and its libraries. It uses a temporary installation and checks that Flatpak
+runs the app in a sandbox without access to a known host file, the Nix store
+or the Homebrew tree. The script cleans up on exit. Record the result
+alongside the installed AppArmor checks. A successful launch cannot establish
+AppArmor enforcement or access to graphical portals.
+
+## Keep applications current
+
+Edit `~/.config/home-manager/customize.nix` for personal packages. Review
+your [personal configuration](configuration.md#your-personal-configuration)
+and run these commands as the desktop user.
 
 ```bash
 foundation home check
 foundation home apply
 ```
 
-## Identify the active command
+The check builds the generation. Apply activates it. To review a Foundation
+update, use `foundation home status` and `finite-home-update --check`.
+Run `finite-home-update` to stage, build and apply the update. The helper
+follows the installed Foundation channel. The personal `flake.lock` records
+the exact source. See [Update Foundation](configuration.md#update-foundation)
+and the [separate bootc update procedure](dakota-physical-pilot.md#update-a-native-pilot).
 
-Check which providers the current shell uses.
+Foundation disables Home Manager's Flatpak auto-update and leaves unmanaged
+apps installed. Review Flatpak and Homebrew updates separately. Run Homebrew
+as its owning desktop user. System Flatpak updates can require administrator
+authorization.
 
 ```bash
-command -v git
-command -v jq
-command -v fzf
-command -v starship
+flatpak update --user
+flatpak update --system
+brew update
+brew outdated
+brew upgrade
 ```
 
-Run these checks in a fresh shell after applying a profile. Foundation manages
-the Zsh configuration and developer prompt. Finite uses Bluefin's system Fzf
-when present, with Bluefin's Homebrew Fzf as the fallback. Shell lookup follows
-the image's command precedence and your personal settings.
+## Review local choices
 
-## Keep applications current
+List explicitly requested formulas and casks with `brew leaves --installed-on-request`
+and `brew list --cask`. Keep your configuration and application data backed
+up before changing an app's source. Moving to a Nix version can leave a
+previous Flatpak installed with its own data.
 
-First login uses the image's Foundation catalog for role labels and ordering.
-Saved selections take precedence over provisioning seeds. Invalid or unsupported
-profiles stop setup before the selector opens. The initializer and catalog
-must both support schema 4. Back up older profiles and personal modules before
-updating your home configuration. Regenerate the profile and review the role
-and capability choices using [Foundation's schema 3 migration guide](https://github.com/closure-labs/foundation/blob/8e8395e05a7ac69cb735f34c5f21f2d7a5e776d1/docs/MIGRATION.md#moving-from-schema-3).
-Changing the schema number alone leaves retired roles and old defaults in place.
+## Profile export and provisioning
 
-Choose Developer (`developer`), Office and mail (`productivity`) or Support
-(`support`), then add optional capabilities and host settings. This example
-exports a schema-4 profile with office, mail and media playback.
+Finite GNOME accepts schema 4 profiles for `bluefin-gnomeos`. Saved selections
+take precedence over provisioning seeds. An invalid profile stops setup.
+To preview a profile for your own GNOME account without changing it, run
+
+```bash
+foundation home profile --foundation bluefin-gnomeos \
+  --roles productivity --capabilities playback
+```
+
+For an existing installation, use `finite-configure` to change selections.
+The profile command accepts `--hardware` as shorthand or separate host
+options such as `--form-factor`, `--cpu`, `--gpus`, `--model`, `--camera`
+and `--fingerprint`.
+
+Back up older profiles and personal modules before following
+[Foundation's schema 3 migration guide](https://github.com/closure-labs/foundation/blob/8e8395e05a7ac69cb735f34c5f21f2d7a5e776d1/docs/MIGRATION.md#moving-from-schema-3).
+The home profile schema is independent of the stock qualification schema.
+
+### Legacy Bluefin images
+
+The repository's `profile-export` and `cloud-init` apps use the legacy image
+catalog. The following example targets a Bluefin Classic account on a
+[legacy image](installation.md).
 
 ```bash
 nix run .#profile-export -- --foundation bluefin --user family-member \
@@ -70,74 +149,13 @@ nix run .#profile-export -- --foundation bluefin --user family-member \
   --output ./family-profile
 ```
 
-The export contains only `profile.yaml`. Transfer it to the target machine and
-import it from the account named in the profile.
+Transfer `profile.yaml` to the target machine. For an account without an
+existing configuration, run `foundation home init --profile ./family-profile/profile.yaml`
+as the named user. Use `nix run .#cloud-init --` with the same selections for
+NoCloud media. Cloud-init requires ISO tooling and explicit administrator
+enablement on the target.
 
-```bash
-foundation home init --profile ./family-profile/profile.yaml
-```
-
-`--hardware` is shorthand. Schema 4 also accepts `--system`,
-`--form-factor`, `--cpu`, `--gpus`, `--model`, `--camera`/`--no-camera`,
-`--fingerprint`/`--no-fingerprint` and `--capabilities`. Pass the target username
-with `--user`. Export validates the profile before creating its output directory
-and preserves existing outputs. The initializer protects existing configurations.
-
-Use `nix run .#cloud-init --` with the same selections if you need NoCloud
-media. The app (`finite-cloud-init`) also exports `profile.yaml` and needs ISO
-tooling. Cloud-init is disabled by default. An administrator must explicitly
-enable privileged provisioning before using the ISO.
-
-Foundation supplies the shared Home Manager modules and dependency pins.
-Your personal flake persists across OS updates. Check Foundation availability.
-
-```bash
-foundation home status
-foundation home status --json
-finite-home-update --check
-```
-
-Run `ujust update` or `finite-home-update` to stage, build and apply an update
-after Foundation's main CI passes. Click a background notification to review
-the update. Older helpers follow their installed release policy. Direct
-`nh home switch -u` updates all personal inputs. The lock records the exact
-Foundation source. [Update Foundation](configuration.md#update-foundation)
-
-Pin personal Git sources in local modules with explicit commits and content
-hashes. Apply Home Manager after changing those pins.
-
-Update Homebrew and Flatpak separately.
-
-```bash
-brew update
-brew outdated
-brew upgrade
-flatpak update --user
-flatpak update --system
-```
-
-Run Homebrew as its owning desktop user. The `brew-upgrade.service` has a
-storage-layout condition. Check `systemctl status brew-update.timer brew-upgrade.timer`
-and `journalctl -u brew-upgrade.service`. To check other inherited updates,
-inspect `systemctl status uupd.timer` and the service logs.
-
-Run `ujust update` as your desktop user. It runs Bluefin's OS, Flatpak and Brew
-updates before Foundation. A failed update command stops the sequence. Bluefin's
-conditional probes can still mark a discovery failure as a skip. Use
-`finite-home-update` for the staged build, backup and recovery path. NH 4.5 and later use their built-in progress monitor in a terminal.
-
-Home Manager's Flatpak auto-update is disabled. Check system and user installs
-separately.
-
-## Review local choices
-
-List explicitly requested formulas and casks.
-
-```bash
-brew leaves --installed-on-request
-brew list --cask
-```
-
-Use this inventory alongside `customize.nix` when managing local additions such
-as AWS CLI or Codex. Keep the configuration and application data needed to
-restore a package if you change its provider.
+On legacy images that ship these recipes, `ujust bluefin-cli` opts into
+Bluefin's optional CLI bundle and `ujust update` runs the OS, Flatpak and
+Homebrew updates before Foundation. See
+[Bluefin user environment ownership](https://github.com/closure-labs/foundation/blob/main/docs/bluefin-user-environment.md).

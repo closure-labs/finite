@@ -128,7 +128,6 @@ class DownloadTests(unittest.TestCase):
             self.assertNotIn('CURL_HOME', workflow.get('env', {}))
         # Enumerate call sites so a duplicate cannot hide a missing caller.
         self.assertCountEqual([(path, job) for path, job, _step in calls], [
-            ('bootability-pilot.yml', 'pilot'),
             ('dakota-pilot.yml', 'prepare'),
             ('dakota-community-nix.yml', 'qualify'),
             ('dakota-uki-candidate.yml', 'prepare'),

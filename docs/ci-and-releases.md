@@ -791,8 +791,9 @@ key before PR creation. It receives no publishing
 PAT and grants no merge or release approval. Existing protected review,
 qualification and publication requirements still apply.
 
-After validating the authored PR's repository, branch, base, title and allowed
-files, the updater re-reads its current head and requests native auto-merge with
+The Foundation updater stops at PR creation. The weekly flake updater checks
+the authored PR's repository, branch, base, title and allowed files. It then
+re-reads the head and requests native auto-merge with
 `--match-head-commit`. Each metadata read and the single request are bounded to
 60 seconds. Successful helper completion means the request was accepted, not
 that CI passed or the PR merged. GitHub retains required checks, human authority
@@ -979,6 +980,14 @@ partial and missing publishers make health fail even when builds succeeded;
 native environment approval waits are informational blockers. These observations
 never authorize approval or publication. See [publication recovery](release-set-controller.md#upload-and-publication-recovery).
 
+When the 150-build history is full and contains no routed publisher, the
+monitor can recover an older published pair through the exact merged
+decision PR. It checks the protected push, original identity artifact,
+all three publication jobs, both public inventories and source tags.
+Ambiguous history or an expired identity leaves the publisher unverified.
+Inspect the original run before requesting any recovery. A monitoring
+failure alone is no reason to republish immutable assets.
+
 For a new stable `VERSION` such as `0.8.2`, dispatch **Build Finite** on main
 with `target=automatic` to select both images and force fresh qualification. After both profiles succeed and preserve
 their qualified ISOs at that revision, **Build Finite** proceeds directly to
@@ -1010,7 +1019,7 @@ Manual publication uses **Build Finite** on main with the approved
 `proposal_hash`. Supply `packet_ref` to recover the immutable signed packet.
 
 GitHub authority, controller, release-journal and health metadata reads allow
-three attempts with 30-second attempt limits and a 100-second total budget.
+three attempts with 30-second attempt limits and a 45-second total budget.
 Timeouts, connection failures, HTTP 408/429 and transient server failures retry.
 HTTP 403 retries only with explicit rate-limit evidence; ordinary permission
 failures, invalid JSON and oversized responses stop immediately. Retry-After

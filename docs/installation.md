@@ -67,9 +67,10 @@ sudo bootc switch --enforce-container-sigpolicy ghcr.io/closure-labs/finite:fini
 sudo bootc status
 ```
 
-Review the staged image, then reboot. For an OSTree-to-native migration, use the
-[workstation runbook](workstation-native-migration-runbook.md) for the recorded
-Dell XPS disk layout and recovery checkpoints.
+Review the staged image, then reboot. Keep OSTree installations on OSTree
+channels. Finite no longer supports converting an OSTree workstation to
+Native. For Finite GNOME, verify your backup and follow the
+[clean ISO installation guide](gnome-transition.md).
 
 ## Switch an existing native installation to Finite Dev
 
