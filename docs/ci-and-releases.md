@@ -75,6 +75,7 @@ request rebuilds for new packages, base updates and security fixes.
 | **Build Finite**, target `finite-vintage` or `finite-vintage-dev` | Qualify one Vintage channel, also selectable as `finite` or `finite-dev` |
 | **Build Finite**, target `finite-native` or `finite-native-dev` | Qualify one Native channel with its own sealing and media checks |
 | **Reconcile maintainer decisions**, `operation=resume-candidates` | Recover at most one Vintage channel after candidate approval |
+| **Update Bluefin upstream**, `legacy_operation=observe` | Compare signed Classic and DX digests with the approved recipe pins |
 | **Update Bluefin upstream**, `legacy_operation=update` | Propose authenticated Classic and DX recipe pins |
 | **Update Bluefin upstream**, `legacy_operation=recover` | Check delivery against approved inputs and dispatch eligible channels with drift |
 
@@ -291,9 +292,16 @@ arrive together through authenticated upstream image updates. See the
 ## Bluefin updates and recovery
 
 [Update Bluefin upstream](https://github.com/closure-labs/finite/actions/workflows/update-bluefin.yml)
-polls GHCR every four hours at minute 43 and supports manual dispatch. It resolves
-the configured Classic and DX references to immutable Linux amd64 manifests,
-validates their platforms, and compares them with the committed recipe digests. For an OCI index,
+is scheduled every four hours at minute 43. Scheduled runs and the default
+manual dispatch (`legacy_operation=none`) check only Dakota stable and can
+propose a Finite GNOME qualification. Explicit legacy operations run alongside
+the Dakota check. Daily security audits of published Vintage and Native images
+continue independently.
+
+Use `legacy_operation=observe` to check Classic and DX manually or
+`legacy_operation=update` to check and propose new pins. The resolver maps
+both references to immutable Linux amd64 manifests, validates their platforms
+and compares them with the committed recipe digests. For an OCI index,
 it selects the unique Linux amd64 child so unrelated architecture updates do not
 trigger builds. Both lookups must succeed before any recipe is changed. If Cosign
 reports that the vendor published a new digest without a signature, the updater
@@ -302,8 +310,6 @@ advance when its exact digest verifies. The check evidence records each held
 digest and the retained pin. Other signature, registry and metadata failures
 stop the proposal.
 
-Scheduled runs observe both families and can propose GNOME qualification.
-The default manual choice, `legacy_operation=observe`, behaves the same way.
 Run `gh workflow run update-bluefin.yml --ref main -f legacy_operation=update`
 to propose changed legacy digests in one `automation/decider-update-bluefin` PR. The
 configured Decider App opens it and supplies the commit author and committer
@@ -326,8 +332,9 @@ policy remain release inputs for this check. Maintainer approval still covers
 the exact governed PR and merge-queue trees.
 
 A manual `legacy_operation=recover` request checks all four profiles against
-the approved image inputs on main independently of upstream observation and
-PR validation. It reports missing or mismatched tags and differences between each Vintage tag and its compatibility aliases.
+the approved image inputs on main. It runs independently of PR validation
+and skips Classic and DX upstream polling. It reports missing or mismatched
+tags and differences between each Vintage tag and its compatibility aliases.
 It dispatches per-profile recovery for `finite`, `finite-dev`, and
 `finite-native-dev` when that profile has no matching active publication.
 If a run at the same revision is still selecting the relevant publication jobs,
@@ -386,10 +393,10 @@ If the PR request failed after a push, a retry can use that branch only
 when its single commit is based on main and matches the proposed changes. The PR stays out of
 the merge queue until qualification succeeds and a human approves the exact head.
 
-[Bluefin upstream check freshness](https://github.com/closure-labs/finite/actions/workflows/upstream-health.yml)
-runs daily at 07:11 UTC. It requires both the Classic and DX signature
-confirmation and a successful Dakota check in the last 24 hours. The two
-jobs may succeed in separate runs, even if proposal validation fails.
+[Dakota upstream check freshness](https://github.com/closure-labs/finite/actions/workflows/upstream-health.yml)
+is scheduled daily at 07:11 UTC. It requires a successful **Resolve Dakota
+stable** job and signed image comparison in the last 24 hours. A successful
+resolution counts even if a proposal or manual legacy operation fails.
 GitHub can delay scheduled workflows. This monitor exposes stale checks when
 it runs but cannot guarantee alerts during a platform-wide Actions outage.
 

@@ -1,4 +1,4 @@
-name: Bluefin upstream check freshness
+name: Dakota upstream check freshness
 
 on:
   schedule:
@@ -25,7 +25,7 @@ jobs:
       - uses: $/.github/actions/setup-nix
         with:
           job-profile: controller
-      - name: Require signed Bluefin Classic, DX and Dakota stable resolutions in the last 24 hours
+      - name: Require a signed Dakota stable resolution in the last 24 hours
         env:
           GH_TOKEN: ${{ github.token }}
         run: nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py freshness
