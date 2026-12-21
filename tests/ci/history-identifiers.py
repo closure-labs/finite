@@ -29,6 +29,12 @@ class PolicyData(unittest.TestCase):
         self.assertEqual(value['baseline']['source'], baseline['sourceRevision'])
         self.assertEqual(len(baseline['refs']), 393)
         self.assertEqual(sum(fp.split(':')[-2]=='sourcegraph-access-token' for fp in policy), 2)
+        self.assertEqual(set(identifiers.CLOSED_PACKETS),
+                         {397, 398, 399, 410, 411, 414, 416, 417, 419, 610, 655, 744, 747, 748, 749, 750, 751})
+        for pair in identifiers.CLOSED_PACKETS.values():
+            self.assertEqual(len(pair), 2)
+            for digest in pair:
+                self.assertRegex(digest, '^[0-9a-f]{64}$')
 
     def test_mismatched_policy_bytes_fail_closed(self):
         with tempfile.TemporaryDirectory() as name:
@@ -255,11 +261,67 @@ class RealScanner(unittest.TestCase):
         self.assertEqual(counts['verifiedExactIdentifierCount'],3)
         self.assertEqual(self.scan(),(0,[]))
 
-    def test_canonical_packet_identity_uses_full_shared_validator(self):
+    def packet_value(self):
         spec=importlib.util.spec_from_file_location('history_fixture',ROOT/'tests/ci/history-finding-ids.py')
         module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
         fixture=module.HistoryTests();fixture.setUp();self.addCleanup(fixture.doCleanups)
-        value=copy.deepcopy(fixture.value);identifier=value['payload']['findings'][0]['key']
+        return copy.deepcopy(fixture.value)
+
+    def closed_packet(self, value):
+        path = 'automation/decisions/security/' + identifiers.packets.canonical_hash(value) + '.json'
+        text = json.dumps(value, indent=2) + '\n'
+        head = self.commit(path, text)
+        self.git('update-ref', 'refs/remotes/pull/7/head', head)
+        commit = identifiers.packets.git(self.repo, 'cat-file', 'commit', head)
+        pins = {7: (identifiers.digest(commit), identifiers.digest(text.encode()))}
+        return path, head, pins
+
+    def test_reviewed_packet_only_matches_at_the_exact_commit(self):
+        path, head, pins = self.closed_packet(self.packet_value())
+        text = (self.repo / path).read_text()
+        self.assertTrue(any(row['Commit'] == head for row in self.scan()[1]))
+        with patch.object(identifiers, 'CLOSED_PACKETS', pins):
+            config, counts = identifiers.native_config(self.repo, {})
+            self.assertEqual(counts['verifiedClosedPacketCount'], 1)
+            self.assertEqual(counts['verifiedClosedPacketLineCount'], 1)
+            self.config.write_bytes(config)
+            self.commit(path, '{}\n')
+            copy_head = self.commit(path, text)
+            _, found = self.scan()
+            self.assertEqual([r['Commit'] for r in found if r['File'] == path], [copy_head])
+            self.git('update-ref', 'refs/remotes/pull/7/head', copy_head)
+            with self.assertRaises(identifiers.Invalid):
+                identifiers.native_config(self.repo, {})
+
+    def test_reviewed_packet_never_hides_a_credential_in_another_field(self):
+        value = self.packet_value()
+        value['payload']['rationale'] = 'token = "ghp_' + '9F0r2JtQ6Lw8aD3sG7hK1mN5pR4vXyZcBeTu"'
+        path, _, pins = self.closed_packet(value)
+        with patch.object(identifiers, 'CLOSED_PACKETS', pins):
+            self.config.write_bytes(identifiers.native_config(self.repo, {})[0])
+        _, found = self.scan()
+        self.assertEqual([r['RuleID'] for r in found if r['File'] == path], ['github-pat'])
+
+    def test_pinned_bytes_still_require_recomputed_keys(self):
+        value = self.packet_value()
+        value['payload']['findings'][0]['key'] = '1' * 64
+        _, _, pins = self.closed_packet(value)
+        with patch.object(identifiers, 'CLOSED_PACKETS', pins), self.assertRaises(ValueError):
+            identifiers.native_config(self.repo, {})
+
+    def test_missing_head_grants_nothing_and_wrong_bytes_abort(self):
+        _, _, pins = self.closed_packet(self.packet_value())
+        wrong = {7: (pins[7][0], '0' * 64)}
+        with patch.object(identifiers, 'CLOSED_PACKETS', wrong):
+            with self.assertRaises(identifiers.Invalid):
+                identifiers.native_config(self.repo, {})
+            self.git('update-ref', '-d', 'refs/remotes/pull/7/head')
+            config, counts = identifiers.native_config(self.repo, {})
+            self.assertEqual(counts['verifiedClosedPacketCount'], 0)
+            self.assertNotIn(b'allowlists', config)
+
+    def test_canonical_packet_identity_uses_full_shared_validator(self):
+        value=self.packet_value();identifier=value['payload']['findings'][0]['key']
         path='automation/decisions/security/'+identifiers.packets.canonical_hash(value)+'.json'
         self.commit(path,json.dumps(value,indent=2)+'\n');_,found=self.scan()
         row=next(f for f in found if f['File']==path)

@@ -372,3 +372,39 @@ are unchanged; this later commit is not required in that older snapshot. The
 manifest's effective-config digest and verified-identifier count include the
 additional proof when used. This does not waive credentials or certify other
 history clean.
+
+## Closed CL Decider proposals
+
+The December 21 replay of [the history audit](https://github.com/closure-labs/finite/actions/runs/50799460318)
+found 12,393 generic-key matches after the [capacity repair](https://github.com/closure-labs/finite/pull/800).
+All matched standalone, recomputed finding IDs on 17 closed, unmerged PRs.
+None of those packets were present on protected main. GitHub reported valid
+commit signatures and passing incoming secret scans for each PR.
+
+The reviewed [list in the historical scanner](../scripts/ci/history_identifiers.py)
+pins the SHA-256 of the signed Git commit contents and the full packet bytes
+for each PR. It contains only PRs 397–399, 410, 411, 414, 416, 417, 419,
+610, 655, 744 and 747–751. To check a pair in the full audit checkout,
+set `number` to a listed PR and run these commands.
+
+```bash
+set -euo pipefail
+head=$(git rev-parse --verify "refs/remotes/pull/$number/head")
+git cat-file commit "$head" | sha256sum
+path=$(git diff-tree --no-commit-id --no-renames -r --name-only "$head^" "$head")
+git cat-file blob "$head:$path" | sha256sum
+```
+
+For each present ref the scanner verifies both pins, a single parent, one
+regular file addition and the entire canonical packet. It recomputes each
+ID and checks its standalone location. Native Gitleaks rules require the
+exact commit, packet path, complete literal line and `generic-api-key` rule
+together. The 17 packets contain 12,415 such lines. The default detector
+flagged 12,393 of them. Credentials elsewhere in the packet remain in scope.
+A missing ref grants nothing. A changed ref or failed proof stops the audit.
+
+The manifest records the compiled config digest, verified packet count and
+line count. The frozen baseline predates these commits. Its original catalog
+and fingerprint digest are unchanged. New PRs, copies in later commits and
+other rules receive no new exceptions. No proposal is accepted, reinstated
+or granted release authority by this check.
