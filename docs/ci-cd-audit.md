@@ -88,8 +88,11 @@ refreshes digest-bound package evidence daily. A [combined run](https://github.c
 checked the origin and signed upstream build inventory. The scanner found
 1,303 origin entries but could not identify the distribution. Build inputs
 can include tools absent from the installed system. These checks grant no
-approval. Installed payload coverage, physical testing and a migration and
-recovery rehearsal remain open.
+approval. [The patched pilot](https://github.com/closure-labs/finite/pull/784)
+added measured installed Nix evidence for both providers. The
+[public verification](https://github.com/closure-labs/finite/actions/runs/50768012902)
+covered the origin, upstream inventory and ISO parts. The
+[physical test](https://github.com/closure-labs/finite/pull/785) is separate.
 
 ## Why the reviews repeat
 
@@ -209,7 +212,7 @@ by code, history or run records. **M** means an inference needing validation.
 | --- | --- | --- |
 | P0.1 H | Shared authority in [admission](../scripts/ci/security_admission.py#L249) and competing recovery in [build selection](../.github/workflows/build.yml#L157). Five accepted proposals in the sampled week traced to builds on decision-only merges. | [#762](https://github.com/closure-labs/finite/pull/762) separated the scopes and paused automatic legacy builds. [#767](https://github.com/closure-labs/finite/pull/767) removed obsolete dispatch routing. The [live audit](#first-live-public-audit-after-cutover) confirmed the result. |
 | P0.2 H | [Native Stable collection](https://github.com/closure-labs/finite/actions/runs/50640852054/job/156260503832) repeatedly receives 404 for #723 during [merge verification](../scripts/ci/decision-authority.py#L424). Healthy scanner output cannot reach review. | The cutover retired this acceptance. [#773](https://github.com/closure-labs/finite/pull/773) and the live replay verified fresh Native Stable collection without any provenance exception. |
-| P0.3 H | [Repository security drift #591](https://github.com/closure-labs/finite/issues/591) reports deviations for verified action publishers, workflow PR approval permission and the Native ISO environment. [Policy](../automation/github/repository-security.json#L2) also defines [environment protections](../automation/github/repository-security.json#L122). | The [repeat audit](https://github.com/closure-labs/finite/actions/runs/50683534961) confirmed all three deviations. Follow the [administrator procedure](ci-and-releases.md#resolve-actions-and-native-iso-drift) and rerun the audit. |
+| P0.3 H | [Repository security drift #591](https://github.com/closure-labs/finite/issues/591) reports deviations for verified action publishers, workflow PR approval permission and the Native ISO environment. [Policy](../automation/github/repository-security.json#L2) also defines [environment protections](../automation/github/repository-security.json#L122). | Resolved on 21 December. [Two passing audits and an independent bypass check](ci-and-releases.md#resolve-actions-and-native-iso-drift) covered the reported settings. |
 | P1.1 H | [Vintage](https://github.com/closure-labs/finite/actions/runs/50514356329/job/155871703505), [Dev](https://github.com/closure-labs/finite/actions/runs/50521910974/job/155894970569) and [drift retry](https://github.com/closure-labs/finite/actions/runs/50587214428/job/156100567312) all log missing `nh` at `fresh/initialize`. [The shared recipe](../recipes/shared/base.yml#L8) and [bootstrap](../files/system/usr/libexec/finite/home-init#L3) invoke Foundation without provisioning that tool explicitly. | [#756](https://github.com/closure-labs/finite/pull/756) supplies pinned `nh` during bootstrap. [Hosted fixtures](https://github.com/closure-labs/finite/actions/runs/50663679746/job/156332048269) passed. Verify first login, upgrade and rollback on both channels during their next manual qualification. |
 | P1.2 H | [Both](https://github.com/closure-labs/finite/actions/runs/50509118795/job/155855443988) [signers](https://github.com/closure-labs/finite/actions/runs/50509118795/job/155857889977) hit HTTP 403 with zero quota. Each Vintage profile revalidated the same 71 retired records. | **Patched** [paired collection](../scripts/ci/decision_controller.py#L509) and [initial recovery](../scripts/ci/reconcile-decisions.py#L214) to share retired provenance within one operation and immutable revision. Verify changed heads and revoked approvals still stop dispatch. Signers stay independent. Low effort and risk. |
 | P1.3 H | [Authority](../.github/workflows/decision-authority.yml#L4) and [CI admission](../.github/workflows/ci-run-admission.yml#L3) had 169 and 157 `pull_request_target` startup failures respectively. GitHub explicitly [blocked authority](https://github.com/closure-labs/finite/actions/runs/50650732071) and [admission](https://github.com/closure-labs/finite/actions/runs/50650733264) under its [public repository default policy](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target). Review and queue callbacks still ran. | [#759](https://github.com/closure-labs/finite/pull/759) added trusted completion recovery. [#766](https://github.com/closure-labs/finite/pull/766) removed the blocked triggers. Keep the default restriction, review callbacks and both queue checks. |
@@ -218,7 +221,7 @@ by code, history or run records. **M** means an inference needing validation.
 | P2.2 H | [Bootc updater](../.github/workflows/update-bootc-runtime.yml#L22) installed Nix before a standard-library probe and repeated setup on changes. [Image audit](../.github/workflows/image-security.yml#L31) exported the read token throughout the job. | [#753](https://github.com/closure-labs/finite/pull/753) added one conditional setup, pinned credential mapper, post-use cleanup and scan-step token. Verify no-change and update branches. Low effort, medium integration risk until hosted. |
 | P2.3 H | ShellCheck 0.12 flagged recursive removal of `/opt` in the [disposable builder](https://github.com/closure-labs/finite/blob/55c75e514a42552b01a6da773f1b1f8c70a82152/experiments/containerfile/build.sh#L16). | The patch restricted removal to empty directories and links. The unpublished builder has since been retired. |
 | P2.4 M | [Drift recovery](../scripts/ci/bluefin-upstream.py#L393) checks active work but can retry the same broken revision every poll. One [Native root job](https://github.com/closure-labs/finite/actions/runs/50503839739/job/155837309604) also hit a GHCR throttle. | [Scheduled observation](../.github/workflows/update-bluefin.yml) continues. Recovery requires an explicit request. Revisit backoff only if automatic retries return. |
-| P3.1 M | GNOME [promotion](../scripts/ci/dakota_native_origin.py#L85) verifies vendor inputs, digest, OIDC signature and public visibility. The four-channel [scan matrix](../.github/workflows/image-security.yml#L28) omits GNOME. No equivalent recurring Finite digest admission was found there. | The [separate GNOME audit](#gnome-coverage) verifies the public origin and refreshes package evidence. Release admission, installed coverage and migration still require independent validation. |
+| P3.1 M | GNOME [promotion](../scripts/ci/dakota_native_origin.py#L85) verifies vendor inputs, digest, OIDC signature and public visibility. The four-channel [scan matrix](../.github/workflows/image-security.yml#L28) omits GNOME. No equivalent recurring Finite digest admission was found there. | The [separate GNOME audit](#gnome-coverage) verifies the public origin and refreshes package evidence. Check the installed closure and physical results separately. |
 
 ### Native Stable evidence for GitHub Support
 
@@ -334,36 +337,12 @@ Review semantic aliases in the [selector](../scripts/ci/release-selection.py),
 [installed update tools](../files/system/usr/bin) and [release policy](ci-and-releases.md)
 before retiring any path. Downstream private deployments cannot be counted here.
 
-**Original proposal.** The operator approved an earlier pause in automated
-legacy builds. The intervals below were planning estimates. No migration
-deadline has been set.
-
-1. **Now, establish parity.** Keep the [qualification branch](../.github/workflows/dakota-pilot.yml#L1),
-   both Nix providers, installed desktop checks, exact digest promotion,
-   [ISO attestation and withdrawal](../.github/workflows/dakota-iso-reconciliation.yml#L43).
-   Record [hardware results](dakota-physical-pilot.md#record-the-result) for the exact ISO.
-   Add signed SBOM and provenance tied to the promoted digest and installed
-   payload, daily public scan, rescan on advisory changes, distinct GNOME
-   review scope and tested rollback. Require a clean fresh install and
-   successful upgrade and rollback for each supported route.
-2. **First two green release cycles.** Make GNOME the recommended new install
-   only after parity. Publish per-channel backup, restore, secure boot,
-   recovery media and data migration instructions. Use a tested reinstall
-   where an in-place transition is unsupported. Validate both developer and
-   standard setups. Keep public aliases, legacy installers and recovery.
-3. **Proposed 90-day notice after readiness.** Announce support dates and
-   maintenance owners. Reduce discretionary experiments and duplicate retries
-   first. Move feature builds behind manual dispatch only with approval.
-   Keep vulnerability response, supported-channel refresh, signing, VM tests
-   and fresh public audits. Review the paired Vintage release contract before
-   changing either half.
-4. **After the notice and a restore drill.** Confirm downstream consumers have
-   migrated, then retire publishing per family. Remove unused matrix entries,
-   cache writers and stale documentation together with health expectations.
-   Retain signed images, approvals and rollback evidence. Preserve shared
-   [memory monitoring](../scripts/native-installer/watch-memory.py),
-   [UKI tooling](../scripts/dakota/qualify-uki-providers.sh), Foundation, Nix
-   and the Dakota upstream watcher. Never bulk-delete by matching “native”.
+The current [installation policy](gnome-transition.md) requires a fresh ISO.
+The original migration and notice schedule has been retired. Retain verification
+of published artifacts while removing redundant legacy jobs. GNOME still
+uses shared [memory monitoring](../scripts/native-installer/watch-memory.py),
+[UKI tooling](../scripts/dakota/qualify-uki-providers.sh), the bootc importer
+and the Dakota upstream watcher.
 
 ## Verification and rollback
 

@@ -1,9 +1,9 @@
-# Install and update
+# Vintage and Native installation and recovery
 
 For Finite GNOME, follow the [Dakota pilot guide](dakota-physical-pilot.md)
 on spare hardware. The instructions below cover legacy images on x86-64 UEFI
 systems. Vintage and Native builds now run on demand and updates may pause.
-Back up your system before testing GNOME. There is no automatic migration.
+Back up your system before testing GNOME. GNOME requires a clean ISO installation.
 
 For the OSTree edition, choose
 `finite-vintage` for the Bluefin GNOME desktop or `finite-vintage-dev` for the

@@ -1,14 +1,13 @@
 # Finite documentation
 
-## Use Finite
+## Install and use Finite GNOME
 
-- [Install, update, or roll back](installation.md)
-- [Choose apps and configure your desktop](configuration.md)
-- [Find packages in Nix, Flatpak, and Homebrew](application-sources.md)
-- [Troubleshoot a problem](troubleshooting.md)
-- [Set up a Dell XPS 13 9350](dell-xps-9350.md)
-- [Download and test the Finite GNOME Dakota ISO with either Nix provider](dakota-physical-pilot.md)
-- [Read the changelog](../CHANGELOG.md)
+- [Prepare for a clean installation](gnome-transition.md)
+- [Verify the pilot ISO and install with either Nix provider](dakota-physical-pilot.md#download-verify-and-install-dakota)
+- [Activate the desktop and check Nix](dakota-physical-pilot.md#first-desktop-login)
+- [Customize Home Manager](configuration.md#your-personal-configuration)
+- [Recover a failed activation](troubleshooting.md#finite-gnome-nix-recovery)
+- [Test hardware and record a result](dakota-physical-pilot.md#record-the-result)
 
 ## Develop and maintain
 
@@ -16,10 +15,22 @@
 - [Build, sign, and publish releases](ci-and-releases.md)
 - [Review security findings](security-review.md)
 - [Configure CL Decider and reviewer access](maintainer-decision-app.md)
-- [Qualify an image on a workstation](workstation-qualification.md)
 - [See the project roadmap](roadmap.md)
 
-## Technical references and reports
+## GNOME evidence
+
+- [Verify the public image and installer](dakota-physical-pilot.md#check-the-published-gnome-origin)
+- [Inspect signed origin and upstream inventories](gnome-inventory.md)
+- [Verify installed Home Manager generations](gnome-closure-verification.md)
+
+## Vintage and Native references
+
+These use different images, installer formats and update rules. Builds require
+manual dispatch. None of the channel switches below install GNOME.
+
+- [Legacy installation and recovery](installation.md)
+- [Legacy workstation qualification](workstation-qualification.md)
+- [Release history](../CHANGELOG.md)
 
 - [Security decision contracts](automation/security-decisions.md)
 - [Release coordinator](release-set-controller.md)

@@ -1,45 +1,32 @@
 # <img src="files/system/usr/share/finite/finite-logo.png" width="56" height="56" align="middle" alt=""> Finite
 
-Finite is a Bluefin-based GNOME desktop. Choose your apps and work tools, then
-use Nix and Home Manager to keep your settings across system updates.
+Finite GNOME is a bootc desktop built on Bluefin Dakota. Choose Determinate
+or community Nix during installation. [Foundation](https://github.com/closure-labs/foundation)
+supplies a pinned Home Manager configuration for each account.
 
-## Get started
+## Try the GNOME pilot
 
-**Finite GNOME** is available as a [Dakota pilot for spare hardware](docs/dakota-physical-pilot.md).
-The pilot ISO offers Determinate or community Nix and a pinned Foundation flake.
-Connect to the internet at first login so Home Manager can install your apps.
+**Use a fresh ISO on a blank test disk.** This is a prerelease for spare
+hardware. Back up your data and verify that you can restore it before you
+start. Moving from Vintage, Native or an older installer requires a clean
+installation. The GitHub **Latest** badge can point to a legacy image.
 
-**Vintage and Native are winding down.** Their published images still receive
-daily security scans. New builds and package updates require a
-[manual request](docs/ci-and-releases.md) and may be interrupted.
-There is no automatic migration to GNOME.
-[Plan a trial and a return to your current system](docs/gnome-transition.md).
+1. Find the `finite-gnome-pilot-…` prerelease in its
+   [hardware check PR](https://github.com/closure-labs/finite/pulls?q=is%3Apr+is%3Aopen+%22Check+hardware+for+finite-gnome-pilot%22+in%3Atitle).
+2. [Verify the receipt, ISO and checksums](docs/dakota-physical-pilot.md#download-verify-and-install-dakota).
+   Keep Secure Boot enabled. Store your recovery key separately.
+3. [Sign in to GNOME](docs/dakota-physical-pilot.md#first-desktop-login) with
+   network access and wait for Home Manager to activate. Then
+   [verify the Nix daemon and generation](docs/dakota-physical-pilot.md#verify-nix-after-installation).
 
-Existing Vintage systems use `finite-vintage` for Bluefin or
-`finite-vintage-dev` for Bluefin DX at `ghcr.io/closure-labs/finite`.
-The `finite`, `latest`, and `finite-dev` tags remain available.
+Run `finite-configure` to change roles and optional packages. Edit
+`~/.config/home-manager/customize.nix` for personal settings. Run
+`foundation home check` before `foundation home apply`.
 
-- [Download, verify, and install an ISO](docs/installation.md)
-- [Switch an existing native installation to Finite Dev](docs/installation.md#switch-an-existing-native-installation-to-finite-dev)
-- [Set up a Dell XPS 13 9350](docs/dell-xps-9350.md)
+## Help and development
 
-## Set up your desktop
-
-At first login, choose app bundles for the work you do and add any optional
-packages. Run `finite-configure` to change those choices later.
-
-Add your own packages and settings in `~/.config/home-manager/customize.nix`
-and apply them with `foundation home apply`. The shared Home Manager modules live in
-[Foundation](https://github.com/closure-labs/foundation).
-
-## Updates and help
-
-System updates use signed images and keep the previous deployment available for
-rollback. `ujust update` also applies CI-qualified Foundation updates to your
-user environment.
-[Update and rollback instructions](docs/installation.md#update-your-system)
-
-- [Configure your environment](docs/configuration.md)
-- [Troubleshooting](docs/troubleshooting.md)
+- [Back up and reinstall](docs/gnome-transition.md)
+- [Recover a GNOME installation](docs/troubleshooting.md#finite-gnome-nix-recovery)
+- [Report a physical test result](docs/dakota-physical-pilot.md#record-the-result)
+- [Qualify and publish a pilot](docs/ci-and-releases.md)
 - [Documentation](docs/README.md)
-- [What's new](CHANGELOG.md)
