@@ -72,7 +72,7 @@ class ReleaseSelection(unittest.TestCase):
             result, output, _ = self.invoke(**env, RELEASE_TARGET=target)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(f'profiles=["{profile}"]', output)
-        for target in ('automatic', 'finite-native'):
+        for target in ('checks-only', 'finite-vintage-pair', 'automatic', 'finite-native'):
             result, output, _ = self.invoke(**env, RELEASE_TARGET=target)
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(output, '')
@@ -93,7 +93,6 @@ class ReleaseSelection(unittest.TestCase):
             })
         for change in ({'RELEASE_TARGET': 'automatic'}, {'RECONCILE': 'true'}, {'FORCE_QUALIFY': 'true'},
                        {'DECISION_REQUEST': 'a' * 64}, {'DIAGNOSTIC_SECURITY': 'true'},
-                       {'GNOME_WAYLAND': 'true'}, {'RECOVERY_REVISION': 'a' * 40},
                        {'RESUME_RUN': '42', 'RESUME_DIGEST': 'sha256:' + 'b' * 64},
                        {'PREPARE_RUN': '42'}, {'PROPOSAL_HASH': 'a' * 64}):
             with self.subTest(change=change):
@@ -117,21 +116,6 @@ class ReleaseSelection(unittest.TestCase):
             result, output, _ = self.invoke(**(trusted | change))
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(output, '')
-
-    def test_gnome_qualification_stays_on_an_unpublished_finite_dev_dispatch(self):
-        allowed = {'FORCE_QUALIFY': 'true', 'GNOME_WAYLAND': 'true',
-                   'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_REPOSITORY': 'closure-labs/finite',
-                   'GITHUB_REF': 'refs/heads/qualification/foundation', 'RELEASE_TARGET': 'finite-dev'}
-        result, output, _ = self.invoke(**allowed)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('profiles=["finite-dev"]', output)
-        for key, value in (('GITHUB_REF', 'refs/heads/main'), ('GITHUB_REF', 'refs/tags/v1'),
-                           ('GITHUB_EVENT_NAME', 'pull_request'), ('GITHUB_REPOSITORY', 'fork/finite'),
-                           ('FORCE_QUALIFY', 'false'), ('RELEASE_TARGET', 'finite')):
-            with self.subTest(key=key, value=value):
-                result, output, _ = self.invoke(**{**allowed, key: value})
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(output, '')
 
     def test_nonmanual_events_cannot_narrow_required_checks(self):
         for event in ('push', 'pull_request', 'merge_group', 'schedule', 'unknown'):
@@ -214,23 +198,18 @@ class ReleaseSelection(unittest.TestCase):
             self.assertIn('Release selection failed:', result.stderr)
             self.assertEqual((output, summary), ('', ''))
 
-    def test_channel_recovery_is_bound_to_main_and_automatic_profiles(self):
+    def test_decision_controller_can_only_recover_one_vintage_candidate(self):
         trusted = {'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_REF': 'refs/heads/main',
-                   'GITHUB_SHA': 'a' * 40, 'RECOVERY_REVISION': 'a' * 40}
-        for target in ('finite', 'finite-dev', 'finite-native-dev'):
-            with self.subTest(target=target):
-                result, output, _ = self.invoke(**trusted, RELEASE_TARGET=target)
+                   'DECISION_REQUEST': 'd' * 64}
+        for target in ('finite', 'finite-dev'):
+            for options in ({}, {'RESUME_RUN': '42', 'RESUME_DIGEST': 'sha256:' + 'a' * 64}):
+                result, output, _ = self.invoke(**trusted, RELEASE_TARGET=target, **options)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn(f'=["{target}"]\n', output)
-        for change in ({'RELEASE_TARGET': 'finite-native'}, {'RELEASE_TARGET': 'automatic'},
-                       {'GITHUB_SHA': 'b' * 40}, {'RECOVERY_REVISION': 'invalid'},
-                       {'GITHUB_REF': 'refs/heads/next'}, {'GITHUB_REPOSITORY': 'fork/finite'},
-                       {'GITHUB_EVENT_NAME': 'push'}, {'RECONCILE': 'true'}, {'DECISION_REQUEST': 'd' * 64},
-                       {'RESUME_RUN': '123', 'RESUME_DIGEST': 'sha256:' + 'a' * 64}):
-            with self.subTest(change=change):
-                result, output, summary = self.invoke(**(trusted | {'RELEASE_TARGET': 'finite-native-dev'} | change))
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual((output, summary), ('', ''))
+                self.assertIn(f'profiles=["{target}"]', output)
+        for target in ('finite-native', 'finite-native-dev', 'finite-vintage-pair', 'checks-only'):
+            result, output, _ = self.invoke(**trusted, RELEASE_TARGET=target)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(output, '')
 
     def test_recovery_selects_only_the_approved_release_stage(self):
         trusted = {'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_REF': 'refs/heads/main',

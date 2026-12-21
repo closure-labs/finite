@@ -42,7 +42,7 @@ elif [[ $profile == finite-dev ]]; then
   fi
 fi
 ssh "${ssh_args[@]}" bash -s -- "$profile" "$phase_name" "$selection" "$home_timings" \
-    "${FINITE_GNOME_VALIDATION:-false}" <<'GUEST' 2>&1 | python3 scripts/bluebuild/guest-timings.py "$state/guest-timings.json" --log "$state/home-init.log.gz" --secret "$secrets/luks-key"
+    <<'GUEST' 2>&1 | python3 scripts/bluebuild/guest-timings.py "$state/guest-timings.json" --log "$state/home-init.log.gz" --secret "$secrets/luks-key"
 set -euo pipefail
 guest_now() {
   local uptime unused
@@ -114,10 +114,7 @@ if [[ $2 == upgrade ]]; then
 fi
 guest_begin home-init
 guest_disk_snapshot before-initialize
-if [[ $5 == true ]]; then
-  echo 'Starting the installed first-login service in the GNOME Wayland session'
-  FOUNDATION_TIMINGS="$4" bash /var/lib/finite-vm/start-vm-gnome.sh </dev/null
-elif [[ $2 == upgrade ]]; then
+if [[ $2 == upgrade ]]; then
   echo 'Building and activating the predecessor Home Manager environment'
   FOUNDATION_TIMINGS="$4" /usr/libexec/finite/home-init --profile "$HOME/profile.json" </dev/null 2>&1
 else
@@ -152,11 +149,7 @@ if [[ $2 != upgrade && $3 == developer ]] && jq -e '.foundations | has("finite")
   generation="${XDG_STATE_HOME:-$HOME/.local/state}/home-manager/gcroots/current-home"
   configuration="${XDG_CONFIG_HOME:-$HOME/.config}/home-manager"
   before=$(sha256sum -- "$configuration/profile.json" "$configuration/flake.lock")
-  (
-    if [[ $5 == true ]]; then unset DBUS_SESSION_BUS_ADDRESS; fi
-    FOUNDATION_TIMINGS=0 \
-      "$generation/home-path/bin/foundation" home apply </dev/null
-  )
+  FOUNDATION_TIMINGS=0 "$generation/home-path/bin/foundation" home apply </dev/null
   [[ $(sha256sum -- "$configuration/profile.json" "$configuration/flake.lock") == "$before" ]]
 fi
 GUEST

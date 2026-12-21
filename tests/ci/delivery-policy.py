@@ -197,6 +197,7 @@ class DeliveryPolicy(unittest.TestCase):
     def test_obsolete_automatic_recovery_requests_stop_before_selection(self):
         build = workflow('build')
         events = build.get('on', build.get(True))
+        self.assertNotIn('recovery_revision', events['workflow_dispatch']['inputs'])
         marker = events['workflow_dispatch']['inputs']['manual_recovery']
         self.assertEqual(marker['type'], 'boolean')
         self.assertIs(marker['default'], False)
@@ -208,7 +209,7 @@ class DeliveryPolicy(unittest.TestCase):
         env = {'PATH': os.environ['PATH'],
                'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_REPOSITORY': 'closure-labs/finite',
                'GITHUB_REF': 'refs/heads/main', 'GITHUB_ACTOR': 'decider[bot]', 'DECISION_REQUEST': '',
-               'RECOVERY_REVISION': '', 'MANUAL_RECOVERY': 'false'}
+               'MANUAL_RECOVERY': 'false'}
 
         def allowed(**change):
             return subprocess.run(['bash', '-eu', '-c', guard['run']], env=env | change, capture_output=True).returncode == 0
@@ -217,12 +218,12 @@ class DeliveryPolicy(unittest.TestCase):
         self.assertTrue(allowed(GITHUB_EVENT_NAME='push'))
         self.assertFalse(allowed())  # old unbound consolidation or scan refresh
         self.assertFalse(allowed(MANUAL_RECOVERY='true'))
-        for binding in ({'DECISION_REQUEST': 'a' * 64},
-                        {'GITHUB_ACTOR': 'github-actions[bot]', 'RECOVERY_REVISION': 'b' * 40}):
-            for marker in ('', 'false', '1', 'True'):
-                self.assertFalse(allowed(**binding, MANUAL_RECOVERY=marker))
-            self.assertTrue(allowed(**binding, MANUAL_RECOVERY='true'))
-            self.assertFalse(allowed(**binding, MANUAL_RECOVERY='true', GITHUB_EVENT_NAME='push'))
+        self.assertFalse(allowed(GITHUB_ACTOR='github-actions[bot]', MANUAL_RECOVERY='true',
+                                 RECOVERY_REVISION='b' * 40))
+        for marker in ('', 'false', '1', 'True'):
+            self.assertFalse(allowed(DECISION_REQUEST='a' * 64, MANUAL_RECOVERY=marker))
+        self.assertTrue(allowed(DECISION_REQUEST='a' * 64, MANUAL_RECOVERY='true'))
+        self.assertFalse(allowed(DECISION_REQUEST='a' * 64, MANUAL_RECOVERY='true', GITHUB_EVENT_NAME='push'))
         self.assertFalse(allowed(MANUAL_RECOVERY='true', DECISION_REQUEST='invalid'))
         self.assertFalse(allowed(MANUAL_RECOVERY='true', DECISION_REQUEST='a' * 64, GITHUB_REF='refs/heads/other'))
 

@@ -16,7 +16,6 @@ VINTAGE_PAIR = 'finite-vintage-pair'
 
 CHANNELS = {channel: profile for profile, channel in PROFILES.items() if profile in ACTIVE_PROFILES}
 CHANNELS.update({tag: profile for profile, tag in VINTAGE_TAGS.items()})
-RECOVERY_CHANNELS = {*CHANNELS, 'finite-native-dev'}
 
 
 def validate_diagnostic(enabled, event_name, target, reconcile, run, digest, repository, ref):
@@ -40,20 +39,6 @@ def validate_resume(event_name, target, reconcile, run, digest, repository, ref)
         raise ValueError('Resume requires a trusted main manual channel, origin run and immutable digest')
 
 
-def validate_recovery_revision(env, target):
-    revision = env.get('RECOVERY_REVISION', '')
-    if not revision:
-        return
-    if (env['GITHUB_EVENT_NAME'] != 'workflow_dispatch' or env.get('GITHUB_REPOSITORY') != 'closure-labs/finite'
-            or env.get('GITHUB_REF') != 'refs/heads/main' or target not in RECOVERY_CHANNELS
-            or any(env.get(key) for key in ('RESUME_RUN', 'RESUME_DIGEST', 'DECISION_REQUEST',
-                                            'PROPOSAL_HASH', 'PREPARE_RUN', 'PACKET_REF'))
-            or any(env.get(key) == 'true' for key in ('DIAGNOSTIC_SECURITY', 'RECONCILE', 'FORCE_QUALIFY'))):
-        raise ValueError('Revision-bound channel recovery requires one automatic publication profile on protected main')
-    if not re.fullmatch('[0-9a-f]{40}', revision) or revision != env.get('GITHUB_SHA'):
-        raise ValueError('Recovery revision no longer matches protected main; check channel drift again')
-
-
 def validate_branch_qualification(env, target):
     ref = env.get('GITHUB_REF', '')
     branch = (env.get('GITHUB_EVENT_NAME') == 'workflow_dispatch'
@@ -64,11 +49,6 @@ def validate_branch_qualification(env, target):
     if qualify and ref != 'refs/heads/main':
         if not branch or target not in CHANNELS:
             raise ValueError('Branch VM qualification requires one explicit Vintage channel on a repository branch')
-    gnome = env.get('GNOME_WAYLAND', 'false')
-    if gnome not in ('true', 'false'):
-        raise ValueError('GNOME Wayland qualification must be true or false')
-    if gnome == 'true' and not (branch and qualify and CHANNELS.get(target) == 'finite-dev'):
-        raise ValueError('GNOME Wayland qualification requires a non-main Finite Vintage Dev branch dispatch with qualify=true')
 
 
 def select(event_name, target, reconcile):
@@ -142,11 +122,10 @@ def main():
     if target == VINTAGE_PAIR and (os.environ.get('GITHUB_REPOSITORY') != 'closure-labs/finite'
                                    or os.environ.get('GITHUB_REF') != 'refs/heads/main'):
         raise ValueError('Paired Vintage builds require protected main')
-    if target in (CHECKS_ONLY, VINTAGE_PAIR) and os.environ.get('DECISION_REQUEST'):
-        raise ValueError('Decision recovery requires a single channel')
+    if os.environ.get('DECISION_REQUEST') and target not in CHANNELS:
+        raise ValueError('Decision recovery requires a single Vintage channel')
     if target == CHECKS_ONLY and os.environ.get('FORCE_QUALIFY') == 'true':
         raise ValueError('Qualification requires an explicit image target')
-    validate_recovery_revision(os.environ, target)
     diagnostic = os.environ.get('DIAGNOSTIC_SECURITY', 'false')
     if diagnostic not in {'true', 'false'}:
         raise ValueError('Diagnostic security must be true or false')
