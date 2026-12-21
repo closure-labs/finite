@@ -3,16 +3,6 @@ on:
   schedule:
     - cron: '47 */6 * * *'
   workflow_dispatch:
-  workflow_call:
-    inputs:
-      after_publication:
-        type: boolean
-        required: true
-    secrets:
-      DECIDER_CLIENT:
-        required: false
-      DECIDER_KEY:
-        required: true
 permissions:
   contents: read
   actions: read
@@ -24,7 +14,7 @@ jobs:
     concurrency: finite-delivery-health
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
-      vars.FINITE_REVIEW_APP_ID != '' && !inputs.after_publication
+      vars.FINITE_REVIEW_APP_ID != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -91,65 +81,3 @@ jobs:
           AUDIT_OUTCOME: ${{ steps.decision-health.outcome }}
         run: |
           [[ $HEALTH_OUTCOME == success && $AUDIT_OUTCOME == success ]]
-  next-development:
-    concurrency: finite-release-cycle-pr
-    if: >-
-      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
-      vars.FINITE_REVIEW_APP_ID != '' &&
-      (inputs.after_publication == true || github.event_name == 'workflow_dispatch')
-    # The signed pair is already public. Retry a missed version PR by
-    # dispatching this workflow on main. Scheduled runs only monitor health.
-    continue-on-error: ${{ inputs.after_publication == true }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - name: Monitor hosted runner (Community)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
-        with:
-          egress-policy: audit
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Stage the next development cycle after both stable releases
-        id: cycle
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci/release-cycle.py
-      - uses: $/.github/actions/setup-nix
-        with:
-          job-profile: controller
-        if: steps.cycle.outputs.changed == 'true'
-      - name: Generate a token for the development PR only
-        id: review-token
-        if: steps.cycle.outputs.changed == 'true'
-        uses: $/.github/actions/review-app-token
-        with:
-          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
-          private-key: ${{ secrets.DECIDER_KEY }}
-          reason: Finite post-release development PR
-          permissions: |
-            contents: write
-            pull-requests: write
-      - name: Propose the next development version
-        if: steps.cycle.outputs.changed == 'true'
-        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
-        with:
-          token: ${{ steps.review-token.outputs.token }}
-          base: main
-          branch: automation/next-development-${{ steps.cycle.outputs.stable }}
-          delete-branch: true
-          commit-message: 'release: start ${{ steps.cycle.outputs.development }} after the stable pair'
-          title: 'Start ${{ steps.cycle.outputs.development }} after stable ${{ steps.cycle.outputs.stable }}'
-          add-paths: |
-            VERSION
-            CHANGELOG.md
-          body: |
-            Both stable products are published at the same source revision:
-            - https://github.com/closure-labs/finite/releases/tag/finite-${{ steps.cycle.outputs.stable }}
-            - https://github.com/closure-labs/finite/releases/tag/finite-dev-${{ steps.cycle.outputs.stable }}
-
-            Start the next patch development cycle. Review and merge this PR through
-            the normal queue. Successful qualification of both images then prepares
-            one paired prerelease proposal; its human approval and protected signing
-            gate remain required. Prereleases never become GitHub's latest release.

@@ -29,7 +29,7 @@ NATIVE_PHASES = {
 NATIVE_DISPATCH = re.compile(r'Build Finite \[target:(finite(?:-native)?(?:-dev)?)\]')
 # These channels publish on request. Their signed public digests still have
 # an independent freshness requirement in decision-health.py.
-MANUAL_CHANNELS = frozenset({'finite', 'finite-dev', 'finite-native', 'finite-native-dev'})
+MANUAL_CHANNELS = frozenset({'finite', 'finite-dev', 'finite-native'})
 ACTIVE_BUILD_STATES = ('queued', 'in_progress', 'waiting', 'pending', 'requested')
 JOB_CONCLUSIONS = ('success', 'failure', 'skipped', 'cancelled', 'timed_out', 'action_required', 'startup_failure')
 
@@ -416,6 +416,8 @@ def summary(report):
         names = ', '.join(f'`{channel}`' for channel in manual)
         lines += ['', f'Manual delivery has no promotion deadline for {names}. '
                       'The signed public image audits still have independent freshness checks.']
+    if 'finite-native-dev' in report['channels']:
+        lines += ['', 'Native Dev production has ended. Its historical jobs and public image audits remain visible.']
     if any(channel in report['channels'] for channel in NATIVE_PHASES):
         lines += ['', 'Native results describe observed workflow jobs. Current public tag digests are verified separately.']
     revision = report.get('snapshot', {}).get('revision')

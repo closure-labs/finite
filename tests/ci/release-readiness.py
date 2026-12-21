@@ -16,6 +16,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/ci'))
 import release_readiness as ready
+import release_versions as versions
 spec = importlib.util.spec_from_file_location('delivery', ROOT / 'scripts/ci/delivery-health.py')
 delivery = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(delivery)
@@ -50,6 +51,18 @@ class Readiness(unittest.TestCase):
 
     def status(self):
         return ready.release_status(self.version, self.api, BOT)
+
+    def test_canonical_versions_and_tags(self):
+        self.assertEqual(versions.previous_stable('0.8.2-dev'), '0.8.1')
+        self.assertIsNone(versions.previous_stable('1.2.0-dev'))
+        self.assertEqual(versions.canonical_tag('finite-dev', '0.8.2-dev'), 'finite-dev-0.8.2-dev')
+        self.assertEqual(versions.canonical_tag('finite', '0.8.1'), 'finite-0.8.1')
+        self.assertFalse(versions.stable_version('0.8.2-dev'))
+        for version in ('01.2.3', 'v1.2.3', '1.2.3\n', '1.2.3-rc.1', '1.2.3-dev+meta', '../1.2.3'):
+            with self.subTest(version=version):
+                self.assertFalse(versions.release_version(version))
+                with self.assertRaises(ValueError):
+                    versions.canonical_tag('finite', version)
 
     def test_development_version_skips_without_any_network(self):
         for version in ('01.2.3', '1.2', '1.2.3-rc1', '1.2.3-dev.1', '1.2.3-dev\n'):
@@ -501,7 +514,8 @@ class DeliveryHistory(unittest.TestCase):
         self.add_run(1, ready.CHANNELS, age=24 * 30)
         report = self.inspect()
         self.assertTrue(report['healthy'])
-        self.assertEqual(report['manualChannels'], ['finite', 'finite-dev', 'finite-native', 'finite-native-dev'])
+        self.assertEqual(report['manualChannels'], ['finite', 'finite-dev', 'finite-native'])
+        self.assertIn('Native Dev production has ended', delivery.summary(report))
         self.assertIn('Manual delivery has no promotion deadline', delivery.summary(report))
         for channel in ready.CHANNELS:
             self.assertEqual(report['channels'][channel]['promoted']['runId'], 1)

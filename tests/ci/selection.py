@@ -271,7 +271,6 @@ class Selection(unittest.TestCase):
         paths = ['.github/workflows/codeql.yml', '.github/workflows/decision-proposals.yml', 'scripts/ci/decision-controller.py',
                  'scripts/ci/decision-check.py', 'scripts/ci/decision-health.py',
                  '.github/workflows/decision-authority.yml', 'scripts/ci/source_proof.py',
-                 'scripts/ci/reconcile-decisions.py', 'scripts/ci/recovery_completion.py',
                  'scripts/ci/decision_controller.py', 'scripts/ci/security_admission.py',
                  'scripts/ci/release_artifact.py', 'scripts/ci/decision_packets.py',
                  'scripts/ci/archive_read.py', 'scripts/ci/publisher_health.py',
@@ -503,15 +502,18 @@ class Payloads(unittest.TestCase):
         self.assertEqual(output['images'], 'true')
         self.assertEqual({row['profile'] for row in json.loads(output['matrix'])['include']}, set(impact.PROFILES))
 
-    def test_manual_native_channels_do_not_add_vintage_jobs_or_emit_a_channel(self):
-        for profile in sorted(image_identity.NATIVE_PRODUCTS):
-            with self.subTest(profile=profile):
-                output = run_script('payloads.py', {}, GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_SHA='a' * 40,
-                                    IMPACT=json.dumps({'nix': 'false', 'profiles': '[]',
-                                                       'native_profiles': json.dumps([profile])}))
-                self.assertEqual(set(output), {'images', 'matrix'})
-                self.assertEqual(output['images'], 'false')
-                self.assertEqual(json.loads(output['matrix']), {'include': []})
+    def test_manual_native_stable_does_not_add_vintage_jobs_or_emit_a_channel(self):
+        output = run_script('payloads.py', {}, GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_SHA='a' * 40,
+                            IMPACT=json.dumps({'nix': 'false', 'profiles': '[]',
+                                               'native_profiles': '["finite-native"]'}))
+        self.assertEqual(set(output), {'images', 'matrix'})
+        self.assertEqual(output['images'], 'false')
+        self.assertEqual(json.loads(output['matrix']), {'include': []})
+
+    def test_native_dev_payloads_are_rejected_even_with_a_valid_dispatch_event(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            run_script('payloads.py', {}, GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_SHA='a' * 40,
+                       IMPACT=json.dumps({'nix': 'false', 'profiles': '[]', 'native_profiles': '["finite-native-dev"]'}))
 
     def test_check_only_outputs_an_empty_matrix(self):
         for event in ('push', 'workflow_dispatch'):
@@ -599,12 +601,13 @@ class Gate(unittest.TestCase):
 
     def test_native_only_main_still_requires_shared_payload(self):
         needs = self.needs(True, [], publish=True)
-        needs['checks']['outputs']['native_channel'] = 'finite-native-dev'
+        needs['checks']['outputs']['native_channel'] = 'finite-native'
         self.assertTrue(gate.failures(needs, True, 'workflow_dispatch'))
         needs['payload']['result'] = 'success'
         self.assertEqual(gate.failures(needs, True, 'workflow_dispatch'), [])
-        needs['checks']['outputs']['native_channel'] = 'invalid'
-        self.assertTrue(gate.failures(needs, True, 'workflow_dispatch'))
+        for unsupported in ('finite-native-dev', 'invalid'):
+            needs['checks']['outputs']['native_channel'] = unsupported
+            self.assertTrue(gate.failures(needs, True, 'workflow_dispatch'))
 
     def test_unknown_events_and_premerge_publication_fail_closed(self):
         for event in ('', 'pull_request_target', 'workflow_run', 'schedule', 'unknown'):

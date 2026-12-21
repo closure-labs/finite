@@ -66,7 +66,9 @@ class NativeIsoReconciliation(unittest.TestCase):
         self.assertIn("format(' [target:{0}]', inputs.target)", build['run-name'])
         expected = {f'Build Finite [target:{target}]' for target in targets
                     if target not in ('finite-native', 'finite-vintage-pair')}
-        self.assertEqual(set(excluded), expected)
+        # Retried historical Dev builds never generated official stable media.
+        self.assertNotIn('finite-native-dev', targets)
+        self.assertEqual(set(excluded), expected | {'Build Finite [target:finite-native-dev]'})
         self.assertIn("github.event.workflow_run.head_branch == 'main'", guard)
         self.assertIn('github.event.workflow_run.head_repository.full_name == github.repository', guard)
         self.assertNotRegex(guard, r"push|schedule|conclusion")

@@ -850,7 +850,7 @@ class Media(unittest.TestCase):
         self.assertNotIn('graphical_unlock', dispatch['inputs'])
         jobs = {name.removeprefix('native-'): job for name, job in document['jobs'].items()
                 if name.startswith('native-')}
-        for name in ('root', 'seal', 'exact-media', 'security', 'attest', 'registry-sign', 'promote', 'stable-promote'):
+        for name in ('root', 'seal', 'exact-media', 'security', 'attest', 'registry-sign', 'stable-promote'):
             self.assertIn("github.ref == 'refs/heads/main'", jobs[name]['if'])
         seal = jobs['seal']
         self.assertEqual(seal['environment'], 'boot-signing')
@@ -870,25 +870,28 @@ class Media(unittest.TestCase):
         triggers = document.get('on', document.get(True))
         self.assertNotIn('schedule', triggers)
         self.assertIn('workflow_dispatch', triggers)
+        self.assertNotIn('promote', jobs)
         for name, job in jobs.items():
+            self.assertIn("needs.checks.outputs.native_channel == 'finite-native'", job['if'], name)
+            self.assertNotIn('finite-native-dev', job['if'], name)
             self.assertIn("github.event_name == 'workflow_dispatch'", job['if'], name)
             self.assertNotIn("github.event_name == 'schedule'", job['if'], name)
             self.assertNotIn("github.event_name == 'push'", job['if'], name)
         self.assertIn('finite-native-candidate-', jobs['root']['concurrency']['group'])
         self.assertNotIn('concurrency', seal)
-        self.assertIn('needs.checks.outputs.native_channel', jobs['promote']['concurrency']['group'])
+        self.assertIn('needs.checks.outputs.native_channel', jobs['stable-promote']['concurrency']['group'])
         signer = jobs['registry-sign']
         self.assertEqual(signer['needs'], ['checks', 'native-seal', 'native-exact-media', 'native-security', 'native-attest'])
         self.assertEqual(signer['environment'], 'image-signing')
         self.assertLess(next(i for i, step in enumerate(signer['steps']) if 'native-publication.py' in step.get('run', '')),
                         next(i for i, step in enumerate(signer['steps']) if 'COSIGN_PRIVATE_KEY' in step.get('env', {})))
-        self.assertIn('native-registry-sign', jobs['promote']['needs'])
-        for job in (signer, jobs['promote']):
+        self.assertIn('native-registry-sign', jobs['stable-promote']['needs'])
+        for job in (signer, jobs['stable-promote']):
             review = next(step for step in job['steps'] if step.get('id') == 'review-token')
             admission = next(step for step in job['steps'] if 'native-publication.py' in step.get('run', ''))
             self.assertLess(job['steps'].index(review), job['steps'].index(admission))
             self.assertIn('steps.review-token.outputs.token', admission['env']['GH_TOKEN'])
-        self.assertNotIn('always()', jobs['promote']['if'])
+        self.assertNotIn('always()', jobs['stable-promote']['if'])
         upload = next(step['run'] for step in seal['steps'] if 'skopeo' in step.get('run', '')
                       and 'copy --preserve-digests' in step['run'])
         self.assertIn('python3 scripts/bluebuild/native_oci.py', upload)
@@ -920,7 +923,7 @@ class Media(unittest.TestCase):
         import yaml
         build = yaml.safe_load((ROOT / '.github/workflows/build.yml').read_text())['jobs']
         jobs = {name.removeprefix('native-'): job for name, job in build.items() if name.startswith('native-')}
-        for name in ('registry-sign', 'promote'):
+        for name in ('registry-sign', 'stable-promote'):
             self.assertEqual(jobs[name]['env']['SECURITY_ATTEMPT'], '${{ needs.native-security.outputs.attempt }}')
             self.assertEqual(jobs[name]['env']['VM_ATTEMPT'], '${{ needs.native-exact-media.outputs.attempt }}')
         self.assertEqual(jobs['attest']['with']['evidence_attempt'], '${{ needs.native-security.outputs.attempt }}')

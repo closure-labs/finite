@@ -1,7 +1,6 @@
 name: Build Finite
 run-name: >-
   Build Finite${{
-    inputs.decision_request && format(' [decision:{0}]', inputs.decision_request) ||
     inputs.target && inputs.target != 'finite-vintage-pair' && format(' [target:{0}]', inputs.target) || ''
   }}
 
@@ -19,7 +18,7 @@ on:
         description: Run source checks or explicitly select legacy images to build and qualify
         type: choice
         default: checks-only
-        options: [checks-only, finite-vintage-pair, finite-vintage, finite-vintage-dev, finite, finite-dev, finite-native, finite-native-dev]
+        options: [checks-only, finite-vintage-pair, finite-vintage, finite-vintage-dev, finite, finite-dev, finite-native]
       resume_run:
         description: Original trusted main build run for an existing candidate (requires target and resume_digest)
         type: string
@@ -36,19 +35,10 @@ on:
         description: With finite-vintage-pair, rebuild only channels that differ from approved inputs
         type: boolean
         default: false
-      manual_recovery:
-        description: Internal marker for a Vintage candidate recovery with a decision
-        type: boolean
-        default: false
       qualify:
         description: Force fresh Secure Boot tests on main, or boot one unpublished channel in a branch VM
         type: boolean
         default: false
-      decision_request:
-        description: Internal immutable maintainer-decision dispatch identity
-        type: string
-        default: ""
-
       prepare_run:
         description: With finite-vintage-pair, prepare from qualified RUN_ID or RUN_ID/ATTEMPT at this main revision
         type: string
@@ -113,22 +103,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
         run: python3 scripts/ci/validation-preflight.py
-      - name: Validate decision reconciliation request
-        env:
-          DECISION_REQUEST: ${{ inputs.decision_request || '' }}
-          MANUAL_RECOVERY: ${{ inputs.manual_recovery || false }}
+      - name: Reject bot build dispatches
         run: |
-          # The marker grants no authority. Only the Vintage candidate controller
-          # sends decision-bound requests. Reject unbound bot dispatches.
-          if [[ -n $DECISION_REQUEST ]]; then
-            [[ $MANUAL_RECOVERY == true && $DECISION_REQUEST =~ ^[0-9a-f]{64}$ &&
-               $GITHUB_EVENT_NAME == workflow_dispatch && $GITHUB_REPOSITORY == closure-labs/finite &&
-               $GITHUB_REF == refs/heads/main ]] || {
-              echo 'Invalid decision reconciliation request' >&2
-              exit 2
-            }
-          elif [[ $MANUAL_RECOVERY == true || ( $GITHUB_EVENT_NAME == workflow_dispatch && $GITHUB_ACTOR == *'[bot]' ) ]]; then
-            echo 'Recovery requires a decision binding' >&2
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch && $GITHUB_ACTOR == *'[bot]' ]]; then
+            echo 'Build Finite rejects workflow dispatches by bot accounts' >&2
             exit 2
           fi
       - name: Validate manual channel selection
@@ -139,7 +117,6 @@ jobs:
           PREPARE_RUN: ${{ inputs.prepare_run }}
           PACKET_REF: ${{ inputs.packet_ref }}
           FORCE_QUALIFY: ${{ inputs.qualify || false }}
-          DECISION_REQUEST: ${{ inputs.decision_request }}
           RECONCILE: ${{ inputs.reconcile || false }}
           RESUME_RUN: ${{ inputs.resume_run || '' }}
           RESUME_DIGEST: ${{ inputs.resume_digest || '' }}
@@ -243,10 +220,8 @@ jobs:
         id: native
         if: >-
           github.event_name == 'workflow_dispatch' && github.repository == 'closure-labs/finite' &&
-          github.ref == 'refs/heads/main' && (inputs.target == 'finite-native' || inputs.target == 'finite-native-dev')
-        env:
-          TARGET: ${{ inputs.target }}
-        run: echo "channel=$TARGET" >> "$GITHUB_OUTPUT"
+          github.ref == 'refs/heads/main' && inputs.target == 'finite-native'
+        run: echo 'channel=finite-native' >> "$GITHUB_OUTPUT"
 
       - name: Retain Nix setup and check observations including failures
         if: always()
@@ -264,7 +239,7 @@ jobs:
   payload:
     name: Stage shared image payload
     needs: [impact, docs, checks]
-    if: (needs.checks.outputs.images == 'true' || needs.checks.outputs.native_channel != '') && github.event_name == 'workflow_dispatch' && (inputs.resume_run || '') == '' && (inputs.resume_digest || '') == ''
+    if: (needs.checks.outputs.images == 'true' || needs.checks.outputs.native_channel == 'finite-native') && github.event_name == 'workflow_dispatch' && (inputs.resume_run || '') == '' && (inputs.resume_digest || '') == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -405,7 +380,7 @@ jobs:
   native-tools:
     name: Build native tools
     needs: checks
-    if: github.event_name == 'workflow_dispatch' && needs.checks.outputs.native_channel != ''
+    if: github.event_name == 'workflow_dispatch' && needs.checks.outputs.native_channel == 'finite-native'
     permissions:
       contents: read
       actions: read
@@ -417,7 +392,7 @@ jobs:
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
       github.event_name == 'workflow_dispatch' &&
-      needs.checks.outputs.native_channel != ''
+      needs.checks.outputs.native_channel == 'finite-native'
     concurrency:
       group: finite-native-candidate-${{ needs.checks.outputs.native_channel }}
       cancel-in-progress: false
@@ -444,7 +419,7 @@ jobs:
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
       github.event_name == 'workflow_dispatch' &&
-      needs.checks.outputs.native_channel != '' && needs.native-root.result == 'success'
+      needs.checks.outputs.native_channel == 'finite-native' && needs.native-root.result == 'success'
     permissions:
       contents: read
       packages: write
@@ -470,7 +445,7 @@ jobs:
           [[ $GITHUB_REPOSITORY == closure-labs/finite && $GITHUB_REF == refs/heads/main ]]
           [[ $GITHUB_WORKFLOW_REF == closure-labs/finite/.github/workflows/build.yml@refs/heads/main ]]
           [[ $SOURCE_REVISION == "$GITHUB_SHA" && $SOURCE_REVISION =~ ^[0-9a-f]{40}$ ]]
-          [[ $PROFILE == finite-native || $PROFILE == finite-native-dev ]]
+          [[ $PROFILE == finite-native ]]
           [[ $SOURCE_DIGEST =~ ^sha256:[0-9a-f]{64}$ && $BUILD_IDENTITY =~ ^v1:[0-9a-f]{64}$ ]]
           [[ $ROOT_EVIDENCE =~ ^root-image-$PROFILE-$GITHUB_RUN_ID-([1-9][0-9]*)$ ]]
           (( BASH_REMATCH[1] <= GITHUB_RUN_ATTEMPT ))
@@ -587,7 +562,7 @@ jobs:
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
       github.event_name == 'workflow_dispatch' &&
-      needs.checks.outputs.native_channel != ''
+      needs.checks.outputs.native_channel == 'finite-native'
     permissions:
       contents: read
       packages: read
@@ -669,26 +644,14 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 7
-      - name: Retain the VM-qualified developer ISO
-        if: needs.checks.outputs.native_channel == 'finite-native-dev' && github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: native-production-iso-${{ needs.checks.outputs.native_channel }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            .bluebuild/native-iso/finite-native-installer-${{ needs.checks.outputs.native_channel }}.iso
-            .bluebuild/native-iso/SHA256SUMS
-            .bluebuild/native-iso/installation.json
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 7
 
   native-security:
-    name: Native production / Scan the exact sealed native ${{ needs.checks.outputs.native_channel == 'finite-native' && 'stable' || 'developer' }} image
+    name: Native production / Scan the exact sealed native stable image
     needs: [checks, native-root, native-seal]
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
       github.event_name == 'workflow_dispatch' &&
-      (needs.checks.outputs.native_channel == 'finite-native' || needs.checks.outputs.native_channel == 'finite-native-dev')
+      needs.checks.outputs.native_channel == 'finite-native'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     outputs:
@@ -756,7 +719,7 @@ jobs:
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
       github.event_name == 'workflow_dispatch' &&
-      (needs.checks.outputs.native_channel == 'finite-native' || needs.checks.outputs.native_channel == 'finite-native-dev')
+      needs.checks.outputs.native_channel == 'finite-native'
     uses: $/.github/workflows/attest-image.yml
     permissions:
       contents: read
@@ -771,12 +734,12 @@ jobs:
       evidence_attempt: ${{ needs.native-security.outputs.attempt }}
 
   native-registry-sign:
-    name: Native production / Sign the qualified native ${{ needs.checks.outputs.native_channel == 'finite-native' && 'stable' || 'developer' }} digest for bootc
+    name: Native production / Sign the qualified native stable digest for bootc
     needs: [checks, native-seal, native-exact-media, native-security, native-attest]
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
       github.event_name == 'workflow_dispatch' &&
-      (needs.checks.outputs.native_channel == 'finite-native' || needs.checks.outputs.native_channel == 'finite-native-dev')
+      needs.checks.outputs.native_channel == 'finite-native'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: image-signing
@@ -843,7 +806,7 @@ jobs:
           set -euo pipefail
           set +x
           [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
-          [[ $PROFILE == finite-native || $PROFILE == finite-native-dev ]]
+          [[ $PROFILE == finite-native ]]
           eligible_head=$(cat "$RUNNER_TEMP/eligible-native-head")
           [[ $eligible_head =~ ^[0-9a-f]{40}$ ]]
           [[ $(gh api repos/closure-labs/finite/git/ref/heads/main --jq .object.sha) == "$eligible_head" ]]
@@ -857,73 +820,6 @@ jobs:
           fi
           cosign verify --new-bundle-format=false --key cosign.pub "$image" >/dev/null
           SIGN_NATIVE_IMAGE
-
-  native-promote:
-    name: Native production / Publish the verified native developer update channel
-    needs: [checks, native-seal, native-exact-media, native-security, native-registry-sign]
-    if: >-
-      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
-      github.event_name == 'workflow_dispatch' &&
-      needs.checks.outputs.native_channel == 'finite-native-dev'
-    concurrency:
-      group: finite-native-public-${{ needs.checks.outputs.native_channel }}
-      cancel-in-progress: false
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      packages: write
-      actions: read
-    env:
-      PROFILE: ${{ needs.checks.outputs.native_channel }}
-      DIGEST: ${{ needs.native-seal.outputs.digest }}
-      SEALED_EVIDENCE: ${{ needs.native-seal.outputs.evidence }}
-      VM_ATTEMPT: ${{ needs.native-exact-media.outputs.attempt }}
-      SECURITY_ATTEMPT: ${{ needs.native-security.outputs.attempt }}
-    steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
-        with:
-          egress-policy: audit
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: $/.github/actions/setup-nix
-        with:
-          job-profile: controller
-      - name: Generate a short-lived read-only authority token
-        id: review-token
-        uses: $/.github/actions/review-app-token
-        with:
-          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
-          private-key: ${{ secrets.DECIDER_KEY }}
-          reason: Native publication authority
-          permissions: |
-            contents: read
-            actions: read
-            pull-requests: read
-            administration: read
-            members: read
-      - name: Recheck evidence and update the public tag
-        env:
-          GH_TOKEN: ${{ steps.review-token.outputs.token }}
-          FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
-          REGISTRY_TOKEN: ${{ github.token }}
-        run: |
-          bash scripts/bluebuild/native-publication-evidence.sh
-          auth=$(mktemp -d "$RUNNER_TEMP/native-publication.XXXXXXXX")
-          trap 'rm -rf -- "$auth"' EXIT
-          export REGISTRY_AUTH_FILE="$auth/auth.json"
-          printf '%s' "$REGISTRY_TOKEN" | nix develop --file lib/ci-tools.nix shell --command \
-            skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
-          nix develop --file lib/ci-tools.nix shell --command python3 scripts/bluebuild/native-publication.py \
-            promote --profile "$PROFILE" --vm .bluebuild/native-production-evidence
-      - name: Retain public native channel evidence
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: native-developer-promoted-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .bluebuild/${{ needs.checks.outputs.native_channel }}-promoted.json
-          if-no-files-found: error
-          retention-days: 90
 
   native-stable-promote:
     name: Native production / Publish the verified native stable update channel
@@ -1538,16 +1434,3 @@ jobs:
         run: >-
           finite-ci-secrets-run release-set-publishing --
           python3 scripts/ci/execute-release-set.py commit-publication --proposal-hash "$PROPOSAL_HASH"
-
-  release-next-development:
-    name: Publish release / next-development
-    needs: release-publish
-    permissions:
-      contents: read
-      actions: read
-    uses: $/.github/workflows/delivery-health.yml
-    with:
-      after_publication: true
-    secrets:
-      DECIDER_KEY: ${{ secrets.DECIDER_KEY }}
-      DECIDER_CLIENT: ${{ secrets.DECIDER_CLIENT }}

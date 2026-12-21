@@ -1203,16 +1203,6 @@ class Costs(unittest.TestCase):
             self.assertEqual(sum(row['runnerSeconds'] for row in costs.aggregate([report])), 120)
         self.assertEqual(costs.job_role('reconcile', '.github/workflows/unrelated.yml'), 'unknown')
 
-    def test_reconciliation_upload_is_bounded_and_failure_safe(self):
-        import yaml
-        workflow = yaml.safe_load((ROOT / '.github/workflows/decision-proposals.yml').read_text())
-        upload = next(step for step in workflow['jobs']['reconcile']['steps']
-                      if step.get('name') == 'Retain bounded reconciliation costs including failures')
-        self.assertEqual(upload['if'], 'always()')
-        self.assertEqual(upload['with']['path'], '.bluebuild/reconciliation-costs.json')
-        self.assertEqual(upload['with']['if-no-files-found'], 'ignore')
-        self.assertEqual(upload['with']['retention-days'], 14)
-
     def test_exclusive_occupancy_measures_blocking_lower_bound_without_double_counting(self):
         report = self.observe()
         second = deepcopy(report['jobs'][0])

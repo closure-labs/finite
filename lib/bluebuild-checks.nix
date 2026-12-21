@@ -105,7 +105,6 @@ in {
     python3 tests/ci/github-api.py
     python3 tests/ci/publisher-health.py
     python3 tests/ci/release-readiness.py
-    python3 tests/ci/release-cycle.py
     python3 tests/ci/premerge-vm.py
     python3 tests/ci/vm-tools.py
     python3 tests/ci/vm-host.py
@@ -162,8 +161,6 @@ in {
     python3 tests/ci/publication-authority.py
     python3 tests/ci/release-set.py
     python3 tests/ci/prepare-release-set.py
-    python3 tests/ci/recovery-completion.py
-    python3 tests/ci/reconcile-decisions.py
     python3 tests/workstation/cleanup-brew.py
     python3 tests/workstation/recovery-backup.py
     python3 tests/ci/verify-attestation-subject.py

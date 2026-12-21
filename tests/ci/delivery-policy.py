@@ -136,6 +136,21 @@ class DeliveryPolicy(unittest.TestCase):
                      for rule in policy['rules'] if rule['type'] == 'merge_queue')
         self.assertGreaterEqual(queue, critical + 20)
 
+    def test_reusable_builder_accepts_only_active_profile_channel_pairs(self):
+        steps = workflow('image')['jobs']['build']['steps']
+        guard = next(step for step in steps if step.get('name') == 'Validate active image channel')
+        checkout = next(step for step in steps if step.get('uses', '').startswith('actions/checkout@'))
+        self.assertLess(steps.index(guard), steps.index(checkout))
+        self.assertNotIn('if', guard)
+        active = ('finite', 'finite-dev', 'finite-native')
+        profiles = (*active, 'finite-native-dev', '', '*')
+        for profile in profiles:
+            for channel in profiles:
+                with self.subTest(profile=profile, channel=channel):
+                    result = subprocess.run(['bash', '-eu', '-c', guard['run']], capture_output=True,
+                                            env={'PATH': os.environ['PATH'], 'PROFILE': profile, 'CHANNEL': channel})
+                    self.assertEqual(result.returncode == 0, profile in active and profile == channel)
+
     def test_profile_deadlines_preserve_approved_caps(self):
         limit = workflow('image')['jobs']['build']['timeout-minutes']
         for event in ('pull_request', 'merge_group', 'push', 'schedule', 'workflow_dispatch'):
@@ -189,7 +204,8 @@ class DeliveryPolicy(unittest.TestCase):
         self.assertEqual(checks['selection']['if'], "github.event_name == 'workflow_dispatch'")
         self.assertEqual(checks['native']['if'],
                          "github.event_name == 'workflow_dispatch' && github.repository == 'closure-labs/finite' && "
-                         "github.ref == 'refs/heads/main' && (inputs.target == 'finite-native' || inputs.target == 'finite-native-dev')")
+                         "github.ref == 'refs/heads/main' && inputs.target == 'finite-native'")
+        self.assertIn("channel=finite-native'", checks['native']['run'])
         self.assertEqual(jobs['gate']['env']['TRUSTED_PUBLICATION'],
                          "${{ github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && "
                          "github.event_name == 'workflow_dispatch' }}")
@@ -197,35 +213,28 @@ class DeliveryPolicy(unittest.TestCase):
     def test_obsolete_automatic_recovery_requests_stop_before_selection(self):
         build = workflow('build')
         events = build.get('on', build.get(True))
-        self.assertNotIn('recovery_revision', events['workflow_dispatch']['inputs'])
-        marker = events['workflow_dispatch']['inputs']['manual_recovery']
-        self.assertEqual(marker['type'], 'boolean')
-        self.assertIs(marker['default'], False)
+        inputs = events['workflow_dispatch']['inputs']
+        for obsolete in ('recovery_revision', 'manual_recovery', 'decision_request'):
+            self.assertNotIn(obsolete, inputs)
         steps = build['jobs']['impact']['steps']
-        guard = next(step for step in steps if step.get('name') == 'Validate decision reconciliation request')
-        self.assertLess(steps.index(guard), next(i for i, step in enumerate(steps) if step.get('id') == 'target'))
-        self.assertEqual(guard['env']['MANUAL_RECOVERY'], '${{ inputs.manual_recovery || false }}')
-        # Nix provides Bash on the build PATH, outside /bin and /usr/bin.
-        env = {'PATH': os.environ['PATH'],
-               'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_REPOSITORY': 'closure-labs/finite',
-               'GITHUB_REF': 'refs/heads/main', 'GITHUB_ACTOR': 'decider[bot]', 'DECISION_REQUEST': '',
-               'MANUAL_RECOVERY': 'false'}
+        guard = next(step for step in steps if step.get('name') == 'Reject bot build dispatches')
+        target = next(step for step in steps if step.get('id') == 'target')
+        self.assertLess(steps.index(guard), steps.index(target))
+        self.assertNotIn('if', guard)
+        for key in ('resume_run', 'resume_digest'):
+            self.assertIn(key, inputs)
+            self.assertEqual(target['env'][key.upper()], "${{ inputs." + key + " || '' }}")
+        env = {'PATH': os.environ['PATH'], 'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_ACTOR': 'cl-decider[bot]'}
 
         def allowed(**change):
             return subprocess.run(['bash', '-eu', '-c', guard['run']], env=env | change, capture_output=True).returncode == 0
 
         self.assertTrue(allowed(GITHUB_ACTOR='maintainer'))
-        self.assertTrue(allowed(GITHUB_EVENT_NAME='push'))
-        self.assertFalse(allowed())  # old unbound consolidation or scan refresh
-        self.assertFalse(allowed(MANUAL_RECOVERY='true'))
-        self.assertFalse(allowed(GITHUB_ACTOR='github-actions[bot]', MANUAL_RECOVERY='true',
-                                 RECOVERY_REVISION='b' * 40))
-        for marker in ('', 'false', '1', 'True'):
-            self.assertFalse(allowed(DECISION_REQUEST='a' * 64, MANUAL_RECOVERY=marker))
-        self.assertTrue(allowed(DECISION_REQUEST='a' * 64, MANUAL_RECOVERY='true'))
-        self.assertFalse(allowed(DECISION_REQUEST='a' * 64, MANUAL_RECOVERY='true', GITHUB_EVENT_NAME='push'))
-        self.assertFalse(allowed(MANUAL_RECOVERY='true', DECISION_REQUEST='invalid'))
-        self.assertFalse(allowed(MANUAL_RECOVERY='true', DECISION_REQUEST='a' * 64, GITHUB_REF='refs/heads/other'))
+        for event in ('push', 'merge_group', 'pull_request'):
+            self.assertTrue(allowed(GITHUB_EVENT_NAME=event))
+        self.assertFalse(allowed())
+        self.assertFalse(allowed(GITHUB_ACTOR='github-actions[bot]', RECOVERY_REVISION='b' * 40))
+        self.assertFalse(allowed(MANUAL_RECOVERY='true', DECISION_REQUEST='a' * 64))
 
     def test_audit_is_read_only_and_never_uses_update_credential(self):
         audit = workflow('repository-security')

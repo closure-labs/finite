@@ -2,7 +2,7 @@
 
 For Finite GNOME, follow the [Dakota pilot guide](dakota-physical-pilot.md)
 on spare hardware. The instructions below cover legacy images on x86-64 UEFI
-systems. Vintage and Native builds now run on demand and updates may pause.
+systems. Vintage and Native Stable builds run on demand and updates may pause.
 Back up your system before testing GNOME. GNOME requires a clean ISO installation.
 
 For the OSTree edition, choose
@@ -74,30 +74,19 @@ channels. Finite no longer supports converting an OSTree workstation to
 Native. For Finite GNOME, verify your backup and follow the
 [clean ISO installation guide](gnome-transition.md).
 
-## Switch an existing native installation to Finite Dev
+## Existing Native Dev installations
 
-On an existing native composefs installation, download the signed
-`finite-native-dev` deployment and review it before applying it.
-
-```bash
-sudo bootc switch --enforce-container-sigpolicy --download-only ghcr.io/closure-labs/finite:finite-native-dev
-sudo bootc status --verbose
-```
-
-Confirm the downloaded image is `finite-native-dev`, apply it, and reboot.
-
-```bash
-sudo bootc switch --from-downloaded
-sudo systemctl reboot
-```
-
-After reboot, check `bootc status` and `/usr/share/finite/profile.json` for the
-new image and the `bluefin-dx` foundation. Keep the previous deployment available
-until you have checked login and the hardware and applications you use.
+Builds and ISO uploads for `finite-native-dev` have ended. The published tag
+remains in place and receives daily security audits. The installed system
+will receive no new image fixes through that tag. Keep your working deployment
+and recovery media. To move to Finite GNOME, [back up your data and prepare
+for a clean ISO installation](gnome-transition.md). Do not use `bootc switch`
+to convert the system.
 
 ## Update your system
 
-Stage the next image on your current channel, review it, and reboot.
+When a new Vintage or Native Stable image is available on your current
+channel, stage it, review it and reboot.
 
 ```bash
 sudo bootc upgrade

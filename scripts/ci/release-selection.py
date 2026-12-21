@@ -90,7 +90,7 @@ def release_route(env):
             raise ValueError('Publication requires an approved proposal hash')
         if env.get('RELEASE_TARGET') != VINTAGE_PAIR:
             raise ValueError('Release recovery requires finite-vintage-pair')
-        if (any(env.get(key) for key in ('RESUME_RUN', 'RESUME_DIGEST', 'DECISION_REQUEST'))
+        if (any(env.get(key) for key in ('RESUME_RUN', 'RESUME_DIGEST'))
                 or any(env.get(key) == 'true' for key in
                        ('RECONCILE', 'DIAGNOSTIC_SECURITY', 'FORCE_QUALIFY'))):
             raise ValueError('Release recovery cannot be combined with image qualification options')
@@ -122,8 +122,6 @@ def main():
     if target == VINTAGE_PAIR and (os.environ.get('GITHUB_REPOSITORY') != 'closure-labs/finite'
                                    or os.environ.get('GITHUB_REF') != 'refs/heads/main'):
         raise ValueError('Paired Vintage builds require protected main')
-    if os.environ.get('DECISION_REQUEST') and target not in CHANNELS:
-        raise ValueError('Decision recovery requires a single Vintage channel')
     if target == CHECKS_ONLY and os.environ.get('FORCE_QUALIFY') == 'true':
         raise ValueError('Qualification requires an explicit image target')
     diagnostic = os.environ.get('DIAGNOSTIC_SECURITY', 'false')
@@ -137,7 +135,7 @@ def main():
     proposal, publication_only = release_route(os.environ)
     if publication_only:
         plan = {'checks': False, 'nix': False, 'profiles': [], 'native_profiles': []}
-    elif target in ('finite-native', 'finite-native-dev'):
+    elif target == 'finite-native':
         if (os.environ['GITHUB_EVENT_NAME'] != 'workflow_dispatch' or reconcile == 'true'
                 or os.environ.get('GITHUB_REPOSITORY') != 'closure-labs/finite'
                 or os.environ.get('GITHUB_REF') != 'refs/heads/main'):

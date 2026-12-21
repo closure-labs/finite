@@ -132,17 +132,12 @@ Optional `original-security-result.json` and `reuse-provenance.json` files remai
 
 An uncovered reused scan cannot become a new decision packet by assigning it the later transport run's timestamps. For uncovered Vintage findings the controller first checks for a paired pending proposal that covers the observed risk and supersedes the current ledger. That check also precedes consolidation from a single-profile scan. A match avoids redundant build work and grants no authority. Otherwise the controller reports that an operator must run a full two-profile build without resume inputs to produce a fresh native snapshot. A covered single-profile resumed scan needs no additional build or review request.
 
-Dispatch **Reconcile maintainer decisions** on main with
-`operation=resume-candidates` and no producer or decision inputs to recover
-at most one Vintage candidate. Automatic callbacks and scheduled audit replay have
-read-only Actions access and cannot request another build.
-
-The resume coordinator reconstructs the approved historical snapshot from its
-native Grype evidence at the recorded scan time, including CVSS omitted by older
-summary formats. This only selects build or rescan work. The publisher requires
-fresh native health and live authority independently. The coordinator checks
-admission's `decision.proposalHash` against the active leaf before claiming work
-and again before dispatch.
+The decision workflow has read-only Actions access on every trigger.
+It can collect evidence, replay missed public audits and propose decisions.
+Recovery requires a separate [manual Build Finite dispatch](../ci-and-releases.md)
+from current main. A retained Vintage candidate requires its original build
+run and exact digest. The publisher verifies fresh scan health and live
+candidate authority independently of the operator's request.
 
 ## Proposing rejection or revocation
 

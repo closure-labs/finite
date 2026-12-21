@@ -63,6 +63,8 @@ def main():
                 or not set(plan['profiles']) <= set(PROFILES)
                 or not isinstance(native, list) or not set(native) <= NATIVE_PRODUCTS):
             raise ValueError('Invalid initial selection')
+        if os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch' and native not in ([], ['finite-native']):
+            raise ValueError('Only Native stable can be dispatched')
         plan['profiles'] = sorted(set(plan['profiles']) | set(native))
         selected, evidence = refine(
             plan, os.environ['GITHUB_EVENT_NAME'],

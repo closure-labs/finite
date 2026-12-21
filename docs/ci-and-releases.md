@@ -62,20 +62,24 @@ the selected Nix/runtime contracts. A documentation-only change can skip the
 Nix aggregate. Missing comparison data selects full validation. Renames include
 both paths.
 
-**Vintage and Native builds require manual dispatch.** Main pushes still
+**Vintage and Native Stable builds require manual dispatch.** Main pushes
 check source changes, including recipe edits, release versions and security
 decisions. They skip legacy payload staging and image builds. Merging an
 approved release proposal still starts publication of the reviewed pair.
-Daily security audits continue on all four published channels. Operators must
-request rebuilds for new packages, base updates and security fixes.
+
+Native Dev production has ended. Build Finite rejects `finite-native-dev`
+and no longer uploads Native Dev ISOs or promotes that tag. Daily security
+audits continue on all four published channels. Request rebuilds for fixes
+on the remaining targets. For Native Dev users, follow the
+[clean GNOME installation guide](gnome-transition.md).
 
 | Manual action on protected main | Result |
 | --- | --- |
 | **Build Finite**, default `checks-only` | Run source checks without selecting any image or preparing a release |
 | **Build Finite**, target `finite-vintage-pair` | Qualify both Vintage profiles and prepare a paired proposal when the version is eligible |
 | **Build Finite**, target `finite-vintage` or `finite-vintage-dev` | Qualify one Vintage channel, also selectable as `finite` or `finite-dev` |
-| **Build Finite**, target `finite-native` or `finite-native-dev` | Qualify one Native channel with its own sealing and media checks |
-| **Reconcile maintainer decisions**, `operation=resume-candidates` | Recover at most one Vintage channel after candidate approval |
+| **Build Finite**, target `finite-native` | Qualify Native Stable with sealing, media and [publication checks](native-stable-promotion.md) |
+| **Build Finite**, one Vintage target with `resume_run` and `resume_digest` | Requalify an existing candidate from a trusted main build |
 
 For Vintage drift recovery, select `finite-vintage-pair` with `reconcile=true`.
 This limits the build to drifted Vintage channels and skips paired release
@@ -83,19 +87,25 @@ preparation. The previous `automatic` target is retired. Use the dedicated
 [Qualify Finite GNOME](../.github/workflows/dakota-pilot.yml) workflow for GNOME.
 
 For example, run `gh workflow run build.yml --ref main -f target=finite-vintage-dev`
-to qualify and publish Vintage Dev. Leave `manual_recovery` and
-`decision_request` at their defaults for direct builds. Only the Vintage
-candidate coordinator supplies both values to resume a reviewed decision.
-The upstream watcher can no longer request builds by revision. Operators
-must select a Native channel explicitly. Every publication requires current
-security evidence, applicable human decisions and successful qualification.
+to qualify and publish Vintage Dev. Build Finite rejects bot dispatches.
+The upstream watcher and the decision workflow cannot start legacy builds.
 
-Before rebuilding an older Vintage candidate, the coordinator checks for an
-open paired candidate review from a build of the current main revision. It
-defers only the channel whose fresh scan matches that proposal and shows new
-or worsened findings for the current build inputs. A compatible retained
-candidate can still resume through its existing checks. Run recovery again
-for the next channel. A published audit cannot authorize a candidate build.
+To recover a reviewed Vintage candidate, check for a completed publication,
+an active publisher or a newer pending candidate review before starting work.
+Wait for an active publisher to finish. On current `main`, select a single
+Vintage target and supply both the original **Build Finite** run ID in
+`resume_run` and its exact `sha256:` image digest in `resume_digest`. Use the
+digest in the original image evidence. Tags and artifact hashes are invalid.
+
+The [resume verifier](../scripts/bluebuild/publication.py) checks the origin,
+source ancestry, current build inputs and image identity. If the original
+image evidence has expired or inputs changed, request a fresh build. A
+missing or expired reusable scan can trigger a fresh scan of the same
+digest. Use `finite-vintage-pair` without resume inputs when a new paired
+review is needed. For Native Stable, request a fresh `finite-native` build.
+Every publication still requires current security evidence, applicable human
+decisions and successful qualification. A public audit cannot authorize a
+candidate.
 
 Governed workflow, signing, policy and tooling updates require an eligible
 submitter as well as human review. Official Dependabot remains the author of
@@ -328,10 +338,11 @@ Review the exact recipe changes in a PR through the protected queue.
 Recipe pins, the resolver, the updater workflow and trust policy remain
 release inputs for in-flight Vintage qualifications.
 After merge, use **Build Finite** on main for each intended target.
-For example, run `gh workflow run build.yml --ref main -f target=finite-native-dev`
-to qualify Native Dev. Each channel still requires its own publication
-checks. To inspect Vintage delivery against approved inputs and public
-aliases locally, run the following read-only check.
+For example, run `gh workflow run build.yml --ref main -f target=finite-native`
+to qualify Native Stable after a Classic update. Updating the DX recipe
+leaves the published Native Dev tag unchanged. To inspect Vintage delivery
+against approved inputs and public aliases locally, run the following
+read-only check.
 
 ```bash
 nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py reconcile
@@ -467,25 +478,25 @@ entry through the protected queue.
    publication; see [Durable releases](workstation-qualification.md#durable-releases).
    Do not publish a separate `vVERSION` release before installer qualification.
 
-After a stable pair publishes successfully, **Delivery and decision pipeline
-health** opens a PR for the next patch's development version, for example
-`0.8.1` → `0.8.2-dev`. It checks that both stable pages are published, include
-signed-checksum assets, and resolve to the same source commit. A partial stable
-release cannot start the cycle. The PR changes only `VERSION` and `CHANGELOG.md`,
-adding the development notice and an initial versioned entry. It must pass the
-normal queue. To retry a missed development PR, run
-`gh workflow run delivery-health.yml --ref main`. Scheduled runs only monitor health.
-Once merged, dispatch **Build Finite** with `target=finite-vintage-pair` to qualify
-both images and prepare a separate paired prerelease proposal for review.
+Vintage publication and health checks leave `VERSION` and `CHANGELOG.md`
+unchanged. To start another Vintage development cycle, verify that both
+stable releases are public, include `SHA256SUMS` and `SHA256SUMS.bundle.json`,
+and have tags that resolve to the same commit. Recover a partial pair first.
+Open a PR that changes `VERSION` to the next development version (for example,
+`0.8.1` → `0.8.2-dev`) and updates the development notice and versioned entry
+in `CHANGELOG.md`. Preserve pending changes under Unreleased. After the PR
+passes review and merges through the queue, dispatch **Build Finite** with
+`target=finite-vintage-pair` to qualify both images and prepare a separate
+paired prerelease proposal for review.
 
 Prereleases set GitHub's `prerelease` flag and explicitly disable `make_latest`
 through the [GitHub release API](https://docs.github.com/en/rest/releases/releases#create-a-release).
 They retain the stable publisher's live human authority, security admission,
-signatures, immutable assets and recovery journal. Publishing a prerelease does
-not bump the version again. Each development version identifies one immutable
-pair; subsequent development commits do not replace its tags or assets. The
-six-hourly observer and manual health dispatch reconcile missed completion events.
-The existing published `0.8.1` pair permits the initial `0.8.2-dev` preparation.
+signatures, immutable assets and recovery journal. Each development version
+identifies one immutable pair. Subsequent development commits leave those
+tags and assets in place. The six-hourly observer and manual health dispatch
+report publisher status and any recovery needs.
+
 A manually reviewed version bump may skip a reserved development version, such
 as `0.8.2-dev` → `0.8.3-dev`. Preparation requires the latest earlier stable patch
 in the same major/minor series to have a complete published pair. It discovers
@@ -613,7 +624,7 @@ use comma-separated supported channel names or `all` for a broader rollout.
 Preservation, predecessor ISO reuse and pruning apply only to selected
 channels while the preservation switch is enabled. ISO pruning runs after
 successful **Build Finite** dispatches on `main`. It skips `checks-only`
-and both Native targets.
+and Native runs, including historical Native Dev runs.
 To retry, dispatch [Maintain trusted CI caches](../.github/workflows/cache-maintenance.yml)
 on `main`. Pruning requires two newer verified generations of the same profile.
 
@@ -958,9 +969,9 @@ describes the producer, archive checks and per-run provenance.
 Protected-main OSTree qualification installs the exact signed candidate under
 Secure Boot with encrypted storage and enforcing SELinux. It verifies Nix and
 Home Manager on fresh install and tests upgrade and rollback when a predecessor
-exists. The native lane seals the root and boots its exact installer; the
-native developer channel additionally checks graphical unlock, scans and signs
-the published digest. PR and merge-group jobs run without registry-write or
+exists. Native Stable seals the root, boots its exact installer, verifies
+graphical unlock and requires a scan and signature for the published digest.
+PR and merge-group jobs run without registry-write or
 signing credentials. Explicit diagnostic branch builds stay unprivileged and
 do not supply production release evidence.
 
@@ -976,11 +987,10 @@ Its read-only publisher monitor and its separate issue reporter run independentl
 The summary links the latest recorded qualification and promotion for
 all four channels and reports failing jobs. Manual channels have no promotion
 deadline. Missing signed public audits still trigger alerts. Native Stable
-and Native Dev report observed VM and promotion jobs
-from the same bounded main build history, with links to exact run attempts. The
-latest run's phase states appear alongside older successful observations, so a
-skipped phase remains separate from the last recorded success. Check the
-published-image audit for public tag digests.
+and historical Native Dev results link to exact VM and promotion attempts
+in the same bounded main build history. If the latest run skipped a phase,
+the summary still shows the last success. Check the published-image audit
+for public tag digests.
 Publisher identity artifacts bind each execution to its merged proposal, payload,
 version and native run attempt before preparation transfers. Health verifies the
 native artifact binding, SHA-256 and bounded JSON before reporting queued,

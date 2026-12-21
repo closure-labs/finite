@@ -180,28 +180,14 @@ class Premerge(unittest.TestCase):
         self.assertEqual(workflow('build')['jobs']['release-sign']['environment'], 'release')
         jobs = workflow('delivery-health')['jobs']
         health = jobs['reconcile']['steps']
-        self.assertNotIn('health', jobs)
-        def permissions(step_id):
-            step = next(step for step in health if step.get('id') == step_id)
-            self.assertEqual(step['uses'], '$/.github/actions/review-app-token')
-            return dict(line.strip().split(': ') for line in step['with']['permissions'].splitlines() if line.strip())
-        observer = permissions('health-token')
-        self.assertEqual(observer['actions'], 'read')
-        self.assertNotIn('issues', observer)
+        self.assertNotIn('release-next-development', workflow('build')['jobs'])
+        scopes = {step['id']: yaml.safe_load(step['with']['permissions'])
+                  for step in health if step.get('uses') == '$/.github/actions/review-app-token'}
+        read_only = {'contents': 'read', 'pull-requests': 'read', 'actions': 'read'}
+        self.assertEqual(scopes, {'health-token': read_only, 'review-token': {**read_only, 'issues': 'write'}})
         self.assertFalse(any('reconcile-delivery.py' in step.get('run', '') for step in health))
         monitor = next(step for step in health if step.get('name', '').startswith('Report audit'))
         self.assertIn('always()', monitor['if'])
-        issue_token = permissions('review-token')
-        self.assertEqual(issue_token['actions'], 'read')
-        self.assertEqual(issue_token['issues'], 'write')
-        self.assertNotIn('workflow_run', workflow('delivery-health')[True])
-        followup = workflow('build')['jobs']['release-next-development']
-        self.assertEqual(followup['needs'], 'release-publish')
-        self.assertTrue(followup['with']['after_publication'])
-        self.assertIn('!inputs.after_publication', jobs['reconcile']['if'])
-        self.assertIn('inputs.after_publication', jobs['next-development']['continue-on-error'])
-        self.assertEqual(issue_token['contents'], 'read')
-        self.assertNotIn('packages', issue_token)
 
 
 if __name__ == '__main__':

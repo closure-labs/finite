@@ -46,9 +46,9 @@ stays unchanged.
 For a security update, confirm the release includes the relevant fix. Review
 the tag, commit and checksum, then submit only `sources/bootc-runtime.json`
 through the protected PR queue. After merge, dispatch **Build Finite** on
-`main` separately for `finite-native` and `finite-native-dev` to qualify the
-affected channels. See [stable promotion](native-stable-promotion.md) for the
-installer checks.
+`main` with `target=finite-native` to qualify Native Stable. See
+[stable promotion](native-stable-promotion.md) for the installer checks.
+Native Dev builds have been retired.
 
 ## Related components
 

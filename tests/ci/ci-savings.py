@@ -35,18 +35,16 @@ class Savings(unittest.TestCase):
                 self.assertEqual(log.read_text().splitlines() if log.exists() else [],
                                  ['apt-get update', 'apt-get install --no-install-recommends -y ' + ' '.join(missing)] if missing else [])
 
-    def test_health_monitor_runs_on_schedule_or_request_and_release_only_starts_next_cycle(self):
+    def test_health_monitor_runs_only_on_schedule_or_request(self):
         data = workflow('delivery-health')
         triggers = data.get('on', data.get(True))
-        self.assertEqual(set(triggers), {'schedule', 'workflow_dispatch', 'workflow_call'})
+        self.assertEqual(triggers, {'schedule': [{'cron': '47 */6 * * *'}], 'workflow_dispatch': None})
+        self.assertEqual(set(data['jobs']), {'reconcile'})
         guard = data['jobs']['reconcile']['if']
         self.assertIn("github.repository == 'closure-labs/finite'", guard)
         self.assertIn("github.ref == 'refs/heads/main'", guard)
-        self.assertIn('!inputs.after_publication', guard)
+        self.assertIn("vars.FINITE_REVIEW_APP_ID != ''", guard)
         self.assertNotIn('github.event_name', guard)
-        retry = data['jobs']['next-development']['if']
-        self.assertIn("(inputs.after_publication == true || github.event_name == 'workflow_dispatch')", retry)
-        self.assertNotIn('schedule', retry)
         steps = data['jobs']['reconcile']['steps']
         self.assertEqual(sum(s.get('uses') == '$/.github/actions/setup-nix' for s in steps), 1)
         token = next(s for s in steps if s.get('id') == 'health-token')['with']

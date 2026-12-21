@@ -204,7 +204,7 @@ class Controller(unittest.TestCase):
         with mock.patch.object(mod, 'api', side_effect=ValueError('read failed')):
             self.assertTrue(mod.callback_work('workflow_run', event)['needed'])
 
-    def test_callback_workflow_gates_setup_and_keeps_failure_cost_upload(self):
+    def test_callback_workflow_gates_setup_and_credentials(self):
         import yaml
         steps = yaml.safe_load((ROOT / '.github/workflows/decision-proposals.yml').read_text())['jobs']['reconcile']['steps']
         probe = next(step for step in steps if step.get('id') == 'callback')
@@ -214,8 +214,6 @@ class Controller(unittest.TestCase):
             if step.get('uses') == '$/.github/actions/setup-nix' or step.get('id') == 'review-token' \
                     or step.get('name') in ('Resolve declared review App credentials', 'Propose findings or reconcile approved decisions'):
                 self.assertIn("steps.callback.outputs.needed == 'true'", step['if'])
-        upload = next(step for step in steps if step.get('name', '').startswith('Retain bounded reconciliation'))
-        self.assertEqual(upload['if'], 'always()')
 
     def test_audit_replay_is_scheduled_under_the_same_eligible_job_lock(self):
         import yaml
@@ -795,7 +793,7 @@ touch scanned
         dispatch.assert_not_called()
         propose.assert_not_called()
 
-    def test_manual_recovery_is_the_only_action_write_path(self):
+    def test_decision_workflow_cannot_dispatch_legacy_builds(self):
         import yaml
         document = yaml.safe_load((ROOT / '.github/workflows/decision-proposals.yml').read_text())
         events = document[True]
@@ -804,18 +802,18 @@ touch scanned
         condition = document['jobs']['reconcile']['if']
         self.assertNotIn("workflow_run.event == 'push'", condition)
         self.assertIn("workflow_run.name == 'Audit published image security'", condition)
-        operation = events['workflow_dispatch']['inputs']['operation']
-        self.assertEqual(operation['default'], 'reconcile')
-        self.assertEqual(operation['options'], ['reconcile', 'resume-candidates'])
-        steps = document['jobs']['reconcile']['steps']
-        permissions = next(step['with']['permissions'] for step in steps if step.get('id') == 'review-token')
-        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.operation == 'resume-candidates' && 'write' || 'read'", permissions)
-        script = next(step['run'] for step in steps if 'DECISION_OPERATION' in step.get('env', {}))
-        self.assertEqual(script.count('reconcile-decisions.py'), 1)
-        recovery = script.split('if [[ $DECISION_OPERATION == resume-candidates ]]; then')[1].split('\nfi')[0]
-        self.assertIn('$GITHUB_EVENT_NAME == workflow_dispatch && -z $PRODUCER_RUN', recovery)
-        self.assertIn('reconcile-decisions.py', recovery)
-        self.assertIn('exit 0', recovery)
+        inputs = events['workflow_dispatch']['inputs']
+        self.assertEqual(set(inputs), {'producer_run', 'disposition', 'rationale', 'audit_scope', 'decision_hash'})
+        self.assertEqual(inputs['disposition']['options'], ['accepted', 'rejected', 'revoked'])
+        job = document['jobs']['reconcile']
+        self.assertEqual(job.get('permissions', document['permissions'])['actions'], 'read')
+        tokens = [yaml.safe_load(step['with']['permissions']) for step in job['steps']
+                  if step.get('uses') == '$/.github/actions/review-app-token']
+        self.assertEqual([token['actions'] for token in tokens], ['read'])
+        script = next(step['run'] for step in job['steps'] if 'PRODUCER_RUN' in step.get('env', {}))
+        self.assertNotIn('reconcile-decisions.py', script)
+        for operation in ('revoke', 'collect --native-build-scan', 'collect --run', 'replay-audits'):
+            self.assertIn('decision-controller.py ' + operation, script)
 
     def test_producer_scope_cannot_be_overridden_in_packet_validation(self):
         document = proposal()

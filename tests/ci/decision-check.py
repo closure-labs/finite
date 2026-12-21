@@ -533,7 +533,7 @@ class Checks(unittest.TestCase):
                      'scripts/bluebuild/publication.py', 'scripts/ci/release_readiness.py',
                      'automation/github/repository-security.json'):
             self.assertTrue(mod.governed(path), path)
-        for boundary in ('verify-security-admission.py', 'reconcile-decisions.py',
+        for boundary in ('verify-security-admission.py', 'decision-controller.py',
                          'verify-attestation-subject.py', 'inventory-evidence.py'):
             self.assertTrue(mod.governed('scripts/ci/' + boundary))
         self.assertTrue(mod.governed('scripts/ci/decision_revocation.py'))

@@ -1,7 +1,7 @@
 # Maintainer decision App
 
-CL Decider creates human decision PRs, verifies Super Admin authority and resumes
-approved builds. closure-labs owns the App; it runs through GitHub Actions.
+CL Decider creates human decision PRs and verifies Super Admin authority.
+closure-labs owns the App. It runs through GitHub Actions.
 Start with [security review](security-review.md) to approve a proposal.
 
 ## Register or configure the App
@@ -22,8 +22,10 @@ https://github.com/organizations/closure-labs/settings/apps/new and these settin
 The reviewed machine-readable manifest is
 `automation/github/apps/maintainer-decisions.json`. Administration read permits
 checking each reviewer's current effective repository role. Organization Members read
-permits live verification of the private `closure-labs/super-admins` team. Actions write permits
-resuming retained candidates. Checks write provides the required check's distinct
+permits live verification of the private `closure-labs/super-admins` team.
+The [CI execution admission worker](ci-execution-admission.md) needs Actions
+write to approve eligible runs. The decision workflow requests only Actions
+read and cannot dispatch builds. Checks write provides the required check's distinct
 App identity. Contents/PR write creates bot-authored proposals; Issues write maintains
 the single health issue. No Workflows write, secrets access, or signing key access.
 Keep cl-sec-audit read-only; its repository settings audit uses a separate App.
