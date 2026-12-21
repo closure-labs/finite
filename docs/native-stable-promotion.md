@@ -83,8 +83,11 @@ Moving to Finite GNOME requires a [clean ISO installation](gnome-transition.md).
 
 ## Revoke a published stable ISO
 
-After stable promotion, Decider opens a follow-up pull request with a withdrawal
-proposal under `automation/decisions/native-iso/<canonical-hash>.json`. Confirm
+After a manual Build Finite run on protected main, the reconciler checks for a
+published stable ISO even if the run failed or was cancelled. An upload can
+finish before the final receipt is recorded. When it verifies the publication,
+Decider opens a withdrawal proposal under
+`automation/decisions/native-iso/<canonical-hash>.json`. Confirm
 that its production run, qualification attempt, artifact ID, archive digest,
 ISO SHA-256, and OCI digest identify the published media you intend to withdraw.
 

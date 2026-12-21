@@ -158,11 +158,10 @@ with 2 vCPUs, 3072 MiB memory and a 3072 MiB host reserve. The receipt carries
 [First console attempt](https://github.com/closure-labs/finite/actions/runs/46051724775)
 [Console acceptance receipt](https://github.com/closure-labs/finite/actions/runs/46062576108/artifacts/15233010426)
 
-To compare importer bytes on two ephemeral runners, manually dispatch
-`native-production-validation.yml` at `qualification/native-production-readiness`.
-This check uses no signing credentials. It can diagnose a pinned executable
-mismatch before a production run. The signing job requires the reviewed
-executable hash and version even when the Nix output path agrees.
+The two-runner importer comparison has been retired. During a Native build,
+[qualification](../.github/workflows/native-qualification-inputs.yml) verifies
+the cached importer or rebuilds the locked derivation. The signing job requires
+the reviewed executable hash and version even when the Nix output path agrees.
 
 Parallel and serial builds of `bootc 1.17.1` both produced different
 executable hashes from the same respective Nix derivations. The ELF

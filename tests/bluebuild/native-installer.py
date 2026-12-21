@@ -841,20 +841,16 @@ class Media(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'distinct boot of the same production UKI'):
                     qualify([], Path('.'), Path('.'), 'recovery', proof, baseline)
 
-    def test_production_workflow_keeps_branch_readiness_outside_signing(self):
+    def test_production_workflow_requires_protected_main_for_signing(self):
         import yaml
 
-        readiness = yaml.safe_load((ROOT / '.github/workflows/native-production-validation.yml').read_text())
-        self.assertEqual(list(readiness['jobs']), ['importer-readiness'])
-        self.assertIn("github.ref == 'refs/heads/qualification/native-production-readiness'",
-                      readiness['jobs']['importer-readiness']['if'])
         document = yaml.safe_load((ROOT / '.github/workflows/build.yml').read_text())
         self.assertEqual(document['permissions'], {'contents': 'read'})
         dispatch = document.get('on', document.get(True))['workflow_dispatch']
         self.assertNotIn('graphical_unlock', dispatch['inputs'])
         jobs = {name.removeprefix('native-'): job for name, job in document['jobs'].items()
                 if name.startswith('native-')}
-        for name in ('root', 'seal', 'exact-media', 'security', 'attest', 'registry-sign', 'promote'):
+        for name in ('root', 'seal', 'exact-media', 'security', 'attest', 'registry-sign', 'promote', 'stable-promote'):
             self.assertIn("github.ref == 'refs/heads/main'", jobs[name]['if'])
         seal = jobs['seal']
         self.assertEqual(seal['environment'], 'boot-signing')
@@ -934,7 +930,7 @@ class Media(unittest.TestCase):
     def test_disposable_native_workflows_are_retired(self):
         workflows = ROOT / '.github/workflows'
         for name in ('native-iso', 'native-iso-validation', 'native-lifecycle-validation',
-                     'native-migration-rehearsal'):
+                     'native-migration-rehearsal', 'native-production-validation'):
             self.assertFalse((workflows / f'{name}.yml').exists(), name)
         self.assertFalse((self.directory / 'hosted-validation.sh').exists())
 
