@@ -49,9 +49,16 @@ For Native, dispatch the same Native target again after its approval merges.
 Start these requests from current main. Older workflow attempts use the old
 review policy. See the [manual build options](ci-and-releases.md).
 
-## Test a native developer remediation
+## Check a remediation
 
-To check a remediation before merging it, dispatch **Validate remediation prerequisites** on the fix branch with `native_dev_root` enabled. The `diagnostic-finite-native-dev-RUN-ATTEMPT` artifact contains the scan result and source provenance for the exact unpublished root manifest. Compare its observations with the last accepted developer scan. Production sealing adds boot artifacts and changes the manifest digest. The protected `Build Finite` workflow scans that sealed digest on `main` before signing and promotion.
+For the published GNOME pilot, run [Verify published Finite GNOME integrity](../.github/workflows/dakota-published-audit.yml)
+on `main` with `inventory` enabled to scan the signed origin. For Home Manager
+changes, compare the [installed closures from both qualification guests](gnome-closure-verification.md).
+
+The Native Dev branch diagnostic has been retired. Native candidate scans
+still run against sealed images on protected `main`. For an unpublished Vintage
+image, run **Build Finite** on the fix branch with `diagnostic_security` enabled
+and select one Vintage target. This diagnostic grants no publication approval.
 
 ## Find a waiting decision
 

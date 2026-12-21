@@ -195,8 +195,6 @@ in {
     python3 tests/ci/xinux-cache.py
     python3 tests/ci/prune-ci-caches.py
     python3 tests/ci/delivery-policy.py
-    python3 tests/ci/remediation-preflight.py
-    python3 tests/ci/security-ownership.py
     python3 tests/ci/security-remediation-diff.py
     python3 tests/ci/go-desktop-evidence.py
     python3 tests/ci/cosign-runtime.py
