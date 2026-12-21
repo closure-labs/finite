@@ -20,7 +20,7 @@ GOVERNED_FILES = {'flake.nix', 'flake.lock', 'cosign.pub', '.github/CODEOWNERS',
                   '.github/zizmor.yml', 'zizmor.yml', '.zizmor.yml', 'scripts/ci/decision-authority.py',
                   'scripts/ci/decision-check.py', 'scripts/ci/decision-controller.py',
                   'scripts/ci/approved-baseline.py', 'scripts/ci/reuse-candidate-security.py',
-                  'scripts/ci/repository-security-audit.py', 'scripts/ci/legacy-release-boundary.py', 'scripts/ci/create-release-draft.sh'}
+                  'scripts/ci/repository-security-audit.py'}
 
 
 def governed(path):

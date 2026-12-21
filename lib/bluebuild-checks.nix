@@ -156,7 +156,6 @@ in {
     python3 tests/ci/decision-controller.py
     python3 tests/ci/decision-packets.py
     python3 tests/ci/decision-health.py
-    python3 tests/ci/legacy-release-boundary.py
     python3 tests/ci/security-admission.py
     python3 tests/ci/security-integrations.py
     python3 tests/ci/publication-authority.py
@@ -171,7 +170,6 @@ in {
     python3 tests/ci/ci-savings.py
     python3 tests/ci/release-origin.py
     python3 tests/ci/execute-release-set.py
-    python3 tests/ci/release-recovery.py
     python3 tests/ci/image-identity.py
     python3 tests/ci/qualification-dependencies.py
     python3 tests/ci/functional-selection.py

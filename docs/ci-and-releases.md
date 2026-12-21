@@ -180,9 +180,6 @@ records the actual executable paths and hashes, package versions and firmware
 hashes; legacy apt contexts remain readable and different contexts cannot reuse
 qualification. Changing this tooling requires fresh VM evidence.
 
-The [archived provisioning benchmark](../archive/workflows/benchmark-vm-tools.yml)
-compared apt and Nix VM tool setup with three cold and warm repetitions per lane.
-
 Contract checks declare separate source inputs for home integration, Nix lifecycle,
 firmware/ISO editors, dependency updates, workflow lint and repository policy.
 The full `.#ci-checks` aggregate remains required. Changes outside a group's
@@ -620,8 +617,7 @@ ruleset=$(jq -er '.main.ruleset_id' automation/github/repository-security.json) 
 
 Use **Qualify Finite GNOME** on `main` for an isolated validation and
 **Verify published Finite GNOME integrity** for read-only public checks.
-The [benchmark workflows](../archive/workflows) are archived. Legacy builds
-require manual dispatch. Measure current job costs with
+Legacy builds require manual dispatch. Measure current job costs with
 [Observe workflow costs](../.github/workflows/workflow-costs.yml).
 
 ## SecretSpec and local tasks
@@ -730,7 +726,7 @@ into `GH_TOKEN` only for the controlled tag/draft child. It needs repository
 contents write and workflows write for a frozen source whose workflow files
 differ from current main. Signing keys and the original token variable are
 absent from that child. Local use resolves the same profile through pass; it
-never resolves during ordinary shell startup. Historical per-channel draft recovery is archived. Use the [paired publication
+never resolves during ordinary shell startup. Use the [paired publication
 recovery procedure](release-set-controller.md#upload-and-publication-recovery)
 for current releases.
 

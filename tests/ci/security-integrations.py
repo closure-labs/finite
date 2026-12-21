@@ -31,6 +31,21 @@ def permissions(step):
 
 
 class Integrations(unittest.TestCase):
+    def test_retired_entry_points_cannot_be_dispatched(self):
+        for name in ('release.yml', 'release-recovery.yml'):
+            self.assertFalse((WORKFLOWS / name).exists())
+        for name in ('create-release-draft.sh', 'release-recovery.py', 'legacy-release-boundary.py'):
+            self.assertFalse((ROOT / 'scripts/ci' / name).exists())
+
+    def test_only_bounded_reuse_service_receives_public_bot_login(self):
+        workflow = (ROOT / '.github/workflows/publication.yml').read_text()
+        security = workflow.split('\n  security:', 1)[1].split('\n  attest:', 1)[0]
+        self.assertIn('FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}', security)
+        self.assertIn('GITHUB_SHA,FINITE_REVIEW_BOT_LOGIN', security)
+        self.assertIn('--setenv=FINITE_REVIEW_BOT_LOGIN', security)
+        scanner = (ROOT / 'scripts/bluebuild/security-run.sh').read_text()
+        self.assertNotIn('--setenv=FINITE_REVIEW_BOT_LOGIN', scanner)
+
     def test_codeql_has_one_actions_python_matrix_per_event(self):
         entries = []
         for path in WORKFLOWS.glob('*.yml'):

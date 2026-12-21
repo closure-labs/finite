@@ -42,12 +42,6 @@ remain accepted risk; they are not asserted fixed or harmless. This qualificatio
 covers the standard channel only. Next and development channels need their own
 exact-candidate security, signing and VM receipts; they do not hold standard back.
 
-The Doppler pilot's exact public OIDC claims passed in run38452109711, but no
-Doppler workspace was ever created. The pilot was retired in November 2026: the
-`doppler-pilot` environment and the DopplerHQ action allowlist entry were removed,
-and the [setup guide](../archive/docs/doppler-pilot-setup.md) is archived.
-Production credentials remain in their protected GitHub environments.
-
 ## Historical candidate identity correction
 
 PR #152 merged at `31cdca7ffc15b537613d0f694191fcf8e06c1f4f` after

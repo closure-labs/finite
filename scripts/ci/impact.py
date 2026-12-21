@@ -92,10 +92,6 @@ QUALIFICATION_ONLY = {
     'scripts/bluebuild/unlock-vm.py',
     'scripts/bluebuild/release-evidence.py', '.github/workflows/qualification.yml',
     'scripts/ci/release-request.py',
-    # These reviewed helpers only transport/sign already qualified release
-    # packets; they are not image payload or ISO/VM qualification inputs.
-    'scripts/ci/release-recovery.py', 'scripts/ci/create-release-draft.sh',
-    '.github/workflows/release-recovery.yml',
     'scripts/ci/vm_tools.py', 'scripts/ci/vm-host.py', '.github/actions/setup-vm-tools/action.yml',
     # Read-only cost observation does not build images or qualify candidates.
     # Keep this explicit so new CI helpers still take the conservative path.
@@ -252,7 +248,6 @@ def product_plan(paths, pins=frozenset(), *, native_jobs_changed=True):
             '.github/dependabot.yml', '.github/workflows/update-foundation.yml',
             '.github/workflows/update-flake-lock.yml', '.github/workflows/update-determinate-nix.yml',
             '.github/workflows/queue-dependabot.yml',
-            '.github/workflows/release.yml',
             '.github/workflows/desktop-security-evidence.yml',
             'scripts/ci/go-binary-evidence.go', 'scripts/ci/go-binary-evidence_test.go',
             'scripts/ci/go-desktop-evidence.py',

@@ -79,32 +79,10 @@ must verify and extract the large preserved archive; do not fetch it locally.
 
 ## Warmed source cache measurement
 
-This source lane remains an explicit experiment. Prefer an existing
-`nix-sources-v1-Linux-X64-LOCK` cache from a trusted main job that explicitly
-selected `cache-mode: optimized`. The initial rollout's main selection job seeded
-the current lock before the default was refined. Automatic small jobs now skip
-Actions restoration and saving. If a future lock has no source snapshot, one
-initial main benchmark can seed it through its optimized jobs; count misses as
-seeding, then measure after the exact current-lock snapshot exists.
-Confirm that cache using the Actions listing, then run at a fixed main revision:
-
-```bash
-gh cache list --repo closure-labs/finite --ref refs/heads/main --limit 100
-gh workflow run benchmark-ci-cache.yml --repo closure-labs/finite --ref main
-```
-
-Require all 27 jobs and the aggregate to pass. All nine optimized measurements
-must restore the source cache; compare matching source, locks, Nix version and
-tool closures. Record runner-image versions, setup plus cold realization, warm
-realization, transfer bytes and complete job time, including source-cache save
-overhead. Restore source downloads before realizing the SecretSpec resolver, so
-hits can also benefit its initial evaluation/download work. The shared setup
-validates public bootstrap inputs first and performs canonical SecretSpec export
-after restoration; credentials remain scoped to later commands. The SQLite CLI
-has a verified 15-second lock wait for both restoration and post-job snapshots;
-permanent schema locks still fail. Keep the
-source lane only when complete job benefit exceeds restore/save overhead. The
-completed three-repetition experiment selected no Actions cache for small jobs.
+The [three-repetition experiment](https://github.com/closure-labs/finite/blob/953d13fbe22b1507c19efd6a9558a9e4bcc373d4/docs/ci-rollout.md#warmed-source-cache-measurement)
+selected no Actions cache for small jobs. The benchmark has been retired.
+Use [workflow costs](../.github/workflows/workflow-costs.yml) to measure
+current setup and job time.
 
 ## Predecessor ISO reuse on finite-next
 
