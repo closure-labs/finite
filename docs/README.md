@@ -6,6 +6,7 @@
 - [Verify the pilot ISO and install with either Nix provider](dakota-physical-pilot.md#download-verify-and-install-dakota)
 - [Activate the desktop and check Nix](dakota-physical-pilot.md#first-desktop-login)
 - [Customize Home Manager](configuration.md#your-personal-configuration)
+- [Test Flatpak and Homebrew offline](application-sources.md#launch-an-isolated-flatpak-offline)
 - [Recover a failed activation](troubleshooting.md#finite-gnome-nix-recovery)
 - [Test hardware and record a result](dakota-physical-pilot.md#record-the-result)
 
