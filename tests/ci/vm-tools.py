@@ -88,7 +88,7 @@ class Tools(unittest.TestCase):
         self.assertEqual(str(sha.call_args_list[0].args[0]), '/fixture/fw/OVMF_CODE_4M.secboot.fd')
 
     def test_workflows_share_tools(self):
-        for name in ('image', 'qualification', 'vm-acceptance'):
+        for name in ('image', 'qualification'):
             value = yaml.safe_load((ROOT / '.github/workflows' / (name + '.yml')).read_text())
             uses = [step.get('uses') for job in value['jobs'].values() for step in job.get('steps', [])]
             self.assertIn('$/.github/actions/setup-vm-tools', uses)

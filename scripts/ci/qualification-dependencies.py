@@ -29,7 +29,7 @@ assign(('iso-generation', 'vm-acceptance'), '''
 files/installer/Containerfile files/installer/install_finite_fstab
 sources/bluebuild-installer.json
 scripts/bluebuild/iso.sh scripts/bluebuild/prepare-installer.sh
-.github/workflows/iso.yml .github/actions/setup-vm-tools/action.yml
+.github/actions/setup-vm-tools/action.yml
 lib/vm-tools.nix scripts/ci/vm_tools.py
 ''')
 assign(('iso-generation', 'vm-acceptance', 'policy'), '''
@@ -69,7 +69,7 @@ files/system/usr/libexec/finite/run-firstboot-rpm-ostree
 files/system/usr/libexec/finite/wifi-ac-power
 ''')
 assign(('vm-acceptance',), '''
-.github/workflows/vm-acceptance.yml scripts/bluebuild/vm-acceptance.sh
+scripts/bluebuild/vm-acceptance.sh
 scripts/bluebuild/check-vm-desktop.py scripts/bluebuild/check-vm-dev.py
 scripts/bluebuild/check-vm-encryption.sh
 scripts/bluebuild/check-vm-gdm-labels.sh scripts/bluebuild/check-vm-mok.sh

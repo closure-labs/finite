@@ -130,6 +130,7 @@ class ReleaseEvidence(unittest.TestCase):
                              'updateChannel': 'ghcr.io/closure-labs/finite:finite',
                              'installer': {'finiteRevision': 'd' * 40}}
         self.acceptance = {'candidate': self.image, 'profile': 'finite',
+                           'qualifiedIso': {'installer': self.installation['installer'].copy()},
                            'accepted': True, 'secureBoot': True, 'encryptedRoot': True, 'revision': 'd' * 40,
                            'buildIdentity': 'identity', 'previousDigest': 'previous'}
         self.publication = {'revision': 'd' * 40, 'profile': 'finite',
@@ -161,15 +162,12 @@ class ReleaseEvidence(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 release.validate_run({**run, field: 'wrong'}, 'build.yml', 'd' * 40)
 
-    def test_reruns_can_reuse_successful_jobs_from_earlier_attempts(self):
-        prefix = 'image-finite-123-'
-        artifacts = [{'name': prefix + '1', 'expired': False},
-                     {'name': prefix + '2', 'expired': False},
-                     {'name': 'image-finite-dev-123-3', 'expired': False}]
-        self.assertEqual(release.latest_artifact(artifacts, prefix), prefix + '2')
-        with self.assertRaises(ValueError):
-            release.latest_artifact([{'name': prefix + '1', 'expired': True}], prefix)
-
+    def test_only_matching_qualified_installer_is_accepted(self):
+        for installer in ({}, {'finiteRevision': None}, {'finiteRevision': 'e' * 40},
+                          {**self.installation['installer'], 'localImageId': 'other'}):
+            with self.subTest(installer=installer), self.assertRaisesRegex(ValueError, 'qualified pristine ISO'):
+                release.validate_evidence({**self.installation, 'installer': installer}, self.acceptance,
+                                          self.publication, 'finite', 'd' * 40)
 
     def test_policy_revision_can_qualify_an_unchanged_older_source(self):
         source = 'b' * 40

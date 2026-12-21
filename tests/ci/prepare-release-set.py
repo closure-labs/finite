@@ -143,8 +143,8 @@ class PrepareTests(unittest.TestCase):
                 packet = self.output / ('packet-' + str(index))
                 def subprocess_run(argv, **kwargs):
                     if argv[0] == 'python3':
-                        self.assertEqual(argv[-1], '17/2')
                         channel = argv[2]
+                        self.assertEqual(argv[2:], [channel, '17/2'])
                         workspace = self.output / '.bluebuild/release'
                         workspace.mkdir(parents=True)
                         image = 'ghcr.io/closure-labs/finite@sha256:' + ('a' if channel == 'finite' else 'b') * 64

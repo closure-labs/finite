@@ -135,10 +135,8 @@ class DownloadTests(unittest.TestCase):
             ('desktop-security-evidence.yml', 'evidence'),
             ('build.yml', 'native-exact-media'),
             ('build.yml', 'native-registry-sign'),
-            ('iso.yml', 'iso'),
             ('publication.yml', 'sign'),
             ('qualification.yml', 'phase'),
-            ('vm-acceptance.yml', 'vm'),
         ])
         for workflow, job, step in calls:
             if (workflow in ('desktop-security-evidence.yml', 'publication.yml')

@@ -40,9 +40,7 @@ def source_inputs(root=ROOT):
                     root / 'scripts/ci/foundation_timings.py',
                     root / 'scripts/ci/vm_tools.py', root / 'scripts/ci/vm-host.py', root / 'lib/vm-tools.nix',
                     root / '.github/actions/setup-vm-tools/action.yml',
-                    root / '.github/workflows/iso.yml',
-                    root / '.github/workflows/qualification.yml',
-                    root / '.github/workflows/vm-acceptance.yml'})
+                    root / '.github/workflows/qualification.yml'})
     # Include scripts copied into guests and their security contract inputs.
     paths += sorted(root.joinpath('files/system/usr/libexec/finite').glob('*'))
     # Preserve content and executable-mode changes now that host-only installer

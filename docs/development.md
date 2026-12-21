@@ -120,8 +120,9 @@ the pinned Foundation API.
 
 ## Validate an ISO
 
-For unpublished Finite or Finite Dev changes, dispatch **Build Finite** against
-the exact validation branch with one channel and `qualify=true`.
+For Finite GNOME, use the [GNOME qualification and publication checks](ci-and-releases.md).
+For unpublished Vintage changes, dispatch **Build Finite** against the exact
+validation branch with one channel and `qualify=true`.
 
 ```bash
 gh workflow run build.yml --ref qualification/foundation -f target=finite-dev -f qualify=true
@@ -148,11 +149,13 @@ session receipts, generation changes, and SELinux diagnostics. The desktop
 portal receipts show a completed Save File dialog, a PipeWire frame received
 from a monitor screen cast, and the appearance portal's dark color scheme.
 
-Dispatch [Test ISO in UEFI VM](https://github.com/closure-labs/finite/actions/workflows/vm-acceptance.yml)
-with a successful ISO run ID. The hosted test verifies the artifact and
-signature, installs in a disposable UEFI VM, activates Home Manager, tests
-wrong-key rejection, updates the signed channel and rolls back. It checks Nix
-persistence, the running kernel and root remounting on each boot.
+On protected main, a Vintage **Build Finite** dispatch can publish the image.
+Its [qualification workflow](../.github/workflows/qualification.yml) verifies the
+signed image, builds the installer and boots a copy in a disposable UEFI VM.
+It checks Home Manager activation and, when a predecessor exists, wrong-key
+rejection, upgrade and rollback. Inspect the `qualification-phase-*` artifacts
+for each VM and the aggregate `qualification-*` receipt for the same attempt.
+If the build reused qualification, follow the recorded origin for VM logs.
 
 The Actions log streams the guest console. The installer has a 45-minute limit;
 Nix initialization has a three-minute readiness window after SSH starts.

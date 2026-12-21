@@ -77,8 +77,7 @@ class ImageInputContract(unittest.TestCase):
                                     'scripts/bluebuild/audit-published.sh')]
         host_inputs += ['sources/bluebuild-installer.json', 'sources/installer-security.json',
                         'scripts/ci/vm_tools.py', 'lib/vm-tools.nix', '.github/actions/setup-vm-tools/action.yml',
-                        '.github/workflows/qualification.yml',
-                        '.github/workflows/vm-acceptance.yml', '.github/workflows/iso.yml']
+                        '.github/workflows/qualification.yml']
         for relative in sorted(host_inputs):
             with self.subTest(path=relative):
                 before_image = self.values()
@@ -88,6 +87,14 @@ class ImageInputContract(unittest.TestCase):
                 self.assertEqual(before_image, self.values())
                 self.assertNotEqual(qualification.identity(before_context),
                                     qualification.identity(qualification.source_inputs(self.root)))
+
+    def test_retired_media_workflows_do_not_change_image_identity(self):
+        # Keep legacy path exclusions stable in the self-hashed identity implementation.
+        before = self.values()
+        for path in ('.github/workflows/iso.yml', '.github/workflows/vm-acceptance.yml'):
+            self.assertFalse((ROOT / path).exists())
+            (self.root / path).unlink()
+        self.assertEqual(before, self.values())
 
     def test_build_payload_and_trust_changes_invalidate_every_image(self):
         for relative in set(BUILD_FILES) - image.NATIVE_ONLY:

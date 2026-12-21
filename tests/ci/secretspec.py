@@ -42,8 +42,6 @@ class Manifest(unittest.TestCase):
                         self.assertEqual(set(choices), channels | vintage_tags | {
                             'automatic', 'finite-native', 'finite-native-dev',
                         })
-                    elif (path.name, name) == ('iso.yml', 'channel'):
-                        self.assertEqual(set(choices), channels | vintage_tags)
                     elif set(choices) & channels:
                         self.assertEqual(set(choices), profiles)
         audit = yaml.safe_load((ROOT / '.github/workflows/image-security.yml').read_text())
