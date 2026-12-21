@@ -227,6 +227,85 @@ check_login_shell() {
   fi
 }
 
+# Read the boot's kernel and audit transports after the probes. Do not
+# forward usernames, file names or other journal contents over the UART.
+check_apparmor_audit() {
+  journalctl --sync || return 1
+  journalctl --boot --quiet --no-pager --output=cat _TRANSPORT=kernel + _TRANSPORT=audit |
+    awk '
+      NF && $0 != "-- No entries --" { seen = 1 }
+      /audit(:|\[).*(audit_lost=[1-9]|backlog limit exceeded)/ { bad = 1 }
+      /apparmor="(DENIED|KILLED|ERROR)"|avc:[[:space:]]+denied/ &&
+        (/\/nix\/|finite[-_]nix|finite-home|linuxbrew|[Hh]omebrew|[Ff]latpak|snap-confine/ ||
+         /profile="ping"|comm="(nix|determinate-nix|foundation|home-manager|nh"|nvim|bwrap|brew|ruby|gnome-shell|gdm)/) {
+        bad = 1
+      }
+      END { exit (!seen || bad) }
+    '
+}
+
+# Dakota ships a first-boot seed. The oneshot normally finishes inactive
+# and the marker survives the reboot that exercises online activation.
+wait_for_homebrew() {
+  local marker=$1 brew=$2 state loaded result attempt
+  for ((attempt=0; attempt<90; attempt++)); do
+    state=$(systemctl show -P ActiveState brew-setup.service) || return 1
+    case "$state" in
+      inactive)
+        if [[ -f $marker && -f $brew && -x $brew ]]; then
+          loaded=$(systemctl show -P LoadState brew-setup.service) || return 1
+          result=$(systemctl show -P Result brew-setup.service) || return 1
+          [[ $loaded == loaded && $result == success ]]
+          return
+        fi ;;
+      activating|deactivating) ;;
+      *) return 1 ;;
+    esac
+    sleep 1
+  done
+  return 1
+}
+
+check_homebrew() {
+  local prefix=$1 version actual
+  export HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1
+  actual=$("$prefix/bin/brew" --prefix) || return 1
+  [[ $actual == "$prefix" ]] || return 1
+  version=$("$prefix/bin/brew" --version) || return 1
+  [[ $version == 'Homebrew '* ]]
+}
+
+# Enumerate local installations without refreshing a remote or depending
+# on any app download. Exercise Dakota's sandbox helper as the same user.
+check_flatpak_sandbox() {
+  local flatpak=$1 bwrap=$2 net
+  "$flatpak" list --system --app >/dev/null || return 1
+  "$flatpak" list --user --app >/dev/null || return 1
+  net=$(readlink /proc/self/ns/net) || return 1
+  [[ $net =~ ^net:\[[0-9]+\]$ ]] || return 1
+  # shellcheck disable=SC2016 # Resolve the namespace inside the sandbox.
+  "$bwrap" --die-with-parent --new-session --unshare-net --unshare-pid \
+    --ro-bind /usr /usr --ro-bind /lib /lib --ro-bind-try /lib64 /lib64 \
+    --proc /proc --dev /dev --chdir / -- /usr/bin/bash -pec '
+      test ! -e /nix/store
+      inside=$(/usr/bin/readlink /proc/self/ns/net)
+      test -n "$inside" && test "$inside" != "$1"
+    ' check "$net"
+}
+
+check_nixpkgs_app() {
+  local profile=$1
+  [[ -x $profile/bin/nvim && $(type -P nvim) -ef $profile/bin/nvim ]] || return 1
+  "$profile/bin/nvim" --headless -u NONE -i NONE -n '+qa!'
+}
+
+check_desktop_tools() {
+  [[ $UID == "$1" && $EUID == "$1" && $UID != 0 && $USER == finite-desktop ]]
+  check_nixpkgs_app "$HOME/.local/state/home-manager/gcroots/current-home/home-path"
+  check_flatpak_sandbox /usr/bin/flatpak /usr/bin/bwrap
+  check_homebrew /home/linuxbrew/.linuxbrew
+}
+
 # The default desktop-tools capability installs Xinux. Require a visible
 # GIO entry from this generation that resolves to its executable, not a
 # same-named host application. Do not run a GUI installer or change PATH.
@@ -507,9 +586,22 @@ fi
 step=verification
 as_user /usr/bin/bash -peuo pipefail -c "$(declare -f check_foundation_pin check_consumer check_home)"$'\ncheck_home "$@"' check "$uid" "$revision" "$phase" "$home"
 [[ /nix -ef /var/home/nix && ! -L /nix && ! -L /var/home/nix ]]
-receipt=$(jq -cn --arg revision "$revision" --argjson activated "$activated" \
-  '{revision:$revision, preset:"bluefin-gnomeos", user:"finite-desktop", seeded:true, sessionStore:true, activated:$activated}')
 if [[ $phase == desktop ]]; then
+  step='brew-setup'
+  wait_for_homebrew /etc/.linuxbrew /home/linuxbrew/.linuxbrew/bin/brew
+  step=desktop-tools
+  as_user /usr/bin/timeout 60 /usr/bin/bash -peuo pipefail -c \
+    "$(declare -f check_desktop_tools check_nixpkgs_app check_flatpak_sandbox check_homebrew)"$'\ncheck_desktop_tools "$@"' check "$uid"
+fi
+step=apparmor-enforcement
+/usr/libexec/foundation-dakota-apparmor-verify --verify >/dev/null
+step=apparmor-audit
+check_apparmor_audit
+receipt=$(jq -cn --arg revision "$revision" --argjson activated "$activated" \
+  '{revision:$revision, preset:"bluefin-gnomeos", user:"finite-desktop", seeded:true, sessionStore:true, activated:$activated,
+    apparmor:({enforcing:true,denials:0} + (if $activated then {nixpkgs:true,flatpak:true,homebrew:true} else {} end))}')
+if [[ $phase == desktop ]]; then
+  printf '\nFINITE_DAKOTA_BOOT_STAGE apparmor-compatibility-verified\n' >&2
   step='home-closure'
   emit_home_closure "$home" /dev/virtio-ports/org.finite.qualification
   jq -cn --arg boot "$(< /proc/sys/kernel/random/boot_id)" --arg provider "$provider" --argjson foundation "$receipt" \
