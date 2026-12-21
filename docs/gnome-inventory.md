@@ -74,3 +74,27 @@ SPDX graph counts. Build dependencies can be absent from the installed OS.
 The offline check relies on the trusted GitHub digest and previously
 authenticated pilot receipt. It cannot repeat the hosted signature checks
 or detect a later withdrawal. A successful result grants no release approval.
+
+## Review critical matches
+
+For an origin archive, add `--critical-summary` to the verification command.
+The verifier counts active critical matches after the digest, catalog and
+receipt checks pass. It leaves the saved evidence and the default output
+unchanged. The vendor archive contains a build graph and has no scan.
+
+```bash
+python3 scripts/ci/dakota_verify_inventory.py origin "$archive" \
+  --digest "$digest" --publication "$publication" --critical-summary
+```
+
+Read `criticalSummary.instances` as a count of scanner observations.
+`packages` counts distinct Syft package IDs, so an executable can contribute
+both its standard library and a dependency. Each `byAdvisory` entry counts
+observations and packages for one scanner ID. `cpeOnly` counts observations
+supported solely by CPE matching. Check `relatedCves` against the issuer's
+advisory before grouping IDs. A package may appear under several IDs.
+
+The [21 December review](gnome-critical-triage.md) illustrates this distinction.
+Eight critical observations covered four package IDs. Grype reported six
+advisory IDs. Checking the two Go aliases reduced the review to four
+advisories. The summary makes no decision about applicability or approval.
