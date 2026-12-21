@@ -30,12 +30,14 @@ permissions: {}
 jobs:
   propose:
     name: Open an exact ISO withdrawal proposal
+    # Only dispatched builds can publish. A failed or cancelled attempt can
+    # still have uploaded the official ISO before recording its final receipt.
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
       ((github.event_name == 'workflow_run' &&
         github.event.workflow_run.head_branch == 'main' &&
         github.event.workflow_run.head_repository.full_name == github.repository &&
-        contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event.workflow_run.event)) ||
+        github.event.workflow_run.event == 'workflow_dispatch') ||
        (github.event_name == 'workflow_dispatch' && inputs.operation == 'propose'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30

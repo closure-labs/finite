@@ -46,6 +46,28 @@ APPROVAL = {'reviewedHead': PR_HEAD, 'approvalMethod': 'iso-revocation-comment-r
 
 
 class NativeIsoReconciliation(unittest.TestCase):
+    def test_callbacks_follow_dispatched_builds_and_keep_withdrawal_recovery(self):
+        import yaml
+
+        workflow = yaml.safe_load((Path(__file__).resolve().parents[2] / worker.WORKFLOW).read_text())
+        events = workflow.get('on', workflow.get(True))
+        self.assertEqual(events['workflow_run'], {'workflows': ['Build Finite'], 'branches': ['main'],
+                                                  'types': ['completed']})
+        self.assertEqual(events['push'], {'branches': ['main'], 'paths': ['automation/decisions/native-iso/**']})
+        self.assertEqual(events['workflow_dispatch']['inputs']['operation']['options'], ['propose', 'revoke'])
+        proposal = workflow['jobs']['propose']
+        guard = proposal['if']
+        self.assertIn("github.event.workflow_run.event == 'workflow_dispatch'", guard)
+        self.assertIn("github.event.workflow_run.head_branch == 'main'", guard)
+        self.assertIn('github.event.workflow_run.head_repository.full_name == github.repository', guard)
+        self.assertNotRegex(guard, r"push|schedule|conclusion")
+        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.operation == 'propose'", guard)
+        token = next(step for step in proposal['steps'] if step.get('id') == 'review-token')
+        self.assertEqual(token['if'], "steps.publication.outputs.published == 'true'")
+        revoke = workflow['jobs']['revoke']['if']
+        self.assertIn("github.event_name == 'push'", revoke)
+        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.operation == 'revoke'", revoke)
+
     def test_expected_exact_payload_only(self):
         self.assertEqual(worker.validate_publication(PAYLOAD), PAYLOAD)
         for changed in ({'artifactId': True}, {'sourceRevision': 'main'}, {'promotionAttempt': 0},
@@ -55,10 +77,14 @@ class NativeIsoReconciliation(unittest.TestCase):
                 worker.validate_publication({**PAYLOAD, **changed})
 
     def test_publication_requires_real_successful_original_attempt(self):
-        with (patch.object(worker.decisions, 'collection', side_effect=([RECEIPT], [JOB])),
-              patch.object(worker.decisions, 'api', return_value=RUN),
-              patch.object(worker, 'read_receipt', return_value=PAYLOAD)):
-            self.assertEqual(worker.publication_for(42, 2), (PAYLOAD, RUN))
+        # Manual recovery must still authenticate older push and scheduled publications.
+        for event in ('workflow_dispatch', 'push', 'schedule'):
+            run = {**RUN, 'event': event}
+            with (self.subTest(event=event),
+                  patch.object(worker.decisions, 'collection', side_effect=([RECEIPT], [JOB])),
+                  patch.object(worker.decisions, 'api', return_value=run),
+                  patch.object(worker, 'read_receipt', return_value=PAYLOAD)):
+                self.assertEqual(worker.publication_for(42, 2), (PAYLOAD, run))
         copied_job = {**JOB, 'run_attempt': 1}
         with (patch.object(worker.decisions, 'collection', side_effect=([RECEIPT], [copied_job])),
               patch.object(worker.decisions, 'api', return_value=RUN),
