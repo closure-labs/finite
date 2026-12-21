@@ -72,6 +72,21 @@ of the same audit after the merges returned `covered` and
 candidate scans still required a fresh review for every profile. New or
 worsened findings can still require review within either scope.
 
+### Repeat audit on 21 December 2026
+
+The [next scheduled public scan](https://github.com/closure-labs/finite/actions/runs/50865942778)
+scanned all four published channels again. The [completion callback](https://github.com/closure-labs/finite/actions/runs/50869457366/job/157012182451)
+identified that producer and returned `covered` with `proposalRequired: false`
+for the Vintage pair, Native and Native Dev. It needed no new review. This
+checks a new set of scans against the accepted public baselines. Candidate
+admission still uses its own history.
+
+The separate [repository history check](https://github.com/closure-labs/finite/actions/runs/50865565658)
+on `7a998060` completed with zero findings across 936 refs after
+[#800](https://github.com/closure-labs/finite/pull/800) and
+[#801](https://github.com/closure-labs/finite/pull/801). This was a manual
+verification of the repaired scanner.
+
 ### GNOME coverage
 
 The [first GNOME integrity run](https://github.com/closure-labs/finite/actions/runs/50679574893)
@@ -93,6 +108,15 @@ added measured installed Nix evidence for both providers. The
 [public verification](https://github.com/closure-labs/finite/actions/runs/50768012902)
 covered the origin, upstream inventory and ISO parts. The
 [physical test](https://github.com/closure-labs/finite/pull/785) is separate.
+
+The [next pilot](https://github.com/closure-labs/finite/releases/tag/finite-gnome-pilot-50771938360-1)
+has its [own hardware review](https://github.com/closure-labs/finite/pull/796).
+Its [manual verification](https://github.com/closure-labs/finite/actions/runs/50827244890)
+checked the four installer parts, the signed origin and the upstream inventory.
+The [offline verifier](gnome-inventory.md) reproduced 1,303 origin packages
+and 788 matches, including eight rated critical. The scanner could not
+identify the distribution. The 1,222 upstream build elements have a different
+scope. Only a scheduled origin scan satisfies the daily inventory check.
 
 ## Why the reviews repeat
 
@@ -318,6 +342,31 @@ image and kernel. Their reviewed records remain in the [archive](../archive/READ
 The disposable Native migration rehearsal was retired in
 [#787](https://github.com/closure-labs/finite/pull/787). New installations use
 the [GNOME qualification workflow](../.github/workflows/dakota-pilot.yml).
+
+### Legacy workflow changes on 21 December
+
+The [Native importer trial](https://github.com/closure-labs/finite/pull/802)
+and [fixed-run remediation probes](https://github.com/closure-labs/finite/pull/803)
+were removed. The [first](https://github.com/closure-labs/finite/actions/runs/50875400966),
+[second](https://github.com/closure-labs/finite/actions/runs/50875418326) and
+[third](https://github.com/closure-labs/finite/actions/runs/50875431768)
+main-push callbacks all skipped Native ISO reconciliation. Dispatched builds
+can still leave an ISO behind if interrupted during upload.
+
+The [scheduled upstream check](https://github.com/closure-labs/finite/pull/804)
+now follows Dakota. The [standalone Vintage ISO and VM jobs](https://github.com/closure-labs/finite/pull/805)
+were retired. A paired release needs the exact preserved ISO from each
+qualification. If the artifacts expire, qualify again.
+
+After [#806](https://github.com/closure-labs/finite/pull/806) and
+[#808](https://github.com/closure-labs/finite/pull/808) merged, a
+[dispatch without inputs](https://github.com/closure-labs/finite/actions/runs/50876863467)
+on `16f0a410` selected `checks-only`. Selection, documentation checks,
+Nix and runtime contracts, and the CI gate passed. The other 19 jobs
+skipped, including all image, signing and publication work. The
+[review callback](https://github.com/closure-labs/finite/actions/runs/50878055754/job/157042082911)
+reported `checks-only-without-scans` for attempt 1 of that run. It skipped
+Nix setup, review token creation and proposal collection.
 
 ## GNOME transition and compatibility
 

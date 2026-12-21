@@ -318,9 +318,9 @@ partitioning.
 ## Follow-up notes
 
 - bootc v1.17.5 (2026-11-20) contains the pinned XBOOTLDR commit (`8275daa` is
-  an ancestor of tag commit `ff14fe2`). The native branch's daily
-  `update-bootc-runtime.yml` should now propose moving off the 1.17.4
-  snapshot.
+  an ancestor of tag commit `ff14fe2`). The [runtime pin](../sources/bootc-runtime.json)
+  has moved beyond the 1.17.4 snapshot. See the [Native runtime guide](bootc-runtime.md)
+  for the current update procedure.
 - Today's OSTree ISO pipeline is described in
   [`iso.sh`](../scripts/bluebuild/iso.sh),
   [`prepare-installer.sh`](../scripts/bluebuild/prepare-installer.sh),
