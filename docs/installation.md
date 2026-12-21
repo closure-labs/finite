@@ -128,16 +128,18 @@ authentication, graphics, camera, suspend/resume and Espanso if you use it.
 
 ## How the installer is built
 
-Repository maintainers can generate an installer from a signed image. In a
-successful [Build Finite run](https://github.com/closure-labs/finite/actions/workflows/build.yml),
-download the evidence artifact for the selected profile. Set `image_ref` to
-the value in `*-image-ref.txt` and verify it from the Finite checkout.
+For Vintage, [Build Finite](https://github.com/closure-labs/finite/actions/workflows/build.yml)
+on protected main verifies the signed image, builds the installer and tests a
+copy in a [Secure Boot VM](development.md#validate-an-iso). A paired release
+requires the original qualified ISOs for both profiles. If either archive
+expires, maintainers must qualify again with ISO preservation enabled.
+
+To check an image independently, download the selected profile's evidence
+from the successful build. Set `image_ref` to the digest reference in
+`*-image-ref.txt` and verify it from the Finite checkout.
 
 ```bash
 cosign verify --new-bundle-format=false --key cosign.pub "$image_ref"
 ```
 
-Run [Build installation ISO](https://github.com/closure-labs/finite/actions/workflows/iso.yml)
-on `main` with the verified digest and matching update channel. Download the
-artifact, run `sha256sum --check SHA256SUMS`, and check `installation.json`
-before using the ISO. See the [VM validation procedure](development.md#validate-an-iso).
+Use the [signed release checksums](#get-an-iso) to verify the installer itself.

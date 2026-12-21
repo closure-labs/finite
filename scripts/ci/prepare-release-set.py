@@ -184,7 +184,7 @@ def main():
         # Existing helper checks successful main producer, qualification, exact
         # archive digests, signatures, installer context and secure boot evidence.
         subprocess.run(['python3', str(ROOT / 'scripts/bluebuild/release-evidence.py'),
-                        channel, '', reference], check=True, timeout=3600)
+                        channel, reference], check=True, timeout=3600)
         destination = output / ('release-' + channel)
         shutil.move(str(workspace), destination)
         provenance = load_json(destination / 'provenance.json')

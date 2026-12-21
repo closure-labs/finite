@@ -48,11 +48,12 @@ class RequestTests(unittest.TestCase):
             with self.assertRaises(request.subprocess.CalledProcessError):
                 request.require_new_tag(tag)
 
-    def test_all_channels_and_optional_iso(self):
+    def test_all_channels_reject_a_separate_iso_run(self):
         for channel in request.CHANNELS:
-            for iso in ('', '38639819537'):
-                tag = f'{channel}-0.8.1'
-                self.assertEqual(request.validate(channel, tag, '0.8.1', '38639819537', iso), tag)
+            tag = f'{channel}-0.8.1'
+            self.assertEqual(request.validate(channel, tag, '0.8.1', '38639819537'), tag)
+            with self.assertRaisesRegex(ValueError, 'Standalone ISO'):
+                request.validate(channel, tag, '0.8.1', '38639819537', '38639819538')
 
     def test_mismatched_or_unsafe_requests(self):
         valid = ['finite-dev', 'finite-dev-0.8.1', '0.8.1', '38639819537', '']

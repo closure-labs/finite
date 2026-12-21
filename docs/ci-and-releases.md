@@ -632,8 +632,10 @@ Legacy builds require manual dispatch. Measure current job costs with
 `secretspec.toml` declares credentials, signing keys, six CI pilot switches and the
 `FINITE_QUALIFIED_ISO_CHANNELS` selector. The selector defaults to `finite`;
 use comma-separated supported channel names or `all` for a broader rollout.
-Preservation, predecessor ISO reuse, strict release fallback and pruning apply
-only to selected channels while the preservation switch is enabled.
+Preservation, predecessor ISO reuse and pruning apply only to selected
+channels while the preservation switch is enabled. A paired Vintage release
+always requires both original qualified ISOs. If either is missing or expired,
+enable preservation for both channels and qualify again on protected main.
 Predecessor ISO lookup excludes only the diagnostic local image entry point and
 the predecessor artifact reader from its input comparison. All other input
 contents and modes must match. Restored bytes still require authenticated

@@ -43,11 +43,10 @@ def release_notes(version, changelog):
 def validate(channel, tag, version, build_run, iso_run=''):
     if tag != canonical_tag(channel, version):
         raise ValueError('Release tag must match the selected channel and checkout VERSION')
-    for name, value in (('build_run', build_run), ('iso_run', iso_run)):
-        if name == 'iso_run' and value == '':
-            continue
-        if not isinstance(value, str) or not re.fullmatch(r'[1-9][0-9]{0,19}', value):
-            raise ValueError('Invalid ' + name)
+    if iso_run != '':
+        raise ValueError('Standalone ISO runs cannot supply release media')
+    if not isinstance(build_run, str) or not re.fullmatch(r'[1-9][0-9]{0,19}', build_run):
+        raise ValueError('Invalid build_run')
     return tag
 
 

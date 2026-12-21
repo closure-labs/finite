@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Parallel-phase evidence aggregation and authenticated exact reuse fixtures."""
 import copy
+from contextlib import chdir, redirect_stderr
 from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib.util
@@ -220,49 +221,69 @@ class Qualification(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'current installer/test'):
             r.verify_reused_acceptance(value, root=tree)
 
-    def test_nonselected_release_keeps_legacy_iso_run_and_does_not_claim_exact_bytes(self):
+    def test_release_rejects_a_standalone_iso_run_before_download(self):
+        with (patch.object(sys, 'argv', ['release-evidence.py', 'finite', '789', '123']),
+              patch.object(release, 'read_build_run') as lookup,
+              redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error):
+            release.main()
+        self.assertEqual(error.exception.code, 2)
+        lookup.assert_not_called()
+
+    def test_release_requires_the_exact_preserved_iso_even_outside_upload_scope(self):
         acceptance = self.aggregate()
-        acceptance.pop('qualifiedIsoOrigin', None)
+        acceptance['qualifiedIsoOrigin'] = {'run': 123, 'attempt': 1, 'revision': self.revision}
         acceptance['qualificationContext']['inputs'] = q.source_inputs()
         acceptance['qualificationContextSha256'] = q.identity(acceptance['qualificationContext'])
         publication = {'profile': self.profile, 'revision': self.revision, 'sourceRevision': self.source,
                        'buildIdentity': self.build, 'previousDigest': ''}
-        run = {'conclusion': 'success', 'head_branch': 'main', 'head_sha': self.revision,
-               'head_repository': {'full_name': release.REPOSITORY}, 'id': 123,
+        run = {'event': 'workflow_dispatch', 'status': 'completed', 'conclusion': 'success',
+               'head_branch': 'main', 'head_sha': self.revision, 'run_attempt': 2, 'id': 123,
+               'head_repository': {'full_name': release.REPOSITORY},
                'path': '.github/workflows/build.yml', 'html_url': 'https://github.com/closure-labs/finite/actions/runs/123'}
-        iso_run = {**run, 'id': 789, 'path': '.github/workflows/iso.yml'}
-        artifacts = [{'name': f'qualification-{self.profile}-123-1', 'expired': False},
-                     {'name': f'image-{self.profile}-123-1', 'expired': False}]
-        downloaded = []
+        current = [{'name': f'{kind}-{self.profile}-123-2', 'expired': False} for kind in ('qualification', 'image')]
+        iso = {'name': 'finite-qualified-iso-finite-123-1', 'expired': False}
+        later = {**iso, 'name': 'finite-qualified-iso-finite-123-2'}
+
         def artifact(run_id, name, destination):
-            downloaded.append((run_id, name))
-            destination.mkdir(parents=True, exist_ok=True)
-            if name.startswith('qualification-'):
-                (destination / (self.profile+'-acceptance.json')).write_text(json.dumps(acceptance))
-                desktop_path = q.desktop.verify(self.directory, acceptance)
-                shutil.copy2(desktop_path, destination / desktop_path.name)
-            elif name.startswith('image-'):
-                (destination / (self.profile+'-publication.json')).write_text(json.dumps(publication))
+            self.assertEqual(run_id, '123')
+            destination.mkdir()
+            if name == current[0]['name']:
+                (destination / (self.profile + '-acceptance.json')).write_text(json.dumps(acceptance))
+                shutil.copy2(q.desktop.verify(self.directory, acceptance), destination)
             else:
-                for path in (self.directory / 'iso-candidate').iterdir():
-                    shutil.copy2(path, destination / path.name)
-        original = Path.cwd()
-        output = self.directory / 'output'
-        env = {'GITHUB_SHA': self.revision, 'GITHUB_OUTPUT': str(output),
-               'FINITE_QUALIFIED_ISO_PRESERVATION': 'true', 'FINITE_QUALIFIED_ISO_CHANNELS': 'finite-dev'}
-        try:
-            os.chdir(self.directory)
-            with patch.dict(os.environ, env), patch.object(sys, 'argv', ['release-evidence.py', 'finite', '789', '123']), \
-                    patch.object(release, 'read_build_run', return_value={**run, 'run_attempt': 1}), \
-                    patch.object(release, 'github', side_effect=lambda path: iso_run if path.endswith('/789') else run), \
-                    patch.object(release, 'artifact_names', side_effect=lambda run_id: artifacts if run_id=='123' else [{'name':'finite-iso-finite-789-1','expired':False}]), \
-                    patch.object(release, 'artifact', side_effect=artifact), patch.object(release.subprocess, 'run'):
-                release.main()
-        finally:
-            os.chdir(original)
-        provenance = json.loads((self.directory / '.bluebuild/release/provenance.json').read_text())
-        self.assertFalse(provenance['isoMatchesQualification'])
-        self.assertIn(('789', 'finite-iso-finite-789-1'), downloaded)
+                self.assertEqual(name, current[1]['name'])
+                (destination / (self.profile + '-publication.json')).write_text(json.dumps(publication))
+
+        def authenticate(entry, producer, receipt, destination):
+            self.assertEqual((entry, producer, receipt), (iso, run, acceptance))
+            shutil.copy2(self.directory / 'iso-candidate/installation.json', destination)
+
+        env = {'GITHUB_SHA': self.revision, 'GITHUB_OUTPUT': str(self.directory / 'output'),
+               'FINITE_QUALIFIED_ISO_PRESERVATION': 'false'}
+        cases = (([], 'Missing exact'), ([later], 'Missing exact'), ([{**iso, 'expired': True}], 'Missing exact'),
+                 ([iso, iso], 'ambiguous'), ([iso, current[0]], 'unique artifacts'), ([iso, later], None))
+        for index, (extra, error) in enumerate(cases):
+            work = self.directory / str(index)
+            work.mkdir()
+            with (self.subTest(extra=extra), chdir(work), patch.dict(os.environ, env),
+                  patch.object(sys, 'argv', ['release-evidence.py', 'finite', '123/2']),
+                  patch.object(release, 'read_build_run', return_value=run),
+                  patch.object(release, 'artifact_names', return_value=current + extra),
+                  patch.object(release, 'artifact', side_effect=artifact),
+                  patch.object(release, 'authenticated_iso', side_effect=authenticate) as download,
+                  patch.object(release.subprocess, 'run') as verify):
+                if error:
+                    with self.assertRaisesRegex(ValueError, error):
+                        release.main()
+                    download.assert_not_called()
+                    verify.assert_not_called()
+                else:
+                    release.main()
+                    download.assert_called_once()
+                    self.assertEqual([call.args[0][0] for call in verify.call_args_list], ['sha256sum', 'cosign'])
+                    provenance = json.loads(Path('.bluebuild/release/provenance.json').read_text())
+                    self.assertTrue(provenance['isoMatchesQualification'])
+                    self.assertEqual(provenance['isoRun'], run['html_url'])
 
     def test_profile_rename_preserves_exact_predecessor_and_candidate_bindings(self):
         self.write_phase('upgrade')
@@ -1306,14 +1327,6 @@ source "$1" "$2"
 class IsoScope(unittest.TestCase):
     def env(self, selector='finite', enabled='true'):
         return {'FINITE_QUALIFIED_ISO_PRESERVATION': enabled, 'FINITE_QUALIFIED_ISO_CHANNELS': selector}
-
-    def test_release_strictness_is_limited_to_selected_channels(self):
-        release.require_iso_fallback('finite-dev', '123', self.env())
-        with self.assertRaisesRegex(ValueError, 'exact qualified ISO'):
-            release.require_iso_fallback('finite', '123', self.env())
-        release.require_iso_fallback('finite', '123', self.env(enabled='false'))
-        with self.assertRaisesRegex(ValueError, 'No preserved qualified ISO'):
-            release.require_iso_fallback('finite-dev', '', self.env())
 
     def test_retention_plans_all_selected_profiles_before_execution(self):
         with patch.object(sys, 'argv', ['prune-qualified-isos.py', '--apply']), \

@@ -25,9 +25,6 @@ from release_readiness import eligible_build, read_build_run
 desktop_spec = importlib.util.spec_from_file_location('desktop_qualification', Path(__file__).with_name('desktop-qualification.py'))
 desktop = importlib.util.module_from_spec(desktop_spec)
 desktop_spec.loader.exec_module(desktop)
-options_spec = importlib.util.spec_from_file_location('release_ci_options', Path(__file__).resolve().parents[1] / 'ci/ci-options.py')
-ci_options = importlib.util.module_from_spec(options_spec)
-options_spec.loader.exec_module(ci_options)
 REPOSITORY = 'closure-labs/finite'
 PROFILES = {'finite': 'finite', 'finite-dev': 'finite-dev'}
 
@@ -78,21 +75,13 @@ def artifact(run_id, name, destination):
                     '--name', name, '--dir', str(destination)], check=True, timeout=900)
 
 
-def latest_artifact(artifacts, prefix):
-    matches = [entry['name'] for entry in artifacts if not entry['expired']
-               and re.fullmatch(re.escape(prefix) + r'[0-9]+', entry['name'])]
-    if not matches:
-        raise ValueError('Missing or expired release evidence: ' + prefix)
-    return max(matches, key=lambda name: int(name.removeprefix(prefix)))
-
-
 def artifact_names(run_id):
     pages = get_metadata(f'repos/{REPOSITORY}/actions/runs/{run_id}/artifacts?per_page=100',
                          collection='artifacts')
     return [entry for page in pages for entry in page['artifacts']]
 
 
-def validate_evidence(installation, acceptance, publication, channel, revision, *, exact_iso=False):
+def validate_evidence(installation, acceptance, publication, channel, revision):
     if acceptance.get('validationOnly') is True:
         raise ValueError('Diagnostic qualification cannot authorize a release')
     profile = PROFILES[channel]
@@ -112,27 +101,16 @@ def validate_evidence(installation, acceptance, publication, channel, revision, 
                 acceptance['revision'] == revision,
                 publication['revision'] == revision, publication['profile'] == profile,
                 acceptance['buildIdentity'] == publication['buildIdentity'],
-                acceptance['previousDigest'] == publication['previousDigest'],
-                installation['installer']['finiteRevision'] == (acceptance['qualifiedIso']['installer']['finiteRevision'] if exact_iso else revision))):
+                acceptance['previousDigest'] == publication['previousDigest'])):
         raise ValueError('Release evidence does not identify the same qualified candidate')
-    if acceptance.get('qualifiedIso') and not exact_iso:
-        expected = {key: value for key, value in acceptance['qualifiedIso']['installer'].items()
-                    if key not in ('finiteRevision', 'localImageId')}
-        actual = {key: value for key, value in installation['installer'].items()
-                  if key not in ('finiteRevision', 'localImageId')}
-        if actual != expected:
-            raise ValueError('Regenerated release ISO changed the qualified installer context')
-    if exact_iso and installation['installer'] != acceptance.get('qualifiedIso', {}).get('installer'):
+    qualified = acceptance.get('qualifiedIso')
+    installer = installation.get('installer')
+    if (not isinstance(qualified, dict) or not isinstance(installer, dict)
+            or not isinstance(installer.get('finiteRevision'), str)
+            or not re.fullmatch(r'[0-9a-f]{40}', installer['finiteRevision'])
+            or installer != qualified.get('installer')):
         raise ValueError('Release installer differs from qualified pristine ISO')
     return image
-
-
-def require_iso_fallback(channel, iso_run, environ=None):
-    """Selected pilot channels require preserved bytes; others retain legacy ISO input."""
-    if ci_options.iso_preservation_enabled(channel, environ):
-        raise ValueError('ISO preservation pilot requires the exact qualified ISO artifact; qualify again if it expired')
-    if not iso_run:
-        raise ValueError('No preserved qualified ISO; enable preservation for this channel and qualify again, or supply an ISO run')
 
 
 def qualified_iso_artifact(artifacts, profile, run_id, attempt):
@@ -298,19 +276,12 @@ def qualification_sha(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('channel', choices=PROFILES)
-    parser.add_argument('iso_run')
     parser.add_argument('build_run')
     args = parser.parse_args()
-    if args.iso_run and not args.iso_run.isdecimal():
-        raise ValueError('Invalid ISO run ID')
     revision = os.environ['GITHUB_SHA']
     build_run = read_build_run(args.build_run)
     run_id = str(build_run['id'])
-    if args.iso_run:
-        # Legacy manual media has its own completed workflow and provenance.
-        validate_run(build_run, 'build.yml', revision)
-    else:
-        validate_release_build(build_run, revision)
+    validate_release_build(build_run, revision)
     profile = PROFILES[args.channel]
     build_artifacts = artifact_names(run_id)
     destination = Path('.bluebuild/release')
@@ -318,44 +289,33 @@ def main():
     with tempfile.TemporaryDirectory() as temporary:
         temporary = Path(temporary)
         suffix = f'{profile}-{run_id}-'
-        if args.iso_run:
-            qualification_name = latest_artifact(build_artifacts, 'qualification-' + suffix)
-            image_name = latest_artifact(build_artifacts, 'image-' + suffix)
-        else:
-            qualification_name = 'qualification-' + suffix + str(build_run['run_attempt'])
-            image_name = 'image-' + suffix + str(build_run['run_attempt'])
-            for name in (qualification_name, image_name):
-                if sum(entry.get('name') == name and entry.get('expired') is False for entry in build_artifacts) != 1:
-                    raise ValueError('Current release requires unique artifacts from its producing attempt')
+        qualification_name = 'qualification-' + suffix + str(build_run['run_attempt'])
+        image_name = 'image-' + suffix + str(build_run['run_attempt'])
+        for name in (qualification_name, image_name):
+            if sum(entry.get('name') == name and entry.get('expired') is False for entry in build_artifacts) != 1:
+                raise ValueError('Current release requires unique artifacts from its producing attempt')
         artifact(run_id, qualification_name, temporary / 'qualification')
         artifact(run_id, image_name, temporary / 'image')
         acceptance_path = temporary / 'qualification' / (profile + '-acceptance.json')
         publication_path = temporary / 'image' / (profile + '-publication.json')
         acceptance = json.loads(acceptance_path.read_text())
         publication = json.loads(publication_path.read_text())
-        # Prefer the pristine ISO from the exact successful qualification attempt.
+        # A reused qualification may bind its pristine ISO to an earlier producer.
         reuse = acceptance.get('qualificationReuse', {})
         iso_origin = acceptance.get('qualifiedIsoOrigin', reuse)
         origin_id = str(iso_origin.get('run', run_id))
         origin_attempt = iso_origin.get('attempt')
         if origin_attempt is None:
-            origin_attempt = int(qualification_name.rsplit('-', 1)[1])
+            origin_attempt = build_run['run_attempt']
         origin_run = build_run if origin_id == run_id else github('actions/runs/' + origin_id)
         origin_revision = iso_origin.get('revision', reuse.get('qualificationRevision', revision))
         if origin_id != run_id or origin_revision != revision:
             validate_run(origin_run, 'build.yml', origin_revision)
         origin_artifacts = build_artifacts if origin_id == run_id else artifact_names(origin_id)
-        preserved = qualified_iso_artifact(origin_artifacts, profile, origin_id, origin_attempt) if acceptance.get('qualifiedIso') else None
-        exact_iso = preserved is not None
-        if exact_iso:
-            authenticated_iso(preserved, origin_run, acceptance, destination)
-            iso_run = origin_run
-        else:
-            require_iso_fallback(args.channel, args.iso_run)
-            iso_run = github('actions/runs/' + args.iso_run)
-            validate_run(iso_run, 'iso.yml', revision)
-            iso_artifacts = artifact_names(args.iso_run)
-            artifact(args.iso_run, latest_artifact(iso_artifacts, f'finite-iso-{args.channel}-{args.iso_run}-'), destination)
+        preserved = qualified_iso_artifact(origin_artifacts, profile, origin_id, origin_attempt)
+        if preserved is None or not acceptance.get('qualifiedIso'):
+            raise ValueError('Missing exact qualified ISO. Enable preservation and qualify again')
+        authenticated_iso(preserved, origin_run, acceptance, destination)
         if acceptance.get('qualificationContext'):
             context_spec = importlib.util.spec_from_file_location('release_qualification_context', Path(__file__).with_name('qualification-context.py'))
             context_module = importlib.util.module_from_spec(context_spec)
@@ -363,7 +323,7 @@ def main():
             if acceptance['qualificationContext'].get('inputs') != context_module.source_inputs():
                 raise ValueError('Release checkout differs from the qualified installer/test implementation')
         installation = json.loads((destination / 'installation.json').read_text())
-        image = validate_evidence(installation, acceptance, publication, args.channel, revision, exact_iso=exact_iso)
+        image = validate_evidence(installation, acceptance, publication, args.channel, revision)
         desktop_path = desktop.verify(temporary / 'qualification', acceptance)
         shutil.copy2(desktop_path, destination / desktop_path.name)
         subprocess.run(['sha256sum', '--check', '--strict', 'SHA256SUMS'], cwd=destination, check=True, timeout=300)
@@ -375,9 +335,9 @@ def main():
         provenance = {'schema': 1, 'image': image, 'revision': revision,
                       'sourceRevision': publication.get('sourceRevision', revision),
                       'buildIdentity': publication['buildIdentity'],
-                      'buildRun': build_run['html_url'], 'isoRun': iso_run['html_url'],
+                      'buildRun': build_run['html_url'], 'isoRun': origin_run['html_url'],
                       'qualification': acceptance, 'installer': installation['installer'],
-                      'isoMatchesQualification': exact_iso}
+                      'isoMatchesQualification': True}
         (destination / 'provenance.json').write_text(json.dumps(provenance, indent=2) + '\n')
         with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
             print('image=' + image, file=output)

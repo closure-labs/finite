@@ -325,7 +325,7 @@ partitioning.
   [`iso.sh`](../scripts/bluebuild/iso.sh),
   [`prepare-installer.sh`](../scripts/bluebuild/prepare-installer.sh),
   [`files/installer/`](../files/installer/Containerfile) and
-  [`iso.yml`](../.github/workflows/iso.yml). None of it is reusable for
+  [`qualification.yml`](../.github/workflows/qualification.yml). None of it is reusable for
   native media beyond the Cosign verification and provenance patterns.
 
 ## Continuation status
