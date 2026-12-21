@@ -71,13 +71,19 @@ request rebuilds for new packages, base updates and security fixes.
 
 | Manual action on protected main | Result |
 | --- | --- |
-| **Build Finite**, target `automatic` | Qualify both Vintage profiles and prepare a paired proposal when the version is eligible |
+| **Build Finite**, default `checks-only` | Run source checks without selecting any image or preparing a release |
+| **Build Finite**, target `finite-vintage-pair` | Qualify both Vintage profiles and prepare a paired proposal when the version is eligible |
 | **Build Finite**, target `finite-vintage` or `finite-vintage-dev` | Qualify one Vintage channel, also selectable as `finite` or `finite-dev` |
 | **Build Finite**, target `finite-native` or `finite-native-dev` | Qualify one Native channel with its own sealing and media checks |
 | **Reconcile maintainer decisions**, `operation=resume-candidates` | Recover at most one Vintage channel after candidate approval |
 | **Update Bluefin upstream**, `legacy_operation=observe` | Compare signed Classic and DX digests with the approved recipe pins |
 | **Update Bluefin upstream**, `legacy_operation=update` | Propose authenticated Classic and DX recipe pins |
 | **Update Bluefin upstream**, `legacy_operation=recover` | Check delivery against approved inputs and dispatch eligible channels with drift |
+
+For Vintage drift recovery, select `finite-vintage-pair` with `reconcile=true`.
+This limits the build to drifted Vintage channels and skips paired release
+preparation. The previous `automatic` target is retired. Use the dedicated
+[Qualify Finite GNOME](../.github/workflows/dakota-pilot.yml) workflow for GNOME.
 
 For example, run `gh workflow run build.yml --ref main -f target=finite-vintage-dev`
 to qualify and publish Vintage Dev. Leave `manual_recovery`, `decision_request`
@@ -476,13 +482,13 @@ entry through the protected queue.
 1. Update `VERSION` and add a dated entry to `CHANGELOG.md` in a PR. The version
    also identifies the staged Home Manager template.
 2. Pass `CI gate` and merge through the queue. Run
-   `gh workflow run build.yml --ref main -f target=automatic`. Wait for signed
+   `gh workflow run build.yml --ref main -f target=finite-vintage-pair`. Wait for signed
    builds, exact-digest qualification and promotion for both Vintage channels.
 3. **Build Finite** starts its **Prepare release** job after both
    images qualify at the same revision with preserved ISOs. It creates one
    immutable proposal for tags such as `finite-0.8.2` and `finite-dev-0.8.2`, or
    `finite-0.8.2-dev` and `finite-dev-0.8.2-dev` for the prerelease. Manual
-   preparation uses **Build Finite** with `prepare_run` set to the successful same-revision build.
+   preparation uses **Build Finite** with `target=finite-vintage-pair` and `prepare_run` set to the successful same-revision build.
 4. Review both products, qualification evidence, scan decisions and claimed
    physical-hardware results in the proposal. Its exact-head human approval and
    the protected signing environment remain required; there is no duplicate
@@ -496,8 +502,9 @@ health** opens a PR for the next patch's development version, for example
 signed-checksum assets, and resolve to the same source commit. A partial stable
 release cannot start the cycle. The PR changes only `VERSION` and `CHANGELOG.md`,
 adding the development notice and an initial versioned entry. It must pass the
-normal queue. The scheduled health run can recover a missed development PR.
-Once merged, dispatch **Build Finite** with `target=automatic` to qualify
+normal queue. To retry a missed development PR, run
+`gh workflow run delivery-health.yml --ref main`. Scheduled runs only monitor health.
+Once merged, dispatch **Build Finite** with `target=finite-vintage-pair` to qualify
 both images and prepare a separate paired prerelease proposal for review.
 
 Prereleases set GitHub's `prerelease` flag and explicitly disable `make_latest`
@@ -1015,7 +1022,7 @@ Inspect the original run before requesting any recovery. A monitoring
 failure alone is no reason to republish immutable assets.
 
 For a new stable `VERSION` such as `0.8.2`, dispatch **Build Finite** on main
-with `target=automatic` to select both images and force fresh qualification. After both profiles succeed and preserve
+with `target=finite-vintage-pair` to select both images and force fresh qualification. After both profiles succeed and preserve
 their qualified ISOs at that revision, **Build Finite** proceeds directly to
 **Prepare release**. Preparation checks readiness before
 installing tools or downloading products. A development version such as
@@ -1026,12 +1033,12 @@ partial releases and existing tags require recovery of the approved products.
 The same version cannot silently replace tags or assets.
 
 A failed or cancelled preparation is visible on the producing build. After
-correcting the cause, use **Build Finite** with `prepare_run` set to a
+correcting the cause, use **Build Finite** with `target=finite-vintage-pair` and `prepare_run` set to a
 qualified producer at the same revision. Use `RUN_ID/ATTEMPT` to select the
 original attempt after a failed-job rerun. Its CI gate, both promotions, both
 qualifications and ISO artifacts must match. A failure confined to the separate
 native lane or the subsequent release preparation can be recovered this way.
-If the original OSTree producer failed, dispatch a fresh main build with `target=automatic`.
+If the original OSTree producer failed, dispatch a fresh main build with `target=finite-vintage-pair`.
 Paired preparation can reuse authenticated inventory bytes from trusted main
 builds; vulnerability databases, findings and policy results are scanned anew.
 
@@ -1041,7 +1048,7 @@ reviewer. Merging the proposal starts **Publish approved two-image
 release**. Its existing journal, immutable packet, fresh admission checks and
 partial-publication recovery remain in force. Archived per-channel release and
 recovery workflows remain available as historical source.
-Manual publication uses **Build Finite** on main with the approved
+Manual publication uses **Build Finite** on main with `target=finite-vintage-pair` and the approved
 `proposal_hash`. Supply `packet_ref` to recover the immutable signed packet.
 
 GitHub authority, controller, release-journal and health metadata reads allow

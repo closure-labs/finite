@@ -75,7 +75,8 @@ On trusted main, **Build Finite** starts **Prepare release / prepare** after its
 both promotions, both qualifications and their preserved ISOs succeed for that
 attempt. Preparation checks its own in-progress job and producer identity,
 collects the release packet, and opens the paired proposal when the review App
-is configured. For manual preparation, dispatch **Build Finite** on main with `prepare_run`
+is configured. For manual preparation, dispatch **Build Finite** on main with
+`target=finite-vintage-pair` and `prepare_run`
 set to the completed producer at the same revision (`RUN_ID` or `RUN_ID/ATTEMPT`).
 A completed producer with an isolated native or subsequent preparation failure
 can supply the same attempt’s successful OSTree gate, promotions, qualification and ISOs. An existing published or proposed version skips preparation.
@@ -88,7 +89,7 @@ accepted scan decisions and the merged release approval before execution.
 
 **Build Finite** routes its prepare, sign and publish jobs using the merged proposal’s
 canonical hash. For manual publication or recovery, dispatch **Build Finite** on
-main with the full hash in `proposal_hash`. Preparation reauthenticates that proposal,
+main with `target=finite-vintage-pair` and the full hash in `proposal_hash`. Preparation reauthenticates that proposal,
 resolves exactly one initial packet reference from its originating bot PR body,
 fetches by OCI digest, checks the successful trusted release-set producer, and
 checks every approved product hash. The PR body is a discovery aid, never authority.

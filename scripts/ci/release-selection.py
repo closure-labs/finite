@@ -11,6 +11,8 @@ from image_identity import VINTAGE_TAGS
 from impact import PROFILES
 
 ACTIVE_PROFILES = {'finite', 'finite-dev'}
+CHECKS_ONLY = 'checks-only'
+VINTAGE_PAIR = 'finite-vintage-pair'
 
 CHANNELS = {channel: profile for profile, channel in PROFILES.items() if profile in ACTIVE_PROFILES}
 CHANNELS.update({tag: profile for profile, tag in VINTAGE_TAGS.items()})
@@ -70,16 +72,22 @@ def validate_branch_qualification(env, target):
 
 
 def select(event_name, target, reconcile):
-    if not isinstance(target, str) or target not in {'automatic', *CHANNELS}:
-        raise ValueError('Unknown release target; choose automatic or a supported channel')
+    if not isinstance(target, str) or target not in {CHECKS_ONLY, VINTAGE_PAIR, *CHANNELS}:
+        raise ValueError('Unknown release target')
     if type(reconcile) is not bool:
         raise ValueError('Reconcile must be a boolean')
-    if target == 'automatic':
-        return None
     if event_name != 'workflow_dispatch':
+        if target == CHECKS_ONLY and not reconcile:
+            return None  # Keep event-based impact selection for pushes and reviews.
         raise ValueError('Explicit release targets require workflow_dispatch')
     if reconcile:
-        raise ValueError('Choose either an explicit release target or reconciliation')
+        if target != VINTAGE_PAIR:
+            raise ValueError('Reconciliation requires finite-vintage-pair')
+        return None  # The drift check supplies the profiles.
+    if target == CHECKS_ONLY:
+        return {'checks': True, 'nix': False, 'profiles': [], 'native_profiles': []}
+    if target == VINTAGE_PAIR:
+        return {'checks': True, 'nix': False, 'profiles': sorted(ACTIVE_PROFILES)}
     # All Nix/runtime checks still run. With no revision diff to compare, select
     # the requested profile directly instead of invoking payload comparison.
     return {'checks': True, 'nix': False, 'profiles': [CHANNELS[target]]}
@@ -100,8 +108,9 @@ def release_route(env):
                 raise ValueError('Prepare requires one build run ID with an optional attempt')
         elif not re.fullmatch('[0-9a-f]{64}', proposal):
             raise ValueError('Publication requires an approved proposal hash')
-        if (env.get('RELEASE_TARGET', 'automatic') != 'automatic'
-                or any(env.get(key) for key in ('RESUME_RUN', 'RESUME_DIGEST', 'DECISION_REQUEST'))
+        if env.get('RELEASE_TARGET') != VINTAGE_PAIR:
+            raise ValueError('Release recovery requires finite-vintage-pair')
+        if (any(env.get(key) for key in ('RESUME_RUN', 'RESUME_DIGEST', 'DECISION_REQUEST'))
                 or any(env.get(key) == 'true' for key in
                        ('RECONCILE', 'DIAGNOSTIC_SECURITY', 'FORCE_QUALIFY'))):
             raise ValueError('Release recovery cannot be combined with image qualification options')
@@ -129,7 +138,14 @@ def main():
     reconcile = os.environ.get('RECONCILE', 'false')
     if reconcile not in {'true', 'false'}:
         raise ValueError('Reconcile must be true or false')
-    target = os.environ.get('RELEASE_TARGET', 'automatic')
+    target = os.environ.get('RELEASE_TARGET', CHECKS_ONLY)
+    if target == VINTAGE_PAIR and (os.environ.get('GITHUB_REPOSITORY') != 'closure-labs/finite'
+                                   or os.environ.get('GITHUB_REF') != 'refs/heads/main'):
+        raise ValueError('Paired Vintage builds require protected main')
+    if target in (CHECKS_ONLY, VINTAGE_PAIR) and os.environ.get('DECISION_REQUEST'):
+        raise ValueError('Decision recovery requires a single channel')
+    if target == CHECKS_ONLY and os.environ.get('FORCE_QUALIFY') == 'true':
+        raise ValueError('Qualification requires an explicit image target')
     validate_recovery_revision(os.environ, target)
     diagnostic = os.environ.get('DIAGNOSTIC_SECURITY', 'false')
     if diagnostic not in {'true', 'false'}:
@@ -167,6 +183,8 @@ def main():
             if publication_only:
                 summary.write(f'Publishing approved release proposal `{proposal}`.\n' if proposal else
                               f'Preparing qualified build `{os.environ["PREPARE_RUN"]}` for review.\n')
+            elif target == CHECKS_ONLY:
+                summary.write('Source checks only. No images selected.\n')
             else:
                 summary.write(f'Selected image channel: `{target}`.\n')
 

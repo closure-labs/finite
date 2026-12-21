@@ -39,7 +39,7 @@ def stage(root, revision, api=get_json):
     if not published_stable_pair(version, api):
         return None
     if api(PREFIX + '/git/ref/heads/main')['object']['sha'] != revision:
-        raise ValueError('Main advanced; defer the next development PR to reconciliation')
+        raise ValueError('Main advanced. Dispatch delivery-health.yml on main to retry the development PR.')
     development = next_development(version)
     changelog = development_changelog((root / 'CHANGELOG.md').read_text(), version, development)
     (root / 'VERSION').write_text(development + '\n')
@@ -51,8 +51,8 @@ def main():
     argparse.ArgumentParser(description=__doc__).parse_args()
     if (os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('GITHUB_REPOSITORY') != 'closure-labs/finite'
             or os.environ.get('GITHUB_REF') != 'refs/heads/main'
-            or os.environ.get('GITHUB_EVENT_NAME') not in ('push', 'schedule', 'workflow_dispatch')):
-        raise ValueError('Post-release preparation requires trusted hosted main')
+            or os.environ.get('GITHUB_EVENT_NAME') not in ('push', 'workflow_dispatch')):
+        raise ValueError('Post-release preparation requires publication or a manual dispatch on protected main')
     revision = os.environ.get('GITHUB_SHA', '')
     checkout = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True, timeout=10).strip()
     if not re.fullmatch('[0-9a-f]{40}', revision) or checkout != revision:

@@ -81,15 +81,42 @@ class ReleaseSelection(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(output, '')
 
-    def test_automatic_never_overrides_existing_event_selection(self):
-        for event in ('push', 'pull_request', 'merge_group', 'schedule', 'workflow_dispatch'):
-            for reconcile in (False, True):
-                with self.subTest(event=event, reconcile=reconcile):
-                    self.assertIsNone(selection.select(event, 'automatic', reconcile))
-        for paths in (['README.md'], ['files/scripts/upstream-kernel.py'], ['flake.lock'], []):
-            automatic = impact.classify(paths)
-            self.assertEqual(selection.select('push', 'automatic', False) or automatic,
-                             impact.classify(paths))
+    def test_default_keeps_nonmanual_impact_and_dispatches_only_source_checks(self):
+        for event in ('push', 'pull_request', 'merge_group', 'schedule', 'pull_request_review'):
+            self.assertIsNone(selection.select(event, 'checks-only', False))
+        for options in ({}, {'RELEASE_TARGET': 'checks-only'}):
+            result, output, summary = self.invoke(**options)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('No images selected', summary)
+            self.assertEqual(dict(line.split('=', 1) for line in output.splitlines()), {
+                'selected': 'true', 'checks': 'true', 'nix': 'false', 'profiles': '[]', 'native_profiles': '[]',
+            })
+        for change in ({'RELEASE_TARGET': 'automatic'}, {'RECONCILE': 'true'}, {'FORCE_QUALIFY': 'true'},
+                       {'DECISION_REQUEST': 'a' * 64}, {'DIAGNOSTIC_SECURITY': 'true'},
+                       {'GNOME_WAYLAND': 'true'}, {'RECOVERY_REVISION': 'a' * 40},
+                       {'RESUME_RUN': '42', 'RESUME_DIGEST': 'sha256:' + 'b' * 64},
+                       {'PREPARE_RUN': '42'}, {'PROPOSAL_HASH': 'a' * 64}):
+            with self.subTest(change=change):
+                result, output, _ = self.invoke(GITHUB_REF='refs/heads/main',
+                                                 GITHUB_REPOSITORY='closure-labs/finite', **change)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(output, '')
+
+    def test_explicit_vintage_pair_and_reconciliation_require_main(self):
+        trusted = {'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_REF': 'refs/heads/main',
+                   'RELEASE_TARGET': 'finite-vintage-pair'}
+        result, output, _ = self.invoke(**trusted)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('profiles=["finite","finite-dev"]', output)
+        self.assertNotIn('native_profiles', output)
+        result, output, _ = self.invoke(**trusted, RECONCILE='true')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output, 'selected=false\n')
+        for change in ({'GITHUB_REF': 'refs/heads/feature'}, {'GITHUB_REPOSITORY': 'fork/finite'},
+                       {'GITHUB_EVENT_NAME': 'push'}, {'DECISION_REQUEST': 'a' * 64}):
+            result, output, _ = self.invoke(**(trusted | change))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(output, '')
 
     def test_gnome_qualification_stays_on_an_unpublished_finite_dev_dispatch(self):
         allowed = {'FORCE_QUALIFY': 'true', 'GNOME_WAYLAND': 'true',
@@ -158,7 +185,7 @@ class ReleaseSelection(unittest.TestCase):
             summary = Path(directory) / 'summary'
             result = subprocess.run([sys.executable, '-B', str(ROOT / 'scripts/ci/release-selection.py')],
                                     env={**os.environ, 'GITHUB_EVENT_NAME': 'workflow_dispatch',
-                                         'RELEASE_TARGET': 'automatic', 'RECONCILE': 'false',
+                                         'RECONCILE': 'false',
                                          'GITHUB_OUTPUT': str(output), 'GITHUB_STEP_SUMMARY': str(summary),
                                          **environment}, capture_output=True, text=True)
             return result, output.read_text() if output.exists() else '', summary.read_text() if summary.exists() else ''
@@ -206,7 +233,8 @@ class ReleaseSelection(unittest.TestCase):
                 self.assertEqual((output, summary), ('', ''))
 
     def test_recovery_selects_only_the_approved_release_stage(self):
-        trusted = {'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_REF': 'refs/heads/main'}
+        trusted = {'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_REF': 'refs/heads/main',
+                   'RELEASE_TARGET': 'finite-vintage-pair'}
         for options in ({'PROPOSAL_HASH': 'a' * 64}, {'PREPARE_RUN': '19'}, {'PREPARE_RUN': '19/2'}):
             with self.subTest(options=options):
                 result, output, _ = self.invoke(**trusted, **options)
