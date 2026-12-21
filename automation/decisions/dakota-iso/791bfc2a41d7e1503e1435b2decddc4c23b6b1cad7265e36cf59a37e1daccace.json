@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "dakota-iso-revocation",
+  "payload": {
+    "assets": [
+      {
+        "id": 916336815,
+        "name": "SHA256SUMS",
+        "sha256": "a6a85806e38cbeee1b91ad20a11a19e89d4d9762a59b91a92753e2833e3e58ea",
+        "size": 659
+      },
+      {
+        "id": 916337026,
+        "name": "dakota-iso-qualification.json",
+        "sha256": "2f9eb655ebbf75b41509e8451112d86d9af0eb447b1cf8052a8bf7498a2dd98b",
+        "size": 39129
+      },
+      {
+        "id": 916337239,
+        "name": "finite-gnome-dakota.iso.part00",
+        "sha256": "d682374152fa5bf357fd3a85d8e69cfc609240cf438e183f144e16b774c64811",
+        "size": 1992294400
+      },
+      {
+        "id": 916342697,
+        "name": "finite-gnome-dakota.iso.part01",
+        "sha256": "1c43e872a305ffcd31bd2599d73405b9e22cfe10424d155a4cb1201bf7c5b3f5",
+        "size": 1992294400
+      },
+      {
+        "id": 916348051,
+        "name": "finite-gnome-dakota.iso.part02",
+        "sha256": "f064ba174f4e07e5956fe2300b010c782494a84e8813080453ad048bf0bef323",
+        "size": 1992294400
+      },
+      {
+        "id": 916352566,
+        "name": "finite-gnome-dakota.iso.part03",
+        "sha256": "9028346450aa92d35e149155c77edc36709bf9ef13e53be675eabc9b71e86c98",
+        "size": 203440640
+      },
+      {
+        "id": 916353331,
+        "name": "iso-integrity.json",
+        "sha256": "872396e3e9bd22e7ec538d14325b0debf73a5f1b407460657c27ee207ed2e0eb",
+        "size": 1987
+      }
+    ],
+    "baseManifest": "sha256:bfd46d2eaa4035d83ae8e32a09d5fc06daef0a0d6757258342c6d0677010ceca",
+    "baseRelease": "stable-20261217",
+    "evidenceArtifactDigest": "sha256:93cb863586cb96ce5c79cf14b7c1e958201adbc5c340103e1f7de29ece906d3b",
+    "evidenceArtifactId": 17433532750,
+    "isoSha256": "cc6f02bfac679fe063349e1eb03f54b79f22a964b8555e992990127a2fcd6c6d",
+    "isoSize": 6180323840,
+    "kind": "dakota-pilot-publication",
+    "pilotArtifactDigest": "sha256:986eb8d32f58c324e3465a37428b83ac2f78655fbce15f8237e7a1b7f5383926",
+    "pilotArtifactId": 17433472990,
+    "producerAttempt": 1,
+    "producerRun": 50771938360,
+    "publisherAttempt": 1,
+    "publisherRevision": "b7b49fb7f23667eb7e763ea169ee41cd6904a8a7",
+    "publisherRun": 50825870130,
+    "qualificationMerge": "b7b49fb7f23667eb7e763ea169ee41cd6904a8a7",
+    "qualificationPr": 795,
+    "qualificationSha256": "2f9eb655ebbf75b41509e8451112d86d9af0eb447b1cf8052a8bf7498a2dd98b",
+    "releaseId": 491368814,
+    "schema": 2,
+    "sourceRevision": "da176871ee45d2831adc39306a4745cf36f88647",
+    "tag": "finite-gnome-pilot-50771938360-1",
+    "updateManifest": "sha256:f26bf9117a0289d530ae967a2a80257a0a69776f4981716038dc4a8640c28668"
+  }
+}
