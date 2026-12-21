@@ -156,7 +156,6 @@ in {
     python3 tests/ci/decision-controller.py
     python3 tests/ci/decision-packets.py
     python3 tests/ci/decision-health.py
-    python3 tests/ci/legacy-release-boundary.py
     python3 tests/ci/security-admission.py
     python3 tests/ci/security-integrations.py
     python3 tests/ci/publication-authority.py
@@ -171,7 +170,6 @@ in {
     python3 tests/ci/ci-savings.py
     python3 tests/ci/release-origin.py
     python3 tests/ci/execute-release-set.py
-    python3 tests/ci/release-recovery.py
     python3 tests/ci/image-identity.py
     python3 tests/ci/qualification-dependencies.py
     python3 tests/ci/applicability-evidence.py
@@ -234,7 +232,7 @@ in {
     python3 tests/bluebuild/qualification-collection.py
     python3 tests/bluebuild/provisioning.py
     python3 tests/bluebuild/security-policy.py
-    python3 tests/bluebuild/security-database-overlap.py
+    python3 tests/bluebuild/security-scan.py
     python3 tests/bluebuild/security-remediation.py
     python3 tests/bluebuild/tailscale-security.py
     python3 tests/bluebuild/desktop-qualification.py

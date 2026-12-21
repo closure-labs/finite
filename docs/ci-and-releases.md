@@ -180,9 +180,6 @@ records the actual executable paths and hashes, package versions and firmware
 hashes; legacy apt contexts remain readable and different contexts cannot reuse
 qualification. Changing this tooling requires fresh VM evidence.
 
-The [archived provisioning benchmark](../archive/workflows/benchmark-vm-tools.yml)
-compared apt and Nix VM tool setup with three cold and warm repetitions per lane.
-
 Contract checks declare separate source inputs for home integration, Nix lifecycle,
 firmware/ISO editors, dependency updates, workflow lint and repository policy.
 The full `.#ci-checks` aggregate remains required. Changes outside a group's
@@ -620,8 +617,7 @@ ruleset=$(jq -er '.main.ruleset_id' automation/github/repository-security.json) 
 
 Use **Qualify Finite GNOME** on `main` for an isolated validation and
 **Verify published Finite GNOME integrity** for read-only public checks.
-The [benchmark workflows](../archive/workflows) are archived. Legacy builds
-require manual dispatch. Measure current job costs with
+Legacy builds require manual dispatch. Measure current job costs with
 [Observe workflow costs](../.github/workflows/workflow-costs.yml).
 
 ## SecretSpec and local tasks
@@ -730,7 +726,7 @@ into `GH_TOKEN` only for the controlled tag/draft child. It needs repository
 contents write and workflows write for a frozen source whose workflow files
 differ from current main. Signing keys and the original token variable are
 absent from that child. Local use resolves the same profile through pass; it
-never resolves during ordinary shell startup. Historical per-channel draft recovery is archived. Use the [paired publication
+never resolves during ordinary shell startup. Use the [paired publication
 recovery procedure](release-set-controller.md#upload-and-publication-recovery)
 for current releases.
 
@@ -842,6 +838,50 @@ image work requires a separate qualification push or manual build.
 The [CI optimization review](ci-optimization-review.md) records the 30-day
 baseline, confirmed causes, current bottlenecks and ranked follow-up work.
 
+### Check overlapping changes before queueing
+
+Two edits to different lines of the same governed file can merge cleanly in
+Git and still fail review validation. GitHub can also keep an earlier PR's
+files in a stacked comparison after that PR merges. Inspect the actual
+[PR file list](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests-files)
+that the [hosted preflight](../scripts/ci/validation-preflight.py) uses.
+
+From a trusted checkout with GitHub CLI signed in, fetch the PR heads
+and current main. Set `number` to the PR number and `first` to the commit
+immediately ahead in the queue. Use `origin/main` for the first entry or
+the preceding speculative merge commit for a longer queue.
+
+```bash
+python3 - "$number" "$first" <<'PY'
+import os, subprocess, sys
+sys.path.insert(0, 'scripts/ci')
+from github_api import get_json
+from governed_tree import changed_paths, governed
+
+endpoint = f'repos/closure-labs/finite/pulls/{int(sys.argv[1])}'
+pr = get_json(endpoint)
+head = pr['head']['sha']
+count = pr['changed_files']
+files = []
+for page in range(1, (count + 99) // 100 + 1):
+    files.extend(get_json(f'{endpoint}/files?per_page=100&page={page}'))
+paths = changed_paths(files, count)
+tree = subprocess.check_output(['git', 'merge-tree', '--write-tree', sys.argv[2], head], text=True).strip()
+diff = subprocess.check_output(['git', 'diff', '--no-renames', '--name-only', '-z', head, tree, '--'])
+overlap = sorted(p for p in paths & {os.fsdecode(x) for x in diff.split(b'\0')} if governed(p))
+if overlap:
+    raise SystemExit('Reconcile before review: ' + ', '.join(overlap))
+print('No overlapping governed changes found for', head)
+PY
+```
+
+When changes overlap, land the earlier change first, update the later
+branch and obtain a new review. For a long GNOME run, start from current
+main and defer overlapping cleanup until the qualified head lands. If an
+already merged parent still appears in the PR file list, compare the
+unchanged qualified branch against current main in a fresh PR. Verify the
+new file list and repeat human review and queue checks. A new push starts
+qualification again. This comparison grants no authority.
 
 ## Image vulnerability gate
 

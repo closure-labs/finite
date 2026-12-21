@@ -530,7 +530,7 @@ class Checks(unittest.TestCase):
                      'lib/project-policy.nix', 'lib/secretspec.nix', 'sources/bluefin-trust.json',
                      'sources/bluefin.pub', 'sources/cosign-runtime.json', 'secretspec.toml', 'lib/ci-tools.nix', 'lib/ci-secrets.nix',
                      'scripts/ci/security_decisions.py', '.github/actions/setup-nix/action.yml',
-                     'scripts/bluebuild/publication.py', 'scripts/ci/release-recovery.py',
+                     'scripts/bluebuild/publication.py', 'scripts/ci/release_readiness.py',
                      'automation/github/repository-security.json'):
             self.assertTrue(mod.governed(path), path)
         for boundary in ('verify-security-admission.py', 'reconcile-decisions.py',

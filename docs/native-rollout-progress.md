@@ -7,7 +7,7 @@ for the remaining Native checks.
 The plan selected separate native tags and an operator-run parallel workstation
 migration. Both native ISO profiles passed hosted fresh-install and encrypted
 first-boot qualification using disposable signing keys. `VERSION` is still
-`0.8.3-dev`. [Operator-approved rollout plan](plans/PLAN-native-systemd-boot-rollout.md)
+`0.8.3-dev`. [Operator-approved rollout plan](https://github.com/closure-labs/finite/blob/953d13fbe22b1507c19efd6a9558a9e4bcc373d4/docs/plans/PLAN-native-systemd-boot-rollout.md)
 
 ## History and preserved work
 
