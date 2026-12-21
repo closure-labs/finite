@@ -83,12 +83,12 @@ preparation. The previous `automatic` target is retired. Use the dedicated
 [Qualify Finite GNOME](../.github/workflows/dakota-pilot.yml) workflow for GNOME.
 
 For example, run `gh workflow run build.yml --ref main -f target=finite-vintage-dev`
-to qualify and publish Vintage Dev. Leave `manual_recovery`, `decision_request`
-and `recovery_revision` at their defaults for direct builds. The recovery
-workflows supply a marker and a decision or revision binding so requests from
-older automated controllers stop before image selection. Every publication
-still requires current security evidence, applicable human decisions and
-successful qualification.
+to qualify and publish Vintage Dev. Leave `manual_recovery` and
+`decision_request` at their defaults for direct builds. Only the Vintage
+candidate coordinator supplies both values to resume a reviewed decision.
+The upstream watcher can no longer request builds by revision. Operators
+must select a Native channel explicitly. Every publication requires current
+security evidence, applicable human decisions and successful qualification.
 
 Before rebuilding an older Vintage candidate, the coordinator checks for an
 open paired candidate review from a build of the current main revision. It

@@ -157,14 +157,20 @@ class Premerge(unittest.TestCase):
         self.assertFalse(images['with']['publish'])
         self.assertNotIn('secrets', images)
         self.assertEqual(images['permissions'], {'contents': 'read', 'pull-requests': 'read', 'packages': 'read', 'actions': 'read'})
-        steps = workflow('image')['jobs']['build']['steps']
+        image = workflow('image')
+        self.assertNotIn('gnome_wayland', build[True]['workflow_dispatch']['inputs'])
+        self.assertNotIn('gnome_wayland', images['with'])
+        self.assertNotIn('gnome_wayland', image[True]['workflow_call']['inputs'])
+        steps = image['jobs']['build']['steps']
+        diagnostic = next(step for step in steps if step.get('name') == 'Validate diagnostic boundary')
+        self.assertEqual(diagnostic['if'], 'inputs.diagnostic_security')
         kvm = next(step for step in steps if step.get('name', '').startswith('Verify KVM'))
         vm = next(step for step in steps if step.get('name', '').startswith('Boot the exact local'))
         self.assertEqual(kvm['if'], 'inputs.vm_validation && !inputs.publish')
         self.assertIn('timeout 20s python3 scripts/ci/vm-host.py', kvm['run'])
         self.assertLess(steps.index(kvm), next(i for i, step in enumerate(steps) if step.get('name') == 'Build with BlueBuild'))
         self.assertEqual(vm['if'], 'inputs.vm_validation && !inputs.publish')
-        self.assertEqual(vm['env'], {'FINITE_GNOME_VALIDATION': '${{ inputs.gnome_wayland }}'})
+        self.assertEqual(vm['run'], 'bash scripts/bluebuild/local-vm.sh "$PROFILE"')
         self.assertLess(steps.index(vm), next(i for i, step in enumerate(steps) if step.get('name') == 'Save build evidence'))
 
     def test_release_and_health_keep_human_boundaries(self):

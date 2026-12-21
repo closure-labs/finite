@@ -37,19 +37,11 @@ on:
         type: boolean
         default: false
       manual_recovery:
-        description: Internal marker for an operator-requested recovery with a decision or revision
+        description: Internal marker for a Vintage candidate recovery with a decision
         type: boolean
         default: false
-      recovery_revision:
-        description: Internal protected main revision selected for channel recovery
-        type: string
-        default: ""
       qualify:
         description: Force fresh Secure Boot tests on main, or boot one unpublished channel in a branch VM
-        type: boolean
-        default: false
-      gnome_wayland:
-        description: Exercise a real GNOME Wayland login in a Finite Vintage Dev branch qualification VM
         type: boolean
         default: false
       decision_request:
@@ -124,26 +116,20 @@ jobs:
       - name: Validate decision reconciliation request
         env:
           DECISION_REQUEST: ${{ inputs.decision_request || '' }}
-          RECOVERY_REVISION: ${{ inputs.recovery_revision || '' }}
           MANUAL_RECOVERY: ${{ inputs.manual_recovery || false }}
         run: |
-          # Reject queued requests from the previous automatic controllers.
-          # The marker grants no authority. Validate each binding separately.
-          if [[ -n $DECISION_REQUEST || -n $RECOVERY_REVISION ]]; then
-            [[ $GITHUB_EVENT_NAME == workflow_dispatch && $MANUAL_RECOVERY == true ]] || {
-              echo 'Use an explicit manual recovery request' >&2
-              exit 2
-            }
-          elif [[ $MANUAL_RECOVERY == true || ( $GITHUB_EVENT_NAME == workflow_dispatch && $GITHUB_ACTOR == *'[bot]' ) ]]; then
-            echo 'Recovery requires a decision or revision binding' >&2
-            exit 2
-          fi
+          # The marker grants no authority. Only the Vintage candidate controller
+          # sends decision-bound requests. Reject unbound bot dispatches.
           if [[ -n $DECISION_REQUEST ]]; then
-            [[ $DECISION_REQUEST =~ ^[0-9a-f]{64}$ && $GITHUB_EVENT_NAME == workflow_dispatch &&
-               $GITHUB_REPOSITORY == closure-labs/finite && $GITHUB_REF == refs/heads/main ]] || {
+            [[ $MANUAL_RECOVERY == true && $DECISION_REQUEST =~ ^[0-9a-f]{64}$ &&
+               $GITHUB_EVENT_NAME == workflow_dispatch && $GITHUB_REPOSITORY == closure-labs/finite &&
+               $GITHUB_REF == refs/heads/main ]] || {
               echo 'Invalid decision reconciliation request' >&2
               exit 2
             }
+          elif [[ $MANUAL_RECOVERY == true || ( $GITHUB_EVENT_NAME == workflow_dispatch && $GITHUB_ACTOR == *'[bot]' ) ]]; then
+            echo 'Recovery requires a decision binding' >&2
+            exit 2
           fi
       - name: Validate manual channel selection
         id: target
@@ -155,11 +141,9 @@ jobs:
           FORCE_QUALIFY: ${{ inputs.qualify || false }}
           DECISION_REQUEST: ${{ inputs.decision_request }}
           RECONCILE: ${{ inputs.reconcile || false }}
-          RECOVERY_REVISION: ${{ inputs.recovery_revision || '' }}
           RESUME_RUN: ${{ inputs.resume_run || '' }}
           RESUME_DIGEST: ${{ inputs.resume_digest || '' }}
           DIAGNOSTIC_SECURITY: ${{ inputs.diagnostic_security || false }}
-          GNOME_WAYLAND: ${{ inputs.gnome_wayland || false }}
         run: python3 scripts/ci/release-selection.py
       - id: impact
         if: ${{ !inputs.reconcile && steps.target.outputs.selected != 'true' }}
@@ -353,7 +337,6 @@ jobs:
         ${{ github.repository == 'closure-labs/finite' && startsWith(github.ref, 'refs/heads/') && inputs.qualify &&
             (inputs.target == matrix.channel || (inputs.target == 'finite-vintage' && matrix.channel == 'finite') ||
              (inputs.target == 'finite-vintage-dev' && matrix.channel == 'finite-dev')) }}
-      gnome_wayland: ${{ inputs.gnome_wayland || false }}
       force_qualification: ${{ inputs.qualify || false }}
       diagnostic_security: ${{ inputs.diagnostic_security || false }}
       payload_artifact_id: ${{ needs.payload.outputs.artifact_id }}
