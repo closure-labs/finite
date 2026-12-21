@@ -136,6 +136,21 @@ class DeliveryPolicy(unittest.TestCase):
                      for rule in policy['rules'] if rule['type'] == 'merge_queue')
         self.assertGreaterEqual(queue, critical + 20)
 
+    def test_reusable_builder_accepts_only_active_profile_channel_pairs(self):
+        steps = workflow('image')['jobs']['build']['steps']
+        guard = next(step for step in steps if step.get('name') == 'Validate active image channel')
+        checkout = next(step for step in steps if step.get('uses', '').startswith('actions/checkout@'))
+        self.assertLess(steps.index(guard), steps.index(checkout))
+        self.assertNotIn('if', guard)
+        active = ('finite', 'finite-dev', 'finite-native')
+        profiles = (*active, 'finite-native-dev', '', '*')
+        for profile in profiles:
+            for channel in profiles:
+                with self.subTest(profile=profile, channel=channel):
+                    result = subprocess.run(['bash', '-eu', '-c', guard['run']], capture_output=True,
+                                            env={'PATH': os.environ['PATH'], 'PROFILE': profile, 'CHANNEL': channel})
+                    self.assertEqual(result.returncode == 0, profile in active and profile == channel)
+
     def test_profile_deadlines_preserve_approved_caps(self):
         limit = workflow('image')['jobs']['build']['timeout-minutes']
         for event in ('pull_request', 'merge_group', 'push', 'schedule', 'workflow_dispatch'):
