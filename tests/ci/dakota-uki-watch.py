@@ -211,6 +211,23 @@ class QualifiedImageTests(unittest.TestCase):
             'cancel-in-progress': "${{ github.event_name == 'push' && github.run_attempt == 1 }}",
         })
 
+    def test_stock_home_inventory_stays_outside_signed_qualification_receipts(self):
+        pilot = yaml.safe_load((ROOT / '.github/workflows/dakota-pilot.yml').read_text())
+        stock = pilot['jobs']['stock']
+        self.assertEqual(pilot['permissions'], {'contents': 'read'})
+        self.assertNotIn('permissions', stock)
+        self.assertEqual(set(stock['strategy']['matrix']['provider']), {'community', 'determinate'})
+        receipt, inventory = [step for step in stock['steps'] if 'actions/upload-artifact@' in step.get('uses', '')]
+        self.assertEqual(receipt['with']['path'], '${{ runner.temp }}/finite-dakota-evidence/stock-qualification.json')
+        self.assertEqual(inventory['uses'], receipt['uses'])
+        self.assertEqual(inventory['with']['path'], '${{ runner.temp }}/finite-dakota-evidence/home-closure.json')
+        self.assertEqual(inventory['with']['name'],
+                         'finite-gnome-home-closure-${{ matrix.provider }}-${{ github.run_id }}-${{ github.run_attempt }}')
+        self.assertEqual(inventory['with']['if-no-files-found'], 'error')
+        package = pilot['jobs']['package']
+        pattern, = [step['with']['pattern'] for step in package['steps'] if 'pattern' in step.get('with', {})]
+        self.assertTrue(pattern.startswith('finite-gnome-{stock,uki}-{community,determinate}-'))
+
     def test_stock_and_uki_check_pinned_qemu_before_launch(self):
         for workflow, job in [('dakota-pilot', 'stock'), ('dakota-community-nix', 'qualify')]:
             with self.subTest(workflow=workflow):

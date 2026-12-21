@@ -69,7 +69,7 @@ FOUNDATION_FAILURE = re.compile(
     rb"(identity|account|manager|network|verification|cleanup|seat|greeter|shell|login-account|"
     rb"(?:seed|activation)(?:-(?:query|apply|configure|command|busy|invalid|io|exit|unit|not-started|inactive))?|"
     rb"activation-(?:pending|missing-pending)|resolver-(?:sandbox|mount)|"
-    rb"shell-environment|manager-environment|login-shell|profile-launcher|"
+    rb"shell-environment|manager-environment|login-shell|profile-launcher|home-closure|"
     rb"session|login-service|session-target|ownership|shell-store) at line ([1-9][0-9]{0,3})\r?\n"
 )
 BOOT_SCREEN_TEXT = (
@@ -516,6 +516,35 @@ def validate_nix(nix, provider, payload_sha256, receipts):
         raise ValueError("The Nix witness changed across an OS boot")
 
 
+def home_closure(guest):
+    """Read only bounded Nix path names from the installed desktop boot."""
+    paths = []
+    generation = count = None
+    while count is None or len(paths) < count:
+        page = guest.record("FINITE_DAKOTA_HOME_CLOSURE")
+        if generation is None:
+            generation, count = page.get("generation"), page.get("count")
+            if (not isinstance(generation, str) or not re.fullmatch(
+                    r"/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-home-manager-generation", generation)
+                    or type(count) is not int or not 2 <= count <= 16384):
+                raise ValueError("Invalid installed Home Manager closure identity")
+        entries = page.get("paths")
+        if (page.keys() != {"generation", "count", "offset", "paths"} or page["generation"] != generation
+                or type(page["count"]) is not int or page["count"] != count
+                or type(page["offset"]) is not int or page["offset"] != len(paths)
+                or not isinstance(entries, list) or len(entries) != min(128, count - len(paths))):
+            raise ValueError("Inconsistent installed Home Manager closure page")
+        for path in entries:
+            if (not isinstance(path, str) or not re.fullmatch(
+                    r"/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-[A-Za-z0-9+._?=-]{1,211}", path)
+                    or (paths and path <= paths[-1])):
+                raise ValueError("Invalid or repeated installed Nix store path")
+            paths.append(path)
+    if generation not in paths:
+        raise ValueError("Installed Nix closure lacks its active generation")
+    return {"generation": generation, "pathCount": count, "paths": paths}
+
+
 def desktop_arguments(command, revision):
     # The installation, firmware ceremonies and all six lifecycle trials
     # stay disconnected. Only a separate boot can download desktop packages.
@@ -695,6 +724,7 @@ def qualify(args, work):
             check_installed_media(guest, monitor, native["qmp_command"], "desktop", firmware, work, separate_kit=False)
             graphical_login(guest, monitor, console, gnome, password)
             graphical["gdmLogin"] = True
+            closure = home_closure(guest)
             desktop = guest.record("FINITE_DAKOTA_DESKTOP")
             graphical["waylandSession"] = True
             if desktop.keys() != {"bootID", "provider", "foundation"}:
@@ -706,6 +736,10 @@ def qualify(args, work):
               "desktop": {**desktop, "isoSha256": iso_sha256},
               "updateTransport": "verified-local-oci-archive"}
     PROOF["validate_stock"](result, args.provider, iso_sha256, payload_sha256, revision)
+    if args.home_closure:
+        with args.home_closure.open("x") as stream:
+            json.dump(closure, stream)
+            stream.write("\n")
     return result
 
 
@@ -713,6 +747,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("iso", "iso-integrity", "integrity", "update", "update-integrity", "scratch", "output"):
         parser.add_argument(f"--{flag}", required=True, type=Path)
+    parser.add_argument("--home-closure", type=Path, help="Separate inventory of the activated VM generation")
     parser.add_argument("--provider", choices=("determinate", "community"), default="determinate")
     args = parser.parse_args()
     for name in ("iso", "iso_integrity", "integrity", "update", "update_integrity", "scratch"):
