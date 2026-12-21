@@ -1,6 +1,10 @@
 # Native rollout continuation — 2026-11-25
 
-The plan selects separate native tags and an operator-run parallel workstation
+This is a historical record. The disposable media, lifecycle and migration
+workflows have retired. See the [production qualification path](boot-signing.md#protected-sealing-boundary)
+for the remaining Native checks.
+
+The plan selected separate native tags and an operator-run parallel workstation
 migration. Both native ISO profiles passed hosted fresh-install and encrypted
 first-boot qualification using disposable signing keys. `VERSION` is still
 `0.8.3-dev`. [Operator-approved rollout plan](plans/PLAN-native-systemd-boot-rollout.md)
@@ -113,11 +117,10 @@ These are contract/lint builds, not OS-image builds. No VM was started.
 
 The workstation had approximately 27 GiB of free storage and 4.3 GiB of
 available memory at preflight. The requested 3 GiB guest plus 3 GiB host
-reserve needs a different host. The upstream repository's disposable
-`qualification/native-iso` branch builds one full profile at a time and
-runs one VM, with two vCPUs and 3 GiB RAM. It boots the built ISO under
-Secure Boot OVMF, supplies the ordinary installer prompts over serial, and
-reboots the newly installed qcow2. The workflow artifacts contain the media
+reserve needs a different host. The retired validation workflow built one full profile at a time and
+ran one VM, with two vCPUs and 3 GiB RAM. It booted the built ISO under
+Secure Boot OVMF, supplied the ordinary installer prompts over serial and
+rebooted the newly installed qcow2. The workflow artifacts contain the media
 and guest identities. [Passing run](https://github.com/closure-labs/finite/actions/runs/45823572183)
 
 The validation image uses the full native recipe plus a VM-only serial
@@ -364,8 +367,7 @@ Change `uvttrxyp` adds the sequential capped lifecycle jobs. The fixtures
 pair the stable kernel `7.2.11-300.fc45.x86_64` with the pinned Fedora 45
 loader `262-3.fc45` and a full update image using kernel
 `7.3.4-300.fc45.x86_64` and loader `262.1-1.fc45`. The update uses the
-authenticated Bluefin and Bluefin DX manifests recorded in
-`sources/native-lifecycle-fixture.json`. Each guest imports its update
+authenticated Bluefin and Bluefin DX manifests from the historical fixture. Each guest imports its update
 through `bootc switch` from a read-only VirtIO OCI archive. Five boots
 cover staging, the new root, the new running EFI loader, the restored
 root and the restored running loader. Receipts require matching signed
@@ -445,8 +447,7 @@ upstream update bases omit ZFS and boot with signed v4l2loopback.
 | `finite-native` | `ec392bea04be11ba44b968776380aeb5ee1fbad04d64a8d043a45dbdf2dedab7` | [Stable artifact](https://github.com/closure-labs/finite/actions/runs/45918999917/artifacts/15168690054) |
 | `finite-native-dev` | `ed619ba3464e4c7e43125e4ef5346473b6201660db10442279396c29592286a6` | [Development artifact](https://github.com/closure-labs/finite/actions/runs/45918999917/artifacts/15167956512) |
 
-The `qualification/native-migration` bookmark contains the
-workstation-layout rehearsal. Changes `pmmnzpkr`, `nwsysplz` and
+The retired migration workflow rehearsed the workstation layout. Changes `pmmnzpkr`, `nwsysplz` and
 `vvpvlpot` add the exact sparse GPT fixture, old OSTree and new
 `root-native` subvolumes, shared home and Nix state, independent LUKS
 keyslots, and three isolated failure cases. Change `vyqvysvx` boots

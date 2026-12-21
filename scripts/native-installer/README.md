@@ -5,11 +5,11 @@ profiles passed fresh installation and the first encrypted Secure Boot in capped
 hosted VMs using read-only hybrid media and disposable signing keys. Workstation
 migration uses the separate parallel-install procedure. [Rollout record and VM evidence](../../docs/native-rollout-progress.md#hosted-native-iso-qualification)
 
-Build media only on the ephemeral hosted runner, using an authenticated native
-payload in `ghcr.io/closure-labs/finite` and its distinct `finite-native` or
-`finite-native-dev` tag. The build verifies the exact digest with `cosign.pub`,
-checks its native profile, restores the preserved kernel from `/kernel` for live
-boot, and records the payload digest and bootc binary hash in schema-3 pins.
+The protected `native-exact-media` job builds media on the ephemeral hosted
+runner. It checks the signed UKI and the OCI root against the seal from the
+same run. The builder checks the archive digest, revision and native profile,
+restores the preserved kernel from `/kernel` for live boot and records the
+payload digest and bootc binary hash in schema-3 pins.
 The target payload remains a separate OCI layout in the live filesystem. Its
 manifest and compressed layer bytes survive ISO assembly in their original
 form. The installer reads this layout offline and keeps the native update tag

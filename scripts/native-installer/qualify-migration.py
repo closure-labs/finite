@@ -33,11 +33,6 @@ def verify_media(args, iso, record, seal, iso_hash, installation_hash):
             and record['finiteRevision'] == seal['sourceRevision']
             and checksum == [f'{iso_hash}  {iso.name}', f'{installation_hash}  installation.json'],
             'Rescue ISO identity differs')
-    if args.production_input is None:
-        require(record['validationOnly'] is True and record['migrationRehearsal'] is True
-                and seal['validationOnly'] is True, 'Expected a disposable migration ISO')
-        return None
-
     proof = json.loads(args.production_input.read_bytes())
     certificate = subprocess.check_output(
         ['openssl', 'x509', '-in', args.certificate, '-outform', 'DER'], timeout=30)
@@ -71,14 +66,10 @@ def verify_media(args, iso, record, seal, iso_hash, installation_hash):
 def qualify(args):
     require(os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('GITHUB_REPOSITORY') == REPOSITORY,
             'Migration rehearsal requires the Finite hosted workflow')
-    if args.production_input:
-        require(os.environ.get('GITHUB_REF') == 'refs/heads/main'
-                and os.environ.get('GITHUB_WORKFLOW_REF') == PRODUCTION_WORKFLOW
-                and os.environ.get('GITHUB_JOB') == 'native-exact-media',
-                'Production migration rehearsal requires the protected exact-media job')
-    else:
-        require(os.environ.get('GITHUB_REF') == 'refs/heads/qualification/native-migration',
-                'Disposable migration rehearsal requires its dedicated hosted branch')
+    require(os.environ.get('GITHUB_REF') == 'refs/heads/main'
+            and os.environ.get('GITHUB_WORKFLOW_REF') == PRODUCTION_WORKFLOW
+            and os.environ.get('GITHUB_JOB') == 'native-exact-media',
+            'Production migration rehearsal requires the protected exact-media job')
     require(os.access('/dev/kvm', os.R_OK | os.W_OK), 'KVM is unavailable')
     iso = args.iso.resolve(strict=True)
     installation = iso.parent / 'installation.json'
@@ -102,17 +93,16 @@ def qualify(args):
     variables = state / 'original-vars.fd'
     original = state / 'original.qcow2'
     media = state / 'legacy-input.raw'
-    if production:
-        production_harness = runpy.run_path(str(HERE / 'qualify-production.py'))
-        helpers = state / 'harness'
-        helpers.mkdir()
-        for name in ('migration-guest.py', 'migration_layout.py', 'verity_stress.py',
-                     'observe-migration.py', 'serial_records.py'):
-            shutil.copyfile(HERE / name, helpers / name)
-        shutil.copyfile(HERE.parent / 'workstation/systemd-boot-preflight.py',
-                        helpers / 'systemd-boot-preflight.py')
-        harness_media = state / 'harness.raw'
-        iso_harness['prepare_readonly_inputs'](harness_media, helpers, 0)
+    production_harness = runpy.run_path(str(HERE / 'qualify-production.py'))
+    helpers = state / 'harness'
+    helpers.mkdir()
+    for name in ('migration-guest.py', 'migration_layout.py', 'verity_stress.py',
+                 'observe-migration.py', 'serial_records.py'):
+        shutil.copyfile(HERE / name, helpers / name)
+    shutil.copyfile(HERE.parent / 'workstation/systemd-boot-preflight.py',
+                    helpers / 'systemd-boot-preflight.py')
+    harness_media = state / 'harness.raw'
+    iso_harness['prepare_readonly_inputs'](harness_media, helpers, 0)
     guid = iso_harness['MOK_GUID']
     subprocess.run(['virt-fw-vars', '--input', firmware / 'OVMF_VARS_4M.ms.fd',
                     '--output', variables, '--add-mok', guid, args.certificate,
@@ -127,10 +117,9 @@ def qualify(args):
         command = iso_harness['qemu_arguments'](firmware, vars_file, disk, 'FINITEMIGRATION')
         command.extend(['-smbios', f'type=1,serial=finite-migration-{phase}'])
         command.extend(iso_harness['install_media'](iso, prioritize=phase == 'legacy'))
-        if production:
-            # Keep device topology stable so OVMF retains the legacy boot order.
-            command.extend(['-drive', f'if=none,id=harness,format=raw,file={harness_media},readonly=on',
-                            '-device', 'virtio-blk-pci,drive=harness,serial=FINITEHARNESS'])
+        # Keep device topology stable so OVMF retains the legacy boot order.
+        command.extend(['-drive', f'if=none,id=harness,format=raw,file={harness_media},readonly=on',
+                        '-device', 'virtio-blk-pci,drive=harness,serial=FINITEHARNESS'])
         return command
 
     def rescue(disk, vars_file, phase, events, *, baseline=None):
@@ -142,21 +131,20 @@ def qualify(args):
         print('Rehearsal rescue phase ' + phase, flush=True)
         with (args.evidence / f'{phase}-serial.log').open('xb') as log:
             with Guest(command, log, 2400) as guest:
-                if production:
-                    production_harness['grub_rescue'](guest)
-                    prepare = ''
-                    if phase == 'legacy':
-                        # Select OSTree only in the disposable live overlay.
-                        prepare = ('udevadm wait --timeout=60 /dev/disk/by-id/virtio-FINITEMIGRATIONDATA && '
-                                   'mkdir -p /etc/ostree && '
-                                   "printf '[sysroot]\\nreadonly=true\\n' > /etc/ostree/prepare-root.conf && ")
-                    guest.send('mkdir -p /run/finite-harness && '
-                               'device=/dev/disk/by-id/virtio-FINITEHARNESS && '
-                               'udevadm wait --timeout=60 "$device" /dev/disk/by-id/virtio-FINITEMIGRATION && '
-                               'test "$(blockdev --getro "$device")" = 1 && '
-                               'mount -o ro,noload,nodev,nosuid,noexec "$device" /run/finite-harness && '
-                               + prepare + 'python3 /run/finite-harness/migration-guest.py || '
-                               'echo FINITE_MIGRATION_FAILED live harness')
+                production_harness['grub_rescue'](guest)
+                prepare = ''
+                if phase == 'legacy':
+                    # Select OSTree only in the disposable live overlay.
+                    prepare = ('udevadm wait --timeout=60 /dev/disk/by-id/virtio-FINITEMIGRATIONDATA && '
+                               'mkdir -p /etc/ostree && '
+                               "printf '[sysroot]\\nreadonly=true\\n' > /etc/ostree/prepare-root.conf && ")
+                guest.send('mkdir -p /run/finite-harness && '
+                           'device=/dev/disk/by-id/virtio-FINITEHARNESS && '
+                           'udevadm wait --timeout=60 "$device" /dev/disk/by-id/virtio-FINITEMIGRATION && '
+                           'test "$(blockdev --getro "$device")" = 1 && '
+                           'mount -o ro,noload,nodev,nosuid,noexec "$device" /run/finite-harness && '
+                           + prepare + 'python3 /run/finite-harness/migration-guest.py || '
+                           'echo FINITE_MIGRATION_FAILED live harness')
                 firmware_boot = guest.record('FINITE_MIGRATION', timeout=300)
                 require(firmware_boot['phase'] == 'rescue-boot'
                         and firmware_boot['kernelRelease'] == seal['kernelRelease'],
@@ -188,7 +176,7 @@ def qualify(args):
     def boot(disk, vars_file, phase, name):
         print('Rehearsal disk boot ' + name, flush=True)
         command = guest_command(disk, vars_file, phase)
-        graphical = production and phase == 'new'
+        graphical = phase == 'new'
         if graphical:
             monitor = state / 'native-unlock.sock'
             command.extend(['-qmp', f'unix:{monitor},server=on,wait=off'])
@@ -222,15 +210,14 @@ def qualify(args):
             'Original firmware path did not boot the exact legacy Btrfs root')
     boots = {'legacyBefore': before}
     recovery = {}
-    if production:
-        disk, vars_file = fork('verity-stress')
-        probe = rescue(disk, vars_file, 'verity-stress', ['verity-stress'], baseline=before)
-        stress = probe['verity-stress']
-        (args.evidence / 'verity-stress.json').write_text(json.dumps(stress, indent=2) + '\n')
-        verify_stress(stress)
-        require(probe['shutdown']['kernelCorruptionReports'] == 0, 'Unexpected verity warning during stress')
-        disk.unlink()
-        vars_file.unlink()
+    disk, vars_file = fork('verity-stress')
+    probe = rescue(disk, vars_file, 'verity-stress', ['verity-stress'], baseline=before)
+    stress = probe['verity-stress']
+    (args.evidence / 'verity-stress.json').write_text(json.dumps(stress, indent=2) + '\n')
+    verify_stress(stress)
+    require(probe['shutdown']['kernelCorruptionReports'] == 0, 'Unexpected verity warning during stress')
+    disk.unlink()
+    vars_file.unlink()
     for phase, events in (
             ('shrink-fault', ['before-gpt-change']),
             ('efi-fault', ['before-gpt-change', 'partitioned', 'staged-readback', 'efi-recovered']),
@@ -268,11 +255,10 @@ def qualify(args):
               'legacyArchiveSha256': legacy_hash, 'nativeRootDigest': seal['bootableRootDigest'],
               'guestMemoryMiB': iso_harness['MEMORY_MIB'], 'hostReserveMiB': iso_harness['RESERVE_MIB'], 'vcpu': 2,
               'legacyFixture': created, 'recovery': recovery, 'staged': staged, 'boots': boots}
-    if production:
-        report.update({key: production[key] for key in (
-            'image', 'profile', 'producerRun', 'producerAttempt', 'artifact', 'bootCertificateDerSha256')})
-        report.update(validationOnly=False, verityStress=stress)
-        verify_production_result(report, production)
+    report.update({key: production[key] for key in (
+        'image', 'profile', 'producerRun', 'producerAttempt', 'artifact', 'bootCertificateDerSha256')})
+    report.update(validationOnly=False, verityStress=stress)
+    verify_production_result(report, production)
     output = json.dumps(report, indent=2) + '\n'
     (args.evidence / 'migration-acceptance.json').write_text(output)
     print(output)
@@ -280,9 +266,8 @@ def qualify(args):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('iso', 'seal', 'legacy-archive', 'certificate', 'module-certificate', 'state', 'evidence'):
+    for name in ('iso', 'seal', 'production-input', 'legacy-archive', 'certificate', 'module-certificate', 'state', 'evidence'):
         parser.add_argument('--' + name, type=Path, required=True)
-    parser.add_argument('--production-input', type=Path)
     try:
         qualify(parser.parse_args())
     except (KeyError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:

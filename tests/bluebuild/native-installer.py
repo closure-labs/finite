@@ -14,7 +14,6 @@ import re
 import runpy
 import subprocess
 import sys
-import tarfile
 import tempfile
 import time
 from types import SimpleNamespace
@@ -29,7 +28,6 @@ spec = importlib.util.spec_from_loader(loader.name, loader)
 installer = importlib.util.module_from_spec(spec)
 sys.path[:0] = [str(ROOT / 'scripts/native-installer'), str(ROOT / 'files/system/usr/libexec/finite')]
 loader.exec_module(installer)
-import kiri_smoke
 import serial_records
 
 GIB = 1024**3
@@ -438,31 +436,37 @@ class Media(unittest.TestCase):
         self.assertEqual(lock['imageType'], 'generic-iso')
         script = (self.directory / 'build-iso.sh').read_text()
         self.assertIn('.imageBuilder.digest', script)
-        self.assertIn('cosign verify', script)
+        self.assertIn('.archiveSha256 == $sha and .producerRun == $run and .producerAttempt == $attempt', script)
+        self.assertIn('validationOnly: false', script)
         self.assertIn('--volume "$payload_archive:/run/finite-payload.oci.tar:ro"', script)
         self.assertNotIn('--bootc-installer-payload-ref', script)
         self.assertNotIn('anaconda-iso', script)
 
-    def test_vm_signed_media_is_limited_to_live_validation_branches(self):
-        import yaml
-        branches = set()
-        for workflow in ('native-iso-validation', 'native-lifecycle-validation', 'native-migration-rehearsal'):
-            source = (ROOT / '.github/workflows' / f'{workflow}.yml').read_text()
-            document = yaml.safe_load(source)
-            branches.update(document.get('on', document.get(True))['push']['branches'])
-        script = (self.directory / 'build-iso.sh').read_text()
-        selector = script.split('case ${GITHUB_REF:-} in', 1)[1].split('esac', 1)[0]
-        self.assertEqual(set(re.findall(r'refs/heads/([^|)\s]+)', selector)), branches)
-        self.assertIn('*) exit 2 ;;', selector)
+    def test_native_builder_rejects_standalone_and_disposable_inputs(self):
+        workflow = 'closure-labs/finite/.github/workflows/build.yml@refs/heads/main'
+        environment = dict(PATH=os.environ['PATH'], GITHUB_ACTIONS='true', GITHUB_REPOSITORY='closure-labs/finite',
+                           GITHUB_REF='refs/heads/main', GITHUB_WORKFLOW_REF=workflow,
+                           GITHUB_JOB='native-exact-media', RUNNER_TEMP='/tmp')
+        command = ['bash', str(self.directory / 'build-iso.sh'), 'ghcr.io/closure-labs/finite',
+                   'finite-native-dev', 'sha256:' + 'a' * 64]
+        production = ['--production-candidate', '/tmp/native-production.abcdefgh']
+        for args, changes in (([], {}), (['sealed.oci.tar', 'sealed.json'], {}),
+                              (production, {'GITHUB_JOB': 'other'}),
+                              (production, {'GITHUB_REF': 'refs/heads/feature'}),
+                              (production, {'GITHUB_WORKFLOW_REF': workflow.replace('build.yml', 'other.yml')})):
+            with self.subTest(args=args, changes=changes):
+                result = subprocess.run(command + args, env={**environment, **changes},
+                                        capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr, b'')
 
-    def test_migration_rescue_supplies_the_ostree_default_for_legacy_install(self):
+    def test_migration_supplies_the_ostree_default_only_in_the_live_overlay(self):
         container = (self.directory / 'Containerfile').read_text()
-        before, migration = container.split('if [ "$MIGRATION" = true ]; then', 1)
-        migration, after = migration.split('    fi\n', 1)
+        self.assertNotIn('migration-guest', container)
+        self.assertNotIn('--no-recovery-key', container)
         setup = '/etc/ostree/prepare-root.conf'
-        self.assertIn('test "$VALIDATION" = true', migration)
-        self.assertIn(setup, migration)
-        self.assertNotIn(setup, before + after)
+        self.assertNotIn(setup, container)
+        self.assertIn(setup, (self.directory / 'qualify-migration.py').read_text())
         guest = (self.directory / 'migration-guest.py').read_text()
         self.assertIn("(TARGET / 'ostree/repo/config').is_file()", guest)
         self.assertIn("'--composefs-backend', '--bootloader', 'systemd'", guest)
@@ -632,66 +636,10 @@ class Media(unittest.TestCase):
         for provided, modules in ((True, ['zfs', 'v4l2loopback']), (False, ['v4l2loopback'])):
             with self.subTest(zfs=provided):
                 facts = dict(common, zfsProvided=provided, signedModules=modules)
-                guest = SimpleNamespace(expect_unlock=lambda: None, send=lambda _: None, record=lambda _: facts)
-                self.assertEqual(qual['boot_facts'](guest, 'disposable-password', seal), facts)
+                qual['validate_boot_facts'](facts, seal)
                 facts['signedModules'] = []
                 with self.assertRaisesRegex(ValueError, 'required boot facts'):
-                    qual['boot_facts'](guest, 'disposable-password', seal)
-
-    def test_dx_smoke_boot_requires_exact_kiri_receipt(self):
-        boot = runpy.run_path(str(self.directory / 'qualify-iso.py'))['boot_facts']
-        seal = {'profile': 'finite-native-dev', 'bootableRootDigest': 'a' * 128}
-        facts = dict(seal, secureBoot=True, selinuxEnforcing=True, encryptedRoot=True,
-                     efiUpdaterSucceeded=True, zfsProvided=False, signedModules=['v4l2loopback'],
-                     espBytes=600 * 1024**2, xbootldrBytes=4 * GIB)
-        guest = SimpleNamespace(expect_unlock=Mock(), send=Mock(), record=lambda _: facts)
-        receipt = {'package': 'kiri-lite-0.3.0-1.x86_64', 'podman': 'podman version 5.7.0',
-                   'socket': '/run/kiri/docker.sock', 'offlineImage': 'sha256:' + 'b' * 64,
-                   'smokeBinarySha256': 'c' * 64, 'disabledByDefault': True, 'unauthorizedDenied': True,
-                   'globalSocketUnclaimed': True, 'serviceStopped': True}
-        with self.assertRaisesRegex(ValueError, 'required Kiri smoke evidence'):
-            boot(guest, 'disposable-password', seal, kiri=True)
-        self.assertEqual(boot(guest, 'disposable-password', seal), facts)
-        facts['kiriSmoke'] = receipt
-        self.assertEqual(boot(guest, 'disposable-password', seal, kiri=True), facts)
-        for changes in ({'disabledByDefault': False}, {'unauthorizedDenied': False}, {'serviceStopped': 1},
-                        {'socket': '/run/docker.sock'}, {'offlineImage': 'latest'}, {'podman': []}):
-            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, 'required Kiri smoke evidence'):
-                facts['kiriSmoke'] = {**receipt, **changes}
-                boot(guest, 'disposable-password', seal, kiri=True)
-
-    def test_kiri_probe_cannot_start_a_host_service(self):
-        with patch.object(kiri_smoke, 'capture', return_value='none') as capture, \
-                self.assertRaisesRegex(ValueError, 'disposable native DX guest'):
-            kiri_smoke.probe()
-        capture.assert_called_once_with('systemd-detect-virt', '--vm')
-
-    def test_kiri_container_loads_only_the_local_payload_and_runs_its_image_id(self):
-        image = 'sha256:' + 'd' * 64
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            engine = root / 'kiri-cli'
-            engine.write_bytes(b'signed build fixture')
-            commands = []
-
-            def capture(*args, stdin=None):
-                commands.append(args)
-                if 'import' in args:
-                    with tarfile.open(mode='r', fileobj=stdin) as layer:
-                        self.assertEqual(layer.getnames(), ['kiri'])
-                        self.assertEqual(layer.extractfile('kiri').read(), engine.read_bytes())
-                    self.assertEqual(args[-2:], ('-', 'localhost/finite-kiri-smoke:fixture'))
-                    return image
-                return 'kiri 0.3.0'
-
-            with patch.multiple(kiri_smoke, ENGINE=engine, capture=capture,
-                                tempfile=SimpleNamespace(TemporaryDirectory=lambda **_: nullcontext(directory))):
-                self.assertEqual(kiri_smoke.offline_container(), (image, hashlib.sha256(engine.read_bytes()).hexdigest()))
-            self.assertEqual(commands[0][:5], ('/usr/bin/docker', '--config', root / 'docker',
-                                               '--host', 'unix:///run/kiri/docker.sock'))
-            self.assertEqual(commands[1][5:], ('run', '--rm', '--pull=never', '--network=none', '--read-only',
-                                             '--user=65534:65534', '--cap-drop=ALL', '--security-opt=no-new-privileges',
-                                             image, '/kiri', '--version'))
+                    qual['validate_boot_facts'](facts, seal)
 
     def test_production_console_validates_recovery_key_and_ignores_monitor_events(self):
         production = runpy.run_path(str(self.directory / 'qualify-production.py'))
@@ -978,23 +926,15 @@ class Media(unittest.TestCase):
             self.assertEqual(jobs[name]['env']['SECURITY_ATTEMPT'], '${{ needs.native-security.outputs.attempt }}')
             self.assertEqual(jobs[name]['env']['VM_ATTEMPT'], '${{ needs.native-exact-media.outputs.attempt }}')
         self.assertEqual(jobs['attest']['with']['evidence_attempt'], '${{ needs.native-security.outputs.attempt }}')
-        self.assertIs(jobs['tools']['with']['build_payload'], False)
+        self.assertEqual(jobs['root']['with']['payload_artifact_id'], '${{ needs.payload.outputs.artifact_id }}')
         self.assertEqual(jobs['root']['with']['runtime_artifact_id'], '${{ needs.native-tools.outputs.runtime_id }}')
 
-    def test_workflow_is_manual_main_only_and_uploads_unqualified_media(self):
-        import yaml
-        workflow = yaml.safe_load((ROOT / '.github/workflows/native-iso.yml').read_text())
-        triggers = workflow.get('on', workflow.get(True))
-        self.assertEqual(set(triggers), {'workflow_dispatch'})
-        self.assertEqual(triggers['workflow_dispatch']['inputs']['channel']['options'],
-                         ['finite-native-dev'])
-        job = workflow['jobs']['iso']
-        self.assertIn("github.ref == 'refs/heads/main'", job['if'])
-        self.assertEqual(job['permissions'], {'contents': 'read', 'packages': 'read'})
-        self.assertNotIn('environment', job)
-        text = (ROOT / '.github/workflows/native-iso.yml').read_text()
-        self.assertNotIn('secrets.', text)
-        self.assertIn('bash scripts/native-installer/build-iso.sh', text)
+    def test_disposable_native_workflows_are_retired(self):
+        workflows = ROOT / '.github/workflows'
+        for name in ('native-iso', 'native-iso-validation', 'native-lifecycle-validation',
+                     'native-migration-rehearsal'):
+            self.assertFalse((workflows / f'{name}.yml').exists(), name)
+        self.assertFalse((self.directory / 'hosted-validation.sh').exists())
 
 
 class ProductionQualificationContext(unittest.TestCase):

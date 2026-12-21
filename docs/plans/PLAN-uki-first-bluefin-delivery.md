@@ -45,13 +45,9 @@ Use [Build Finite](../../.github/workflows/build.yml) on protected main to
 build the root, seal the UKI, independently verify the final OCI root and
 produce the ISO. Keep signing keys in protected environments. Reuse the
 reviewed exact-production migration harness from the historical rehearsal.
-The current validation workflow builds disposable media, so wire a consumer
-for the production ISO and its receipts before relying on it as a release
-gate. Arrange same-run artifact access or an authenticated handoff to keep
-qualification tied to the producing run and attempt. The current ISO upload
-is dispatch-only, so verify the chosen path retains the bytes long enough
-for qualification and recovery.
-[Validation workflow](../../.github/workflows/native-migration-rehearsal.yml)
+The [production rehearsal](../../scripts/native-installer/hosted-production-migration.sh)
+now uses the same ISO and receipts as the fresh-install job. The disposable
+migration workflow has been retired.
 [Boot signing boundary](../boot-signing.md)
 
 In the same source revision, extend Build Finite's scan, attestation, signing,

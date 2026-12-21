@@ -134,12 +134,8 @@ def seal_and_verify(args, secret, output):
         raise ValueError('Preflight root authorization is specific to the Dakota candidate')
     if args.expected_bootable_root is not None and not re.fullmatch('[0-9a-f]{128}', args.expected_bootable_root):
         raise ValueError('Invalid preflight bootable-root digest')
-    if is_dakota and args.validation_importer_sha256 is not None:
-        raise ValueError('Dakota requires its pinned upstream importer')
     pin = dakota.verifier_pin(args.profile)
-    if args.validation_importer_sha256 is not None and not args.validation_only:
-        raise ValueError('A runner-built importer cannot be used for production sealing')
-    importer_sha = verification.importer_identity(bootc, pin, args.dakota_importer_container, args.validation_importer_sha256)
+    importer_sha = verification.importer_identity(bootc, pin, args.dakota_importer_container)
     identity = json.loads((ROOT / 'sources/boot-signing.json').read_text())
     if args.validation_only:
         if not args.validation_key or not args.validation_certificate or secret:
@@ -258,8 +254,6 @@ def seal_and_verify(args, secret, output):
     sign_efi(unsigned_uki, signed_uki, key_data, certificate, args.epoch)
     uki_files = [oci.File(f'boot/EFI/Linux/{release}.efi', signed_uki)]
     oci.append(unsigned_root, output, uki_files, existing_directories=existing_parents(root, uki_files))
-    if args.validation_only and not is_dakota:
-        validation_loader = {'unsignedSha256': oci.sha256(loader), 'signedSha256': payloads['grubx64.efi']}
     if not args.keep_work:
         # The independent import below needs neither the signing rootfs nor
         # its intermediate archive. Release both before allocating another rootfs.
@@ -270,7 +264,7 @@ def seal_and_verify(args, secret, output):
     verification.verify(argparse.Namespace(archive=output, certificate=certificate, profile=args.profile,
                          dakota_importer_container=args.dakota_importer_container, validation_only=args.validation_only,
                          certificate_sha256=certificate_hash, output=work / 'integrity.json',
-                         temporary_root=work / 'verification'), args.validation_importer_sha256)
+                         temporary_root=work / 'verification'))
     if oci.sha256(source) != source_hash:
         raise ValueError('Source archive changed while sealing')
     report = {'schema': 1, 'profile': args.profile, 'sourceRevision': args.revision,
@@ -279,8 +273,6 @@ def seal_and_verify(args, secret, output):
               'kernelRelease': release, 'epoch': args.epoch, 'validationOnly': args.validation_only,
               'tools': str(tools), 'importerSha256': importer_sha,
               'integrity': json.loads((work / 'integrity.json').read_text())}
-    if args.validation_only and not is_dakota:
-        report['validationLoader'] = validation_loader
     with (work / 'sealed.json').open('x') as stream:
         json.dump(report, stream, indent=2)
         stream.write('\n')
@@ -313,7 +305,6 @@ def main():
     p.add_argument('--keep-work', action='store_true')
     p.add_argument('--validation-key', type=Path)
     p.add_argument('--validation-certificate', type=Path)
-    p.add_argument('--validation-importer-sha256', help='same-run Nix-built importer identity for disposable CI')
     args = p.parse_args()
     try:
         seal(args, secret)

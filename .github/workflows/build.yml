@@ -432,9 +432,6 @@ jobs:
       contents: read
       actions: read
     uses: $/.github/workflows/native-qualification-inputs.yml
-    with:
-      build_payload: false
-      build_runtime: true
 
   native-root:
     name: Native production / root

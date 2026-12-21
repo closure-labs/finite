@@ -46,20 +46,9 @@ def digest_arguments(cmdline, *, profile=None):
     return digests[0].rsplit(':', 1)[1]
 
 
-def check_importer(bootc, lock, validation_sha=None):
+def check_importer(bootc, lock):
     actual = sha256(bootc)
     accepted = {lock['bootcSha256'], *lock.get('additionalBootcSha256', [])}
-    if validation_sha is not None:
-        if not (os.environ.get('GITHUB_ACTIONS') == 'true'
-                and os.environ.get('GITHUB_REPOSITORY') == 'closure-labs/finite'
-                and os.environ.get('GITHUB_REF') in {
-                    'refs/heads/qualification/native-iso', 'refs/heads/qualification/native-lifecycle',
-                    'refs/heads/qualification/native-migration', 'refs/heads/qualification/native-graphical-unlock',
-                }
-                and bootc.is_relative_to('/nix/store')
-                and re.fullmatch('[0-9a-f]{64}', validation_sha)):
-            raise ValueError('Runner-built importer requires the dedicated disposable qualification workflow')
-        accepted = {validation_sha}
     if platform.machine() != lock['architecture'] or actual not in accepted:
         raise ValueError(f'Canonical importer differs from its reviewed pin (sha256:{actual})')
     version = capture([bootc, '--version'])
@@ -86,12 +75,12 @@ def import_root(bootc, layout, repo, container_pin=None):
     return imported
 
 
-def importer_identity(bootc, lock, container, validation_sha):
+def importer_identity(bootc, lock, container):
     if container:
         if platform.machine() != lock['architecture']:
             raise ValueError('Dakota container importer requires the pinned architecture')
         return dakota.check_container(lock)
-    return check_importer(bootc, lock, validation_sha)
+    return check_importer(bootc, lock)
 
 
 def verify_dakota_sections(uki, root, lock, work):
@@ -110,19 +99,17 @@ def verify_dakota_sections(uki, root, lock, work):
             raise ValueError('Signed UKI contains an unexpected Dakota ' + section)
 
 
-def verify(args, validation_sha=None):
+def verify(args):
     profile = getattr(args, 'profile', 'finite-native')
     container = getattr(args, 'dakota_importer_container', False)
     if container and profile != dakota.PROFILE:
         raise ValueError('Container importer is restricted to the pinned Dakota profile')
-    if profile == dakota.PROFILE and validation_sha is not None:
-        raise ValueError('Dakota requires its pinned upstream importer')
     for tool in ('podman' if container else 'bootc', 'openssl', 'umoci', 'sbverify', 'objcopy'):
         if not shutil.which(tool):
             raise ValueError('Missing canonical verification tool: ' + tool)
     lock = dakota.verifier_pin(profile, ROOT)
     bootc = Path(shutil.which('bootc') or '/missing-bootc').resolve()
-    importer_sha = importer_identity(bootc, lock, container, validation_sha)
+    importer_sha = importer_identity(bootc, lock, container)
     archive = args.archive.resolve(strict=True)
     certificate = args.certificate.resolve(strict=True)
     if not re.fullmatch(r'[0-9a-f]{64}', args.certificate_sha256):
@@ -134,7 +121,7 @@ def verify(args, validation_sha=None):
     if args.output.exists():
         raise ValueError('Refusing to overwrite verification evidence')
     identity = json.loads((ROOT / 'sources/boot-signing.json').read_text())
-    validation_only = (getattr(args, 'validation_only', False) or validation_sha is not None
+    validation_only = (getattr(args, 'validation_only', False)
                        or args.certificate_sha256 != identity['certificateDerSha256'])
     archive_hash = sha256(archive)
     if profile == dakota.PROFILE:

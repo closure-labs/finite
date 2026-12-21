@@ -8,7 +8,6 @@ updates:
       - /.github/actions/review-app-token
       - /.github/actions/setup-nix
       - /.github/actions/setup-cosign
-      - /.github/actions/stage-native-qualification
     schedule:
       interval: weekly
     cooldown:
