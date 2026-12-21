@@ -315,8 +315,9 @@ accepts validation archives from either Fedora Nix pilot branch.
 
 The one-time Native image and console add-on signers depended on a fixed
 image and kernel. Their reviewed records remain in the [archive](../archive/README.md).
-Current ISO validation, migration rehearsal and Dakota qualification continue
-through their own workflows.
+The disposable Native migration rehearsal was retired in
+[#787](https://github.com/closure-labs/finite/pull/787). New installations use
+the [GNOME qualification workflow](../.github/workflows/dakota-pilot.yml).
 
 ## GNOME transition and compatibility
 
