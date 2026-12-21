@@ -78,6 +78,38 @@ or the Homebrew tree. The script cleans up on exit. Record the result
 alongside the installed AppArmor checks. A successful launch cannot establish
 AppArmor enforcement or access to graphical portals.
 
+To test a graphical launch, run the following in a local GNOME Wayland
+terminal. This repeats the command-line check, then uses the OS Python
+interpreter to submit a small blue window. It waits for a frame callback
+from the compositor and verifies that the app has a separate network
+namespace. The window may disappear before you see it.
+
+```bash
+bash tests/integration/gnome-flatpak.sh --wayland
+```
+
+### Install a local Homebrew formula offline
+
+Run the [Homebrew test](../tests/integration/gnome-homebrew.sh) from the
+same checkout as your regular desktop user. Allow about 512 MiB of free
+memory. Keep AppArmor and the Nix sandbox enabled.
+
+```bash
+bash tests/integration/gnome-homebrew.sh
+```
+
+Bubblewrap gives the test its own home, temporary files and network
+namespace. The script extracts the image's Homebrew seed into that home,
+installs a checksummed local formula and verifies the receipt, link and
+command output. The test discards the temporary prefix on exit. It does
+not exercise your existing prefix, remote bottles or Brew's own build
+sandbox.
+
+For each provider, record the commands that passed and check for new
+[AppArmor denials](dakota-physical-pilot.md#check-apparmor-after-installation).
+If a check fails, keep protections enabled and report the failing step
+with private details removed. Never include environment dumps in a report.
+
 ## Keep applications current
 
 Edit `~/.config/home-manager/customize.nix` for personal packages. Review
