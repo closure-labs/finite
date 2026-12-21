@@ -58,7 +58,10 @@ if [[ $phase == begin ]]; then
   [[ $camera_trust == *'is not enrolled'* ]]
 fi
 # Verify the account created by the real installer before adding test accounts.
-foundation=$(/usr/bin/bash "$CREDENTIALS_DIRECTORY/finite-dakota-home" "$phase")
+# Check the complete compressed credential before executing the script.
+home_probe=$(/usr/bin/gzip -dc -- "$CREDENTIALS_DIRECTORY/finite-dakota-home.gz")
+[[ -n $home_probe ]]
+foundation=$(/usr/bin/bash /dev/fd/3 "$phase" 3<<<"$home_probe")
 state=/var/lib/finite-dakota-qa
 # Ordinary accounts need ordinary homes for the production login policy.
 # Keep the root-owned receipts and witness separate from those homes.
@@ -189,6 +192,12 @@ elif [[ $phase == updated || $phase == rolled-back ]]; then
   fi
 fi
 
+# Cover the extra Nix clients and staging operations after the home probe.
+(
+  # shellcheck disable=SC1091
+  source /dev/fd/3 3<<<"$home_probe"
+  check_apparmor_audit
+)
 boot_stage receipt-ready
 jq -cn --arg phase "$phase" --arg staged "$staged_manifest" --arg verity "$staged_verity" \
   --arg rollback "$rollback_verity" --argjson queued "$rollback_queued" --argjson boot "$observed" \

@@ -6,6 +6,15 @@ source scripts/dakota/qualify-dakota-iso-guest.sh
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
+check_apparmor_entry 'quiet security=apparmor root=LABEL=installed'
+for invalid in '' 'security=selinux' 'nosecurity=apparmor' 'apparmor=1' \
+    'security=apparmor security=apparmor' 'security=apparmor --' 'security=apparmor lsm=bpf' \
+    'security=apparmor apparmor=0' 'apparmor.mode=complain security=apparmor' \
+    'security=apparmor systemd.mask=apparmor.service' 'audit=0 security=apparmor' \
+    'security=apparmor "security=selinux"'; do
+  if check_apparmor_entry "$invalid"; then exit 1; fi
+done
+
 release=$scratch/os-release
 menu=$scratch/entry.conf
 sed 's/@VERSION@/20261212/g' files/dakota/branding/os-release.in > "$release"
@@ -179,6 +188,29 @@ done
 # separately from the VM. A valid CLI alone cannot qualify a stock desktop.
 source scripts/dakota/qualify-iso-home.sh
 (
+  journalctl() {
+    if [[ $* == --sync ]]; then return "${sync_status:-0}"; fi
+    [[ $* == '--boot --quiet --no-pager --output=cat _TRANSPORT=kernel + _TRANSPORT=audit' ]] || return 1
+    printf '%s\n' "$records"
+    return "${journal_status:-0}"
+  }
+  records=$'kernel started\napparmor="STATUS" comm="nix"\napparmor="DENIED" comm="unrelated"'
+  check_apparmor_audit > "$scratch/audit"
+  [[ ! -s $scratch/audit ]]
+  if sync_status=1 check_apparmor_audit || journal_status=1 check_apparmor_audit ||
+     records='' check_apparmor_audit || records='-- No entries --' check_apparmor_audit; then exit 1; fi
+  for denial in 'apparmor="DENIED" comm="nix-daemon"' 'apparmor="KILLED" comm="determinate-nix"' \
+      'apparmor="ERROR" comm="worker" name="/nix/store/private"' 'avc: denied comm="bwrap"' \
+      'apparmor="DENIED" comm="home-manager"' 'apparmor="DENIED" comm="nvim"' \
+      'apparmor="DENIED" comm="flatpak"' 'apparmor="DENIED" comm="brew"' \
+      'apparmor="DENIED" name="/home/linuxbrew/.linuxbrew/bin/brew"' \
+      'apparmor="DENIED" profile="ping"' 'apparmor="DENIED" profile="/usr/lib/snapd/snap-confine"' \
+      'audit: audit_lost=1'; do
+    if records="kernel started"$'\n'"$denial" check_apparmor_audit > "$scratch/audit" 2>&1; then exit 1; fi
+    [[ ! -s $scratch/audit ]]
+  done
+)
+(
   # Retain all three success checks and map only known failure codes.
   session() {
     case "$*" in
@@ -338,7 +370,7 @@ pin_consumer() {
       locked:($repo + {rev,narHash}),original:($repo + {ref:$ref})}}}' \
     "$template/foundation.json" > "$template/flake.lock"
   printf '{\n  inputs = {\n    foundation.url = "github:closure-labs/foundation/%s";\n  };\n}\n' "$ref" > "$template/flake.nix"
-  cp -r "$template/." "$consumer"
+  cp -R "$template/." "$consumer"
 }
 verify_consumer() {
   bash -peuo pipefail -c "$(declare -f check_foundation_pin check_consumer)"$'\ncheck_consumer "$@"' \
@@ -363,7 +395,7 @@ for error in url ref both comment duplicate metadata revision; do
   if [[ $error == ref || $error == both ]]; then
     sed -i 's/release-0.6/main/' "$template/flake.lock"
   fi
-  cp -r "$template/." "$consumer"
+  cp -R "$template/." "$consumer"
   if check_foundation_pin "$template" "$share/foundation-source.json" "$rev" || verify_consumer "$rev"; then exit 1; fi
 done
 pin_consumer release-0.6

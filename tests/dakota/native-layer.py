@@ -4,10 +4,12 @@ import gzip
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tarfile
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -31,6 +33,7 @@ def fixture(revision, kernel):
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as layer:
         for path in ("usr", "usr/lib", "usr/lib/systemd", "usr/lib/systemd/system",
+                     "usr/lib/bootc", "usr/lib/bootc/kargs.d",
                      "usr/lib/systemd/system/local-fs.target.wants", "usr/libexec",
                      "usr/libexec/fwupd", "usr/libexec/fwupd/efi"):
             entry = tarfile.TarInfo(path)
@@ -95,7 +98,7 @@ class NativeLayer(unittest.TestCase):
         native.build(self.archive, alternate, self.pin, "base")
         self.assertEqual(self.output.read_bytes(), alternate.read_bytes())
 
-    def test_mount_fwupd_shim_and_branding_on_both_deployments(self):
+    def test_mount_fwupd_shim_branding_and_apparmor_on_both_deployments(self):
         for variant, files, selected in [("base", self.source, self.pin),
                                          ("update", self.previous, self.pin["update"])]:
             with self.subTest(variant=variant):
@@ -134,21 +137,77 @@ class NativeLayer(unittest.TestCase):
                     self.assertEqual(image.config["rootfs"]["diff_ids"][-1], descriptor(raw, LAYER)["digest"])
                 with tarfile.open(fileobj=io.BytesIO(raw)) as tar:
                     entries = tar.getmembers()
+                    policy = {
+                        "usr/lib/bootc/kargs.d/20-foundation-apparmor.toml": 0o644,
+                        "usr/lib/systemd/system/apparmor.service.d/10-snap-confine.conf": 0o644,
+                        "usr/libexec/foundation-dakota-apparmor-verify": 0o755,
+                    }
                     self.assertEqual([m.name for m in entries], [
-                        "nix", "usr/share/finite", "usr/share/finite/branding", "usr/lib/systemd/system/nix.mount",
+                        "nix", "usr/lib/systemd/system/apparmor.service.d", "usr/share/finite",
+                        "usr/share/finite/branding", "usr/lib/systemd/system/nix.mount",
                         "usr/lib/systemd/system/local-fs.target.wants/nix.mount",
-                        "usr/libexec/fwupd/efi/shimx64.efi.signed", *sorted(expected)])
+                        "usr/libexec/fwupd/efi/shimx64.efi.signed", *sorted(expected), *policy])
                     self.assertTrue(all((m.uid, m.gid, m.mtime) == (0, 0, 0) for m in entries))
-                    unit, link, shim, *assets = entries[3:]
-                    for asset in assets:
+                    unit, link, shim = entries[4:7]
+                    for asset in entries[7:-len(policy)]:
                         self.assertTrue(asset.isreg() and asset.mode == 0o644)
                         self.assertEqual(tar.extractfile(asset).read(), expected[asset.name])
-                    self.assertTrue(all(d.isdir() and d.mode == 0o755 for d in entries[:3]))
+                    self.assertTrue(all(d.isdir() and d.mode == 0o755 for d in entries[:4]))
+                    for name, mode in policy.items():
+                        entry = tar.getmember(name)
+                        self.assertTrue(entry.isreg() and entry.mode == mode)
+                        contents = tar.extractfile(entry).read()
+                        source = (native.APPARMOR / Path(name).name).read_bytes()
+                        self.assertEqual(contents, source + (b"\n" if mode == 0o755 else b""))
+                        if mode == 0o755:
+                            self.assertTrue(contents.startswith(b"#!/usr/bin/bash\n"))
+                            self.assertNotIn(b"/nix/store/", contents)
+                        elif "FINITE_TEST_DAKOTA_APPARMOR" in os.environ:
+                            overlay = Path(os.environ["FINITE_TEST_DAKOTA_APPARMOR"])
+                            self.assertEqual(contents, (overlay / name).read_bytes())
                     self.assertTrue(unit.isreg() and unit.mode == 0o644)
                     self.assertEqual(tar.extractfile(unit).read(), native.MOUNT.read_bytes())
                     self.assertTrue(link.issym() and link.linkname == "../nix.mount")
                     self.assertTrue(shim.issym())
                     self.assertEqual(shim.linkname, "../../../lib/dakota/secure-boot/shimx64.efi")
+
+    def test_apparmor_inputs_are_required_and_bound_to_the_reviewed_digest(self):
+        staged = self.tmp / "apparmor"
+        staged.mkdir()
+        for name in native.APPARMOR_FILES:
+            source = native.APPARMOR / Path(name).name
+            (staged / source.name).write_bytes(source.read_bytes())
+        self.enterContext(patch.object(native, "APPARMOR", staged))
+        for path in staged.iterdir():
+            original = path.read_bytes()
+            for invalid in (None, b"", b"/nix/store/dependency", original + b"# edited\n"):
+                path.unlink(missing_ok=True)
+                if invalid is not None:
+                    path.write_bytes(invalid)
+                with self.subTest(name=path.name, data=invalid is not None), self.assertRaises(ValueError):
+                    native.build(self.archive, self.output, self.pin, "base")
+                self.assertFalse(self.output.exists())
+            path.unlink()
+            path.symlink_to(native.MOUNT)
+            with self.assertRaisesRegex(ValueError, "regular Foundation AppArmor"):
+                native.build(self.archive, self.output, self.pin, "base")
+            path.unlink()
+            path.write_bytes(original)
+
+    def test_live_entries_require_one_selector_and_vendor_lockdown(self):
+        kargs = tomllib.loads((native.APPARMOR / "20-foundation-apparmor.toml").read_text())
+        self.assertEqual(kargs, {"kargs": ["security=apparmor"]})
+        path = self.tmp / "live.conf"
+        args = "options ro dakota.live rhgb quiet security=apparmor lockdown=integrity"
+        for extra in ("", " nomodeset"):
+            path.write_text(args + extra + "\n")
+            native.check_live_entry(path)
+        for invalid in ("", args.replace("security=apparmor", ""), args.replace("lockdown=integrity", ""),
+                        args + "\noptions quiet", args + " security=apparmor", args + " lsm=selinux",
+                        args + " lockdown=none", args + " apparmor=0", args + " systemd.mask=apparmor.service"):
+            with self.subTest(options=invalid), self.assertRaises(ValueError):
+                path.write_text(invalid + "\n")
+                native.check_live_entry(path)
 
     def test_changed_layer_cannot_reuse_reviewed_digest(self):
         native.build(self.archive, self.output, self.pin, "base")
@@ -162,7 +221,9 @@ class NativeLayer(unittest.TestCase):
         for path in ("/usr/lib/os-release", "usr/../etc/passwd", "var/lib/logo", "usr/lib/.wh.os-release",
                      "usr/./logo", "usr//logo", "usr/lib", "usr/lib/os-release/child", "usr/lib/logo\0x",
                      "usr/lib/systemd/system/nix.mount", "usr/lib/systemd/system/local-fs.target.wants/nix.mount",
-                     "usr/libexec/fwupd/efi/shimx64.efi.signed", "usr/libexec/fwupd/efi/shimx64.efi.signed/child"):
+                     "usr/libexec/fwupd/efi/shimx64.efi.signed", "usr/libexec/fwupd/efi/shimx64.efi.signed/child",
+                     *native.APPARMOR_FILES, "usr/lib/bootc/kargs.d/99-override.toml",
+                     "usr/lib/systemd/system/apparmor.service.d/99-override.conf"):
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, "branding"):
                 self.files.return_value = {**self.branding, path: b"invalid"}
                 native.build(self.archive, self.output, self.pin, "base")

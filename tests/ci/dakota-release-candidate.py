@@ -43,7 +43,8 @@ def fixture():
             for name in ('dakota.json', 'native-composefs-verifier.json', 'foundation.json')}
     pin, importer = pins['dakota.json'], pins['native-composefs-verifier.json']
     foundation = dict(revision=pins['foundation.json']['rev'], preset='bluefin-gnomeos', user='finite-desktop',
-                      seeded=True, sessionStore=True, activated=False)
+                      seeded=True, sessionStore=True, activated=False,
+                      apparmor=dict(enforcing=True, denials=0))
     certificate = b'test der certificate bytes'
     pin['bootCertificateDerSha256'] = candidate.descriptor(certificate)['sha256']
     base, update = ({'schema': 1, 'variant': role, 'bootType': 'Bls', 'image': pin['nativeImage'],
@@ -110,11 +111,12 @@ def fixture():
                                       'shimPath': '/EFI/dakota/shimx64.efi', 'loaderPath': '/EFI/dakota/grubx64.efi'}}
     qualification = dict(schema=2, isoSha256=iso['sha256'], kitSha256=kit, providers={})
     for index, provider in enumerate(('determinate', 'community')):
-        result = dict(schema=3, isoSha256=iso['sha256'], bootTests=deepcopy(boots), updateTransport='verified-local-oci-archive',
+        result = dict(schema=4, isoSha256=iso['sha256'], bootTests=deepcopy(boots), updateTransport='verified-local-oci-archive',
                       graphical=dict(installer=True, recoveryPage=True, initialSetup=True, gdmLogin=True, waylandSession=True,
                                      displayHandover=True, liveAccount=True, firstBootLogin=True))
         result['desktop'] = dict(bootID=f'abcdef0{index}-1111-2222-3333-444444444444', isoSha256=iso['sha256'],
-                                 provider=provider, foundation=dict(foundation, activated=True))
+                                 provider=provider, foundation=dict(foundation, activated=True, apparmor=dict(
+                               enforcing=True, denials=0, nixpkgs=True, flatpak=True, homebrew=True)))
         for boot in result['bootTests'].values():
             boot['nix']['provider'] = provider
         identity = dict(schema=1, sourceRevision=ORIGIN.revision, runId=str(ORIGIN.run),
@@ -261,7 +263,8 @@ class DakotaCandidate(unittest.TestCase):
                     qualification = json.loads(self.evidence[name])
                     stock = qualification['providers'][provider]['stock']['result']
                     receipt = stock['desktop'] if phase == 'desktop' else stock['bootTests'][phase]['nix']
-                    for field, value in (('revision', 'b' * 40), ('activated', phase != 'desktop')):
+                    for field, value in (('revision', 'b' * 40), ('activated', phase != 'desktop'),
+                                         ('apparmor', dict(enforcing=False, denials=0))):
                         original = receipt['foundation'][field]
                         receipt['foundation'][field] = value
                         evidence = {**self.evidence, name: encoded(qualification)}

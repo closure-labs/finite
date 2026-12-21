@@ -29,21 +29,36 @@ def validate_foundation_media(media, revision):
         raise ValueError('Dakota ISO lacks the pinned Foundation revision or archive digest')
 
 
-def validate_foundation(receipt, revision, activated, phase):
+def validate_foundation(receipt, revision, activated, phase, *, stock_schema=4):
+    fields = {'revision', 'preset', 'user', 'seeded', 'sessionStore', 'activated'}
+    if stock_schema == 4:
+        fields.add('apparmor')
     if (not isinstance(receipt, dict)
-            or receipt.keys() != {'revision', 'preset', 'user', 'seeded', 'sessionStore', 'activated'}
+            or receipt.keys() != fields
             or receipt['revision'] != revision or receipt['preset'] != 'bluefin-gnomeos'
             or receipt['user'] != 'finite-desktop' or receipt['seeded'] is not True
             or receipt['sessionStore'] is not True or receipt['activated'] is not activated):
         raise ValueError(f'Dakota Foundation session differs in {phase}')
+    if stock_schema == 4:
+        policy = receipt['apparmor']
+        probes = {'enforcing'}
+        if activated:
+            probes.update(('nixpkgs', 'flatpak', 'homebrew'))
+        if (not isinstance(policy, dict) or policy.keys() != probes | {'denials'}
+                or any(policy[name] is not True for name in probes)
+                or type(policy['denials']) is not int or policy['denials'] != 0):
+            raise ValueError(f'Dakota AppArmor enforcement or desktop compatibility failed in {phase}')
 
 
-def validate_stock(stock, provider, iso, kit, revision):
+def validate_stock(stock, provider, iso, kit, revision, *, published_schema3=False):
+    # Only the read-only audit of an already attested installer may read
+    # pre-AppArmor evidence. New packaging and publication always require v4.
+    schema = 3 if published_schema3 else 4
     if (not isinstance(stock, dict) or stock.get('isoSha256') != iso or not isinstance(stock.get('bootTests'), dict)
             or stock['bootTests'].keys() != set(PHASES)):
         raise ValueError(f'{provider} stock qualification lacks the exact ISO and six boot receipts')
     if (stock.keys() != {'schema', 'isoSha256', 'bootTests', 'updateTransport', 'desktop', 'graphical'}
-            or type(stock['schema']) is not int or stock['schema'] != 3
+            or type(stock['schema']) is not int or stock['schema'] != schema
             or stock['updateTransport'] != 'verified-local-oci-archive'):
         raise ValueError(f'{provider} qualification lacks the required boot, desktop and graphical receipts')
     graphical = stock['graphical']
@@ -61,7 +76,7 @@ def validate_stock(stock, provider, iso, kit, revision):
                 or boot['bootID'] in ids):
             raise ValueError(f'{provider} stock boot identity differs in {phase}')
         ids.add(boot['bootID'])
-        validate_foundation(boot['nix'].get('foundation'), revision, False, phase)
+        validate_foundation(boot['nix'].get('foundation'), revision, False, phase, stock_schema=schema)
     # A seeded offline installation is not proof that a fresh desktop login activated it.
     desktop = stock.get('desktop')
     if (not isinstance(desktop, dict) or desktop.keys() != {'bootID', 'provider', 'isoSha256', 'foundation'}
@@ -69,7 +84,7 @@ def validate_stock(stock, provider, iso, kit, revision):
             or not isinstance(desktop['bootID'], str) or not re.fullmatch(UUID, desktop['bootID'])
             or desktop['bootID'] in ids):
         raise ValueError(f'{provider} stock desktop qualification lacks a distinct boot of the exact ISO')
-    validate_foundation(desktop['foundation'], revision, True, 'desktop')
+    validate_foundation(desktop['foundation'], revision, True, 'desktop', stock_schema=schema)
 
 
 def validate(receipt, checkpoint, attempt):

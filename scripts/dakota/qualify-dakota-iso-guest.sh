@@ -143,6 +143,25 @@ check_root_args() {
   [[ $seen == true ]]
 }
 
+# Check the selected BLS entry too. An override supplied at boot could
+# otherwise hide a missing selector in the deployment about to be reused.
+check_apparmor_entry() {
+  local arg selected=false
+  local -a words
+  read -r -a words <<< "$1"
+  for arg in "${words[@]}"; do
+    case "$arg" in
+      security=apparmor)
+        [[ $selected == false ]] || return 1
+        selected=true ;;
+      security|security=*|lsm|lsm=*|apparmor|apparmor=*|apparmor.*|--|*\"*|\
+      audit=0|enforcing=0|selinux=0|systemd.mask=apparmor|systemd.mask=apparmor.service)
+        return 1 ;;
+    esac
+  done
+  [[ $selected == true ]]
+}
+
 check_finite_identity() {
   local release=$1 entry=$2
   [[ $(grep '^NAME=' "$release") == 'NAME="Finite"' &&
@@ -262,6 +281,9 @@ options=$(sed -n 's/^options[[:blank:]]\+//p' "$entry")
 [[ $options != *$'\n'* ]]
 check_root_args "$root_arg" "$options"
 boot_stage installed-entry-verified
+check_apparmor_entry "$options"
+/usr/libexec/foundation-dakota-apparmor-verify --verify >/dev/null
+boot_stage apparmor-verified
 
 [[ $(findmnt --noheadings -o FSTYPE --mountpoint /sysroot) == btrfs ]]
 mapped=$(findmnt --noheadings --nofsroot -o SOURCE --mountpoint /sysroot)

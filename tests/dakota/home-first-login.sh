@@ -2,6 +2,76 @@
 # An optional built home-tools root exercises the pinned Nix profile generator.
 set -euo pipefail
 cd "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+# Only the VM can qualify installed packages. Exercise the observer's
+# command contracts and failure paths here without running host services.
+(
+  source scripts/dakota/qualify-iso-home.sh
+  scratch=$(mktemp -d)
+  trap 'rm -rf "$scratch"' EXIT
+  mkdir -p "$scratch"/{prefix/bin,profile/bin,other/bin}
+  cat > "$scratch/profile/bin/nvim" <<'SH'
+#!/usr/bin/env bash
+[[ $* == '--headless -u NONE -i NONE -n +qa!' && -z ${nvim_fail:-} ]]
+SH
+  chmod +x "$scratch/profile/bin/nvim"
+  cp "$scratch/profile/bin/nvim" "$scratch/other/bin/"
+  PATH="$scratch/profile/bin:$PATH" check_nixpkgs_app "$scratch/profile"
+  if PATH="$scratch/other/bin:$PATH" check_nixpkgs_app "$scratch/profile" ||
+     PATH="$scratch/profile/bin:$PATH" nvim_fail=1 check_nixpkgs_app "$scratch/profile"; then exit 1; fi
+
+  # shellcheck disable=SC2329 # Invoked by check_flatpak_sandbox.
+  flatpak_fixture() {
+    [[ $* == 'list --system --app' || $* == 'list --user --app' ]] || return 1
+    printf '%s\n' "$2" >> "$scratch/inventory"
+    [[ $2 != "${failed_scope:-}" ]]
+  }
+  # shellcheck disable=SC2329 # Invoked by check_flatpak_sandbox.
+  sandbox_fixture() {
+    [[ $* == *'--unshare-net --unshare-pid'* && $* == *'--ro-bind /usr /usr'* &&
+       $* == *'/proc/self/ns/net'* && ${!#} == "$(readlink /proc/self/ns/net)" && -z ${sandbox_fail:-} ]]
+  }
+  check_flatpak_sandbox flatpak_fixture sandbox_fixture
+  [[ $(< "$scratch/inventory") == $'--system\n--user' ]]
+  if failed_scope=--user check_flatpak_sandbox flatpak_fixture sandbox_fixture ||
+     failed_scope=--system check_flatpak_sandbox flatpak_fixture sandbox_fixture ||
+     sandbox_fail=1 check_flatpak_sandbox flatpak_fixture sandbox_fixture; then exit 1; fi
+
+  systemctl() {
+    [[ $1 == show && $2 == -P && $4 == brew-setup.service ]] || return 1
+    case $3 in
+      ActiveState) echo "$unit_state" ;;
+      LoadState) echo "${load:-loaded}" ;;
+      Result) echo "${unit_result:-success}" ;;
+      *) return 1 ;;
+    esac
+  }
+  unit_state=activating
+  sleep() { [[ $1 == 1 ]] && unit_state=inactive; }
+  touch "$scratch/marker"
+  cat > "$scratch/prefix/brew" <<'SH'
+#!/usr/bin/env bash
+[[ $HOMEBREW_NO_ANALYTICS == 1 && $HOMEBREW_NO_AUTO_UPDATE == 1 && $HOMEBREW_NO_INSTALL_FROM_API == 1 ]] || exit 1
+case "$*" in
+  --prefix) echo "${wrong_prefix:-${0%/bin/brew}}" ;;
+  --version) echo "${version_output:-Homebrew 5.0.0}"; exit "${brew_status:-0}" ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$scratch/prefix/brew"
+  brew=$scratch/prefix/bin/brew
+  ln -s ../brew "$brew"
+  wait_for_homebrew "$scratch/marker" "$brew"
+  [[ $unit_state == inactive ]]
+  if wait_for_homebrew "$scratch/missing" "$brew" ||
+     wait_for_homebrew "$scratch/marker" "$scratch/missing" ||
+     load=not-found wait_for_homebrew "$scratch/marker" "$brew" ||
+     unit_result=exit-code wait_for_homebrew "$scratch/marker" "$brew" ||
+     unit_state=failed wait_for_homebrew "$scratch/marker" "$brew"; then exit 1; fi
+  check_homebrew "$scratch/prefix"
+  if wrong_prefix="$scratch/./prefix" check_homebrew "$scratch/prefix" ||
+     brew_status=1 check_homebrew "$scratch/prefix" ||
+     version_output=unexpected check_homebrew "$scratch/prefix"; then exit 1; fi
+)
 python3 -I - "$@" <<'PY'
 import errno
 import json

@@ -58,6 +58,11 @@ def verify_receipts(publication, pin, foundation, media, qualification):
             and qualification.get('isoSha256') == iso and qualification.get('kitSha256') == kit
             and isinstance(results, dict) and results.keys() == set(providers.PROVIDERS),
             'GNOME qualification lacks both providers for the exact ISO and embedded payload')
+    # Never mix generations. Schema 3 can only be verified as historic
+    # evidence under the exact asset hashes in a public attestation.
+    legacy = all(isinstance(targets, dict) and isinstance(targets.get('stock'), dict)
+                 and isinstance(targets['stock'].get('result'), dict)
+                 and targets['stock']['result'].get('schema') == 3 for targets in results.values())
     for provider, targets in results.items():
         require(isinstance(targets, dict) and targets.keys() == set(providers.TARGETS),
                 'GNOME qualification requires stock and UKI evidence')
@@ -74,7 +79,7 @@ def verify_receipts(publication, pin, foundation, media, qualification):
         # The protected branch may already select a newer Foundation. Verify
         # desktop activation against the immutable qualification merge.
         stock = targets['stock'].get('result')
-        providers.validate_stock(stock, provider, iso, kit, revision)
+        providers.validate_stock(stock, provider, iso, kit, revision, published_schema3=legacy)
         for phase, boot in stock['bootTests'].items():
             source = pin['update'] if phase == 'updated' else pin
             require(boot.get('manifestDigest') == source['nativeDigest']
