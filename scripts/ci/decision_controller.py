@@ -109,7 +109,7 @@ def collection(path, key=None):
 
 
 def callback_work(event_name, event):
-    """Skip only failed build callbacks with a complete, empty scan inventory.
+    """Skip empty failed builds and proven checks-only dispatches.
 
     This is a workload hint, never evidence of security health or approval.
     Unknown metadata retains the existing controller and its strict validation.
@@ -126,6 +126,13 @@ def callback_work(event_name, event):
             return needed
         fields = ('id', 'path', 'event', 'head_branch', 'status', 'conclusion',
                   'head_sha', 'run_attempt')
+        # The title is only a hint to inspect the actual jobs and artifacts.
+        checks_only = (expected.get('event') == 'workflow_dispatch'
+                       and expected.get('conclusion') == 'success'
+                       and expected.get('display_title') == 'Build Finite [target:checks-only]')
+        if checks_only:
+            fields += ('display_title',)
+
         def matches(run):
             return (isinstance(run, dict)
                     and all(run.get(key) == expected.get(key) for key in fields)
@@ -133,7 +140,7 @@ def callback_work(event_name, event):
                     and run.get('event') in PRODUCERS['build.yml']
                     and run.get('head_branch') == 'main'
                     and run.get('status') == 'completed'
-                    and run.get('conclusion') in ('failure', 'cancelled', 'timed_out')
+                    and (checks_only or run.get('conclusion') in ('failure', 'cancelled', 'timed_out'))
                     and type(run.get('run_attempt')) is int and run['run_attempt'] > 0
                     and re.fullmatch(r'[0-9a-f]{40}', run.get('head_sha', ''))
                     and run.get('head_repository', {}).get('full_name') == REPOSITORY
@@ -166,9 +173,15 @@ def callback_work(event_name, event):
                 if artifact['name'].startswith('security-'):
                     return needed
             if len(items) < 100:
-                if len(seen) != count or not matches(api(endpoint)):
+                if len(seen) != count:
                     return needed
-                return {'schema': 1, 'needed': False, 'reason': 'failed-build-without-scans',
+                if checks_only and not skipped_image_work(producer_record(run_id, expected, SCAN_PRODUCERS),
+                                                           checks_only=True):
+                    return needed
+                if not matches(api(endpoint)):
+                    return needed
+                return {'schema': 1, 'needed': False,
+                        'reason': 'checks-only-without-scans' if checks_only else 'failed-build-without-scans',
                         'sourceRun': run_id, 'sourceAttempt': expected['run_attempt'],
                         'sourceConclusion': expected['conclusion'],
                         'authorizesPublication': False}
@@ -330,9 +343,18 @@ class NoImageWork(ValueError):
         self.origin = origin
 
 
-def skipped_image_work(origin):
-    """Prove this exact build attempt selected no images; absent archives alone cannot."""
-    jobs = collection(f'repos/{REPOSITORY}/actions/runs/{origin["runId"]}/attempts/{origin["runAttempt"]}/jobs', 'jobs')
+def skipped_image_work(origin, *, checks_only=False):
+    """Prove the paired skip, and for a checks-only dispatch also prove the Native skip."""
+    path = f'repos/{REPOSITORY}/actions/runs/{origin["runId"]}/attempts/{origin["runAttempt"]}/jobs'
+    if checks_only:
+        # Stay on the normal collection path if the job list cannot be proven complete.
+        result = api(path + '?per_page=100')
+        jobs = result['jobs']
+        if (not isinstance(jobs, list) or type(result['total_count']) is not int
+                or len(jobs) != result['total_count'] or len(jobs) > 100):
+            return False
+    else:
+        jobs = collection(path, 'jobs')
     by_name = {}
     for job in jobs:
         if (not isinstance(job, dict) or not isinstance(job.get('name'), str)
@@ -341,6 +363,15 @@ def skipped_image_work(origin):
                 or job.get('status') != 'completed'):
             raise ValueError('Cannot authenticate completed no-image build job inventory')
         by_name[job['name']] = job
+    if checks_only:
+        if by_name.get('Nix and runtime contracts', {}).get('conclusion') != 'success':
+            return False
+        if any(by_name.get(name, {}).get('conclusion') != 'skipped'
+               for name in ('Stage shared image payload', 'Build native tools', 'Native production / root')):
+            return False
+        if any(job.get('conclusion') != 'skipped' for name, job in by_name.items()
+               if name.startswith('Native production / ')):
+            return False
     # A sibling native signing job can legitimately await a decision. Only
     # the paired selectors, gate, and matrix jobs establish the paired scope.
     skipped = {'Validate (${{ matrix.profile }})', 'Publish (${{ matrix.profile }})'}
