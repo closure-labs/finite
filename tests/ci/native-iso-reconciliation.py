@@ -4,6 +4,7 @@ import copy
 import io
 import json
 from pathlib import Path
+import re
 import sys
 import unittest
 from unittest.mock import Mock, patch
@@ -58,6 +59,14 @@ class NativeIsoReconciliation(unittest.TestCase):
         proposal = workflow['jobs']['propose']
         guard = proposal['if']
         self.assertIn("github.event.workflow_run.event == 'workflow_dispatch'", guard)
+        excluded = re.findall(r"github\.event\.workflow_run\.display_title != '([^']+)'", guard)
+        build = yaml.safe_load((Path(__file__).resolve().parents[2] / '.github/workflows/build.yml').read_text())
+        targets = build[True]['workflow_dispatch']['inputs']['target']['options']
+        self.assertIn("inputs.target != 'finite-vintage-pair'", build['run-name'])
+        self.assertIn("format(' [target:{0}]', inputs.target)", build['run-name'])
+        expected = {f'Build Finite [target:{target}]' for target in targets
+                    if target not in ('finite-native', 'finite-vintage-pair')}
+        self.assertEqual(set(excluded), expected)
         self.assertIn("github.event.workflow_run.head_branch == 'main'", guard)
         self.assertIn('github.event.workflow_run.head_repository.full_name == github.repository', guard)
         self.assertNotRegex(guard, r"push|schedule|conclusion")

@@ -82,7 +82,21 @@ jobs:
         run: python3 scripts/ci/prune-ci-caches.py --apply
 
   iso-prune:
-    if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && vars.FINITE_QUALIFIED_ISO_PRESERVATION == 'true'
+    # Titles only skip redundant work. The script verifies each generation
+    # before deleting an artifact.
+    if: >-
+      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
+      vars.FINITE_QUALIFIED_ISO_PRESERVATION == 'true' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.path == '.github/workflows/build.yml' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.event == 'workflow_dispatch' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.display_title != 'Build Finite [target:finite-native]' &&
+        github.event.workflow_run.display_title != 'Build Finite [target:finite-native-dev]' &&
+        github.event.workflow_run.display_title != 'Build Finite [target:checks-only]'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
