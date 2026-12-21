@@ -193,6 +193,85 @@ class PublisherHealth(unittest.TestCase):
         self.runs = []
         self.assertEqual(self.inspect()['state'], 'not_started')
 
+    def historical_pair(self):
+        self.published_pair()
+        self.runs = []
+        self.run.update(path='.github/workflows/build.yml', workflow_id=309269603, event='push',
+                        repository={'full_name': health.REPOSITORY})
+        self.branch = 'automation/decision-' + canonical_hash(self.proposal)
+        self.decisions = [{'state': 'closed', 'merged_at': '2026-12-01T13:00:00Z',
+                           'merge_commit_sha': 'c' * 40,
+                           'head': {'ref': self.branch, 'repo': {'full_name': health.REPOSITORY}},
+                           'base': {'ref': 'main', 'repo': {'full_name': health.REPOSITORY}}}]
+        self.pushes = {'total_count': 1, 'workflow_runs': [self.run]}
+        self.jobs = [{'name': 'Publish release / ' + name, 'run_id': 99, 'run_attempt': 2, 'head_sha': 'c' * 40,
+                      'status': 'completed', 'conclusion': 'success'} for name in ('prepare', 'sign', 'publish')]
+
+    def inspect_history(self, **kwargs):
+        def api(endpoint, **options):
+            if endpoint == health.PREFIX + f'/pulls?state=closed&head=closure-labs:{self.branch}&base=main&per_page=2':
+                self.requests.append(endpoint)
+                return self.decisions
+            if endpoint == health.PREFIX + '/actions/workflows/build.yml/runs?branch=main&event=push&head_sha=' + 'c' * 40 + '&per_page=2':
+                self.requests.append(endpoint)
+                return self.pushes
+            return self.api(endpoint, **options)
+        with patch.object(health.subprocess, 'run', side_effect=self.download):
+            return health.inspect_publisher(self.proposal, api, history_limited=True, **kwargs)
+
+    def test_limited_history_recovers_authenticated_merge_push_after_source_builds_displace_it(self):
+        self.historical_pair()
+        # A retired direct publisher has no identity and cannot explain this pair.
+        self.runs = [dict(self.run, id=12, path='.github/workflows/publish-release-set.yml')]
+        result = self.inspect_history()
+        self.assertEqual(result['state'], 'published')
+        self.assertTrue(result['runUrl'].endswith('/99/attempts/2'))
+        self.assertEqual(result['identityRunAttempt'], 2)
+        self.assertEqual(len(result['uncorrelatedRuns']), 1)
+        self.assertEqual(sum('/pulls?' in endpoint and 'state=closed' in endpoint for endpoint in self.requests), 1)
+        self.assertEqual(sum('/workflows/build.yml/' in endpoint for endpoint in self.requests), 1)
+
+    def test_discovery_requires_a_complete_pair_and_no_observed_routed_publisher(self):
+        self.historical_pair()
+        self.assertEqual(self.inspect()['state'], 'not_started')
+        self.public.pop()
+        self.assertNotEqual(self.inspect_history()['state'], 'published')
+        self.public = list(health.CHANNELS)
+        self.assertEqual(self.inspect_history(routed_runs=[dict(self.run, id=123)])['state'], 'unknown')
+        self.assertFalse(any('state=closed' in endpoint for endpoint in self.requests))
+
+    def test_publisher_discovery_rejects_truncated_or_unbounded_inventories(self):
+        for key in ('workflow_runs', 'artifacts', 'jobs'):
+            for total, items in ((1, []), (0, [{}]), (True, [{}]), (101, [{}] * 101)):
+                with self.subTest(key=key, total=total), self.assertRaisesRegex(ValueError, 'incomplete'):
+                    health.publisher_inventory({'total_count': total, key: items}, key)
+
+    def test_historical_pair_never_substitutes_public_assets_for_native_evidence(self):
+        for case in ('missing-pr', 'duplicate-pr', 'foreign-head', 'unmerged', 'wrong-merge', 'partial-runs',
+                     'wrong-workflow', 'dispatch', 'identity-expired', 'digest', 'proposal', 'missing-job',
+                     'duplicate-job', 'wrong-attempt', 'skipped'):
+            with self.subTest(case=case):
+                self.setUp()
+                self.historical_pair()
+                if case == 'missing-pr': self.decisions.clear()
+                if case == 'duplicate-pr': self.decisions *= 2
+                if case == 'foreign-head': self.decisions[0]['head']['repo']['full_name'] = 'other/repository'
+                if case == 'unmerged': self.decisions[0]['merged_at'] = None
+                if case == 'wrong-merge': self.run['head_sha'] = 'd' * 40
+                if case == 'partial-runs': self.pushes['total_count'] = 2
+                if case == 'wrong-workflow': self.run['workflow_id'] += 1
+                if case == 'dispatch': self.run['event'] = 'workflow_dispatch'
+                if case == 'identity-expired': self.artifact['expired'] = True
+                if case == 'digest': self.artifact['digest'] = 'sha256:' + 'd' * 64
+                if case == 'proposal':
+                    self.identity['proposalHash'] = 'f' * 64
+                    self.zip_identity()
+                if case == 'missing-job': self.jobs.pop()
+                if case == 'duplicate-job': self.jobs.append(self.jobs[0])
+                if case == 'wrong-attempt': self.jobs[0]['run_attempt'] += 1
+                if case == 'skipped': self.jobs[1]['conclusion'] = 'skipped'
+                self.assertEqual(self.inspect_history()['state'], 'unknown')
+
     def test_forged_binding_digest_and_identity_cannot_correlate(self):
         for kind in ('binding', 'digest', 'attempt', 'payload', 'oversized'):
             self.setUp()

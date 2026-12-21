@@ -377,7 +377,8 @@ def inspect_history(revision, version, bot, api, now, observe):
         raise ValueError('Multiple release decisions claim this version; inspect reservations')
     blockers = active_blockers
     if proposals:
-        release = inspect_publisher(proposals[0], api, routed_runs=routed_publishers)
+        release = inspect_publisher(proposals[0], api, routed_runs=routed_publishers,
+                                    history_limited=history['state'] == 'limited')
         if release['state'] in ('failed', 'partial', 'not_started', 'unknown'):
             problems.append('Release ' + version + ': ' + release['reason'])
         if release['state'] == 'waiting_approval':
