@@ -11,6 +11,7 @@ import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import finding_id_packets as packets
+import history_finding_ids as history
 
 ARCHIVE_SHA256 = '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb'
 OPTIONS = ['--all', '--full-history', '--diff-merges=first-parent', '--text', '--no-ext-diff', '--no-textconv']
@@ -33,6 +34,25 @@ def refs(candidate):
     return result
 
 
+def exception_metadata(ignores):
+    digest = hashlib.sha256()
+    size = count = 0
+    terminated = True
+    with ignores.open('rb') as stream:
+        for block in iter(lambda: stream.read(1024**2), b''):
+            size += len(block)
+            if size > history.MAX_EXCEPTION_BYTES:
+                raise ValueError('Exception metadata exceeds bound')
+            count += block.count(b'\n')
+            terminated = block.endswith(b'\n')
+            digest.update(block)
+    if not terminated:
+        raise ValueError('Incomplete exception metadata')
+    if count > history.MAX_FINGERPRINTS:
+        raise ValueError('Exception metadata exceeds row bound')
+    return digest.hexdigest(), count
+
+
 def snapshot(candidate, source, config, ignores, run, attempt, tooling=None, *, native_identifiers=False, require_complete=False):
     if (not SHA.fullmatch(source) or packets.git(candidate, 'rev-parse', 'HEAD').decode().strip() != source
             or packets.git(candidate, 'rev-parse', '--is-shallow-repository').strip() != b'false'
@@ -52,9 +72,7 @@ def snapshot(candidate, source, config, ignores, run, attempt, tooling=None, *, 
         config_bytes = config.read_bytes()
         if config_bytes != CONFIG:
             raise ValueError('Unsupported scanner configuration')
-    raw = ignores.read_bytes()
-    if len(raw) > 32 * 1024**2:
-        raise ValueError('Exception metadata exceeds bound')
+    exception_digest, exception_count = exception_metadata(ignores)
     return {'schema': 2 if generated else 1, 'repository': 'closure-labs/finite', 'sourceRevision': source,
             'runId': run, 'runAttempt': attempt, 'toolingRevision': tooling or source, 'refs': refs(candidate),
             'scanner': {'version': '8.30.1', 'officialArchiveSha256': ARCHIVE_SHA256,
@@ -63,8 +81,8 @@ def snapshot(candidate, source, config, ignores, run, attempt, tooling=None, *, 
                         'logOptions': OPTIONS, 'defaultRules': True, 'inlineAllows': False,
                         'exceptionPolicy': ('canonical-main-ids-and-native-exact-identifiers-v1' if generated
                                             else 'byte-identical-main-canonical-finding-ids-v1'),
-                        'exceptionSha256': hashlib.sha256(raw).hexdigest(),
-                        'exceptionFingerprintCount': len(raw.splitlines())}}
+                        'exceptionSha256': exception_digest,
+                        'exceptionFingerprintCount': exception_count}}
 
 
 def check(candidate, value):
