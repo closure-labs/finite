@@ -74,7 +74,7 @@ def prepare(candidate, value):
 def check_inputs(candidate, ignores):
     value = load_baseline()
     history_snapshot.check(candidate, value)
-    if hashlib.sha256(ignores.read_bytes()).hexdigest() != value['scanner']['exceptionSha256']:
+    if history_snapshot.exception_metadata(ignores)[0] != value['scanner']['exceptionSha256']:
         raise ValueError('First-pass exception policy differs from baseline')
 
 

@@ -34,30 +34,49 @@ def proposal_lines(raw, path):
         raise ValueError('Noncanonical security packet')
     # Historical secret-scan fingerprints must still parse the pre-cutover format.
     security_admission.validate_proposal(value, decision_controller.REPOSITORY, historical_format=True)
+    # Scan the canonical ASCII document once for possible collisions, including
+    # markers embedded in longer strings. Only a full generated marker conflicts.
+    text = raw.decode('utf-8')
+    prefix = '__FINITE_FINDING_ID_'
+    candidates = {text[m.start():m.start() + 64] for m in re.finditer(prefix + '[0-9]', text)}
     marked = copy.deepcopy(value)
-    markers = []
+    markers = {}
     for index, finding in enumerate(value['payload']['findings']):
         # Independently recompute the identity even though normalized validation
         # already round-trips it. Neither a field label nor plausible hex suffices.
         if finding['key'] != canonical_hash({k: finding[k] for k in ('profile', 'component', 'advisory', 'exposure')}):
             raise ValueError('Finding identity mismatch')
-        marker = ('__FINITE_FINDING_ID_' + str(index)).ljust(64, '_')
-        if len(marker) != 64 or marker.encode() in raw:
+        marker = (prefix + str(index)).ljust(64, '_')
+        if len(marker) != 64 or marker in candidates:
             raise ValueError('Ambiguous finding marker')
         marked['payload']['findings'][index]['key'] = marker
-        markers.append((finding['key'], marker))
+        markers[json.dumps(marker)] = finding['key']
+
+    # Replacements preserve the width of each quoted key. Index exact quoted
+    # markers in a single pass and count each intervening newline only once.
     rendered = json.dumps(marked, indent=2, allow_nan=False)
-    text = raw.decode('utf-8')
+    positions = {}
+    line, previous = 1, 0
+    for match in re.finditer('"' + prefix + '[0-9]', rendered):
+        offset = match.start()
+        quoted = rendered[offset:offset + 66]
+        if quoted not in markers:
+            continue
+        if quoted in positions:
+            raise ValueError('Ambiguous finding position')
+        line += text.count('\n', previous, offset)
+        previous = offset
+        positions[quoted] = offset, line
+
     source_lines = text.splitlines()
     lines = []
-    for key, marker in markers:
-        quoted = json.dumps(marker)
-        if rendered.count(quoted) != 1:
+    for quoted, key in markers.items():
+        if quoted not in positions:
             raise ValueError('Ambiguous finding position')
-        offset = rendered.index(quoted)
-        line = text.count('\n', 0, offset) + 1
-        if (text[offset:offset + 66] != json.dumps(key)
-                or not re.fullmatch(r'        "key": "' + key + r'",?', source_lines[line - 1])):
+        offset, line = positions[quoted]
+        expected = json.dumps(key)
+        field = '        "key": ' + expected
+        if text[offset:offset + 66] != expected or source_lines[line - 1] not in (field, field + ','):
             raise ValueError('Finding ID is not a standalone canonical field')
         lines.append(line)
     return value, lines

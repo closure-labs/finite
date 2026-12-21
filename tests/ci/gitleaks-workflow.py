@@ -653,6 +653,69 @@ class NewPacketTests(unittest.TestCase):
         self.assertEqual(len(values), 1)
         self.assertTrue(values[0].startswith(self.head + ':' + path + ':generic-api-key:'))
 
+    def test_indexed_positions_follow_each_canonical_finding_in_both_formats(self):
+        payload = self.value['payload']
+        template = payload['findings'][0]
+        findings = []
+        for index in range(1024):
+            finding = dict(template, component=f'pkg:rpm/fedora/example-{index}')
+            finding['key'] = packets.canonical_hash({k: finding[k] for k in
+                                                     ('profile', 'component', 'advisory', 'exposure')})
+            # Both trailing-comma and final fields must be recognized.
+            findings.append({'key': finding['key'], **finding} if index % 2 else finding)
+        payload['findings'] = findings
+        # An unused marker and a repeated key in escaped text are not positions.
+        payload['rationale'] = ('__FINITE_FINDING_ID_1024'.ljust(64, '_') +
+                                '\n        "key": "' + findings[0]['key'] + '"')
+        for scoped in (False, True):
+            if scoped:
+                payload['reviewScope'] = packets.security_admission.CANDIDATE
+            raw = json.dumps(self.value, indent=2) + '\n'
+            path = self.controller.authority.proposal_path(self.value)
+            parsed, lines = packets.proposal_lines(raw.encode(), path)
+            expected = [n for n, line in enumerate(raw.splitlines(), 1) if line.startswith('        "key": "')]
+            self.assertEqual(len(expected), len(findings))
+            self.assertEqual(lines, expected)
+            self.assertEqual(parsed, self.value)
+
+    def test_generated_marker_collisions_fail_even_inside_longer_strings(self):
+        marker = '__FINITE_FINDING_ID_0'.ljust(64, '_')
+        for text in (marker, 'prefix' + marker + 'suffix', '__FINITE_FINDING_ID' + marker):
+            self.value['payload']['rationale'] = text
+            raw = (json.dumps(self.value, indent=2) + '\n').encode()
+            path = self.controller.authority.proposal_path(self.value)
+            with self.assertRaisesRegex(ValueError, 'Ambiguous finding marker'):
+                packets.proposal_lines(raw, path)
+
+    def test_missing_duplicate_or_misplaced_rendered_markers_fail_closed(self):
+        raw = (json.dumps(self.value, indent=2) + '\n').encode()
+        path = self.controller.authority.proposal_path(self.value)
+        marker = json.dumps('__FINITE_FINDING_ID_0'.ljust(64, '_'))
+        for replacement, error in (('', 'Ambiguous finding position'),
+                                   (marker + marker, 'Ambiguous finding position'),
+                                   (' ' + marker, 'standalone canonical field')):
+            # Simulate a serializer regression on the marked copy only.
+            def render(value, **options):
+                result = json.dumps(value, **options)
+                return result.replace(marker, replacement) if isinstance(value, dict) else result
+
+            with patch.object(packets, 'json', wraps=json) as serializer:
+                serializer.dumps.side_effect = render
+                with self.assertRaisesRegex(ValueError, error):
+                    packets.proposal_lines(raw, path)
+
+    def test_exact_marker_offset_alone_cannot_authorize_other_field_layouts(self):
+        # Keep the key offset unchanged while changing its enclosing field.
+        def render(value, **options):
+            return json.dumps(value, **options).replace('        "key": ', '       "key" : ')
+
+        raw = (render(self.value, indent=2) + '\n').encode()
+        path = self.controller.authority.proposal_path(self.value)
+        with patch.object(packets, 'json', wraps=json) as serializer:
+            serializer.dumps.side_effect = render
+            with self.assertRaisesRegex(ValueError, 'standalone canonical field'):
+                packets.proposal_lines(raw, path)
+
     def test_scanner_exception_cannot_satisfy_independent_producer_authentication(self):
         for kind in ('run', 'attempt', 'source', 'artifact', 'request', 'oci', 'zip', 'zip-digest', 'oci-bytes'):
             with self.subTest(kind=kind):

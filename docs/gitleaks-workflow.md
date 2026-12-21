@@ -143,11 +143,26 @@ forged/relocated IDs or a different blob at the same path remain scanned. This
 recognizes generated identifiers, not security acceptance or publication authority;
 live producer, risk acceptance, signature and promotion gates remain independent.
 
-The helper is bounded to 20,000 commits, 100,000 fingerprints and the existing
-2 MiB packet parser limit, with a 120-second wrapper and existing bounded Git
-calls. Failure, malformed history, exhaustion or timeout stops the audit with no
-clean receipt. It clears stale output before validation, uses mode 0600, and logs
-only a fixed error. The existing 20-minute job cap, 600-second engine limit,
+The [21 December history audit](https://github.com/closure-labs/finite/actions/runs/50799460318)
+stopped before scanning. Replaying the full public history later that day
+produced 173,531 exact fingerprints across 941 refs. Each introduction through
+a first-parent merge can need a separate row. The former 100,000-row budget
+could no longer represent that history. This failure is independent of the
+security review queue.
+
+The helper accepts at most 20,000 commits, 400,000 fingerprints and 2 MiB
+per packet. Each fingerprint occupies at most 165 bytes including the newline,
+so the entire file fits the 64 MiB limit shared with the snapshot reader.
+The parser locates validated fields in linear passes. The writer streams
+sorted rows and the snapshot hashes bounded chunks. A replay must still
+produce the exact frozen fingerprint digest.
+
+The 120-second wrapper and bounded Git calls remain in effect. A malformed
+history, exhausted budget or timeout stops the audit without a clean receipt.
+The helper clears stale output before validation, uses mode 0600 and logs
+only fixed diagnostics. If a limit trips, measure the fetched history and
+recheck the snapshot bounds before raising it. Do not drop refs or ignore
+whole files. The existing 20-minute job cap, 600-second engine limit,
 checksum-pinned default rules, full fetched history, raw-report deletion and
 aggregate-only diagnostics remain intact. No new credentials or network API calls
 are needed by the exception generator.

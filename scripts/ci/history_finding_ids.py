@@ -13,8 +13,15 @@ import finding_id_packets as packets
 
 PREFIX = 'automation/decisions/security'
 MAX_COMMITS = 20000
-MAX_FINGERPRINTS = 100000
+# Each matching commit gets its own row, including first-parent merge
+# introductions. The longest row is 165 ASCII bytes with a 2 MiB packet.
+MAX_FINGERPRINTS = 400_000
+MAX_EXCEPTION_BYTES = 64 * 1024**2
 SHA = re.compile(r'[0-9a-f]{40}')
+
+
+class BudgetExceeded(ValueError):
+    """Expose only a fixed reason, never a packet, ref or scanner finding."""
 
 
 def entry(candidate, revision, path):
@@ -29,9 +36,10 @@ def fingerprints(candidate, anchor):
             or packets.git(candidate, 'rev-parse', 'HEAD').decode().strip() != anchor
             or packets.git(candidate, 'rev-parse', '--is-shallow-repository').strip() != b'false'):
         raise ValueError('Historical exceptions require the exact full main checkout')
-    history = packets.git(candidate, 'rev-list', '--all', '--parents', '--full-history').decode().splitlines()
+    history = packets.git(candidate, 'rev-list', '--all', '--parents', '--full-history',
+                          f'--max-count={MAX_COMMITS + 1}').decode().splitlines()
     if len(history) > MAX_COMMITS:
-        raise ValueError('Historical commit budget exhausted')
+        raise BudgetExceeded('Historical commit budget exhausted')
     trusted, result = {}, set()
     for record in history:
         revisions = record.split()
@@ -62,8 +70,19 @@ def fingerprints(candidate, anchor):
             if oid is not None and lines and entry(candidate, commit, path) == oid:
                 result.update(f'{commit}:{path}:generic-api-key:{line}' for line in lines)
                 if len(result) > MAX_FINGERPRINTS:
-                    raise ValueError('Historical fingerprint budget exhausted')
+                    raise BudgetExceeded('Historical fingerprint budget exhausted')
     return sorted(result)
+
+
+def write_fingerprints(output, values):
+    with tempfile.TemporaryDirectory(dir=output.parent) as directory:
+        target = Path(directory) / 'fingerprints'
+        with target.open('xb') as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.writelines((value + '\n').encode('ascii') for value in values)
+            if stream.tell() > MAX_EXCEPTION_BYTES:
+                raise BudgetExceeded('Historical fingerprint byte budget exhausted')
+        os.replace(target, output)
 
 
 def main():
@@ -75,15 +94,15 @@ def main():
     fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     os.fchmod(fd, 0o600)
     os.close(fd)  # No stale receipt can survive an error.
-    values = fingerprints(args.candidate.resolve(), args.anchor)
-    with tempfile.NamedTemporaryFile(mode='w', dir=args.output.parent, delete=False) as stream:
-        stream.write(''.join(value + '\n' for value in values))
-    os.replace(stream.name, args.output)
+    write_fingerprints(args.output, fingerprints(args.candidate.resolve(), args.anchor))
 
 
 if __name__ == '__main__':
     try:
         main()
+    except BudgetExceeded as error:
+        print(f'{error}. No audit receipt granted.', file=sys.stderr)
+        raise SystemExit(1)
     except Exception:
         print('Unable to validate historical packet IDs; no audit receipt granted.', file=sys.stderr)
         raise SystemExit(1)

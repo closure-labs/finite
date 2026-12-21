@@ -140,6 +140,42 @@ class HistoryTests(unittest.TestCase):
         (self.repo/'.git/shallow').write_text(self.git('rev-parse', 'HEAD') + '\n')
         with self.assertRaises(ValueError):self.ignores()
 
+    def test_row_and_byte_limits_cover_the_same_full_length_history(self):
+        longest = 'a'*40 + ':' + history.PREFIX + '/' + 'b'*64 + '.json:generic-api-key:' + str(history.packets.MAX_DOCUMENT)
+        self.assertGreater(history.MAX_FINGERPRINTS, 173531)
+        self.assertLessEqual((len(longest) + 1) * history.MAX_FINGERPRINTS, history.MAX_EXCEPTION_BYTES)
+        output = self.root / 'ignores'
+        # Exercise multiple read blocks without creating a large Git repository.
+        rows = 100001
+        history.write_fingerprints(output, (longest for _ in range(rows)))
+        digest = hashlib.sha256()
+        for _ in range(rows):
+            digest.update((longest + '\n').encode())
+        self.assertEqual(snapshot.exception_metadata(output), (digest.hexdigest(), rows))
+        self.assertEqual(output.stat().st_mode & 0o777, 0o600)
+        with patch.object(history, 'MAX_FINGERPRINTS', rows - 1), self.assertRaisesRegex(ValueError, 'row bound'):
+            snapshot.exception_metadata(output)
+
+    def test_exact_limits_and_truncated_metadata_fail_closed(self):
+        self.packet()
+        output = self.root / 'ignores'
+        args = ['history', '--candidate', str(self.repo), '--anchor', self.git('rev-parse', 'HEAD'),
+                '--output', str(output)]
+        row, = self.ignores()
+        with patch.object(sys, 'argv', args), patch.object(history, 'MAX_FINGERPRINTS', 1):
+            with patch.object(history, 'MAX_EXCEPTION_BYTES', len(row) + 1):
+                history.main()
+                self.assertEqual(snapshot.exception_metadata(output)[1], 1)
+            with patch.object(history, 'MAX_EXCEPTION_BYTES', len(row)):
+                with self.assertRaisesRegex(ValueError, 'metadata exceeds'):
+                    snapshot.exception_metadata(output)
+                with self.assertRaisesRegex(history.BudgetExceeded, 'byte budget'):
+                    history.main()
+                self.assertEqual(output.read_bytes(), b'')
+        output.write_text(row)
+        with self.assertRaisesRegex(ValueError, 'Incomplete'):
+            snapshot.exception_metadata(output)
+
     def test_failed_cli_clears_stale_output_and_logs_only_fixed_error(self):
         output = self.root / 'exceptions';output.write_text('stale-receipt\n')
         result = subprocess.run([sys.executable, '-I', str(ROOT/'scripts/ci/history_finding_ids.py'),
