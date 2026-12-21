@@ -36,8 +36,11 @@ The recorded commit and archive checksum still identify the reviewed bytes.
 Run `python3 scripts/ci/update-bootc-runtime.py` to perform the same selection
 locally. The pin stays unchanged if no newer qualifying release is available.
 
-The separately locked 1.17.1 canonical OCI importer is an integrity tool, not
-the installer or installed OS runtime. Its version does not select bootloader
-placement. The existing OSTree Anaconda ISO pipeline also remains distinct;
-this runtime integration does not turn its kickstart into native installation
-media. Workstation coexistence and migration are the next design phase.
+The [separately pinned OCI importer](../sources/native-bootc.json) verifies
+image integrity. The [Native installer](../scripts/native-installer/README.md)
+uses the runtime RPM to install with systemd-boot. Vintage uses a separate
+OSTree Anaconda installer.
+
+Keep [existing deployments](installation.md) on the same installation type.
+Finite no longer supports converting an OSTree installation to Native.
+Moving from either to Finite GNOME requires a [clean ISO installation](gnome-transition.md).

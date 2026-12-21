@@ -1,12 +1,20 @@
-# Bluefin foundations and active Finite variants
+# Vintage kernel and module policy
 
-The owner selected two active variants: `finite` based on Bluefin, and `finite-dev` based on Bluefin-DX. Both retain the signed, digest-pinned upstream kernel and its modules together. The separate Next kernels and variants are retired; no new Next builds, native scans or VM qualifications are dispatched. Existing published Next releases remain historical artifacts, not maintained update channels.
+For Finite GNOME, see the [Bluefin Dakota pilot](dakota-physical-pilot.md)
+and [clean installation guide](gnome-transition.md). This policy covers the
+two legacy Vintage builds. Maintainers [request builds on demand](ci-and-releases.md#build-and-validate).
+Updates may pause between builds.
 
-Active recipe and profile names are `finite` and `finite-dev`; installation assets
-are `finite.iso` and `finite-dev.iso`. Foundation metadata still identifies
-`bluefin` or `bluefin-dx`. Historical images and evidence retain their original
-profile labels. An upgrade qualification may install the exact signed predecessor
-with its historical label, then must observe the new profile after upgrade.
+| Vintage channel | Recipe and profile | Upstream | Reassembled installer |
+| --- | --- | --- | --- |
+| `finite-vintage` | `finite` | Bluefin Classic | `finite.iso` |
+| `finite-vintage-dev` | `finite-dev` | Bluefin DX | `finite-dev.iso` |
+
+Both profiles keep the signed, digest-pinned upstream kernel and its matching
+modules. Foundation metadata uses `bluefin` or `bluefin-dx`. Upgrade tests can
+install a signed predecessor with its historical label and must verify the
+expected profile after upgrade. Next channels are retired. Their published
+releases remain historical artifacts.
 
 ## Preserve the upstream OS
 
@@ -18,6 +26,12 @@ Finite retains its installer, Secure Boot and encrypted-root setup, Home Manager
 
 ## Validation
 
-The change requires fresh hosted builds, native security, signatures and fresh-install plus upgrade/rollback/desktop qualification for the two active variants. Earlier qualifications of replacement-kernel images do not establish this new candidate's eligibility. No local image, ISO, database or VM workload is authorized. Runtime preservation checks establish unchanged upstream kernel/module payloads; they do not independently claim a successful ZFS pool workload.
+[Vintage promotion](ci-and-releases.md#build-and-validate) requires a passing
+security scan, signature and hosted boot qualification for the exact image
+digest. Test a fresh install and the desktop, plus upgrade and rollback when
+a predecessor exists. Earlier replacement-kernel images cannot supply that
+evidence. Kernel and module checks verify unchanged payloads. They do not test
+a running ZFS pool.
 
-Reuse timing experiments run only after these OS changes pass fresh hosted qualification. They use the new candidates and receipts as their baseline and cannot independently authorize publication. See [reuse timing experiments](reuse-timing-experiments.md).
+The [reuse timing experiments](reuse-timing-experiments.md) measured these
+checks. Their diagnostic results grant no publication approval.
