@@ -59,8 +59,10 @@ cat /usr/share/finite/update-image
 Use the [current signing key and registry policy](ci-and-releases.md#image-signing)
 before switching channels. The command below stages Finite Vintage. Use
 `finite-vintage-dev` in the image reference to stage Finite Vintage Dev. Switch
-after the new tag has been published. Both editions continue to receive updates
-through their existing `finite` and `finite-dev` aliases.
+only after the target tag has been published. The `finite` and `finite-dev`
+aliases still point to the respective Vintage channels. Both need a
+[manual build](ci-and-releases.md#build-and-validate) for new fixes. A daily
+security audit does not publish an update.
 
 ```bash
 sudo bootc switch --enforce-container-sigpolicy ghcr.io/closure-labs/finite:finite-vintage
