@@ -14,6 +14,7 @@ from decision_controller import AUDIT_PROFILES, PUBLISHED_AUDIT, SCAN_PRODUCERS,
 from github_api import GitHubReadError, get_json
 
 REPOSITORY = 'closure-labs/finite'
+REPOSITORY_ID = 1293375784
 TITLE = 'Maintainer decision pipeline health'
 MARKER = '<!-- finite-maintainer-decision-health:v1 -->'
 DECISION_PATH = re.compile(r'automation/decisions/(?:security|releases)/[0-9a-f]{64}\.json')
@@ -71,14 +72,14 @@ def collection(api, endpoint, key=None):
     raise HealthError('GitHub health pagination budget exhausted')
 
 
-def timestamp(value, now):
+def timestamp(value, now, *, allow_future=False):
     if not isinstance(value, str):
         raise HealthError('Missing health record timestamp')
     try:
         parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
     except ValueError as error:
         raise HealthError('Invalid health record timestamp') from error
-    if parsed.tzinfo is None or parsed > now + timedelta(minutes=5):
+    if parsed.tzinfo is None or (not allow_future and parsed > now + timedelta(minutes=5)):
         raise HealthError('Untrusted health record timestamp')
     return parsed
 
@@ -156,6 +157,39 @@ def published_audit_health(prefix, repository, api, now):
     return latest['id'] if latest else None, successful, profiles, failures
 
 
+def gnome_inventory_problem(prefix, api, run, started, completed, now):
+    # Artifacts are listed across all attempts. Filter by the exact upload
+    # name and check the producing job's time window without fetching the ZIP.
+    name = f'gnome-inventory-{run["id"]}-{run["run_attempt"]}'
+    result = api(f'{prefix}/actions/runs/{run["id"]}/artifacts?name={name}&per_page=2')
+    artifacts = result.get('artifacts') if isinstance(result, dict) else None
+    if (not isinstance(artifacts, list) or type(result.get('total_count')) is not int
+            or len(artifacts) != result['total_count'] or len(artifacts) > 1):
+        raise HealthError('Invalid or ambiguous GNOME inventory listing')
+    missing = 'The scheduled Finite GNOME inventory archive is missing, empty or expired.'
+    if not artifacts:
+        return missing
+    artifact = artifacts[0]
+    origin = artifact.get('workflow_run') if isinstance(artifact, dict) else None
+    if (not isinstance(origin, dict) or artifact.get('name') != name
+            or number(origin.get('id')) != run['id'] or origin.get('head_branch') != run['head_branch']
+            or origin.get('head_sha') != run['head_sha']
+            or number(origin.get('repository_id')) != run['repository']['id']
+            or number(origin.get('head_repository_id')) != run['head_repository']['id']
+            or not started <= timestamp(artifact.get('created_at'), now) <= completed):
+        raise HealthError('Invalid scheduled GNOME inventory origin')
+    number(artifact.get('id'))
+    size = artifact.get('size_in_bytes')
+    if (type(size) is not int or size < 0 or type(artifact.get('expired')) is not bool
+            or not isinstance(artifact.get('digest'), str)
+            or not re.fullmatch(r'sha256:[0-9a-f]{64}', artifact['digest'])):
+        raise HealthError('Invalid scheduled GNOME inventory metadata')
+    expires = timestamp(artifact.get('expires_at'), now, allow_future=True)
+    if size == 0 or artifact['expired'] or expires <= now:
+        return missing
+    return None
+
+
 def gnome_audit_problem(prefix, repository, api, now):
     """Monitor the scheduled job independently of findings and manual pilot checks."""
     # The first result is the newest scheduled run by creation. Rerunning an
@@ -173,6 +207,7 @@ def gnome_audit_problem(prefix, repository, api, now):
     if (not isinstance(run, dict) or run.get('path') != '.github/workflows/' + GNOME_WORKFLOW
             or run.get('event') != 'schedule' or run.get('head_branch') != 'main'
             or any(not isinstance(run.get(key), dict) or run[key].get('full_name') != repository
+                   or number(run[key].get('id')) != REPOSITORY_ID
                    for key in ('repository', 'head_repository'))
             or run.get('status') != 'completed' or run.get('conclusion') not in CONCLUSIONS
             or not isinstance(run.get('head_sha'), str) or not re.fullmatch('[0-9a-f]{40}', run['head_sha'])):
@@ -219,7 +254,10 @@ def gnome_audit_problem(prefix, repository, api, now):
             raise HealthError('Invalid or ambiguous GNOME audit step')
         if not matches or matches[0]['conclusion'] != 'success':
             return 'The scheduled Finite GNOME audit did not verify and retain its package inventory.'
-    return None
+    started = timestamp(job.get('started_at'), now)
+    if not created <= started <= completed:
+        raise HealthError('Invalid scheduled GNOME audit start time')
+    return gnome_inventory_problem(prefix, api, run, started, completed, now)
 
 
 def inspect(repository, bot, api=github, now=None):
