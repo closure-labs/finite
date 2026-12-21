@@ -61,6 +61,23 @@ and Homebrew's prefix and version. Schema 3 has no stock AppArmor or desktop
 tool probe results. An empty Flatpak list can pass. Test your chosen app,
 desktop portal, Flathub download or formula separately.
 
+### Launch an isolated Flatpak offline
+
+After first login, open a terminal in a trusted Finite checkout and run the
+[offline smoke test](../tests/integration/gnome-flatpak.sh) as the regular
+desktop user. Run it separately on each Nix provider you intend to test.
+
+```bash
+bash tests/integration/gnome-flatpak.sh
+```
+
+The test builds a minimal command-line app and runtime from the host Bash
+and its libraries. It uses a temporary installation and checks that Flatpak
+runs the app in a sandbox without access to a known host file, the Nix store
+or the Homebrew tree. The script cleans up on exit. Record the result
+alongside the installed AppArmor checks. A successful launch cannot establish
+AppArmor enforcement or access to graphical portals.
+
 ## Keep applications current
 
 Edit `~/.config/home-manager/customize.nix` for personal packages. Review
