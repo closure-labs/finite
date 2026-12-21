@@ -9,8 +9,25 @@ the passphrase or security-key prompt, select the previous working deployment
 in the boot menu. Keep it until the replacement boots successfully.
 
 On OSTree, check that each `/boot/loader/entries/*.conf` entry references its
-kernel (`linux`) and initramfs (`initrd`). For a native UKI boot, see the
-[native recovery steps](workstation-native-migration-runbook.md#recover-at-the-last-verified-checkpoint).
+kernel (`linux`) and initramfs (`initrd`).
+
+### Recover an existing Native installation
+
+If the first LUKS prompt appears in Dracut emergency mode after the root
+device timed out, save the first error and `/run/initramfs/rdsosreport.txt`
+privately before rebooting. Manual activation can race the running cryptsetup
+service. Use the previous working boot path. A replacement signed UKI must
+match the exact composefs root digest. Verify the production boot certificate
+against the [reviewed fingerprint](boot-signing.md) and keep the existing
+module-signing MOK.
+
+If a legacy installation was interrupted during partitioning or staging,
+stop writes. From trusted rescue media, check disk identity, the partition
+table, encrypted volume, filesystem and EFI files against your recovery
+records. Preserve both roots and the saved GPT, LUKS header and EFI backups.
+Do not restore old disk metadata over a changed layout. For an interrupted
+EFI update, [recover the prepared journal](efi-updates.md) for the affected
+ESP and check the original firmware boot path before restarting.
 
 ## Check the running system
 
