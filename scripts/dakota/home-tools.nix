@@ -22,9 +22,10 @@ in
     ln -s ${applications.homeUpdate}/bin/foundation-home-update "$out/bin/finite-home-update"
     ln -s ${applications.homeInit}/bin/foundation-home-init "$out/bin/"
     ln -s ${nh}/bin/nh "$out/bin/"
-    ln -s ${pkgs.yq-go}/bin/yq "$out/bin/"
+    # Use the same patched dependencies as the installed Foundation commands.
+    ln -s ${applications.yq}/bin/yq "$out/bin/"
     ln -s ${pkgs.jq}/bin/jq "$out/bin/"
-    ln -s ${pkgs.zenity}/bin/zenity "$out/bin/"
+    ln -s ${applications.zenity}/bin/zenity "$out/bin/"
     ln -s ${foundation} "$out/share/finite/foundation"
     ln -s ${template} "$out/share/finite/home-manager-template"
     ln -s ${template}/foundation.json "$out/share/finite/foundation-source.json"

@@ -12,11 +12,18 @@ share=$tools/share/finite
 cmp "$share/foundation-source.json" "$share/home-manager-template/foundation.json"
 check_foundation_pin "$share/home-manager-template" sources/foundation.json "$(jq -er .rev sources/foundation.json)"
 jq -e '.foundations | has("bluefin-gnomeos")' "$share/home-profile-catalog.json" >/dev/null
-for program in foundation foundation-configure finite-configure nh yq; do
+for program in foundation foundation-configure finite-configure nh yq zenity; do
     [[ -x $tools/bin/$program ]]
 done
 bash tests/dakota/home-first-login.sh "$tools"
 nix-store --query --requisites "$tools" > "$work/foundation.paths"
+# A second copy can reintroduce the old dependency through a direct installer link.
+for program in yq zenity; do
+    package=$program
+    if [[ $program == yq ]]; then package=yq-go; fi
+    package_root=$(grep -E "^/nix/store/[0-9a-z]{32}-$package-[0-9]" "$work/foundation.paths")
+    [[ $(readlink "$tools/bin/$program") == "$package_root/bin/$program" ]]
+done
 mapfile -t bundles < <(grep -E '^/nix/store/[0-9a-z]{32}-foundation-helper-source$' "$work/foundation.paths")
 [[ ${#bundles[@]} == 1 ]]
 check_foundation_bundle "${bundles[0]}" "$share/foundation"
