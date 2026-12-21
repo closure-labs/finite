@@ -837,6 +837,40 @@ image work requires a separate qualification push or manual build.
 The [CI optimization review](ci-optimization-review.md) records the 30-day
 baseline, confirmed causes, current bottlenecks and ranked follow-up work.
 
+### Check overlapping changes before queueing
+
+Two edits to different lines of the same governed file can merge cleanly in
+Git and still fail review validation. Before starting a long GNOME run, fetch
+`origin/main` and the proposed heads. From a trusted checkout, set `first` to
+the full commit ID of the earlier PR and `head` to the full commit ID of
+the later PR. For a longer queue use the preceding speculative merge commit
+as `first`.
+
+```bash
+set -euo pipefail
+tree=$(git merge-tree --write-tree "$first" "$head")
+python3 - "$head" "$tree" <<'PY'
+import os, subprocess, sys
+sys.path.insert(0, 'scripts/ci')
+from governed_tree import governed
+
+def changed(a, b):
+    paths = subprocess.check_output(['git', 'diff', '--no-renames', '--name-only', '-z', a, b, '--'])
+    return {os.fsdecode(p) for p in paths.split(b'\0') if p}
+
+head, tree = sys.argv[1:]
+base = subprocess.check_output(['git', 'merge-base', 'origin/main', head], text=True).strip()
+overlap = sorted(p for p in changed(base, head) & changed(head, tree) if governed(p))
+if overlap:
+    raise SystemExit('Reconcile before review: ' + ', '.join(overlap))
+PY
+```
+
+On a conflict, land the earlier change first, update the later branch and
+obtain a fresh review. If the GNOME qualification is already running, defer
+the overlapping cleanup until the qualified head lands. Pushing a new
+qualification head starts the entire run again. This local comparison cannot
+grant authority or replace the hosted preflight.
 
 ## Image vulnerability gate
 
