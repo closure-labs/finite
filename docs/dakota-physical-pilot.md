@@ -211,31 +211,61 @@ sha256sum --check SHA256SUMS
 
 ### Check the image and choose a provider
 
-With either download, check that the qualification receipt covers both
-providers and that each installed desktop activated the Foundation revision
-in this ISO. The `kitSha256` field identifies the embedded Nix payload.
+After verifying the downloads, check that both providers used this ISO,
+its Nix payload and its Foundation revision. The two stock results must use
+the same schema. Older schema 3 receipts record desktop activation but
+provide no stock AppArmor evidence. Schema 4 also requires enforcement on
+all six offline boots and the separate desktop boot, with successful Nixpkgs,
+Flatpak and Homebrew probes on the desktop.
+
+**Proceed only if this prints `true` and exits successfully.** This check
+reads the authenticated receipts for the image you downloaded. It does not
+authorize a new publication.
 
 ```bash
 iso_sha=$(sha256sum < finite-gnome-dakota.iso | cut -d' ' -f1)
-jq -e --arg iso "$iso_sha" --slurpfile image iso-integrity.json '
-  .schema == 2 and .isoSha256 == $iso and $image[0].isoSha256 == $iso and
-  (.kitSha256 | test("^[0-9a-f]{64}$")) and .kitSha256 == $image[0].nixPayloadSha256 and
-  ($image[0].foundationRevision | test("^[0-9a-f]{40}$")) and
-  ($image[0].foundationArchiveSha256 | test("^[0-9a-f]{64}$")) and
-  (.providers | keys == ["community", "determinate"]) and
-  all(.providers | to_entries[];
-    .key as $provider | .value.stock.result |
-    .schema == 3 and .graphical == {installer:true, recoveryPage:true,
+jq -se --arg iso "$iso_sha" --slurpfile image iso-integrity.json '
+  def home($version; $active):
+    . == ({revision:$image[0].foundationRevision, preset:"bluefin-gnomeos",
+           user:"finite-desktop", seeded:true, sessionStore:true, activated:$active} +
+          if $version == 3 then {}
+          elif $active then {apparmor:{enforcing:true, denials:0,
+                                       nixpkgs:true, flatpak:true, homebrew:true}}
+          else {apparmor:{enforcing:true, denials:0}} end) and
+    ($version == 3 or (.apparmor.denials | tostring == "0"));
+
+  def stock($version; $provider; $kit):
+    (keys == ["bootTests","desktop","graphical","isoSha256","schema","updateTransport"]) and
+    .schema == $version and (.schema | tostring | test("^[34]$")) and .isoSha256 == $iso and
+    .updateTransport == "verified-local-oci-archive" and
+    .graphical == {installer:true, recoveryPage:true,
       initialSetup:true, gdmLogin:true, waylandSession:true,
       displayHandover:true, liveAccount:true, firstBootLogin:true} and
-    (.bootTests | length == 6 and all(.[];
-      .nix.nativeNixMount == true and .nix.privateNixMount == true and
-      .nix.rootReadOnly == true)) and
-    (.desktop | .isoSha256 == $iso and .provider == $provider and
-    .foundation.revision == $image[0].foundationRevision and
-    .foundation.preset == "bluefin-gnomeos" and
-    .foundation.seeded == true and .foundation.sessionStore == true and
-    .foundation.activated == true))
+    (.bootTests | keys == ["begin","recovery","rolled-back","stage","tpm","updated"] and
+      all(to_entries[]; .value.phase == .key and (.value.nix |
+        .provider == $provider and .payloadSha256 == $kit and
+        .nativeNixMount == true and .privateNixMount == true and
+        .rootReadOnly == true and (.foundation | home($version; false))))) and
+    ([.bootTests[].bootID, .desktop.bootID] | (unique | length == 7) and
+      all(.[]; test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))) and
+    (.desktop | keys == ["bootID","foundation","isoSha256","provider"] and
+      .isoSha256 == $iso and .provider == $provider and
+      (.foundation | home($version; true)));
+
+  length == 1 and ($image | length == 1) and (.[0] |
+    .kitSha256 as $kit | .providers.community.stock.result.schema as $version |
+    .schema == 2 and $image[0].schema == 1 and
+    .isoSha256 == $iso and $image[0].isoSha256 == $iso and
+    ($iso | test("^[0-9a-f]{64}$")) and ($kit | test("^[0-9a-f]{64}$")) and
+    $kit == $image[0].nixPayloadSha256 and
+    ($image[0].foundationRevision | test("^[0-9a-f]{40}$")) and
+    ($image[0].foundationArchiveSha256 | test("^[0-9a-f]{64}$")) and
+    ($version == 3 or $version == 4) and
+    (.providers | keys == ["community", "determinate"]) and
+    all(.providers | to_entries[]; .key as $provider | .value |
+      (keys == ["stock","uki"]) and .uki.appArmorEnforcing == true and
+      all(.[]; .schema == 1 and .provider == $provider and .kitSha256 == $kit) and
+      (.stock.result | stock($version; $provider; $kit))))
 ' dakota-iso-qualification.json
 ```
 
