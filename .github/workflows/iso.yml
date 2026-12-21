@@ -1,13 +1,5 @@
 name: Build installation ISO
 on:
-  workflow_call:
-    inputs:
-      channel:
-        type: string
-        required: true
-      digest:
-        type: string
-        required: true
   workflow_dispatch:
     inputs:
       channel:

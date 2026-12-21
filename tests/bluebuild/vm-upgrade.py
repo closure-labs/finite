@@ -375,6 +375,8 @@ class Upgrade(unittest.TestCase):
             ssh.write_text('''import os, signal, sys, time
 if 'bootc' not in sys.argv:
  print('guest memory and disk metrics'); sys.exit(0)
+if sys.argv[-4:] != ['bootc', 'switch', '--enforce-container-sigpolicy', 'image']:
+ sys.exit('missing signed upgrade or wrong target')
 print('transfer fixture-secret', flush=True)
 mode = sys.argv[1]
 if mode == 'cancel':

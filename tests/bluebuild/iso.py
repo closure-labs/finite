@@ -54,6 +54,12 @@ elif name=='docker':
 '''
 
 class IsoBoundary(unittest.TestCase):
+    def test_standalone_workflows_require_manual_dispatch(self):
+        for name in ('iso', 'vm-acceptance'):
+            with self.subTest(name=name):
+                workflow = yaml.safe_load((SCRIPT.parents[2] / '.github/workflows' / f'{name}.yml').read_text())
+                self.assertEqual(set(workflow.get('on', workflow.get(True))), {'workflow_dispatch'})
+
     def run_iso(self, channel='finite', **extra):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
