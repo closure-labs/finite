@@ -23,7 +23,7 @@ DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
 RECEIPT_LIMIT = 64 * 1024
 
 
-def verified_receipt(path):
+def verified_receipt(path, *, bundle=None):
     with path.open('rb') as source:
         raw = source.read(RECEIPT_LIMIT + 1)
     if not 0 < len(raw) <= RECEIPT_LIMIT:
@@ -38,6 +38,7 @@ def verified_receipt(path):
         '--signer-workflow', f'{REPOSITORY}/{WORKFLOW}', '--source-ref', 'refs/heads/main',
         '--source-digest', publication['publisherRevision'],
         '--deny-self-hosted-runners', '--predicate-type', 'https://slsa.dev/provenance/v1',
+        *(['--bundle', str(bundle)] if bundle is not None else []),
     ], env=environment, capture_output=True, timeout=120)
     if result.returncode:
         raise ValueError('Dakota publication receipt lacks verified protected-main provenance')

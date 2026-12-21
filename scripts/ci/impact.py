@@ -66,7 +66,7 @@ QUALIFICATION_ONLY = {
     'scripts/ci/native_iso_recovery.py', 'scripts/ci/native_iso_transport.py', 'lib/native-iso-age.nix',
     '.github/workflows/dakota-iso-reconciliation.yml', 'scripts/ci/dakota_iso_reconciliation.py',
     '.github/workflows/dakota-published-audit.yml', 'scripts/ci/dakota_published_audit.py',
-    'scripts/ci/dakota_installer_audit.py',
+    'scripts/ci/dakota_installer_audit.py', 'scripts/ci/dakota_verify_download.py',
     'scripts/ci/dakota_triage.py', 'scripts/ci/dakota_vendor_inventory.py',
     'scripts/ci/dakota_verify_inventory.py', 'scripts/ci/dakota_verify_closures.py',
     'scripts/ci/dakota_release_attestation.py', 'scripts/ci/dakota_release_candidate.py',

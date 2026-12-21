@@ -204,6 +204,24 @@ class DakotaWatchTests(unittest.TestCase):
 
 
 class QualifiedImageTests(unittest.TestCase):
+    def test_summary_requires_signed_promotion_before_publication(self):
+        def workflow(name):
+            return yaml.safe_load((ROOT / f'.github/workflows/{name}.yml').read_text())
+
+        step = workflow('dakota-pilot')['jobs']['package']['steps'][-1]
+        self.assertEqual(step['if'], "github.event_name == 'push'")
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / 'summary.md'
+            env = dict(os.environ, GITHUB_RUN_ID='413', GITHUB_RUN_ATTEMPT='2', GITHUB_SHA='b' * 40,
+                       GITHUB_STEP_SUMMARY=str(output))
+            subprocess.run(['bash', '-eu', '-c', step['run']], env=env, check=True)
+            note = output.read_text()
+        self.assertLess(note.index(workflow('dakota-native-origin')['name']),
+                        note.index(workflow('dakota-iso-reconciliation')['name']))
+        for token in ('qualification_run=413', 'qualification_attempt=2', 'qualification_pr',
+                      'operation=publish', 'withdraws the ISO'):
+            self.assertIn(token, note)
+
     def test_new_push_supersedes_only_its_own_qualification_branch(self):
         pilot = yaml.safe_load((ROOT / '.github/workflows/dakota-pilot.yml').read_text())
         self.assertEqual(pilot['concurrency'], {
