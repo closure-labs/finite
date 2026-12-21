@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts/ci'))
 import dakota_release_transport as release
@@ -103,6 +103,7 @@ class DakotaTransportTests(unittest.TestCase):
         self.receipt = Path(self.scratch) / 'local-receipt.json'
         self.enterContext(patch.object(release, 'PART_BYTES', 4))
         self.client = GitHub()
+        self.recheck = Mock()
         self.publisher = {'publisherRun': 91, 'publisherAttempt': 1, 'publisherRevision': 'd' * 40}
         self.files = {
             release.ISO + '.part00': b'abcd', release.ISO + '.part01': b'efg',
@@ -145,13 +146,34 @@ class DakotaTransportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             release.live_publication(self.client, payload)
         self.client.uncertain_promotion = True
-        item = release.finalize(self.client, payload)
+        item = release.finalize(self.client, payload, recheck=self.recheck)
         self.assertTrue(item['immutable'])
         self.assertEqual(self.client.tag, self.candidate['qualificationMerge'])
         self.assertEqual(self.stage({**self.publisher, 'publisherRun': 92, 'publisherAttempt': 2}), payload)
-        self.assertEqual(release.finalize(self.client, payload), item)
+        self.assertEqual(release.finalize(self.client, payload, recheck=self.recheck), item)
+        self.recheck.assert_called_once_with(payload)
         self.assertEqual(self.client.promotions, [(self.client.id, True)])
         self.assertEqual(len(self.client.creations), 1)
+
+    def test_failed_recheck_never_promotes_and_a_retry_rechecks_the_unchanged_draft(self):
+        payload = self.stage()
+        self.recheck.side_effect = RuntimeError('qualification changed')
+        with self.assertRaisesRegex(RuntimeError, 'qualification changed'):
+            release.finalize(self.client, payload, recheck=self.recheck)
+        self.assertTrue(self.client.record['draft'])
+        self.assertEqual(self.client.promotions, [])
+        self.recheck.side_effect = None
+        release.finalize(self.client, payload, recheck=self.recheck)
+        self.assertEqual(self.recheck.call_count, 2)
+        self.assertEqual(self.client.promotions, [(self.client.id, True)])
+
+    def test_assets_are_checked_again_after_external_qualification_checks(self):
+        payload = self.stage()
+        self.recheck.side_effect = lambda _: self.client.inventory.pop('SHA256SUMS')
+        with self.assertRaises(ValueError):
+            release.finalize(self.client, payload, recheck=self.recheck)
+        self.assertTrue(self.client.record['draft'])
+        self.assertEqual(self.client.promotions, [])
 
     def test_historical_publication_keeps_its_exact_inventory(self):
         payload = self.stage()
@@ -162,7 +184,7 @@ class DakotaTransportTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'invalid asset inventory'):
                 release.validate_publication(wrong)
         with self.assertRaisesRegex(ValueError, 'legacy Dakota pilot draft'):
-            release.finalize(self.client, legacy)
+            release.finalize(self.client, legacy, recheck=self.recheck)
         self.assertEqual(self.client.promotions, [])
         self.client.record.update(draft=False, immutable=True)
         self.client.tag = legacy['qualificationMerge']
@@ -204,11 +226,11 @@ class DakotaTransportTests(unittest.TestCase):
         for changes in ({'digest': '0' * 64}, {'id': 999}, {'state': 'starter', 'size': 0, 'digest': None}):
             self.client.inventory[name] = original | changes
             with self.subTest(changes=changes), self.assertRaises(ValueError):
-                release.finalize(self.client, payload)
+                release.finalize(self.client, payload, recheck=self.recheck)
         self.client.inventory[name] = original
         self.client.inventory['extra.txt'] = {**original, 'id': 999}
         with self.assertRaises(ValueError):
-            release.finalize(self.client, payload)
+            release.finalize(self.client, payload, recheck=self.recheck)
         self.assertTrue(self.client.record['draft'])
         self.assertEqual(self.client.promotions, [])
 
@@ -217,11 +239,11 @@ class DakotaTransportTests(unittest.TestCase):
         body = self.client.record['body']
         self.client.record['body'] = 'Changed instructions\n' + body
         with self.assertRaisesRegex(ValueError, 'draft identity or reserved tag changed'):
-            release.finalize(self.client, payload)
+            release.finalize(self.client, payload, recheck=self.recheck)
         self.client.record['body'] = body
         self.client.tag = '0' * 40
         with self.assertRaisesRegex(ValueError, 'draft identity or reserved tag changed'):
-            release.finalize(self.client, payload)
+            release.finalize(self.client, payload, recheck=self.recheck)
         self.assertEqual(self.client.promotions, [])
 
     def test_retries_only_verified_zero_byte_placeholders_for_products_and_receipt(self):
@@ -236,7 +258,7 @@ class DakotaTransportTests(unittest.TestCase):
         self.assertFalse(self.receipt.exists())
         payload = self.stage()
         self.assertEqual(self.client.removed[-1], (release.PUBLICATION_ASSET, placeholder['id']))
-        release.finalize(self.client, payload)
+        release.finalize(self.client, payload, recheck=self.recheck)
 
     def test_changed_nonempty_and_public_placeholders_are_preserved(self):
         name = release.ISO + '.part00'
@@ -272,7 +294,7 @@ class DakotaTransportTests(unittest.TestCase):
 
     def test_public_inventory_and_exact_404_are_checked_independently_of_mutable_notes(self):
         payload = self.stage()
-        release.finalize(self.client, payload)
+        release.finalize(self.client, payload, recheck=self.recheck)
         self.client.record['body'] = 'Edited release notes'
         self.assertEqual(release.live_publication(self.client, payload)['id'], payload['releaseId'])
         self.client.inventory[release.PUBLICATION_ASSET]['digest'] = '8' * 64
