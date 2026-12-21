@@ -134,8 +134,7 @@ class Manifest(unittest.TestCase):
         for path in (ROOT / '.github/workflows').glob('*.yml'):
             with self.subTest(workflow=path.name):
                 self.assertNotIn('secrets.MERGE_QUEUE_TOKEN', path.read_text())
-        for name in ('update-flake-lock', 'update-determinate-nix', 'update-bootc-runtime',
-                     'update-bluefin', 'queue-dependabot'):
+        for name in ('update-flake-lock', 'update-determinate-nix', 'queue-dependabot'):
             data = yaml.safe_load((ROOT / '.github/workflows' / (name + '.yml')).read_text())
             steps = [step for job in data['jobs'].values() for step in job['steps']]
             setups = [step for step in steps if step.get('uses') == '$/.github/actions/setup-nix'
@@ -148,6 +147,9 @@ class Manifest(unittest.TestCase):
         foundation = (ROOT / '.github/workflows/update-foundation.yml').read_text()
         self.assertNotIn('MERGE_QUEUE_PAT', foundation)
         self.assertNotIn('MERGE_QUEUE_TOKEN', foundation)
+        dakota = (ROOT / '.github/workflows/update-bluefin.yml').read_text()
+        self.assertNotIn('MERGE_QUEUE_PAT', dakota)
+        self.assertNotIn('MERGE_QUEUE_TOKEN', dakota)
         self.assertFalse((ROOT / '.github/workflows/update-kernel.yml').exists())
         workflows = ROOT / '.github/workflows'
         publisher = yaml.safe_load((workflows / 'build.yml').read_text())
@@ -492,7 +494,7 @@ class LocalCache(unittest.TestCase):
 
 
 class UpdaterBoundaries(unittest.TestCase):
-    WORKFLOWS = ('update-flake-lock', 'update-determinate-nix', 'queue-dependabot', 'update-bootc-runtime')
+    WORKFLOWS = ('update-flake-lock', 'update-determinate-nix', 'queue-dependabot')
     GUARD = "github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main'"
     TOOL_NAMES = {
         'ci-update-locks': 'finite-update-locks', 'ci-lock-validate': 'finite-ci-validate-locks',
@@ -505,13 +507,18 @@ class UpdaterBoundaries(unittest.TestCase):
         document = yaml.safe_load((ROOT / '.github/workflows' / (name + '.yml')).read_text())
         return document, next(iter(document['jobs'].values()))
 
+    def test_native_bootc_updates_stay_local(self):
+        workflows = ROOT / '.github/workflows'
+        self.assertFalse((workflows / 'update-bootc-runtime.yml').exists())
+        for path in workflows.glob('*.y*ml'):
+            with self.subTest(workflow=path.name):
+                self.assertNotIn('update-bootc-runtime.py', path.read_text())
+
     def test_scheduled_and_manual_updaters_require_the_original_repository_main(self):
         for name in self.WORKFLOWS:
             document, job = self.workflow(name)
             with self.subTest(workflow=name):
-                events = {'workflow_dispatch'}
-                if name != 'update-bootc-runtime':
-                    events.add('schedule')
+                events = {'workflow_dispatch', 'schedule'}
                 self.assertEqual(set(document[True]), events)
                 self.assertEqual(document['permissions'], {'contents': 'read'})
                 self.assertNotIn('permissions', job)
@@ -554,23 +561,6 @@ class UpdaterBoundaries(unittest.TestCase):
                 first_credential = min(index for index, step in enumerate(steps) if 'secrets.' in json.dumps(step))
                 for step in steps[first_credential:]:
                     self.assertNotRegex(step.get('run', ''), r'\bnix (?:shell|build|develop|eval|run)\b')
-                if name == 'update-bootc-runtime':
-                    # No auto-merge. The read-only probe runs before Nix and stages
-                    # the pin outside the checkout until the mapper is ready.
-                    probe = next(step for step in steps if step.get('id') == 'resolve')
-                    proposal = next(step for step in steps if 'create-pull-request@' in step.get('uses', ''))
-                    self.assertEqual([s for s in steps if s.get('uses') == setup['uses']], [setup])
-                    self.assertLess(steps.index(probe), steps.index(setup))
-                    self.assertLess(steps.index(setup), steps.index(prepare))
-                    self.assertLess(steps.index(mapping), steps.index(proposal))
-                    self.assertEqual(first_credential, steps.index(mapping))
-                    for step in (setup, prepare, mapping, proposal):
-                        self.assertEqual(step['if'], "steps.resolve.outputs.changed == 'true'")
-                    self.assertIn('--pin "$RUNNER_TEMP/bootc-runtime.json"', probe['run'])
-                    self.assertEqual(mapping['env']['CREDENTIAL_MAPPER'], '${{ steps.updater-tools.outputs.mapper }}')
-                    self.assertEqual(proposal['with']['token'], '${{ env.MERGE_QUEUE_TOKEN }}')
-                    self.assertEqual(proposal['with']['add-paths'], 'sources/bootc-runtime.json')
-                    continue
                 if name != 'queue-dependabot':
                     source = next(step for step in steps if step.get('id') in ('source', 'resolve'))
                     validate = next(step for step in steps if step.get('name') == 'Validate generated text')
@@ -613,20 +603,11 @@ class UpdaterBoundaries(unittest.TestCase):
                            '"wrong-package":"/nix/store/"+"a"*32+"-unexpected"}.get(mode,value))\n')
             nix.chmod(0o755)
             output = directory / 'output'
-            if name == 'update-bootc-runtime':
-                (directory / 'sources').mkdir()
-                (directory / 'bootc-runtime.json').write_text('verified pin')
             result = subprocess.run(['bash', '-euo', 'pipefail', '-c', step['run']],
                 cwd=directory, env={**os.environ, 'RUNNER_TEMP': str(directory),
                      'PATH': str(directory) + os.pathsep + os.environ['PATH'],
                      'GITHUB_OUTPUT': str(output), 'FIXTURE_NAMES': json.dumps(self.TOOL_NAMES), 'FIXTURE_MODE': mode},
                 capture_output=True, text=True, timeout=30)
-            if name == 'update-bootc-runtime':
-                staged = directory / 'sources/bootc-runtime.json'
-                if mode == 'valid':
-                    self.assertEqual(staged.read_text(), 'verified pin')
-                else:
-                    self.assertFalse(staged.exists())
             return result, output.read_text() if output.exists() else ''
 
     def test_only_valid_immutable_tool_paths_are_exported_and_failures_stop_preparation(self):
@@ -638,8 +619,6 @@ class UpdaterBoundaries(unittest.TestCase):
                         self.assertEqual(result.returncode, 0, result.stderr)
                         values = dict(line.split('=', 1) for line in output.splitlines())
                         expected = {'queue', 'mapper'} if name == 'queue-dependabot' else {'update', 'public', 'queue', 'mapper'}
-                        if name == 'update-bootc-runtime':
-                            expected = {'mapper'}
                         if name == 'update-flake-lock':
                             expected.add('validate')
                         self.assertEqual(set(values), expected)

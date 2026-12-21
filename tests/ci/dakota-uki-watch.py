@@ -109,7 +109,7 @@ class StableImageTests(unittest.TestCase):
         self.assertEqual(job.get('permissions', workflow['permissions']), {'contents': 'read'})
         self.assertIn("github.ref == 'refs/heads/main'", job['if'])
         self.assertIn("github.repository == 'closure-labs/finite'", job['if'])
-        self.assertEqual(workflow['jobs']['update']['needs'], 'check')
+        self.assertNotIn('update', workflow['jobs'])
         self.assertTrue(any(step.get('run', '').endswith('bluefin-upstream.py dakota') for step in job['steps']))
         self.assertEqual(job['steps'][-1]['with']['path'], '.bluebuild/dakota-upstream-check.json')
 

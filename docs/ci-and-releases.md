@@ -75,9 +75,6 @@ request rebuilds for new packages, base updates and security fixes.
 | **Build Finite**, target `finite-vintage` or `finite-vintage-dev` | Qualify one Vintage channel, also selectable as `finite` or `finite-dev` |
 | **Build Finite**, target `finite-native` or `finite-native-dev` | Qualify one Native channel with its own sealing and media checks |
 | **Reconcile maintainer decisions**, `operation=resume-candidates` | Recover at most one Vintage channel after candidate approval |
-| **Update Bluefin upstream**, `legacy_operation=observe` | Compare signed Classic and DX digests with the approved recipe pins |
-| **Update Bluefin upstream**, `legacy_operation=update` | Propose authenticated Classic and DX recipe pins |
-| **Update Bluefin upstream**, `legacy_operation=recover` | Check delivery against approved inputs and dispatch eligible channels with drift |
 
 For example, run `gh workflow run build.yml --ref main -f target=finite-vintage-dev`
 to qualify and publish Vintage Dev. Leave `manual_recovery`, `decision_request`
@@ -291,62 +288,48 @@ arrive together through authenticated upstream image updates. See the
 
 ## Bluefin updates and recovery
 
-[Update Bluefin upstream](https://github.com/closure-labs/finite/actions/workflows/update-bluefin.yml)
-is scheduled every four hours at minute 43. Scheduled runs and the default
-manual dispatch (`legacy_operation=none`) check only Dakota stable and can
-propose a Finite GNOME qualification. Explicit legacy operations run alongside
-the Dakota check. Daily security audits of published Vintage and Native images
-continue independently.
+[Update Dakota upstream](https://github.com/closure-labs/finite/actions/workflows/update-bluefin.yml)
+is scheduled every four hours at minute 43 and supports manual dispatch.
+Both triggers check the signed stable image for Finite GNOME and can open
+a draft qualification PR.
+The workflow has no legacy recipe, queue or recovery jobs. Daily security
+audits of published Vintage and Native images continue independently.
 
-Use `legacy_operation=observe` to check Classic and DX manually or
-`legacy_operation=update` to check and propose new pins. The resolver maps
-both references to immutable Linux amd64 manifests, validates their platforms
-and compares them with the committed recipe digests. For an OCI index,
-it selects the unique Linux amd64 child so unrelated architecture updates do not
-trigger builds. Both lookups must succeed before any recipe is changed. If Cosign
-reports that the vendor published a new digest without a signature, the updater
-re-verifies and retains the approved pin for that family. The other family can
-advance when its exact digest verifies. The check evidence records each held
-digest and the retained pin. Other signature, registry and metadata failures
-stop the proposal.
+### Manual Classic and DX pins
 
-Run `gh workflow run update-bluefin.yml --ref main -f legacy_operation=update`
-to propose changed legacy digests in one `automation/decider-update-bluefin` PR. The
-configured Decider App opens it and supplies the commit author and committer
-identity. The dedicated branch keeps earlier human-authored
-`automation/update-bluefin` PRs intact. A separate queue credential requests
-native auto-merge on the exact current App-authored PR head. Required checks
-and maintainer authority still apply. After the PR merges, dispatch a build
-or request recovery to publish updated images. The resolution job records the
-observed digests and check time in its summary and a 14-day evidence artifact,
-independently of the longer PR validation job. Observation, proposal validation,
-and recovery use independent concurrency groups. A proposal rechecks the observed
-digests and protected main before editing recipe pins, so queued work can stop
-when its observation becomes stale.
+On a branch from current main, inspect the configured Classic and DX
+references and their immutable Linux amd64 digests. For a multi-platform
+index the resolver selects the unique Linux amd64 child. If a new digest
+has no publisher signature, observation reports it and verifies the
+existing pin. Observation leaves all recipes unchanged.
 
-Edits to `scripts/ci/bluefin-pr-identity.py` run source checks without selecting
-images on their own. A proven protected-main advance limited to that helper,
-`tests/automation/bluefin-upstream.py`, and documentation can keep an in-flight
-qualification eligible. The updater workflow, resolver, recipe pins and trust
-policy remain release inputs for this check. Maintainer approval still covers
-the exact governed PR and merge-queue trees.
+```bash
+nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py observe
+```
 
-A manual `legacy_operation=recover` request checks all four profiles against
-the approved image inputs on main. It runs independently of PR validation
-and skips Classic and DX upstream polling. It reports missing or mismatched
-tags and differences between each Vintage tag and its compatibility aliases.
-It dispatches per-profile recovery for `finite`, `finite-dev`, and
-`finite-native-dev` when that profile has no matching active publication.
-If a run at the same revision is still selecting the relevant publication jobs,
-recovery defers that profile until the next manual request. Matching labels and alias
-digests require Finite signature verification before the report marks delivery
-`signed-current`. An unverifiable signature is reported as `signature-unverified`
-and does not trigger an automatic replacement. The status describes the signed
-public image observed in GHCR. Promotion receipts remain the record of how it
-was published.
-Each dispatch records the main revision it observed. Native stable drift is
-reported as `awaiting-protected-qualification`. Use **Build Finite** with
-`target=finite-native` to qualify it explicitly.
+To prepare a reviewed pin change, resolve both references again and
+authenticate both upstream signatures. A failed lookup or signature check
+stops the update before any recipe edit. A changed Classic or DX base
+updates the matching Vintage and Native recipes together.
+
+```bash
+nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py update
+nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py verify --include-native
+git diff -- recipes/
+```
+
+Review the exact recipe changes in a PR through the protected queue.
+Recipe pins, the resolver, the updater workflow and trust policy remain
+release inputs for in-flight Vintage qualifications.
+After merge, use **Build Finite** on main for each intended target.
+For example, run `gh workflow run build.yml --ref main -f target=finite-native-dev`
+to qualify Native Dev. Each channel still requires its own publication
+checks. To inspect Vintage delivery against approved inputs and public
+aliases locally, run the following read-only check.
+
+```bash
+nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py reconcile
+```
 
 Registry reads use four attempts at most, each bounded to 30 seconds, with 2, 4
 and 8-second retry delays for transient errors. Authentication failures, invalid
@@ -362,8 +345,9 @@ channel change. Both developer profiles continue to follow Bluefin DX.
 nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py stable-pilot
 ```
 
-**Resolve Dakota stable** runs independently in the same four-hour workflow.
-It resolves the latest [Dakota release](https://github.com/projectbluefin/dakota/releases/latest)
+### Finite GNOME qualification
+
+**Resolve Dakota stable** maps the latest [Dakota release](https://github.com/projectbluefin/dakota/releases/latest)
 to its source commit and requires that commit's image and
 `ghcr.io/projectbluefin/dakota:stable` to have the same digest. The job verifies
 the publisher signature, SLSA workflow and Linux amd64 bootc image labels
@@ -373,8 +357,7 @@ and publishing workflow commits. The image version can predate the release.
 When the digest differs from the base in `sources/dakota.json`, the job warns
 and records the candidate in its summary and a 14-day `dakota-upstream-*`
 artifact. A rollback, a changed release under the same tag, conflicting
-aliases or failed verification fails the check. The Classic and DX proposal
-can still proceed. To check Dakota locally, run
+aliases or failed verification fails the check. To check Dakota locally, run
 
 ```bash
 nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py dakota
@@ -396,21 +379,9 @@ the merge queue until qualification succeeds and a human approves the exact head
 [Dakota upstream check freshness](https://github.com/closure-labs/finite/actions/workflows/upstream-health.yml)
 is scheduled daily at 07:11 UTC. It requires a successful **Resolve Dakota
 stable** job and signed image comparison in the last 24 hours. A successful
-resolution counts even if a proposal or manual legacy operation fails.
+resolution counts even if the draft proposal fails.
 GitHub can delay scheduled workflows. This monitor exposes stale checks when
 it runs but cannot guarantee alerts during a platform-wide Actions outage.
-
-To inspect state locally without publishing or dispatching workflows:
-
-```bash
-nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py reconcile
-```
-
-To request per-profile recovery builds on GitHub, run
-
-```bash
-gh workflow run update-bluefin.yml --ref main -f legacy_operation=recover
-```
 
 [Dakota stable installer UKI tracker](https://github.com/closure-labs/finite/actions/workflows/dakota-uki-watch.yml)
 reports the state of [Dakota #2017](https://github.com/projectbluefin/dakota/issues/2017),
