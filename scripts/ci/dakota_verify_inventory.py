@@ -35,13 +35,13 @@ def bounded_file(path, limit):
     return data
 
 
-def evidence(path, digest, kind):
-    limits = FILES[kind]
+def verified_members(path, digest, limits, *, size=None):
+    """Yield only bounded, named members of an independently identified Actions ZIP."""
     require(matches(DIGEST, digest), 'Expected sha256: followed by 64 lowercase hex digits')
     # Parse the same bytes that passed the independently supplied digest.
     raw = bounded_file(path, sum(limits.values()) + 1024**2)
+    require(size is None or len(raw) == size, 'Actions ZIP size mismatch')
     require('sha256:' + hashlib.sha256(raw).hexdigest() == digest, 'Actions ZIP digest mismatch')
-    documents, hashes = {}, {}
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         require(len(archive.infolist()) == len(limits), 'Unexpected GNOME artifact member count')
         entries = dict(archive_read.members(archive, max_files=len(limits), max_bytes=sum(limits.values())))
@@ -49,9 +49,14 @@ def evidence(path, digest, kind):
         for name, entry in entries.items():
             require(entry.orig_filename == name and entry.compress_type in (zipfile.ZIP_DEFLATED, zipfile.ZIP_STORED)
                     and 0 < entry.file_size <= limits[name], 'Invalid GNOME artifact member')
-            data = b''.join(archive_read.chunks(archive, entry))
-            hashes[name] = hashlib.sha256(data).hexdigest()
-            documents[name] = object_json(data)
+            yield name, b''.join(archive_read.chunks(archive, entry))
+
+
+def evidence(path, digest, kind):
+    documents, hashes = {}, {}
+    for name, data in verified_members(path, digest, FILES[kind]):
+        hashes[name] = hashlib.sha256(data).hexdigest()
+        documents[name] = object_json(data)
     return documents, hashes
 
 

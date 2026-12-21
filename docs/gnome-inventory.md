@@ -5,6 +5,9 @@ Use this check to compare a saved Actions artifact with an authenticated
 The verifier reads the original ZIP in memory. It makes no network calls,
 extracts no files and runs no scanner.
 
+To compare the Home Manager paths recorded on two installed test VMs,
+use the [guest closure verifier](gnome-closure-verification.md).
+
 ## Collect the trusted inputs while online
 
 Choose a successful **Verify published Finite GNOME integrity** run on
