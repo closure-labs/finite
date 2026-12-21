@@ -102,6 +102,60 @@ class Controller(unittest.TestCase):
                 self.assertTrue(mod.callback_work('workflow_run', changed)['needed'])
                 api.assert_not_called()
 
+    def checks_only_callback(self):
+        event = self.callback_event()
+        run = event['workflow_run']
+        run.update(event='workflow_dispatch', conclusion='success', display_title='Build Finite [target:checks-only]')
+        reads = self.callback_reads(event, [{'id': 1, 'name': 'nix-observations-7-2'}])
+        jobs = self.no_image_jobs()
+        for name in ('Stage shared image payload', 'Build native tools', 'Native production / root',
+                     'Native production / attest'):
+            jobs.append({**jobs[-1], 'name': name})
+        reads.insert(2, {'total_count': len(jobs), 'jobs': jobs})
+        return event, reads
+
+    def test_checks_only_callback_requires_both_image_families_to_be_skipped(self):
+        event, reads = self.checks_only_callback()
+        with mock.patch.object(mod, 'api', side_effect=reads) as api:
+            result = mod.callback_work('workflow_run', event)
+        self.assertFalse(result['needed'])
+        self.assertEqual(result['reason'], 'checks-only-without-scans')
+        self.assertFalse(result['authorizesPublication'])
+        self.assertEqual(len(api.call_args_list), 4)
+        self.assertIn('/runs/7/attempts/2/jobs?', api.call_args_list[2].args[0])
+        self.assertTrue(all(len(call.args) == 1 and not call.kwargs for call in api.call_args_list))
+        for index, job in enumerate(reads[2]['jobs']):
+            changed = copy.deepcopy(reads)
+            changed[2]['jobs'][index]['conclusion'] = 'success' if job['conclusion'] == 'skipped' else 'skipped'
+            with self.subTest(job=job['name']), mock.patch.object(mod, 'api', side_effect=changed):
+                self.assertTrue(mod.callback_work('workflow_run', event)['needed'])
+
+    def test_checks_only_title_never_suppresses_scans_or_uncertain_metadata(self):
+        for mutate in (
+            lambda r: r[1]['artifacts'][0].update(name='security-finite-native-7-2'),
+            lambda r: r[1]['artifacts'][0].update(name='security-finite-7-1', expired=True),
+            lambda r: r[2].update(total_count=1000),
+            lambda r: r[2]['jobs'][0].update(run_attempt=3),
+            lambda r: r[2]['jobs'][0].update(head_sha='b' * 40),
+            lambda r: r[2]['jobs'][-2].update(name='Other job'),
+            lambda r: r[2]['jobs'][-1].update(name='Publish (finite) / build'),
+            lambda r: r[2]['jobs'][-1].update(name='Build native tools'),
+            lambda r: r[2].clear(),
+            lambda r: r[3].update(run_attempt=3),
+            lambda r: r[3].update(display_title='Build Finite'),
+        ):
+            event, reads = self.checks_only_callback()
+            mutate(reads)
+            with self.subTest(mutate=mutate), mock.patch.object(mod, 'api', side_effect=reads):
+                self.assertTrue(mod.callback_work('workflow_run', event)['needed'])
+        for field, value in (('path', '.github/workflows/image-security.yml'), ('event', 'push'),
+                             ('display_title', 'Build Finite [target:finite-native]')):
+            event, _ = self.checks_only_callback()
+            event['workflow_run'][field] = value
+            with self.subTest(field=field), mock.patch.object(mod, 'api') as api:
+                self.assertTrue(mod.callback_work('workflow_run', event)['needed'])
+                api.assert_not_called()
+
     def test_partial_expired_wrong_attempt_and_malformed_scan_metadata_keep_collector(self):
         event = self.callback_event()
         for item in ({'id': 1, 'name': 'security-finite-7-2'},
