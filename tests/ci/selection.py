@@ -514,10 +514,26 @@ class Payloads(unittest.TestCase):
                 self.assertEqual(json.loads(output['matrix']), {'include': []})
 
     def test_check_only_outputs_an_empty_matrix(self):
-        output = run_script('payloads.py', {}, GITHUB_EVENT_NAME='push', GITHUB_SHA='a' * 40,
-                            IMPACT=json.dumps({'nix': 'false', 'profiles': '[]'}))
-        self.assertEqual(output['images'], 'false')
-        self.assertEqual(json.loads(output['matrix']), {'include': []})
+        for event in ('push', 'workflow_dispatch'):
+            output = run_script('payloads.py', {}, GITHUB_EVENT_NAME=event, GITHUB_SHA='a' * 40,
+                                IMPACT=json.dumps({'nix': 'false', 'profiles': '[]'}))
+            self.assertEqual(output['images'], 'false')
+            self.assertEqual(json.loads(output['matrix']), {'include': []})
+
+    def test_malformed_manual_plan_never_expands_to_all_images(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'output'
+            for impact in ('{}', '{"profiles":"invalid","nix":"false"}',
+                           '{"profiles":"[]","native_profiles":"[","nix":"false"}',
+                           '{"profiles":"[]","nix":"false"}'):
+                env = dict(os.environ, GITHUB_EVENT_NAME='workflow_dispatch', IMPACT=impact,
+                           GITHUB_EVENT_PATH=str(Path(directory) / 'missing'), GITHUB_OUTPUT=str(output),
+                           GITHUB_STEP_SUMMARY=str(Path(directory) / 'summary'), GITHUB_SHA='a' * 40)
+                result = subprocess.run([sys.executable, str(ROOT / 'scripts/ci/payloads.py')],
+                                        env=env, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Refusing to expand', result.stderr)
+                self.assertFalse(output.exists())
 
 
 class Gate(unittest.TestCase):

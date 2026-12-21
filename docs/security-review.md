@@ -44,7 +44,7 @@ grant no authority. See the [original incident](ci-cd-audit.md#why-the-reviews-r
 After a Vintage candidate approval merges, use **Reconcile maintainer decisions** on
 `main` with `operation=resume-candidates` for one eligible recovery. If the
 controller reports incomplete or reused evidence that requires fresh scans,
-run **Build Finite** with `target=automatic` for a fresh Vintage pair.
+run **Build Finite** with `target=finite-vintage-pair` for a fresh Vintage pair.
 For Native, dispatch the same Native target again after its approval merges.
 Start these requests from current main. Older workflow attempts use the old
 review policy. See the [manual build options](ci-and-releases.md).

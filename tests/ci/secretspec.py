@@ -39,8 +39,13 @@ class Manifest(unittest.TestCase):
                 choices = value.get('options', [])
                 with self.subTest(workflow=path.name, input=name):
                     if (path.name, name) == ('build.yml', 'target'):
+                        self.assertEqual(value['default'], 'checks-only')
+                        steps = {step.get('id'): step for step in workflow['jobs']['impact']['steps']}
+                        self.assertIn("inputs.target || 'checks-only'", steps['target']['env']['RELEASE_TARGET'])
+                        self.assertIn("inputs.target == 'finite-vintage-pair'", steps['release']['if'])
+                        self.assertIn('!inputs.reconcile', steps['release']['if'])
                         self.assertEqual(set(choices), channels | vintage_tags | {
-                            'automatic', 'finite-native', 'finite-native-dev',
+                            'checks-only', 'finite-vintage-pair', 'finite-native', 'finite-native-dev',
                         })
                     elif (path.name, name) == ('iso.yml', 'channel'):
                         self.assertEqual(set(choices), channels | vintage_tags)

@@ -69,6 +69,8 @@ def main():
             json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text()), os.environ['GITHUB_SHA'],
         )
     except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError) as error:
+        if os.environ.get('GITHUB_EVENT_NAME') == 'workflow_dispatch':
+            raise SystemExit('Invalid manual selection. Refusing to expand the image matrix.') from error
         print(f'::warning::Payload comparison unavailable; selecting all images ({type(error).__name__}).')
         selected = sorted(PRODUCTS)
     matrix = {'include': [{'profile': profile, 'channel': PROFILES[profile]} for profile in selected if profile in PROFILES]}

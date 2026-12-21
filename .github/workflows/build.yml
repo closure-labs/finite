@@ -2,7 +2,7 @@ name: Build Finite
 run-name: >-
   Build Finite${{
     inputs.decision_request && format(' [decision:{0}]', inputs.decision_request) ||
-    inputs.target && inputs.target != 'automatic' && format(' [target:{0}]', inputs.target) || ''
+    inputs.target && inputs.target != 'finite-vintage-pair' && format(' [target:{0}]', inputs.target) || ''
   }}
 
 on:
@@ -16,10 +16,10 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: Build and qualify one legacy channel or select automatic for the Vintage pair
+        description: Run source checks or explicitly select legacy images to build and qualify
         type: choice
-        default: automatic
-        options: [automatic, finite-vintage, finite-vintage-dev, finite, finite-dev, finite-native, finite-native-dev]
+        default: checks-only
+        options: [checks-only, finite-vintage-pair, finite-vintage, finite-vintage-dev, finite, finite-dev, finite-native, finite-native-dev]
       resume_run:
         description: Original trusted main build run for an existing candidate (requires target and resume_digest)
         type: string
@@ -33,7 +33,7 @@ on:
         type: boolean
         default: false
       reconcile:
-        description: Rebuild only channels that differ from approved image inputs
+        description: With finite-vintage-pair, rebuild only channels that differ from approved inputs
         type: boolean
         default: false
       manual_recovery:
@@ -58,10 +58,10 @@ on:
         default: ""
 
       prepare_run:
-        description: Prepare a paired release from qualified RUN_ID or RUN_ID/ATTEMPT at this main revision
+        description: With finite-vintage-pair, prepare from qualified RUN_ID or RUN_ID/ATTEMPT at this main revision
         type: string
       proposal_hash:
-        description: Publish or resume an approved paired release manifest on main
+        description: With finite-vintage-pair, publish or resume an approved release manifest on main
         type: string
       packet_ref:
         description: Optional exact recovery packet for the selected release proposal
@@ -75,7 +75,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.event_name == 'pull_request_review' && format('finite-review-{0}', github.run_id) || github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && format('finite-main-{0}-{1}-{2}', github.sha, github.event_name, inputs.proposal_hash || inputs.prepare_run || inputs.target || 'automatic') || format('finite-validation-{0}-{1}', github.ref, github.event_name == 'workflow_dispatch' && (inputs.diagnostic_security || inputs.qualify) && inputs.target || 'all') }}
+  group: ${{ github.event_name == 'pull_request_review' && format('finite-review-{0}', github.run_id) || github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && format('finite-main-{0}-{1}-{2}', github.sha, github.event_name, inputs.proposal_hash || inputs.prepare_run || inputs.target || 'checks-only') || format('finite-validation-{0}-{1}', github.ref, github.event_name == 'workflow_dispatch' && (inputs.diagnostic_security || inputs.qualify) && inputs.target || 'all') }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
 jobs:
@@ -148,7 +148,7 @@ jobs:
       - name: Validate manual channel selection
         id: target
         env:
-          RELEASE_TARGET: ${{ inputs.target || 'automatic' }}
+          RELEASE_TARGET: ${{ inputs.target || 'checks-only' }}
           PROPOSAL_HASH: ${{ inputs.proposal_hash }}
           PREPARE_RUN: ${{ inputs.prepare_run }}
           PACKET_REF: ${{ inputs.packet_ref }}
@@ -176,7 +176,7 @@ jobs:
 
       - name: Select both images for an unpublished release version
         id: release
-        if: github.event_name == 'workflow_dispatch' && github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && steps.target.outputs.publication_only != 'true' && steps.target.outputs.proposal == '' && (inputs.target || 'automatic') == 'automatic'
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && steps.target.outputs.publication_only != 'true' && steps.target.outputs.proposal == '' && !inputs.reconcile && inputs.target == 'finite-vintage-pair'
         env:
           GH_TOKEN: ${{ github.token }}
           FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}

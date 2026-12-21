@@ -122,10 +122,9 @@ gh variable set FINITE_CACHIX_WRITER --repo closure-labs/finite --body true
 ```
 
 Publishing check outputs requires a successful trusted main `Build Finite` workflow-run event.
-A manual cache-maintenance dispatch does not publish. Use the next already planned
-successful build. A `reconcile=true` Build Finite dispatch is suitable only when
-read-only reconciliation confirms no pending image profiles; otherwise it also
-builds and publishes the pending profiles. A failed overall originating build
+A manual cache-maintenance dispatch does not publish. Use the next planned successful
+build or dispatch **Build Finite** with the default `checks-only` target
+to run the checks without selecting images. A failed overall originating build
 does not trigger this writer, even when its Nix checks passed.
 
 Require the independent checkout/source SHA check, strict evaluated check/output
