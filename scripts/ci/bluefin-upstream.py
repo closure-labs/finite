@@ -429,37 +429,23 @@ def recover(root=ROOT):
 def freshness(now=None):
     now = now or datetime.now(timezone.utc)
     cutoff = now - timedelta(hours=24)
-    # Each resolver can succeed in a different run, regardless of proposal status.
-    classic = 'Resolve Bluefin upstream'
-    dakota = 'Resolve Dakota stable'
-    verified = {}
+    # The signed resolver runs independently of proposal and manual legacy jobs.
     runs = github('actions/workflows/update-bluefin.yml/runs?branch=main&per_page=30')['workflow_runs']
     for run in runs:
         if datetime.fromisoformat(run['created_at'].replace('Z', '+00:00')) < cutoff - timedelta(hours=1):
             continue
         jobs = github(f"actions/runs/{run['id']}/jobs?filter=latest&per_page=100")['jobs']
         for job in jobs:
-            name = job['name']
-            if name not in (classic, dakota) or name in verified or job['conclusion'] != 'success':
+            if job['name'] != 'Resolve Dakota stable' or job['conclusion'] != 'success':
                 continue
-            if name == classic:
-                steps = {step['name']: step['conclusion'] for step in job['steps']}
-                # Older runs used the strict resolver and had no separate
-                # confirmation step. New runs can succeed with a family held.
-                complete = steps.get('Confirm both configured Bluefin signatures',
-                                     steps.get('Resolve configured Bluefin linux/amd64 digests'))
-                if complete != 'success':
-                    continue
+            checks = [step['conclusion'] for step in job.get('steps', [])
+                      if step['name'] == 'Compare the signed Dakota stable image with Finite GNOME']
+            if checks != ['success']:
+                continue
             checked = datetime.fromisoformat(job['completed_at'].replace('Z', '+00:00'))
             if cutoff <= checked <= now:
-                verified[name] = job
-        if classic in verified and dakota in verified:
-            return {'last_success': verified[classic]['completed_at'], 'url': verified[classic]['html_url'],
-                    'dakota_last_success': verified[dakota]['completed_at'], 'dakota_url': verified[dakota]['html_url']}
-    missing = [label for name, label in ((classic, 'both configured Bluefin signatures'), (dakota, 'Dakota stable'))
-               if name not in verified]
-    raise RuntimeError('No check verified ' + ' and '.join(missing)
-                       + ' in the last 24 hours; inspect Update Bluefin upstream')
+                return {'dakota_last_success': job['completed_at'], 'dakota_url': job['html_url']}
+    raise RuntimeError('No check verified Dakota stable in the last 24 hours; inspect Update Bluefin upstream')
 
 
 def main():
