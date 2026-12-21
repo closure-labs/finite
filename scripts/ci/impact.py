@@ -77,7 +77,7 @@ QUALIFICATION_ONLY = {
     'scripts/bluebuild/publication.py',
     '.github/workflows/publication.yml', '.github/workflows/image-security.yml',
     'scripts/ci/release-selection.py',
-    'scripts/ci/remediation-preflight.py', 'scripts/ci/applicability-evidence.py',
+    'scripts/ci/applicability-evidence.py',
     'scripts/ci/native-evidence-summary.py',
     'scripts/ci/diagnose-built-candidate.sh', 'scripts/ci/rpm-file-evidence.py',
     'scripts/ci/extraction-layout-smoke.py',

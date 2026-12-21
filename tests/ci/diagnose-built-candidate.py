@@ -19,27 +19,21 @@ IDENTITY = 'v1:' + 'b' * 64
 BASE_DIGEST = 'sha256:' + 'd' * 64
 
 
-class NativeDeveloperWorkflow(unittest.TestCase):
+class BranchDiagnostics(unittest.TestCase):
     def test_branch_scan_is_opt_in_and_uses_read_only_unpublished_image_build(self):
-        workflow = yaml.safe_load((ROOT / '.github/workflows/remediation-preflight.yml').read_text())
-        self.assertIs(workflow[True]['workflow_dispatch']['inputs']['native_dev_root']['default'], False)
-        jobs = workflow['jobs']
-        payload = jobs['native-dev-payload']
-        for guard in ('inputs.native_dev_root', "github.repository == 'closure-labs/finite'",
-                      "startsWith(github.ref, 'refs/heads/')", "github.ref != 'refs/heads/main'"):
-            self.assertIn(guard, payload['if'])
-        scan = jobs['native-dev-root']
-        self.assertEqual(scan['needs'], 'native-dev-payload')
+        workflow = yaml.safe_load((ROOT / '.github/workflows/build.yml').read_text())
+        self.assertIs(workflow[True]['workflow_dispatch']['inputs']['diagnostic_security']['default'], False)
+        scan = workflow['jobs']['images']
+        self.assertIn("github.event_name == 'workflow_dispatch'", scan['if'])
+        self.assertIn("github.ref != 'refs/heads/main'", scan['if'])
         self.assertEqual(scan['uses'], '$/.github/workflows/image.yml')
-        self.assertEqual(scan['permissions'], {'contents': 'read', 'actions': 'read', 'packages': 'read'})
-        inputs = scan['with']
-        self.assertIs(inputs['publish'], False)
-        self.assertIs(inputs['diagnostic_security'], True)
-        self.assertEqual((inputs['profile'], inputs['channel']), ('finite-native-dev', 'finite-native-dev'))
+        self.assertEqual(set(scan['permissions'].values()), {'read'})
+        self.assertIs(scan['with']['publish'], False)
+        self.assertEqual(scan['with']['diagnostic_security'], '${{ inputs.diagnostic_security || false }}')
         self.assertNotIn('secrets', scan)
-        for name in ('artifact_id', 'sha256', 'revision', 'run', 'attempt'):
-            self.assertIn(name, payload['outputs'])
-            self.assertEqual(inputs['payload_' + name], '${{ needs.native-dev-payload.outputs.' + name + ' }}')
+        image = yaml.safe_load((ROOT / '.github/workflows/image.yml').read_text())
+        step = next(step for step in image['jobs']['build']['steps'] if SCRIPT.name in step.get('run', ''))
+        self.assertEqual(step['if'], 'inputs.diagnostic_security && !inputs.publish')
 
 
 class DiagnoseBuiltCandidate(unittest.TestCase):
@@ -132,8 +126,8 @@ sys.exit(code)
     def save_publication(self):
         (self.root / '.bluebuild' / (PROFILE + '-publication.json')).write_text(json.dumps(self.publication))
 
-    def run_wrapper(self):
-        return subprocess.run(['bash', str(SCRIPT), PROFILE], cwd=self.root, env=self.environment,
+    def run_wrapper(self, profile=PROFILE):
+        return subprocess.run(['bash', str(SCRIPT), profile], cwd=self.root, env=self.environment,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10)
 
     def commands(self):
@@ -142,6 +136,14 @@ sys.exit(code)
 
     def result(self):
         return json.loads((self.root / '.bluebuild' / ('diagnostic-' + PROFILE) / 'security-result.json').read_text())
+
+    def test_native_roots_are_rejected_before_any_image_operation(self):
+        for profile in ('finite-native', 'finite-native-dev'):
+            with self.subTest(profile=profile):
+                result = self.run_wrapper(profile)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn('Unsupported diagnostic profile', result.stderr)
+                self.assertEqual(self.commands(), [])
 
     def test_requires_hosted_nonmain_repository_before_any_docker_operation(self):
         for key, value in [('GITHUB_ACTIONS', 'false'), ('GITHUB_REPOSITORY', 'other/repo'), ('GITHUB_REF', 'refs/heads/main')]:
