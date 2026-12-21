@@ -352,10 +352,56 @@ image keep their original early boot archives and add one Plymouth watermark
 before sealing. CI verifies both archive hashes, the boot menu titles
 and the installed identity.
 
-Only the separate [Foundation UKI](../experiments/dakota-foundation/README.md)
-[selects AppArmor by default](../experiments/dakota-foundation/uki/README.md#apparmor-on-the-foundation-uki).
-The Type 1 ISO keeps Dakota's kernel arguments. The experimental Fedora
-SELinux overlay has been retired for Dakota.
+### Check AppArmor after installation
+
+New Type 1 qualifications require stock receipt schema 4 for both Nix
+providers. Earlier schema 3 installers tested AppArmor only in the
+[separate UKI trials](../experiments/dakota-foundation/uki/README.md#apparmor-on-the-foundation-uki).
+Check the authenticated `dakota-iso-qualification.json` before installing.
+
+```bash
+jq -e '
+  .providers | keys == ["community", "determinate"] and
+  all(.[]; .stock.result |
+    .schema == 4 and
+    (.desktop.foundation.apparmor ==
+      {enforcing:true, denials:0, nixpkgs:true, flatpak:true, homebrew:true}) and
+    (.bootTests | length == 6 and
+      all(.[]; .nix.foundation.apparmor == {enforcing:true, denials:0})))
+' dakota-iso-qualification.json
+```
+
+Use a fresh ISO for this change. Both bootc deployments include the
+Foundation selector `security=apparmor` and loader drop-in. The verifier
+checks the running kernel, active loader, enforce mode and loaded Dakota
+profiles for ping and snap-confine. On the installed system, run
+
+```bash
+sudo /usr/libexec/foundation-dakota-apparmor-verify --verify
+systemctl is-active apparmor.service
+```
+
+After [first login](#first-desktop-login), run the following as the desktop
+user. Check for the active generation, the expected Brew prefix and any
+Flatpak applications you selected.
+
+```bash
+foundation home check
+readlink -e ~/.local/state/home-manager/gcroots/current-home
+flatpak list --app
+/home/linuxbrew/.linuxbrew/bin/brew --prefix
+```
+
+The installed VM tests start Neovim from the activated Home Manager
+generation, query system and user Flatpak inventories, test an isolated
+Bubblewrap network namespace and run Brew's prefix and version commands.
+They check for relevant kernel and audit denials before reporting success.
+These checks do not prove that every application is confined or that a
+Flathub download, graphical portal or third-party formula works. Test your
+chosen app and formula on the pilot. Keep AppArmor and Nix sandboxing
+enabled. For a failure, inspect `sudo journalctl -b -u apparmor.service`
+and `sudo journalctl -k -b -g 'apparmor='` locally. Remove private paths,
+usernames and keys from any report.
 
 ## Update a native pilot
 

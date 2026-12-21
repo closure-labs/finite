@@ -21,6 +21,7 @@ QUALIFICATION_ONLY = {
     'scripts/ci/dakota_proposal.py', 'scripts/ci/dakota_update.py', 'scripts/ci/dakota_kernel.py',
     'experiments/dakota-foundation/README.md', 'experiments/dakota-foundation/uki/README.md',
     'experiments/dakota-foundation/procfs.md', 'files/dakota/branding/README.md',
+    'files/dakota/apparmor/LICENSE', 'files/dakota/apparmor/NOTICE',
     '.github/actions/setup-cosign/action.yml', '.github/actions/setup-cosign/download/.curlrc',
     # Trusted metadata-only admission starts CI; it never changes OS inputs.
     '.github/workflows/ci-run-admission.yml', 'scripts/ci/ci-run-admission.py',

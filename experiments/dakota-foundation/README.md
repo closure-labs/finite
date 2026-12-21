@@ -51,7 +51,10 @@ systemd-boot chain with a strict composefs root. The former Fedora SELinux
 overlay is retired. Finite no longer loads an extra policy, changes labels
 or requests permissive mode on Dakota. The signed Foundation UKI selects
 [AppArmor with Dakota's profiles](uki/README.md#apparmor-on-the-foundation-uki).
-The stock ISO keeps its upstream security defaults. Flatpak
+The [stock Type 1 installer](../../docs/dakota-physical-pilot.md#check-apparmor-after-installation)
+also requires the selector in its boot entries. CI compares the exported
+files to the pinned Foundation build and verifies live enforcement on both
+installed providers. Flatpak
 sandboxing protects applications and does not isolate the system Nix daemon.
 
 Both Nix sockets depend on `finite-nix-prepare.service`. Before either

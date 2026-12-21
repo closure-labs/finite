@@ -174,7 +174,8 @@ class NativeLayer(unittest.TestCase):
     def test_apparmor_inputs_are_required_and_bound_to_the_reviewed_digest(self):
         staged = self.tmp / "apparmor"
         staged.mkdir()
-        for source in native.APPARMOR.iterdir():
+        for name in native.APPARMOR_FILES:
+            source = native.APPARMOR / Path(name).name
             (staged / source.name).write_bytes(source.read_bytes())
         self.enterContext(patch.object(native, "APPARMOR", staged))
         for path in staged.iterdir():

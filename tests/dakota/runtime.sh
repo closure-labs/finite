@@ -23,8 +23,9 @@ export FINITE_DAKOTA_NIX_ROOT="$test_root/nix"
 export FINITE_DAKOTA_NIX_STATE="$FINITE_DAKOTA_NIX_ROOT"
 export FINITE_DAKOTA_NIX_PAYLOAD="$test_root/payload"
 export NIX_TEST_LOG="$test_root/nix.log"
-export TEST_INSTALL="$(command -v install)"
-export TEST_CP="$(command -v cp)"
+export TEST_INSTALL TEST_CP
+TEST_INSTALL="$(command -v install)"
+TEST_CP="$(command -v cp)"
 export TEST_CP_LOG="$test_root/cp.log"
 if [[ ${1:-} == --noexec-payload ]]; then
 	# Rebuilding a protected origin only reads reviewed checkout bytes.

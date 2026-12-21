@@ -654,6 +654,25 @@ class InstallerIntegrityTests(unittest.TestCase):
             self.verify()
         self.fetch.assert_not_called()
 
+    def test_audit_reads_pre_apparmor_publications_but_never_mixes_generations(self):
+        def verify():
+            audit.installer.verify_receipts(self.publication, self.pin, self.foundation,
+                                             self.media, self.qualification)
+
+        for provider in ('community', 'determinate'):
+            stock = self.qualification['providers'][provider]['stock']['result']
+            stock['schema'] = 3
+            for boot in stock['bootTests'].values():
+                del boot['nix']['foundation']['apparmor']
+            del stock['desktop']['foundation']['apparmor']
+            if provider == 'community':
+                with self.assertRaises(ValueError):
+                    verify()
+        verify()
+        stock['desktop']['foundation']['activated'] = False
+        with self.assertRaises(ValueError):
+            verify()
+
     def test_rejects_mismatched_installer_and_provider_receipts(self):
         for path, key, bad in (
                 ('media', 'isoBytes', True), ('media.upstream', 'installerRevision', 'e' * 40),
@@ -663,6 +682,8 @@ class InstallerIntegrityTests(unittest.TestCase):
                 ('qualification.providers.community.stock', 'sourceRevision', 'e' * 40),
                 ('qualification.providers.community.uki', 'appArmorEnforcing', False),
                 ('qualification.providers.determinate.stock.result.desktop.foundation', 'activated', False),
+                ('qualification.providers.determinate.stock.result.desktop.foundation.apparmor', 'flatpak', False),
+                ('qualification.providers.community.stock.result.bootTests.updated.nix.foundation.apparmor', 'denials', 1),
                 ('qualification.providers.community.stock.result.bootTests.updated', 'secureBoot', False),
                 ('qualification.providers.community.stock.result.bootTests.stage.bootFiles', 'initrdSha256', 'f' * 64)):
             with self.subTest(path=path, key=key):

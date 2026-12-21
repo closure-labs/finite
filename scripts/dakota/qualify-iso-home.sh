@@ -595,8 +595,6 @@ if [[ $phase == desktop ]]; then
 fi
 step=apparmor-enforcement
 /usr/libexec/foundation-dakota-apparmor-verify --verify >/dev/null
-step=apparmor-audit
-check_apparmor_audit
 receipt=$(jq -cn --arg revision "$revision" --argjson activated "$activated" \
   '{revision:$revision, preset:"bluefin-gnomeos", user:"finite-desktop", seeded:true, sessionStore:true, activated:$activated,
     apparmor:({enforcing:true,denials:0} + (if $activated then {nixpkgs:true,flatpak:true,homebrew:true} else {} end))}')
@@ -604,6 +602,8 @@ if [[ $phase == desktop ]]; then
   printf '\nFINITE_DAKOTA_BOOT_STAGE apparmor-compatibility-verified\n' >&2
   step='home-closure'
   emit_home_closure "$home" /dev/virtio-ports/org.finite.qualification
+  step=apparmor-audit
+  check_apparmor_audit
   jq -cn --arg boot "$(< /proc/sys/kernel/random/boot_id)" --arg provider "$provider" --argjson foundation "$receipt" \
     '{marker:"FINITE_DAKOTA_DESKTOP",value:{bootID:$boot,provider:$provider,foundation:$foundation}}' \
     > /dev/virtio-ports/org.finite.qualification
