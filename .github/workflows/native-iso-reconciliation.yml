@@ -42,6 +42,7 @@ jobs:
         github.event.workflow_run.display_title != 'Build Finite [target:checks-only]' &&
         github.event.workflow_run.display_title != 'Build Finite [target:finite]' &&
         github.event.workflow_run.display_title != 'Build Finite [target:finite-dev]' &&
+        github.event.workflow_run.display_title != 'Build Finite [target:finite-vintage-pair]' &&
         github.event.workflow_run.display_title != 'Build Finite [target:finite-vintage]' &&
         github.event.workflow_run.display_title != 'Build Finite [target:finite-vintage-dev]' &&
         github.event.workflow_run.display_title != 'Build Finite [target:finite-native-dev]') ||

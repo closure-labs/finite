@@ -25,7 +25,7 @@ spec.loader.exec_module(selection)
 
 class ReleaseSelection(unittest.TestCase):
     def test_diagnostic_is_explicit_single_channel_and_cannot_publish_or_resume(self):
-        arguments = [True, 'workflow_dispatch', 'finite', False, '', '',
+        arguments = [True, 'workflow_dispatch', 'finite-vintage', False, '', '',
                      'closure-labs/finite', 'refs/heads/security/release-eligibility']
         selection.validate_diagnostic(*arguments)
         for index, value in ((0, 'true'), (1, 'pull_request'), (2, 'automatic'),
@@ -39,7 +39,7 @@ class ReleaseSelection(unittest.TestCase):
         selection.validate_diagnostic(False, 'push', 'automatic', False, '', '', '', '')
 
     def test_resume_requires_explicit_main_channel_and_both_origin_identifiers(self):
-        arguments = ['workflow_dispatch', 'finite', False, '123', 'sha256:' + 'a' * 64,
+        arguments = ['workflow_dispatch', 'finite-vintage', False, '123', 'sha256:' + 'a' * 64,
                      'closure-labs/finite', 'refs/heads/main']
         selection.validate_resume(*arguments)
         for index, value in ((0, 'push'), (1, 'automatic'), (1, 'finite-next'), (1, 'finite-dev-next'),
@@ -52,8 +52,8 @@ class ReleaseSelection(unittest.TestCase):
         selection.validate_resume('push', 'automatic', False, '', '', '', '')
 
     def test_each_channel_selects_only_its_profile_and_requires_checks(self):
-        expected = {'finite': 'finite', 'finite-vintage': 'finite',
-                    'finite-dev': 'finite-dev', 'finite-vintage-dev': 'finite-dev'}
+        expected = {'finite-vintage': 'finite', 'finite-vintage-dev': 'finite-dev'}
+        self.assertEqual(selection.CHANNELS, expected)
         for channel, profile in expected.items():
             with self.subTest(channel=channel):
                 plan = selection.select('workflow_dispatch', channel, False)
@@ -65,19 +65,32 @@ class ReleaseSelection(unittest.TestCase):
                 self.assertEqual(selected, [profile])
                 self.assertIsNone(evidence)
 
+    def test_profile_names_cannot_dispatch_builds_or_recovery(self):
+        main = {'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_REF': 'refs/heads/main'}
+        branch = {**main, 'GITHUB_REF': 'refs/heads/qualification/foundation'}
+        for alias in ('finite', 'finite-dev'):
+            for options in (main, {**main, 'RESUME_RUN': '42', 'RESUME_DIGEST': 'sha256:' + 'a' * 64},
+                            {**branch, 'FORCE_QUALIFY': 'true'}, {**branch, 'DIAGNOSTIC_SECURITY': 'true'}):
+                with self.subTest(target=alias, options=options):
+                    result, output, summary = self.invoke(**options, RELEASE_TARGET=alias)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('Release selection failed:', result.stderr)
+                    self.assertEqual((output, summary), ('', ''))
+
     def test_manual_branch_vm_requires_an_explicit_unpublished_channel(self):
         env = {'FORCE_QUALIFY': 'true', 'GITHUB_EVENT_NAME': 'workflow_dispatch',
                'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_REF': 'refs/heads/qualification/foundation'}
         for target, profile in selection.CHANNELS.items():
-            result, output, _ = self.invoke(**env, RELEASE_TARGET=target)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn(f'profiles=["{profile}"]', output)
+            for diagnostic in ('false', 'true'):
+                result, output, _ = self.invoke(**env, RELEASE_TARGET=target, DIAGNOSTIC_SECURITY=diagnostic)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f'profiles=["{profile}"]', output)
         for target in ('checks-only', 'finite-vintage-pair', 'automatic', 'finite-native'):
             result, output, _ = self.invoke(**env, RELEASE_TARGET=target)
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(output, '')
         for change in ({'GITHUB_REF': 'refs/tags/validation'}, {'GITHUB_REPOSITORY': 'fork/finite'}):
-            result, output, _ = self.invoke(**{**env, **change}, RELEASE_TARGET='finite')
+            result, output, _ = self.invoke(**{**env, **change}, RELEASE_TARGET='finite-vintage')
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(output, '')
 
@@ -132,7 +145,7 @@ class ReleaseSelection(unittest.TestCase):
                 selection.select('workflow_dispatch', channel, True)
         for value in ('false', 0, None):
             with self.subTest(reconcile=value), self.assertRaises(ValueError):
-                selection.select('workflow_dispatch', 'finite', value)
+                selection.select('workflow_dispatch', 'finite-vintage', value)
 
     def needs(self, channel, publish):
         plan = selection.select('workflow_dispatch', channel, False)
@@ -190,9 +203,9 @@ class ReleaseSelection(unittest.TestCase):
 
     def test_command_rejection_emits_no_partial_selection(self):
         for environment in ({'RELEASE_TARGET': 'latest'}, {'RECONCILE': 'yes'},
-                            {'RELEASE_TARGET': 'finite', 'RECONCILE': 'true'},
-                            {'RELEASE_TARGET': 'finite', 'RESUME_RUN': '123'},
-                            {'RELEASE_TARGET': 'finite', 'GITHUB_EVENT_NAME': 'merge_group'}):
+                            {'RELEASE_TARGET': 'finite-vintage', 'RECONCILE': 'true'},
+                            {'RELEASE_TARGET': 'finite-vintage', 'RESUME_RUN': '123'},
+                            {'RELEASE_TARGET': 'finite-vintage', 'GITHUB_EVENT_NAME': 'merge_group'}):
             result, output, summary = self.invoke(**environment)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('Release selection failed:', result.stderr)
@@ -225,7 +238,7 @@ class ReleaseSelection(unittest.TestCase):
                 self.assertEqual(values.get('proposal'), options.get('PROPOSAL_HASH'))
         for extra in ({'PACKET_REF': 'only-a-packet'}, {'PROPOSAL_HASH': 'bad'},
                       {'PREPARE_RUN': '19/0'}, {'PREPARE_RUN': '19', 'PROPOSAL_HASH': 'a' * 64},
-                      {'PREPARE_RUN': '19', 'RELEASE_TARGET': 'finite'}, {'PREPARE_RUN': '19', 'FORCE_QUALIFY': 'true'},
+                      {'PREPARE_RUN': '19', 'RELEASE_TARGET': 'finite-vintage'}, {'PREPARE_RUN': '19', 'FORCE_QUALIFY': 'true'},
                       {'PREPARE_RUN': '19', 'GITHUB_REF': 'refs/heads/feature'}):
             with self.subTest(extra=extra):
                 result, output, _ = self.invoke(**(trusted | extra))

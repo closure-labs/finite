@@ -85,8 +85,9 @@ Moving to Finite GNOME requires a [clean ISO installation](gnome-transition.md).
 
 After a manual Native stable build on protected main, the reconciler checks
 for a published ISO even if the run failed or was cancelled. It skips known
-source-only, single Vintage and historical Native Dev run titles. Unrecognized
-titles still go through publication verification. An upload can
+source-only, Vintage and historical Native Dev run titles. This includes
+the explicit `finite-vintage-pair` target. Older runs without a target in the
+title and unrecognized titles still go through publication verification. An upload can
 finish before the final receipt is recorded. When it verifies the publication,
 Decider opens a withdrawal proposal under
 `automation/decisions/native-iso/<canonical-hash>.json`. Confirm

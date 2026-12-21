@@ -77,9 +77,15 @@ on the remaining targets. For Native Dev users, follow the
 | --- | --- |
 | **Build Finite**, default `checks-only` | Run source checks without selecting any image or preparing a release |
 | **Build Finite**, target `finite-vintage-pair` | Qualify both Vintage profiles and prepare a paired proposal when the version is eligible |
-| **Build Finite**, target `finite-vintage` or `finite-vintage-dev` | Qualify one Vintage channel, also selectable as `finite` or `finite-dev` |
+| **Build Finite**, target `finite-vintage` or `finite-vintage-dev` | Qualify one Vintage channel |
 | **Build Finite**, target `finite-native` | Qualify Native Stable with sealing, media and [publication checks](native-stable-promotion.md) |
 | **Build Finite**, one Vintage target with `resume_run` and `resume_digest` | Requalify an existing candidate from a trusted main build |
+
+Replace old `target=finite` and `target=finite-dev` dispatches with
+`target=finite-vintage` and `target=finite-vintage-dev` respectively.
+One dispatch name per channel keeps equivalent builds in the same concurrency
+group. Registry aliases and the `finite` and `finite-dev` profile names in
+job logs and evidence remain unchanged.
 
 For Vintage drift recovery, select `finite-vintage-pair` with `reconcile=true`.
 This limits the build to drifted Vintage channels and skips paired release

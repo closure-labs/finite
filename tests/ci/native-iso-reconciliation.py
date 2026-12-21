@@ -62,13 +62,14 @@ class NativeIsoReconciliation(unittest.TestCase):
         excluded = re.findall(r"github\.event\.workflow_run\.display_title != '([^']+)'", guard)
         build = yaml.safe_load((Path(__file__).resolve().parents[2] / '.github/workflows/build.yml').read_text())
         targets = build[True]['workflow_dispatch']['inputs']['target']['options']
-        self.assertIn("inputs.target != 'finite-vintage-pair'", build['run-name'])
-        self.assertIn("format(' [target:{0}]', inputs.target)", build['run-name'])
-        expected = {f'Build Finite [target:{target}]' for target in targets
-                    if target not in ('finite-native', 'finite-vintage-pair')}
-        # Retried historical Dev builds never generated official stable media.
-        self.assertNotIn('finite-native-dev', targets)
-        self.assertEqual(set(excluded), expected | {'Build Finite [target:finite-native-dev]'})
+        self.assertEqual(build['run-name'], "Build Finite${{ inputs.target && format(' [target:{0}]', inputs.target) || '' }}")
+        # Retried historical Vintage and Native Dev builds never generated stable media.
+        retired = {'finite', 'finite-dev', 'finite-native-dev'}
+        self.assertTrue(retired.isdisjoint(targets))
+        self.assertIn('finite-vintage-pair', targets)
+        nonproducers = (set(targets) | retired) - {'finite-native'}
+        self.assertEqual(set(excluded), {f'Build Finite [target:{target}]' for target in nonproducers})
+        self.assertEqual(guard.count('display_title'), len(excluded))
         self.assertIn("github.event.workflow_run.head_branch == 'main'", guard)
         self.assertIn('github.event.workflow_run.head_repository.full_name == github.repository', guard)
         self.assertNotRegex(guard, r"push|schedule|conclusion")
