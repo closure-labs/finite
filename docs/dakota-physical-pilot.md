@@ -39,6 +39,13 @@ authority** reports `Eligible human approval verified for governed changes.`
 before queueing. A successful check that says no review was required cannot
 authorize publication. Manual runs on `main` provide validation only.
 
+Opening a draft on a different qualification branch leaves a merged
+candidate eligible. Before merging changes to
+[qualification inputs](../scripts/ci/dakota_release_candidate.py#L35-L45),
+finish both publication steps for any candidate you still intend to publish.
+Even a retry checks those inputs against the reviewed head, the publisher
+checkout and current protected `main`. Unrelated merges can proceed.
+
 The qualification workflow retains the ISO and evidence for seven days.
 The packaging job summary lists the run and attempt to use. After the
 protected merge, use both workflows on `main` in this order. Give each the
