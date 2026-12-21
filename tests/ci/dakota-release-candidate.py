@@ -1,6 +1,7 @@
 """Verify deterministic local Dakota release staging and fail-closed evidence binding."""
 from copy import deepcopy
 from datetime import datetime, timezone
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -509,6 +510,84 @@ class DakotaCandidate(unittest.TestCase):
         self.client.api.return_value = {'status': 'diverged', 'merge_base_commit': {'sha': original}}
         with self.assertRaisesRegex(ValueError, 'different source'):
             candidate.require_ancestor(self.client, original, current, 'different source')
+
+
+class PublisherEligibility(unittest.TestCase):
+    """Exercise verify_merge across a reviewed merge, publisher checkout and newer live main."""
+
+    def setUp(self):
+        base, self.checkout, self.live = 'c' * 40, 'd' * 40, 'e' * 40
+        branch = f'gh-readonly-queue/main/pr-{ORIGIN.pull_request}-{base}'
+        repository = dict(id=candidate.REPOSITORY_ID, full_name=candidate.REPOSITORY)
+        self.pull = dict(merged_at='2026-12-16T17:48:03Z')
+        passed = dict(status='completed', conclusion='success', head_sha=ORIGIN.merge)
+        finish = '2026-12-16T17:47:31Z'
+        review = dict(state='COMMENTED', commit_id=ORIGIN.revision, submitted_at='2026-12-16T16:00:00Z',
+                      body='/decider approve ' + ORIGIN.revision)
+        check = dict(**passed, name='Maintainer decision authority', app=dict(id=5384448, slug='cl-decider'),
+                     output=dict(summary='Eligible human approval verified for governed changes.'), completed_at=finish)
+        run = dict(**passed, id=42, run_attempt=1, workflow_id=309269603, event='merge_group',
+                   path='.github/workflows/build.yml', head_branch=branch, updated_at=finish,
+                   repository=repository, head_repository=repository)
+        jobs = [dict(**passed, id=i, name=name, run_id=42, run_attempt=1, labels=['ubuntu-24.04'],
+                     started_at='2026-12-16T17:30:00Z', completed_at=finish)
+                for i, name in enumerate(('CI gate', 'Nix and runtime contracts'), 1)]
+        self.api = {
+            f'pulls/{ORIGIN.pull_request}/reviews?per_page=100': [review],
+            f'commits/{ORIGIN.merge}/check-runs?check_name=Maintainer%20decision%20authority'
+            '&app_id=5384448&filter=latest&per_page=100': dict(total_count=1, check_runs=[check]),
+            f'actions/workflows/build.yml/runs?event=merge_group&head_sha={ORIGIN.merge}&per_page=100':
+                dict(total_count=1, workflow_runs=[run]),
+            'actions/runs/42/attempts/1': run,
+            'actions/runs/42/attempts/1/jobs?per_page=100': dict(total_count=2, jobs=jobs),
+            'branches/main': dict(name='main', protected=True, commit=dict(sha=self.live)),
+        }
+        for ancestor, descendant in ((ORIGIN.merge, self.checkout), (self.checkout, self.live), (ORIGIN.merge, self.live)):
+            self.api[f'compare/{ancestor}...{descendant}'] = dict(status='ahead', merge_base_commit=dict(sha=ancestor))
+
+        blobs = []
+        for path in ('sources/dakota.json', 'sources/native-composefs-verifier.json', 'sources/foundation.json',
+                     candidate.WORKFLOW, 'scripts/dakota/qualify-iso-home.sh'):
+            raw = (ROOT / path).read_bytes()
+            sha = hashlib.sha1(f'blob {len(raw)}\0'.encode() + raw, usedforsecurity=False).hexdigest()
+            blobs.append(dict(type='blob', path=path, mode='100644', sha=sha))
+        self.trees = {}
+        for index, sha in enumerate((ORIGIN.revision, ORIGIN.merge, self.checkout, self.live), 1):
+            tree = str(index) * 40
+            entries = deepcopy(blobs)
+            entries.append(dict(type='blob', path='docs/dakota-physical-pilot.md', mode='100644', sha=sha))
+            self.trees[sha] = {entry['path']: entry for entry in entries}
+            self.api['git/commits/' + sha] = dict(sha=sha, tree=dict(sha=tree))
+            self.api[f'git/trees/{tree}?recursive=1'] = dict(sha=tree, truncated=False, tree=entries)
+        self.api['git/commits/' + ORIGIN.merge]['parents'] = [dict(sha=base), dict(sha=ORIGIN.revision)]
+        self.client = Mock()
+        self.client.api.side_effect = self.api.__getitem__
+
+    def test_fresh_and_resumed_publication_allow_unrelated_main_changes(self):
+        for checkout in (self.live, self.checkout, ORIGIN.merge):
+            with self.subTest(checkout=checkout):
+                pins, merged = candidate.verify_merge(self.client, ORIGIN, self.pull, checkout)
+                self.assertEqual(pins['foundation.json'], json.loads((ROOT / 'sources/foundation.json').read_bytes()))
+                self.assertEqual(merged, candidate.stamp(self.pull['merged_at']))
+
+    def test_changed_qualification_inputs_block_publication_even_on_an_old_checkout(self):
+        self.trees[self.live]['scripts/dakota/qualify-iso-home.sh']['sha'] = 'f' * 40
+        with self.assertRaisesRegex(ValueError, 'inputs changed on protected main'):
+            candidate.verify_merge(self.client, ORIGIN, self.pull, self.live)
+        with self.assertRaisesRegex(ValueError, 'inputs changed since the original publisher checkout'):
+            candidate.verify_merge(self.client, ORIGIN, self.pull, self.checkout)
+
+    def test_changed_publisher_checkout_is_rejected_even_if_live_main_matches_again(self):
+        self.trees[self.checkout][candidate.WORKFLOW]['mode'] = '100755'
+        with self.assertRaisesRegex(ValueError, 'inputs changed on protected main'):
+            candidate.verify_merge(self.client, ORIGIN, self.pull, self.checkout)
+
+    def test_matching_inputs_cannot_replace_either_ancestry_check(self):
+        for parent, child in ((ORIGIN.merge, self.checkout), (self.checkout, self.live)):
+            comparison = self.api[f'compare/{parent}...{child}']
+            with self.subTest(ancestor=parent), patch.dict(comparison, status='diverged'):
+                with self.assertRaisesRegex(ValueError, 'not an ancestor'):
+                    candidate.verify_merge(self.client, ORIGIN, self.pull, self.checkout)
 
 
 if __name__ == '__main__':
