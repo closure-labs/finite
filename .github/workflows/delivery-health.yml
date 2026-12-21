@@ -95,9 +95,10 @@ jobs:
     concurrency: finite-release-cycle-pr
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
-      vars.FINITE_REVIEW_APP_ID != ''
-    # The signed pair is already public. A failed follow-up stays visible and
-    # the scheduled run retries the same version PR independently.
+      vars.FINITE_REVIEW_APP_ID != '' &&
+      (inputs.after_publication == true || github.event_name == 'workflow_dispatch')
+    # The signed pair is already public. Retry a missed version PR by
+    # dispatching this workflow on main. Scheduled runs only monitor health.
     continue-on-error: ${{ inputs.after_publication == true }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30

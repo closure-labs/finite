@@ -495,7 +495,8 @@ health** opens a PR for the next patch's development version, for example
 signed-checksum assets, and resolve to the same source commit. A partial stable
 release cannot start the cycle. The PR changes only `VERSION` and `CHANGELOG.md`,
 adding the development notice and an initial versioned entry. It must pass the
-normal queue. The scheduled health run can recover a missed development PR.
+normal queue. To retry a missed development PR, run
+`gh workflow run delivery-health.yml --ref main`. Scheduled runs only monitor health.
 Once merged, dispatch **Build Finite** with `target=finite-vintage-pair` to qualify
 both images and prepare a separate paired prerelease proposal for review.
 

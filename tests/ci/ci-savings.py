@@ -43,6 +43,10 @@ class Savings(unittest.TestCase):
         self.assertIn("github.repository == 'closure-labs/finite'", guard)
         self.assertIn("github.ref == 'refs/heads/main'", guard)
         self.assertIn('!inputs.after_publication', guard)
+        self.assertNotIn('github.event_name', guard)
+        retry = data['jobs']['next-development']['if']
+        self.assertIn("(inputs.after_publication == true || github.event_name == 'workflow_dispatch')", retry)
+        self.assertNotIn('schedule', retry)
         steps = data['jobs']['reconcile']['steps']
         self.assertEqual(sum(s.get('uses') == '$/.github/actions/setup-nix' for s in steps), 1)
         token = next(s for s in steps if s.get('id') == 'health-token')['with']

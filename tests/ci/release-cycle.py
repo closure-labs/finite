@@ -17,6 +17,26 @@ SHA = 'a' * 40
 
 
 class ReleaseCycle(unittest.TestCase):
+    def test_scheduled_monitoring_never_stages_development_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env = {'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': 'closure-labs/finite',
+                   'GITHUB_REF': 'refs/heads/main', 'GITHUB_SHA': SHA,
+                   'GITHUB_OUTPUT': str(Path(directory) / 'output'),
+                   'GITHUB_STEP_SUMMARY': str(Path(directory) / 'summary')}
+            for event in ('schedule', 'push', 'workflow_dispatch'):
+                with (self.subTest(event=event), patch.dict(cycle.os.environ, env, GITHUB_EVENT_NAME=event),
+                      patch.object(sys, 'argv', ['release-cycle.py']),
+                      patch.object(cycle.subprocess, 'check_output', return_value=SHA) as checkout,
+                      patch.object(cycle, 'stage', return_value=None) as stage):
+                    if event == 'schedule':
+                        with self.assertRaisesRegex(ValueError, 'publication or a manual dispatch'):
+                            cycle.main()
+                        checkout.assert_not_called()
+                        stage.assert_not_called()
+                    else:
+                        cycle.main()
+                        stage.assert_called_once_with(Path.cwd(), SHA)
+
     def test_versions_are_canonical_and_next_cycle_requires_stable(self):
         self.assertEqual(versions.next_development('0.8.1'), '0.8.2-dev')
         self.assertEqual(versions.next_development('1.9.99'), '1.9.100-dev')
