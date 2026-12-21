@@ -8,7 +8,7 @@ the packages for your desktop. The verified ISO is the only installation
 media you need.
 
 Use a spare x86-64-v3 UEFI machine with TPM 2.0, a blank test disk, and trusted
-rescue media. Use the Finite GNOME prerelease linked in the hardware check PR.
+rescue media. Use the newest published Finite GNOME prerelease.
 [Download and verify the image](#download-verify-and-install-dakota) before
 booting it. Moving from a previous installer, Vintage or Native requires
 [a clean installation from the ISO](gnome-transition.md). Back up the target
@@ -169,33 +169,44 @@ invalid attachment fails this manual check. Daily origin scans can still run.
 
 ## Download, verify, and install Dakota
 
-Start in an empty directory. Download `SHA256SUMS`, `iso-integrity.json`,
-`dakota-iso-qualification.json` and `finite-gnome-publication.json` from the
-same release. Authenticate the publication receipt and its checksum manifest
-using a GitHub CLI version that supports attestations.
+Use Linux with Python 3.11 or newer and a current GitHub CLI signed in to
+GitHub.com with attestation support. From the root of a trusted checkout of
+[Finite on main](https://github.com/closure-labs/finite/tree/main), run the
+following commands in Bash. Keep this terminal open.
 
 ```bash
-set -euo pipefail
-gh attestation verify finite-gnome-publication.json --repo closure-labs/finite \
-  --signer-workflow closure-labs/finite/.github/workflows/dakota-iso-reconciliation.yml \
-  --source-ref refs/heads/main --deny-self-hosted-runners \
-  --predicate-type https://slsa.dev/provenance/v1
-jq -er '.assets[] | select(.name == "SHA256SUMS") | "\(.sha256)  \(.name)"' finite-gnome-publication.json |
-  sha256sum --check
+verifier="$PWD/scripts/ci/dakota_verify_download.py"
+python3 "$verifier"
 ```
+
+This prints the newest immutable pilot URL by publication time. Discovery
+alone does not verify any files. The **Latest** badge can point to a legacy
+image and older pilots can still have open hardware checks.
+
+In a new, empty download directory, save `SHA256SUMS`, `iso-integrity.json`,
+`dakota-iso-qualification.json` and `finite-gnome-publication.json` from
+that URL. Change to the download directory in the same terminal. Verify
+the receipts **before** using the checksum manifest.
+
+```bash
+python3 "$verifier" --receipts .
+```
+
+The verifier requires provenance from the hosted publication workflow on
+`main` at the exact publisher commit. It checks the signed hashes, qualified
+Dakota and Foundation pins, both Nix providers, stock AppArmor evidence and
+UKI results. It checks the live release and its assets again before returning.
+**Stop on any failure.** If your network blocks temporary storage redirects,
+add `--inline-provenance` to both verification commands to retrieve the
+signed bundle from GitHub's API. The same signature checks apply.
 
 ### Option 1. Download one ISO
 
 Sign in to GitHub and follow the qualification run link in the release notes.
 The final job uploads `finite-gnome-dakota-<run>-<attempt>.iso` and links it
 in the run summary for seven days after qualification. Save the file as
-`finite-gnome-dakota.iso`. Verify the whole ISO and both receipts against
-the authenticated release manifest.
-
-```bash
-awk '$2 == "finite-gnome-dakota.iso" || $2 == "iso-integrity.json" || $2 == "dakota-iso-qualification.json"' SHA256SUMS |
-  sha256sum --check
-```
+`finite-gnome-dakota.iso` beside the receipts. Continue to
+[check the complete ISO](#check-the-image-and-choose-a-provider).
 
 ### Option 2. Reassemble the permanent release parts
 
@@ -211,63 +222,18 @@ sha256sum --check SHA256SUMS
 
 ### Check the image and choose a provider
 
-After verifying the downloads, check that both providers used this ISO,
-its Nix payload and its Foundation revision. The two stock results must use
-the same schema. Older schema 3 receipts record desktop activation but
-provide no stock AppArmor evidence. Schema 4 also requires enforcement on
-all six offline boots and the separate desktop boot, with successful Nixpkgs,
-Flatpak and Homebrew probes on the desktop.
-
-**Proceed only if this prints `true` and exits successfully.** This check
-reads the authenticated receipts for the image you downloaded. It does not
-authorize a new publication.
+Run this final check after either download method. It reads the complete ISO
+and compares its size and SHA-256 with the authenticated publication receipt.
+It also checks that the release is still current.
 
 ```bash
-iso_sha=$(sha256sum < finite-gnome-dakota.iso | cut -d' ' -f1)
-jq -se --arg iso "$iso_sha" --slurpfile image iso-integrity.json '
-  def home($version; $active):
-    . == ({revision:$image[0].foundationRevision, preset:"bluefin-gnomeos",
-           user:"finite-desktop", seeded:true, sessionStore:true, activated:$active} +
-          if $version == 3 then {}
-          elif $active then {apparmor:{enforcing:true, denials:0,
-                                       nixpkgs:true, flatpak:true, homebrew:true}}
-          else {apparmor:{enforcing:true, denials:0}} end) and
-    ($version == 3 or (.apparmor.denials | tostring == "0"));
-
-  def stock($version; $provider; $kit):
-    (keys == ["bootTests","desktop","graphical","isoSha256","schema","updateTransport"]) and
-    .schema == $version and (.schema | tostring | test("^[34]$")) and .isoSha256 == $iso and
-    .updateTransport == "verified-local-oci-archive" and
-    .graphical == {installer:true, recoveryPage:true,
-      initialSetup:true, gdmLogin:true, waylandSession:true,
-      displayHandover:true, liveAccount:true, firstBootLogin:true} and
-    (.bootTests | keys == ["begin","recovery","rolled-back","stage","tpm","updated"] and
-      all(to_entries[]; .value.phase == .key and (.value.nix |
-        .provider == $provider and .payloadSha256 == $kit and
-        .nativeNixMount == true and .privateNixMount == true and
-        .rootReadOnly == true and (.foundation | home($version; false))))) and
-    ([.bootTests[].bootID, .desktop.bootID] | (unique | length == 7) and
-      all(.[]; test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))) and
-    (.desktop | keys == ["bootID","foundation","isoSha256","provider"] and
-      .isoSha256 == $iso and .provider == $provider and
-      (.foundation | home($version; true)));
-
-  length == 1 and ($image | length == 1) and (.[0] |
-    .kitSha256 as $kit | .providers.community.stock.result.schema as $version |
-    .schema == 2 and $image[0].schema == 1 and
-    .isoSha256 == $iso and $image[0].isoSha256 == $iso and
-    ($iso | test("^[0-9a-f]{64}$")) and ($kit | test("^[0-9a-f]{64}$")) and
-    $kit == $image[0].nixPayloadSha256 and
-    ($image[0].foundationRevision | test("^[0-9a-f]{40}$")) and
-    ($image[0].foundationArchiveSha256 | test("^[0-9a-f]{64}$")) and
-    ($version == 3 or $version == 4) and
-    (.providers | keys == ["community", "determinate"]) and
-    all(.providers | to_entries[]; .key as $provider | .value |
-      (keys == ["stock","uki"]) and .uki.appArmorEnforcing == true and
-      all(.[]; .schema == 1 and .provider == $provider and .kitSha256 == $kit) and
-      (.stock.result | stock($version; $provider; $kit))))
-' dakota-iso-qualification.json
+python3 "$verifier" --receipts . --iso finite-gnome-dakota.iso
 ```
+
+**Continue only if the command succeeds and prints `Verified ISO SHA-256`
+and the expected release URL.** If the pilot has changed, start again in
+an empty directory. These checks do not authorize publication or establish
+that your hardware will work.
 
 Write the verified ISO to the installation media and choose **Finite Live**
 or **Finite Live (basic graphics)**. The Finite fin appears at the bottom
@@ -488,6 +454,11 @@ After rebooting, open **Built-in Front Camera** in Firefox. Check that the
 preview moves, then close and reopen it to verify that capture resumes.
 
 ## Record the result
+
+Find the [hardware check PR](https://github.com/closure-labs/finite/pulls?q=is%3Apr+is%3Aopen+%22Check+hardware+for+finite-gnome-pilot%22+in%3Atitle)
+with the **exact tag** in the verified release URL. Report results only on
+that PR. Record a pass in a comment and close the PR. **Merging it withdraws
+the pilot.**
 
 - Verify Secure Boot, systemd-boot Type #1, and the expected strict composefs
   digest with `bootctl status` and `bootc status --json`.

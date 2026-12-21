@@ -11,8 +11,9 @@ hardware. Back up your data and verify that you can restore it before you
 start. Moving from Vintage, Native or an older installer requires a clean
 installation. The GitHub **Latest** badge can point to a legacy image.
 
-1. Find the `finite-gnome-pilot-…` prerelease in its
-   [hardware check PR](https://github.com/closure-labs/finite/pulls?q=is%3Apr+is%3Aopen+%22Check+hardware+for+finite-gnome-pilot%22+in%3Atitle).
+1. From a trusted checkout of `main`, run
+   `python3 scripts/ci/dakota_verify_download.py` to find the most recently
+   published GNOME pilot. Older pilots can still have open hardware checks.
 2. [Verify the receipt, ISO and checksums](docs/dakota-physical-pilot.md#download-verify-and-install-dakota).
    Keep Secure Boot enabled. Store your recovery key separately.
 3. [Sign in to GNOME](docs/dakota-physical-pilot.md#first-desktop-login) with
