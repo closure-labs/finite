@@ -46,6 +46,10 @@ class Fixture(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
             path.chmod(0o555 if path.name == 'nix' else 0o444)
+        # Keep fixture permissions independent of the test runner's mask.
+        for directory in [self.source, *self.source.rglob('*')]:
+            if directory.is_dir():
+                directory.chmod(0o755)
         (self.source / ('nix-runtime/store/' + self.runtime + '/bin/nix-store')).symlink_to('nix')
         (self.source / 'native-link').symlink_to('/nix/store/' + self.runtime + '/bin/nix')
         self.env = {'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_SHA': 'a' * 40,
@@ -101,6 +105,7 @@ class NativeBackportSwitch(Fixture):
         pin.unlink(missing_ok=True)
         if value is not None:
             pin.write_text(value if isinstance(value, str) else json.dumps(value))
+            pin.chmod(0o444)
         if not runtime and (self.source / 'nix-runtime').exists():
             subprocess.run(['chmod', '-R', 'u+w', str(self.source / 'nix-runtime')], check=True)
             subprocess.run(['rm', '-rf', str(self.source / 'nix-runtime')], check=True)
@@ -200,6 +205,32 @@ class Archive(Fixture):
             elif original.is_file():
                 self.assertEqual(original.read_bytes(), restored.read_bytes())
             self.assertEqual(stat.S_IMODE(original.lstat().st_mode), stat.S_IMODE(restored.lstat().st_mode))
+
+    def test_extraction_keeps_temporary_root_private_and_caller_mask_intact(self):
+        def change(entry):
+            if entry.name == '.':
+                entry.mode = 0o777
+
+        archive = self.rewrite(change)
+        m.check(archive, m.context(self.env))
+        with tempfile.TemporaryDirectory(dir=self.root) as temporary:
+            original = os.umask(0o077)
+            try:
+                m.extract_checked(archive, temporary)
+            finally:
+                observed = os.umask(original)
+            self.assertEqual(observed, 0o077)
+            self.assertEqual(stat.S_IMODE(Path(temporary).stat().st_mode), 0o700)
+            config = Path(temporary) / 'payload/home-manager-template/config.nix'
+            self.assertEqual(stat.S_IMODE(config.stat().st_mode), 0o444)
+
+    def test_group_or_other_writable_payload_rejected_before_extraction(self):
+        for path, bit in (('./payload', 0o020), ('./payload/nix-runtime/registration', 0o002)):
+            def change(entry):
+                if entry.name == path:
+                    entry.mode |= bit
+            with self.subTest(path=path):
+                self.blocked_before_extract(self.rewrite(change))
 
     def test_same_artifact_stages_both_profiles_without_nix(self):
         first = self.stage()
@@ -589,6 +620,7 @@ class Reuse(Fixture):
                     (source / 'native-link').symlink_to('home-manager-template')
                 else:
                     (source / 'extra').write_bytes(b'')
+                    (source / 'extra').chmod(0o444)
                 other = m.create(source, self.root / (change + '.tar'), self.consumer, DRV)
                 self.assertIs(m.compare(copy.deepcopy(shadow), other)['shadowMatch'], False)
         miss = m.decide({**self.consumer, 'FINITE_PAYLOAD_REUSE': 'shadow'}, DRV.replace('b' * 32, 'c' * 32),
@@ -755,6 +787,21 @@ class DerivationCache(Fixture):
                 rebound = m.create(self.cache, self.root / (self.cache.name + '.tar'), self.consumer, DRV)
                 self.assertEqual(rebound['treeSha256'], self.built['treeSha256'])
                 self.assertNotEqual(rebound['sha256'], self.built['sha256'])
+
+    def test_restrictive_caller_mask_preserves_cached_and_staged_permissions(self):
+        original = os.umask(0o077)
+        try:
+            self.restore()
+            rebound = m.create(self.cache, self.root / 'repacked.tar', self.consumer, DRV)
+            self.stage()
+        finally:
+            observed = os.umask(original)
+        self.assertEqual(observed, 0o077)
+        self.assertEqual(rebound['treeSha256'], self.built['treeSha256'])
+        binary = 'nix-runtime/store/' + self.runtime + '/bin/nix'
+        for path, mode in (('home-manager-template/config.nix', 0o444), (binary, 0o555)):
+            self.assertEqual(stat.S_IMODE((self.cache / path).stat().st_mode), mode)
+            self.assertEqual(stat.S_IMODE((self.destination / path).stat().st_mode), mode | stat.S_IWUSR)
 
     def test_mode_restore_failure_leaves_no_cache_destination(self):
         chmod = Path.chmod

@@ -31,7 +31,11 @@ The protected stable payload restored as UID 1000 with mode `0555` and kept
 its original tree hash after repacking. [Verified payload artifact](https://github.com/closure-labs/finite/actions/runs/47555723338/artifacts/15949096403)
 
 The reader checks archive paths, member types, link targets and sizes before
-extracting. A schema-1 archive remains usable by its original same-run
+extracting. Payload files and directories with group or other write access
+are rejected. Both cache restore and staging use a private extraction
+directory and apply a fixed `022` mask only to tar. A caller with `umask 077`
+keeps its own mask and the Nix files retain their read and execute bits.
+A schema-1 archive remains usable by its original same-run
 consumers. A derived cache hit requires schema 2 with the complete derivation
 path. Historical exact-commit queue artifacts retain their original binding
 when a consumer explicitly receives their verified outputs.
