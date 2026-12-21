@@ -1,7 +1,6 @@
 name: Build Finite
 run-name: >-
   Build Finite${{
-    inputs.decision_request && format(' [decision:{0}]', inputs.decision_request) ||
     inputs.target && inputs.target != 'finite-vintage-pair' && format(' [target:{0}]', inputs.target) || ''
   }}
 
@@ -36,19 +35,10 @@ on:
         description: With finite-vintage-pair, rebuild only channels that differ from approved inputs
         type: boolean
         default: false
-      manual_recovery:
-        description: Internal marker for a Vintage candidate recovery with a decision
-        type: boolean
-        default: false
       qualify:
         description: Force fresh Secure Boot tests on main, or boot one unpublished channel in a branch VM
         type: boolean
         default: false
-      decision_request:
-        description: Internal immutable maintainer-decision dispatch identity
-        type: string
-        default: ""
-
       prepare_run:
         description: With finite-vintage-pair, prepare from qualified RUN_ID or RUN_ID/ATTEMPT at this main revision
         type: string
@@ -113,22 +103,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
         run: python3 scripts/ci/validation-preflight.py
-      - name: Validate decision reconciliation request
-        env:
-          DECISION_REQUEST: ${{ inputs.decision_request || '' }}
-          MANUAL_RECOVERY: ${{ inputs.manual_recovery || false }}
+      - name: Reject bot build dispatches
         run: |
-          # The marker grants no authority. Only the Vintage candidate controller
-          # sends decision-bound requests. Reject unbound bot dispatches.
-          if [[ -n $DECISION_REQUEST ]]; then
-            [[ $MANUAL_RECOVERY == true && $DECISION_REQUEST =~ ^[0-9a-f]{64}$ &&
-               $GITHUB_EVENT_NAME == workflow_dispatch && $GITHUB_REPOSITORY == closure-labs/finite &&
-               $GITHUB_REF == refs/heads/main ]] || {
-              echo 'Invalid decision reconciliation request' >&2
-              exit 2
-            }
-          elif [[ $MANUAL_RECOVERY == true || ( $GITHUB_EVENT_NAME == workflow_dispatch && $GITHUB_ACTOR == *'[bot]' ) ]]; then
-            echo 'Recovery requires a decision binding' >&2
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch && $GITHUB_ACTOR == *'[bot]' ]]; then
+            echo 'Build Finite rejects workflow dispatches by bot accounts' >&2
             exit 2
           fi
       - name: Validate manual channel selection
@@ -139,7 +117,6 @@ jobs:
           PREPARE_RUN: ${{ inputs.prepare_run }}
           PACKET_REF: ${{ inputs.packet_ref }}
           FORCE_QUALIFY: ${{ inputs.qualify || false }}
-          DECISION_REQUEST: ${{ inputs.decision_request }}
           RECONCILE: ${{ inputs.reconcile || false }}
           RESUME_RUN: ${{ inputs.resume_run || '' }}
           RESUME_DIGEST: ${{ inputs.resume_digest || '' }}

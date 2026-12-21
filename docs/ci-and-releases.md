@@ -75,7 +75,7 @@ request rebuilds for new packages, base updates and security fixes.
 | **Build Finite**, target `finite-vintage-pair` | Qualify both Vintage profiles and prepare a paired proposal when the version is eligible |
 | **Build Finite**, target `finite-vintage` or `finite-vintage-dev` | Qualify one Vintage channel, also selectable as `finite` or `finite-dev` |
 | **Build Finite**, target `finite-native` or `finite-native-dev` | Qualify one Native channel with its own sealing and media checks |
-| **Reconcile maintainer decisions**, `operation=resume-candidates` | Recover at most one Vintage channel after candidate approval |
+| **Build Finite**, one Vintage target with `resume_run` and `resume_digest` | Requalify an existing candidate from a trusted main build |
 
 For Vintage drift recovery, select `finite-vintage-pair` with `reconcile=true`.
 This limits the build to drifted Vintage channels and skips paired release
@@ -83,19 +83,25 @@ preparation. The previous `automatic` target is retired. Use the dedicated
 [Qualify Finite GNOME](../.github/workflows/dakota-pilot.yml) workflow for GNOME.
 
 For example, run `gh workflow run build.yml --ref main -f target=finite-vintage-dev`
-to qualify and publish Vintage Dev. Leave `manual_recovery` and
-`decision_request` at their defaults for direct builds. Only the Vintage
-candidate coordinator supplies both values to resume a reviewed decision.
-The upstream watcher can no longer request builds by revision. Operators
-must select a Native channel explicitly. Every publication requires current
-security evidence, applicable human decisions and successful qualification.
+to qualify and publish Vintage Dev. Build Finite rejects bot dispatches.
+The upstream watcher and the decision workflow cannot start legacy builds.
 
-Before rebuilding an older Vintage candidate, the coordinator checks for an
-open paired candidate review from a build of the current main revision. It
-defers only the channel whose fresh scan matches that proposal and shows new
-or worsened findings for the current build inputs. A compatible retained
-candidate can still resume through its existing checks. Run recovery again
-for the next channel. A published audit cannot authorize a candidate build.
+To recover a reviewed Vintage candidate, check for a completed publication,
+an active publisher or a newer pending candidate review before starting work.
+Wait for an active publisher to finish. On current `main`, select a single
+Vintage target and supply both the original **Build Finite** run ID in
+`resume_run` and its exact `sha256:` image digest in `resume_digest`. Use the
+digest in the original image evidence. Tags and artifact hashes are invalid.
+
+The [resume verifier](../scripts/bluebuild/publication.py) checks the origin,
+source ancestry, current build inputs and image identity. If the original
+image evidence has expired or inputs changed, request a fresh build. A
+missing or expired reusable scan can trigger a fresh scan of the same
+digest. Use `finite-vintage-pair` without resume inputs when a new paired
+review is needed. For Native, request a fresh build of the specific channel.
+Every publication still requires current security evidence, applicable human
+decisions and successful qualification. A public audit cannot authorize a
+candidate.
 
 Governed workflow, signing, policy and tooling updates require an eligible
 submitter as well as human review. Official Dependabot remains the author of

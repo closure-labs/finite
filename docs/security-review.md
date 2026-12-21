@@ -41,13 +41,13 @@ Review each PR against the evidence from its own producer. A public audit
 cannot approve a candidate, even with identical findings. Pending reviews
 grant no authority. See the [original incident](ci-cd-audit.md#why-the-reviews-repeat).
 
-After a Vintage candidate approval merges, use **Reconcile maintainer decisions** on
-`main` with `operation=resume-candidates` for one eligible recovery. If the
-controller reports incomplete or reused evidence that requires fresh scans,
-run **Build Finite** with `target=finite-vintage-pair` for a fresh Vintage pair.
-For Native, dispatch the same Native target again after its approval merges.
-Start these requests from current main. Older workflow attempts use the old
-review policy. See the [manual build options](ci-and-releases.md).
+After a Vintage candidate approval merges, check whether the candidate still
+needs publication. To recover it, run **Build Finite** from current `main`
+with one Vintage target, the original `resume_run` and exact `resume_digest`.
+If the controller requires a fresh paired snapshot, use `target=finite-vintage-pair`
+without resume inputs. For Native, dispatch the same Native target again after
+its approval merges. Older workflow attempts use the old review policy.
+See the [manual build options](ci-and-releases.md).
 
 ## Check a remediation
 

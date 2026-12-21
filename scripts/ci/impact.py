@@ -59,7 +59,6 @@ QUALIFICATION_ONLY = {
     '.github/workflows/release-set.yml', '.github/workflows/publish-release-set.yml',
     '.github/workflows/attest-image.yml', 'scripts/ci/verify-attestation-subject.py',
     'scripts/ci/decision-authority.py', 'scripts/ci/decision-controller.py', 'scripts/ci/governed_tree.py',
-    'scripts/ci/reconcile-decisions.py', 'scripts/ci/recovery_completion.py',
     'scripts/ci/decision_controller.py', 'scripts/ci/security_admission.py',
     'scripts/ci/decision_packets.py',
     'scripts/ci/native_iso_reconciliation.py', '.github/workflows/native-iso-reconciliation.yml',

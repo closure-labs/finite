@@ -8,13 +8,8 @@ on:
     - cron: '37 */6 * * *'
   workflow_dispatch:
     inputs:
-      operation:
-        description: Collect decisions or explicitly recover one previously approved Vintage candidate
-        type: choice
-        options: [reconcile, resume-candidates]
-        default: reconcile
       producer_run:
-        description: Trusted main producer run to propose, leave empty for recovery or revocation
+        description: Trusted main producer run to propose. Leave empty for revocation
         type: string
         default: ''
       disposition:
@@ -96,7 +91,7 @@ jobs:
           permissions: |
             contents: write
             pull-requests: write
-            actions: ${{ github.event_name == 'workflow_dispatch' && inputs.operation == 'resume-candidates' && 'write' || 'read' }}
+            actions: read
             administration: read
             members: read
       - name: Propose findings or reconcile approved decisions
@@ -108,24 +103,15 @@ jobs:
           FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
           FINITE_REVIEW_APP_ID: ${{ vars.FINITE_REVIEW_APP_ID }}
           PRODUCER_RUN: ${{ github.event.workflow_run.id || inputs.producer_run }}
-          DECISION_OPERATION: ${{ inputs.operation || 'reconcile' }}
           PROPOSAL_DISPOSITION: ${{ inputs.disposition || 'accepted' }}
           DECISION_RATIONALE: ${{ inputs.rationale || '' }}
           AUDIT_SCOPE: ${{ inputs.audit_scope || 'automatic' }}
           DECISION_HASH: ${{ inputs.decision_hash || '' }}
-          DECISION_HISTORY_WORKERS: ${{ vars.FINITE_AUTHORITY_HISTORY_WORKERS || '1' }}
         run: |
           nix develop --file lib/ci-tools.nix release --command bash <<'CONTROLLER'
           set -euo pipefail
           trap 'oras logout ghcr.io >/dev/null 2>&1 || true' EXIT
           printf '%s' "$REGISTRY_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          if [[ $DECISION_OPERATION == resume-candidates ]]; then
-            [[ $GITHUB_EVENT_NAME == workflow_dispatch && -z $PRODUCER_RUN ]]
-            [[ $PROPOSAL_DISPOSITION == accepted && -z $DECISION_RATIONALE && -z $DECISION_HASH && $AUDIT_SCOPE == automatic ]]
-            python3 scripts/ci/reconcile-decisions.py --historical-read-workers "$DECISION_HISTORY_WORKERS"
-            exit 0
-          fi
-          [[ $DECISION_OPERATION == reconcile ]]
           collection_status=0
           if [[ $PROPOSAL_DISPOSITION == revoked ]]; then
             [[ -z $PRODUCER_RUN && -n $DECISION_HASH && -n $DECISION_RATIONALE && $AUDIT_SCOPE == automatic ]]
@@ -150,12 +136,3 @@ jobs:
           fi
           exit "$collection_status"
           CONTROLLER
-      - name: Retain bounded reconciliation costs including failures
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: reconciliation-costs-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .bluebuild/reconciliation-costs.json
-          include-hidden-files: true
-          if-no-files-found: ignore
-          retention-days: 14
