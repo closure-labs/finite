@@ -77,9 +77,9 @@ before testing an upgrade on an XPS already running native. Set `image` to the
 verified digest reference, then run `sudo bootc switch --enforce-container-sigpolicy "$image"`.
 Check the staged digest and composefs root against the production evidence before
 rebooting. On the new deployment, check Secure Boot and both unlock paths, then
-run `sudo bootc rollback` and reboot to confirm the predecessor boots. Check the
-legacy boot separately. For an XPS running OSTree, follow the parallel
-installation procedure. [Workstation migration runbook](workstation-native-migration-runbook.md)
+run `sudo bootc rollback` and reboot to confirm the predecessor boots. Check any
+existing legacy boot path separately. Skip this upgrade test on OSTree hosts.
+Moving to Finite GNOME requires a [clean ISO installation](gnome-transition.md).
 
 ## Revoke a published stable ISO
 

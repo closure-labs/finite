@@ -17,6 +17,7 @@ sys.path.insert(0, str(SCRIPTS))
 from migration_result import RECOVERY, STRESS_VARIANTS, verify_production_result
 
 
+PREFLIGHT = runpy.run_path(str(SCRIPTS.parent / 'workstation/systemd-boot-preflight.py'))
 KERNEL = '7.3.6-300.fc45.x86_64'
 ISO_SHA = '1' * 64
 MANIFEST_SHA = '2' * 64
@@ -62,6 +63,56 @@ def receipt():
             'recovery': {phase: rescue(events) for phase, events in RECOVERY.items()},
             'staged': rescue({'before-gpt-change', 'partitioned', 'staged-readback', 'native-armed'}),
             'boots': boots}
+
+
+class BootPreflight(unittest.TestCase):
+    def test_guest_requires_native_backend_and_secure_boot(self):
+        inspect = PREFLIGHT['inspect']
+        efi = {'LoaderInfo': 'systemd-boot 259.10', 'SecureBoot': '01', 'SetupMode': '00'}
+
+        def variable(name, guid, text=False):
+            return efi.get(name)
+
+        native = 'composefs.digest=v1-sha512-12:' + PROOF['bootableRootDigest']
+        for cmdline, secure, backend, blocked in (
+                (native, '01', 'composefs', False),
+                (native, '00', 'composefs', True),
+                ('ostree=/ostree/boot.0', '01', 'ostree', True),
+                ('quiet', '01', 'unknown', True)):
+            efi['SecureBoot'] = secure
+            with self.subTest(cmdline=cmdline, secure=secure), patch.dict(inspect.__globals__, variable=variable), \
+                    patch.object(Path, 'read_text', side_effect=[cmdline, '[integrity]', 'boot-id']):
+                report = inspect()
+                self.assertEqual(report['backend'], backend)
+                self.assertEqual(bool(report['blockers']), blocked)
+                self.assertFalse(report['grub_removal_ready'])
+
+    def evidence(self, **overrides):
+        evidence = {
+            'loader': 'systemd-boot 259.10', 'secure': '01', 'setup': '00', 'audit': '00',
+            'loader_image': r'\EFI\finite-systemd\grubx64.efi',
+            'stub': 'systemd-stub 259.10',
+            'stub_image': r'\EFI\finite-systemd\finite-trial.efi',
+            'entry': 'finite-trial.conf', 'cmdline': ['finite.boot-trial=1'],
+            'lockdown': 'none [integrity] confidentiality',
+        }
+        evidence.update(overrides)
+        return PREFLIGHT['trial_blockers'](**evidence)
+
+    def test_verifies_matching_enforced_trial(self):
+        self.assertEqual(self.evidence(), [])
+
+    def test_audit_mode_is_not_accepted_as_enforcement(self):
+        self.assertTrue(self.evidence(audit='01'))
+
+    def test_grub_recovery_boot_is_not_a_trial_success(self):
+        self.assertTrue(self.evidence(loader='GRUB 2.12', cmdline=[]))
+
+    def test_other_signed_uki_is_not_trial_success(self):
+        self.assertTrue(self.evidence(stub_image=r'\EFI\Linux\other.efi'))
+
+    def test_no_lockdown_is_not_success(self):
+        self.assertTrue(self.evidence(lockdown='[none] integrity confidentiality'))
 
 
 class ProductionMigration(unittest.TestCase):
