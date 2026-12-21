@@ -46,37 +46,23 @@ class Resources(unittest.TestCase):
                              {'max-jobs': 1, 'cores': cores, 'eval-cores': cores})
         with self.assertRaisesRegex(ValueError, 'Unknown Nix resource mode'):
             resources.budget(4, 16 * resources.GIB, 'typo')
-        workflow = yaml.safe_load((ROOT / '.github/workflows/native-iso-validation.yml').read_text())
-        steps = workflow['jobs']['media']['steps']
+        workflow = yaml.safe_load((ROOT / '.github/workflows/build.yml').read_text())
+        steps = workflow['jobs']['native-exact-media']['steps']
         setup = next(step for step in steps if step.get('uses') == '$/.github/actions/setup-nix')
         self.assertEqual(setup['with']['resource-mode'], 'native-qualification')
         self.assertTrue(any('watch-memory.py python3 scripts/ci/vm_tools.py' in step.get('run', '') for step in steps))
 
-    def test_native_qualification_parallelism_keeps_per_runner_limits(self):
+    def test_native_tools_use_the_locked_runtime_on_protected_main(self):
         workflows = ROOT / '.github/workflows'
-        lifecycle_jobs = yaml.safe_load((workflows / 'native-lifecycle-validation.yml').read_text())['jobs']
-        migration_jobs = yaml.safe_load((workflows / 'native-migration-rehearsal.yml').read_text())['jobs']
         producers = yaml.safe_load((workflows / 'native-qualification-inputs.yml').read_text())['jobs']
-        lifecycle = lifecycle_jobs['lifecycle']
-        self.assertEqual(lifecycle['strategy']['max-parallel'], 2)
-        self.assertEqual(lifecycle['strategy']['matrix']['profile'], ['finite-native', 'finite-native-dev'])
-        for jobs, consumer in ((lifecycle_jobs, 'lifecycle'), (migration_jobs, 'rehearsal')):
-            self.assertEqual(jobs['inputs']['uses'], '$/.github/workflows/native-qualification-inputs.yml')
-            self.assertEqual(jobs[consumer]['needs'], 'inputs')
-            self.assertTrue(any(step.get('uses') == '$/.github/actions/stage-native-qualification'
-                                for step in jobs[consumer]['steps']))
-        for job in (producers['payload'], lifecycle, migration_jobs['rehearsal']):
-            steps = job['steps']
-            setup = next(step for step in steps if step.get('uses') == '$/.github/actions/setup-nix')
-            self.assertEqual(setup['with']['resource-mode'], 'native-qualification')
-            if job is producers['payload']:
-                shared = next(step for step in steps if step.get('uses') == '$/.github/actions/materialize-image-payload')
-                self.assertEqual(shared['with']['native'], 'true')
-                steps = yaml.safe_load((ROOT / '.github/actions/materialize-image-payload/action.yml').read_text())['runs']['steps']
-            self.assertTrue(any('watch-memory.py' in step.get('run', '') for step in steps))
-        self.assertNotIn('needs', producers['payload'])
-        self.assertNotIn('needs', producers['runtime'])
-        runtime_steps = producers['runtime']['steps']
+        self.assertEqual(set(producers), {'runtime'})
+        runtime = producers['runtime']
+        self.assertIn("github.workflow_ref == 'closure-labs/finite/.github/workflows/build.yml@refs/heads/main'",
+                      runtime['if'])
+        self.assertNotIn('qualification/', runtime['if'])
+        runtime_steps = runtime['steps']
+        setup = next(step for step in runtime_steps if step.get('uses') == '$/.github/actions/setup-nix')
+        self.assertEqual(setup['with']['resource-mode'], 'native-qualification')
         self.assertTrue(any('watch-memory.py python3 scripts/bluebuild/stage-bootc-runtime.py' in step.get('run', '')
                             for step in runtime_steps))
 

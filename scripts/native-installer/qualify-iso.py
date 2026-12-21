@@ -1,19 +1,14 @@
 #!/usr/bin/env python3
-"""Install and boot an exact disposable native ISO with one capped KVM guest."""
-import argparse
+"""Shared KVM guest helpers for GNOME and native production qualification."""
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import runpy
-import secrets
 import selectors
 import subprocess
-import sys
 import time
 
-import kiri_smoke
 from serial_records import EVIDENCE_NAME, MAX_RECORD_BYTES
 
 MEMORY_MIB = 3072
@@ -174,16 +169,6 @@ class Guest:
         raise RuntimeError('Timed out waiting for clean guest shutdown')
 
 
-def boot_facts(guest, password, seal, *, kiri=False):
-    guest.expect_unlock()
-    guest.send(password)
-    facts = guest.record('FINITE_NATIVE_FRESH_BOOT')
-    validate_boot_facts(facts, seal)
-    if kiri:
-        kiri_smoke.validate_receipt(facts.get('kiriSmoke'))
-    return facts
-
-
 def validate_boot_facts(facts, seal):
     zfs_provided = facts.get('zfsProvided')
     expected_modules = ['zfs', 'v4l2loopback'] if zfs_provided else ['v4l2loopback']
@@ -193,193 +178,3 @@ def validate_boot_facts(facts, seal):
             or type(zfs_provided) is not bool or facts.get('signedModules') != expected_modules
             or facts.get('espBytes') != 600 * 1024**2 or facts.get('xbootldrBytes') != 4 * 1024**3):
         raise ValueError('Observed guest acceptance differs from the exact native seal or required boot facts')
-
-
-def verify_update(base, update, archive):
-    if (update['profile'] != base['profile'] or update['sourceRevision'] != base['sourceRevision']
-            or update['certificateDerSha256'] != base['certificateDerSha256']
-            or update['validationOnly'] is not True or update['integrity']['strictVerity'] is not True
-            or update['integrity']['archiveSha256'] != update['archiveSha256']
-            or update['integrity']['bootableRootDigest'] != update['bootableRootDigest']
-            or update['archiveSha256'] != file_sha256(archive)):
-        raise ValueError('Update is not the exact verified archive for this validation profile')
-    for field in ('kernelRelease', 'bootableRootDigest'):
-        if update[field] == base[field]:
-            raise ValueError('Upgrade fixture did not change ' + field)
-    for field in ('unsignedSha256', 'signedSha256'):
-        if update['validationLoader'][field] == base['validationLoader'][field]:
-            raise ValueError('Upgrade fixture did not change the EFI payload bytes')
-
-
-def qualify_lifecycle(args, state, common, password, base, update):
-    inputs = args.update_archive.resolve(strict=True).parent
-    media = state / 'update.raw'
-    prepare_readonly_inputs(media, inputs, args.update_archive.stat().st_size)
-    extra = ['-drive', f'if=none,id=update,format=raw,readonly=on,file={media}',
-             '-device', 'virtio-blk-pci,drive=update,serial=FINITEUPDATE']
-    phases = [('stage', base), ('updated', update), ('rollback', update), ('restored', base), ('verified', base)]
-    observed = {}
-    boot_ids = set()
-    for phase, expected in phases:
-        print(f'{base["profile"]}: booting lifecycle phase {phase}', flush=True)
-        with (args.evidence / f'{phase}-serial.log').open('xb') as serial:
-            with Guest(common + ['-smbios', f'type=1,serial=finite-lifecycle-{phase}']
-                       + (extra if phase == 'stage' else []), serial, 2400 if phase == 'stage' else 900) as guest:
-                facts = boot_facts(guest, password, expected)
-                if expected is update and facts['zfsProvided'] != (args.update_provides_zfs == 'true'):
-                    raise ValueError('Booted update ZFS availability differs from the authenticated upstream image')
-                loader = expected['validationLoader']['signedSha256']
-                if (facts['kernelRelease'] != expected['kernelRelease'] or facts['espLoaderSha256'] != loader
-                        or facts['fallbackLoaderSha256'] != loader or not facts['loaderInfo'].startswith('systemd-boot ')
-                        or facts['bootId'] in boot_ids):
-                    raise ValueError(f'{phase}: unexpected kernel, EFI files, loader identity, or repeated boot')
-                boot_ids.add(facts['bootId'])
-                if phase != 'stage' and (len(facts['persistence']) != 2 or not all(facts['persistence'].values())):
-                    raise ValueError(f'{phase}: /etc or /var persistence differs')
-                if phase in {'stage', 'rollback'}:
-                    transition = guest.record('FINITE_NATIVE_TRANSITION')
-                    status = transition['status']
-                    if transition['phase'] != phase:
-                        raise ValueError(f'{phase}: unexpected bootc transition state')
-                    if phase == 'stage':
-                        staged = status.get('staged') or {}
-                        composefs = staged.get('composefs') or {}
-                        if composefs.get('verity') != update['bootableRootDigest']:
-                            raise ValueError('Staged deployment root differs from the verified update')
-                    (args.evidence / f'{phase}-status.json').write_text(json.dumps(transition, indent=2) + '\n')
-                if guest.record('FINITE_NATIVE_SHUTDOWN')['phase'] != phase:
-                    raise ValueError(f'{phase}: unexpected shutdown receipt')
-                guest.shutdown()
-                observed[phase] = facts
-        if phase == 'stage':
-            media.unlink()
-    if (observed['stage']['loaderInfo'] != args.baseline_loader
-            or observed['rollback']['loaderInfo'] != args.updated_loader
-            or observed['verified']['loaderInfo'] != args.baseline_loader):
-        raise ValueError('Running EFI loader versions did not follow the baseline, upgrade and rollback')
-    return {
-        'updateArchiveSha256': update['archiveSha256'],
-        'loaderBinaryChanged': True,
-        'phases': observed,
-        'upgradeAccepted': True,
-        'rollbackAccepted': True,
-    }
-
-
-def qualify_graphical_unlock(args, state, common, password, seal):
-    production = runpy.run_path(str(Path(__file__).with_name('qualify-production.py')))
-    observed = {}
-    for mode in ('graphical', 'details'):
-        facts = production['graphical_guest'](common, state, args.evidence, mode, password)
-        validate_boot_facts(facts, seal)
-        if facts['installedUkiSha256'] not in {uki['sha256'] for uki in seal['integrity']['ukis']}:
-            raise ValueError(f'{mode}: the tested UKI does not match the native seal')
-        observed[mode] = facts
-    report = {'validationOnly': True, 'unlockPromptDelaySeconds': production['UNLOCK_DELAY_SECONDS'],
-              'vcpus': 2, 'memoryMiB': MEMORY_MIB, 'hostReserveMiB': RESERVE_MIB, 'boots': observed}
-    (args.evidence / 'graphical-unlock-acceptance.json').write_text(json.dumps(report, indent=2) + '\n')
-    return observed['graphical']
-
-
-def qualify(args):
-    iso = args.iso.resolve(strict=True)
-    metadata = json.loads((iso.parent / 'installation.json').read_text())
-    seal = json.loads(args.seal.read_text())
-    profile = seal['profile']
-    if (profile not in {'finite-native', 'finite-native-dev'} or seal['validationOnly'] is not True
-            or metadata['validationOnly'] is not True or metadata['finiteRevision'] != seal['sourceRevision']
-            or metadata['payloadTag'] != 'ghcr.io/closure-labs/finite:' + profile):
-        raise ValueError('ISO record and validation seal must identify the same disposable native profile')
-    iso_hash = file_sha256(iso)
-    checksum = (iso.parent / 'SHA256SUMS').read_text().splitlines()
-    if f'{iso_hash}  {iso.name}' not in checksum or (
-            f'{file_sha256(iso.parent / "installation.json")}  installation.json' not in checksum):
-        raise ValueError('ISO or installation metadata checksum differs')
-    update = None
-    mok_certificates = [args.certificate, args.module_certificate]
-    if args.update_archive:
-        archive = args.update_archive.resolve(strict=True)
-        if (archive.name != 'update.oci.tar' or {path.name for path in archive.parent.iterdir()} != {
-                'update.oci.tar', 'update.json'} or not args.update_module_certificate
-                or args.update_provides_zfs is None or not args.baseline_loader or not args.updated_loader
-                or args.baseline_loader == args.updated_loader):
-            raise ValueError('Use a dedicated directory with a sealed update and specify both expected loader versions')
-        update = json.loads(archive.with_name('update.json').read_text())
-        verify_update(seal, update, archive)
-        if args.update_module_certificate.read_bytes() != args.module_certificate.read_bytes():
-            mok_certificates.append(args.update_module_certificate)
-    if not os.access('/dev/kvm', os.R_OK | os.W_OK):
-        raise RuntimeError('KVM must be available before qualification')
-    state = args.state.resolve()
-    state.mkdir(mode=0o700)
-    args.evidence.mkdir(parents=True, exist_ok=True)
-    with (args.evidence / 'media-layout.log').open('xb') as layout:
-        subprocess.run(['xorriso', '-indev', iso, '-report_system_area', 'plain', '-report_el_torito', 'plain'],
-                       stdout=layout, stderr=subprocess.STDOUT, check=True, timeout=30)
-    firmware = Path(os.environ['FINITE_VM_FIRMWARE_DIR'])
-    vars_file = state / 'OVMF_VARS.fd'
-    command = ['virt-fw-vars', '--input', firmware / 'OVMF_VARS_4M.ms.fd', '--output', vars_file]
-    for certificate in mok_certificates:
-        command.extend(['--add-mok', MOK_GUID, certificate])
-    subprocess.run(command, check=True, timeout=30)
-    disk = state / 'target.qcow2'
-    subprocess.run(['qemu-img', 'create', '-f', 'qcow2', disk, '64G'], check=True, timeout=30)
-    common = qemu_arguments(firmware, vars_file, disk, DISK_SERIAL)
-    # The only writable guest disk is a fresh qcow2 we created. The
-    # disposable password stays in memory and is never passed on a command line.
-    password = secrets.token_hex(16)
-    with (args.evidence / 'install-serial.log').open('xb') as serial:
-        with Guest(common + install_media(iso), serial, 2400) as guest:
-            guest.expect(rb'Finite native installer[^\r\n]*Secure Boot enabled')
-            guest.expect(rb'Type the disk ID "virtio-FINITEQUALIFICATION" to continue:')
-            guest.send('virtio-' + DISK_SERIAL)
-            guest.expect(rb'LUKS passphrase \(recovery fallback\):')
-            guest.send(password)
-            guest.expect(rb'Repeat the passphrase:')
-            guest.send(password)
-            guest.expect(rb'Installation complete\.')
-    print(f'{profile} installation completed; starting first encrypted boot', flush=True)
-    lifecycle = None
-    if update:
-        lifecycle = qualify_lifecycle(args, state, common, password, seal, update)
-        facts = lifecycle['phases']['stage']
-    elif args.graphical_unlock:
-        facts = qualify_graphical_unlock(args, state, common, password, seal)
-    else:
-        kiri = profile == kiri_smoke.PROFILE
-        extra = ['-smbios', 'type=1,serial=' + kiri_smoke.SERIAL] if kiri else []
-        with (args.evidence / 'first-boot-serial.log').open('xb') as serial:
-            with Guest(common + extra, serial, 900) as guest:
-                facts = boot_facts(guest, password, seal, kiri=kiri)
-    report = {'schema': 1, 'scope': 'fresh encrypted installation and boot', 'validationOnly': True,
-              'sourceRevision': seal['sourceRevision'], 'image': metadata['payload'], 'isoSha256': iso_hash,
-              'bootCertificateDerSha256': seal['certificateDerSha256'],
-              'installerMedium': 'read-only hybrid ISO attached as a VirtIO disk',
-              'mokEnrollment': 'pre-enrolled disposable OVMF variables', 'memoryMiB': MEMORY_MIB,
-              'hostReserveMiB': RESERVE_MIB, 'vcpu': 2, 'freshAccepted': True, **facts}
-    (args.evidence / 'fresh-acceptance.json').write_text(json.dumps(report, indent=2) + '\n')
-    print(json.dumps(report, indent=2))
-    if lifecycle:
-        lifecycle = {**report, 'scope': 'fresh install, offline bootc switch, and rollback', **lifecycle}
-        (args.evidence / 'lifecycle-acceptance.json').write_text(json.dumps(lifecycle, indent=2) + '\n')
-        print(f'{profile}: accepted offline upgrade and rollback', flush=True)
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('iso', 'seal', 'certificate', 'module-certificate', 'state', 'evidence'):
-        parser.add_argument('--' + name, type=Path, required=True)
-    parser.add_argument('--update-archive', type=Path)
-    parser.add_argument('--update-module-certificate', type=Path)
-    parser.add_argument('--update-provides-zfs', choices=('true', 'false'))
-    parser.add_argument('--baseline-loader')
-    parser.add_argument('--updated-loader')
-    parser.add_argument('--graphical-unlock', action='store_true')
-    try:
-        qualify(parser.parse_args())
-    except (KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-        sys.exit(f'Native ISO guest qualification failed: {error}')
-
-
-if __name__ == '__main__':
-    main()

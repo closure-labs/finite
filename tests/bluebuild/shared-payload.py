@@ -912,11 +912,10 @@ class Wiring(unittest.TestCase):
 
     def test_shared_materializer_restricts_cache_writes_and_has_a_cold_path(self):
         action = '$/.github/actions/materialize-image-payload'
-        for workflow_name in ('build', 'native-qualification-inputs'):
-            producer = workflow(workflow_name)['jobs']['payload']
-            self.assertEqual(producer['permissions'], {'contents': 'read', 'actions': 'read'})
-            materialize = next(step for step in producer['steps'] if step.get('uses') == action)
-            self.assertEqual(materialize['with']['reuse'], "${{ vars.FINITE_PAYLOAD_REUSE || 'on' }}")
+        producer = workflow('build')['jobs']['payload']
+        self.assertEqual(producer['permissions'], {'contents': 'read', 'actions': 'read'})
+        materialize = next(step for step in producer['steps'] if step.get('uses') == action)
+        self.assertEqual(materialize['with']['reuse'], "${{ vars.FINITE_PAYLOAD_REUSE || 'on' }}")
         metadata = (ROOT/'.github/actions/materialize-image-payload/action.yml').read_text()
         self.assertNotIn('vars.', metadata)
         composite = yaml.safe_load(metadata)

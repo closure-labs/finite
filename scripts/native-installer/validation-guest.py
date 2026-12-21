@@ -188,9 +188,8 @@ def main():
         mount = capture('findmnt', '--noheadings', '--output', 'TARGET', '--mountpoint', NIX_SENTINEL.parent)
         require(mount == '/nix', 'Stable lifecycle requires the persistent /nix mount')
         sentinels += (NIX_SENTINEL,)
-    phase = (identifier.removeprefix('finite-production-lifecycle-') if production_lifecycle
-             else identifier.removeprefix('finite-lifecycle-'))
-    if phase != identifier:
+    phase = identifier.removeprefix('finite-production-lifecycle-')
+    if production_lifecycle:
         facts.update({
             'kernelRelease': capture('uname', '-r'),
             'bootId': Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
@@ -219,14 +218,11 @@ def main():
             require(time.monotonic() < deadline, 'Display manager did not become active')
             time.sleep(1)
         facts['displayManagerActive'] = True
-    if identifier == 'finite-native-kiri-smoke':
-        from kiri_smoke import probe
-        facts['kiriSmoke'] = probe()
     emit_record('FINITE_NATIVE_FRESH_BOOT', facts)
     if identifier == 'finite-production-boot' or graphical:
         capture('sync')
         capture('systemctl', '--no-block', 'poweroff')
-    if phase != identifier:
+    if production_lifecycle:
         lifecycle(phase, sentinels)
 
 

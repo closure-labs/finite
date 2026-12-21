@@ -120,8 +120,8 @@ credential. The consumer has read-only registry and Actions access. It pulls
 the sealed manifest by digest and independently imports it, then compares the
 production certificate, strict root digest and signed UKI hashes with the
 protected signer’s receipt. It builds the ISO without changing the product
-payload. The standalone `native-iso.yml` path continues to require a Cosign
-signature from the release key.
+payload. Only this protected job can build native media. Standalone developer
+ISOs and disposable validation branches have been retired.
 
 The VM enters the exact ISO through its own firmware boot path and uses a
 one-time GRUB command line to open the live serial rescue console. It runs the

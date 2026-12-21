@@ -1,7 +1,7 @@
 # Native bootc runtime
 
 `sources/bootc-runtime.json` pins the upstream runtime shared by both Native
-recipes and the disposable Native installer. The official release replaced
+recipes and the Native installer. The official release replaced
 the temporary snapshot of [upstream PR #2573](https://github.com/bootc-dev/bootc/pull/2573),
 which adds VFAT XBOOTLDR support. Finite GNOME does not consume this RPM.
 
