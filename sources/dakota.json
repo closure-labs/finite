@@ -10,13 +10,13 @@
   "bootCertificateDerSha256": "b261aa6adf2702563105b6db8234729e4f7ad384a7b5e7f5e32c46c8153b0d7c",
   "certificateIdentity": "https://github.com/projectbluefin/dakota/.github/workflows/publish.yml@refs/heads/testing",
   "issuer": "https://token.actions.githubusercontent.com",
-  "nativeDigest": "sha256:af0acb2ee1819aa1d6ddcc82390001ff617ed0e9a0ebb93227b07dc909fdc93e",
+  "nativeDigest": "sha256:bfd46d2eaa4035d83ae8e32a09d5fc06daef0a0d6757258342c6d0677010ceca",
   "update": {
     "release": "stable-20261215",
     "digest": "sha256:516261d51029307b611dd084404b63b6edc969f091dc4ea724e36350d67325a1",
     "revision": "6fa94a3d92def77aed4399b71bed0a1d50131c0c",
     "osVersion": "20261212",
-    "nativeDigest": "sha256:1bca0df3219e7d7c00c7beaec2c253b472faf4df1d019f783a063f8159f7504a",
+    "nativeDigest": "sha256:f26bf9117a0289d530ae967a2a80257a0a69776f4981716038dc4a8640c28668",
     "vendorInitrdSha256": "d9fb9f73d25cc0460c804facc2d34e724db343ac7d6327a8abc3e3df47405541",
     "nativeInitrdSha256": "8df9508954c686b4c3c46d9306f8df4285a520e3ed1892718b2abb96085f3520",
     "kernelRelease": "7.3.8"

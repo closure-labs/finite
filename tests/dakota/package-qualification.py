@@ -20,7 +20,8 @@ KIT, ISO = 'a' * 64, 'b' * 64
 GRAPHICAL = dict(installer=True, recoveryPage=True, initialSetup=True, gdmLogin=True, waylandSession=True,
                  displayHandover=True, liveAccount=True, firstBootLogin=True)
 FOUNDATION = dict(revision=json.loads((ROOT / 'sources/foundation.json').read_bytes())['rev'],
-                  preset='bluefin-gnomeos', user='finite-desktop', seeded=True, sessionStore=True, activated=False)
+                  preset='bluefin-gnomeos', user='finite-desktop', seeded=True, sessionStore=True, activated=False,
+                      apparmor=dict(enforcing=True, denials=0))
 CHECKPOINT = dict(sourceRevision='c' * 40, runId='1234', runAttempt='2', files={
     'nix-provisioning.tar.gz': {'sha256': KIT}, 'pilot/iso/dakota-live.iso': {'sha256': ISO},
 })
@@ -158,14 +159,15 @@ class Qualification(unittest.TestCase):
                       runAttempt=attempt, sourceRevision=CHECKPOINT['sourceRevision'])
         if target == 'stock':
             desktop = dict(bootID='aaaaaaaa-1111-2222-3333-444444444444', provider=provider,
-                           isoSha256=ISO, foundation=dict(FOUNDATION, activated=True))
+                           isoSha256=ISO, foundation=dict(FOUNDATION, activated=True, apparmor=dict(
+                               enforcing=True, denials=0, nixpkgs=True, flatpak=True, homebrew=True)))
             boots = {
                 phase: {'bootID': f'{index:08d}-1111-2222-3333-444444444444',
                         'nix': {'provider': provider, 'payloadSha256': KIT, 'foundation': FOUNDATION,
                                 'nativeNixMount': True, 'rootReadOnly': True, 'privateNixMount': True}}
                 for index, phase in enumerate(evidence.PHASES)
             }
-            record['result'] = dict(schema=3, updateTransport='verified-local-oci-archive', isoSha256=ISO,
+            record['result'] = dict(schema=4, updateTransport='verified-local-oci-archive', isoSha256=ISO,
                                     desktop=desktop, bootTests=boots, graphical=GRAPHICAL)
         else:
             record.update(roundTrip=True, signedNar=True, transferResume=True, serviceIsolation=True, liveGc=True,
@@ -328,6 +330,32 @@ class Qualification(unittest.TestCase):
                             receipt['foundation'][key] = value
                         with self.assertRaisesRegex(ValueError, phase):
                             evidence.validate(bad, CHECKPOINT, 2)
+
+    def test_every_installed_boot_requires_live_policy_and_desktop_probes(self):
+        result = evidence.combine(self.root, CHECKPOINT, 2)
+        for provider in evidence.PROVIDERS:
+            stock = result['providers'][provider]['stock']['result']
+            for phase in (*evidence.PHASES, 'desktop'):
+                desktop = phase == 'desktop'
+                record = stock['desktop'] if desktop else stock['bootTests'][phase]['nix']
+                policy = record['foundation']['apparmor']
+                for key in tuple(policy):
+                    for value in (None, False, 1, 'true'):
+                        with self.subTest(provider=provider, phase=phase, key=key, value=value):
+                            original = policy.pop(key)
+                            if value is not None:
+                                policy[key] = value
+                            with self.assertRaisesRegex(ValueError, phase):
+                                evidence.validate(result, CHECKPOINT, 2)
+                            policy[key] = original
+            for boot in stock['bootTests'].values():
+                del boot['nix']['foundation']['apparmor']
+            del stock['desktop']['foundation']['apparmor']
+            stock['schema'] = 3
+            with self.assertRaisesRegex(ValueError, 'required boot'):
+                evidence.validate(result, CHECKPOINT, 2)
+            evidence.validate_stock(stock, provider, ISO, KIT, FOUNDATION['revision'], published_schema3=True)
+            result = evidence.combine(self.root, CHECKPOINT, 2)
 
     def test_desktop_must_match_its_provider_iso_and_a_fresh_boot(self):
         result = evidence.combine(self.root, CHECKPOINT, 2)

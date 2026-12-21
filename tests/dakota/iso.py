@@ -1,6 +1,7 @@
 """Validate receipts and guest delivery for Dakota ISO qualification."""
 import base64
 import contextlib
+import gzip
 import hashlib
 import io
 import json
@@ -296,6 +297,7 @@ systemctl() {
         mocks = r"""
 phase=$1
 failure=$2
+home_probe='check_apparmor_audit() { [[ $failure != audit ]]; }'
 bootc() {
   [[ $* == 'status --json' ]]
   echo '{"status":{"rollback":{"composefs":{"bootType":"Bls","missingVerityAllowed":false,"verity":"test"}},"rollbackQueued":true}}'
@@ -318,12 +320,12 @@ systemctl() {
 }
 """
         for phase in ("updated", "rolled-back"):
-            for failure in ("", "Wants", "Result", "ExecMainStartTimestampMonotonic"):
+            for failure in ("", "Wants", "Result", "ExecMainStartTimestampMonotonic", "audit"):
                 with self.subTest(phase=phase, failure=failure):
                     result = subprocess.run(["bash", "-euo", "pipefail", "-c", mocks + block, "qa", phase, failure],
                                             capture_output=True, text=True)
                     self.assertEqual(result.returncode == 0, not failure, result.stderr)
-                    self.assertEqual("queued" in result.stderr.splitlines(), phase == "updated" and not failure)
+                    self.assertEqual("queued" in result.stderr.splitlines(), phase == "updated" and failure in ("", "audit"))
 
     def test_requires_the_exact_kernel_and_active_shim(self):
         expected = {
@@ -360,7 +362,7 @@ systemctl() {
         command = "/usr/bin/bash %d/finite-dakota-qa tpm community"
         args = HARNESS["credentials"](program.decode(), command,
                                       {"finite-dakota-observer": observer.decode(),
-                                       "finite-dakota-home": home.decode(),
+                                       "finite-dakota-home.gz": home.decode(),
                                        "finite-foundation-revision": revision}, stock_installed=True)
         self.assertEqual(args[::2], ["-smbios"] * 7)
         prefix = "type=11,value=io.systemd.credential.binary:"
@@ -383,10 +385,10 @@ systemctl() {
                              b"[Unit]\nWants=finite-dakota-iso.service\n")
         self.assertEqual(credentials["finite-dakota-qa"], program)
         self.assertEqual(credentials["finite-dakota-observer"], observer)
-        self.assertEqual(credentials["finite-dakota-home"], home)
+        self.assertEqual(gzip.decompress(credentials["finite-dakota-home.gz"]), home)
         self.assertLess(sum(len(value) for value in args[1::2]), 64 * 1024)
         self.assertEqual(credentials["finite-foundation-revision"], revision.encode())
-        self.assertIn(b"LoadCredential=finite-dakota-home\n", credentials[unit_id])
+        self.assertIn(b"LoadCredential=finite-dakota-home.gz\n", credentials[unit_id])
         self.assertIn(b"LoadCredential=finite-foundation-revision\n", credentials[unit_id])
 
     def test_only_separate_desktop_boot_can_download_the_user_profile(self):

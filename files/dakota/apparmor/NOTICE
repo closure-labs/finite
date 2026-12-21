@@ -1,0 +1,7 @@
+Foundation — Home Manager foundation for Finite
+Copyright 2026 Closure Labs contributors
+
+The bootc argument, systemd drop-in and verifier are generated from
+Foundation modules/home/apparmor at the revision in sources/foundation.json.
+Finite uses the system Bash interpreter in the exported verifier and
+restores the generated final newline when building the image.

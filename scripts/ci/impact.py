@@ -21,6 +21,7 @@ QUALIFICATION_ONLY = {
     'scripts/ci/dakota_proposal.py', 'scripts/ci/dakota_update.py', 'scripts/ci/dakota_kernel.py',
     'experiments/dakota-foundation/README.md', 'experiments/dakota-foundation/uki/README.md',
     'experiments/dakota-foundation/procfs.md', 'files/dakota/branding/README.md',
+    'files/dakota/apparmor/LICENSE', 'files/dakota/apparmor/NOTICE',
     '.github/actions/setup-cosign/action.yml', '.github/actions/setup-cosign/download/.curlrc',
     # Trusted metadata-only admission starts CI; it never changes OS inputs.
     '.github/workflows/ci-run-admission.yml', 'scripts/ci/ci-run-admission.py',
@@ -147,6 +148,8 @@ DAKOTA_PILOT_ONLY = {
     'scripts/dakota/build-dakota-iso.sh', 'scripts/dakota/iso-installer.py',
     'scripts/dakota/installer-branding.py', 'scripts/dakota/branding.py',
     'files/dakota/branding/os-release.in', 'files/dakota/branding/watermark.png',
+    'files/dakota/apparmor/10-snap-confine.conf', 'files/dakota/apparmor/20-foundation-apparmor.toml',
+    'files/dakota/apparmor/foundation-dakota-apparmor-verify',
     'files/dakota/iso/finite-nix-first-boot.service', 'files/dakota/iso/first-boot.py',
     'files/dakota/iso/zz-finite-nix',
     'files/dakota/iso/finite-home-command',

@@ -1,0 +1,73 @@
+#!/usr/bin/bash
+set -o errexit
+set -o nounset
+set -o pipefail
+
+export PATH="$PATH"
+
+# The test derivation substitutes a fixture tree at build time.
+root=''
+coreutils=/usr/bin
+selector='security=apparmor'
+service=apparmor.service
+profiles=(ping /usr/lib/snapd/snap-confine)
+export LC_ALL=C
+
+fail() {
+  printf 'Foundation AppArmor: %s\n' "$1" >&2
+  exit 1
+}
+
+case ${1-} in
+  --activation|--verify) ;;
+  *) fail 'Expected --activation or --verify.' ;;
+esac
+[[ $# == 1 ]] || fail 'Unexpected arguments.'
+
+# Read the live kernel. A loader enabled on disk is normal on stock Dakota
+# even when the kernel did not select AppArmor.
+parameters="$root/sys/module/apparmor/parameters"
+security="$root/sys/kernel/security"
+enabled=$("$coreutils/cat" "$parameters/enabled" 2>/dev/null) || enabled=
+lsm=$("$coreutils/cat" "$security/lsm" 2>/dev/null) || lsm=
+cmdline=$("$coreutils/cat" "$root/proc/cmdline" 2>/dev/null) || cmdline=
+if [[ $1 == --activation && $enabled == N && ,$lsm, != *,apparmor,* && $cmdline != *"$selector"* ]]; then
+  exit 0
+fi
+[[ $enabled == Y && ,$lsm, == *,apparmor,* ]] || fail 'Could not confirm the active kernel module.'
+if [[ $1 == --verify ]]; then
+  # Match the signed UKI's unambiguous selector. Refuse overrides and
+  # arguments after the init delimiter. Never print the kernel command line.
+  read -ra args <<< "$cmdline"
+  selectors=()
+  for arg in "${args[@]}"; do
+    case $arg in
+      security|security=*|lsm|lsm=*|apparmor|apparmor=*|apparmor.*|--|*\"*|\
+      audit=0|enforcing=0|selinux=0|systemd.mask=apparmor|systemd.mask=apparmor.service)
+        selectors+=("$arg") ;;
+    esac
+  done
+  [[ ${#selectors[@]} == 1 && ${selectors[0]} == "$selector" ]] ||
+    fail 'Missing or conflicting UKI AppArmor selection.'
+fi
+
+for query in is-enabled is-active; do
+  "$coreutils/timeout" --kill-after=1s 2s "$root/usr/bin/systemctl" --system "$query" --quiet "$service" ||
+    fail "Could not confirm $service ($query)."
+done
+
+# An ordinary account can see the module without being allowed to read
+# policy mode or enumerate profiles, even when the profiles file looks readable.
+if [[ $1 == --activation ]]; then
+  echo 'Foundation AppArmor: kernel and loader active. Profile enforcement was not checked.'
+  exit 0
+fi
+
+mode=$("$coreutils/cat" "$parameters/mode" 2>/dev/null) || fail 'Cannot read the kernel policy mode.'
+[[ $mode == enforce ]] || fail 'The kernel is not in enforce mode.'
+loaded=$("$coreutils/cat" "$security/apparmor/profiles" 2>/dev/null) || fail 'Cannot read the loaded policy.'
+for profile in "${profiles[@]}"; do
+  [[ $'\n'$loaded$'\n' == *$'\n'"$profile (enforce)"$'\n'* ]] ||
+    fail "Missing enforcing Dakota profile $profile."
+done
+echo 'Foundation AppArmor: verified the UKI selector, active loader and required enforcing Dakota profiles.'

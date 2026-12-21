@@ -89,8 +89,12 @@ class Selection(unittest.TestCase):
             'experiments/dakota-foundation/uki/10-dakota-uki.toml',
             'experiments/dakota-foundation/uki/Containerfile.xps9350',
             'experiments/dakota-foundation/uki/apparmor.nix',
+            'files/dakota/apparmor/10-snap-confine.conf',
+            'files/dakota/apparmor/20-foundation-apparmor.toml',
+            'files/dakota/apparmor/foundation-dakota-apparmor-verify',
         ]
-        docs = ['experiments/dakota-foundation/procfs.md', 'files/dakota/branding/README.md']
+        docs = ['experiments/dakota-foundation/procfs.md', 'files/dakota/branding/README.md',
+                'files/dakota/apparmor/LICENSE', 'files/dakota/apparmor/NOTICE']
         self.assertEqual(impact.product_plan(docs), {'checks': True, 'nix': False, 'profiles': []})
         for path in layers:
             with self.subTest(path=path):

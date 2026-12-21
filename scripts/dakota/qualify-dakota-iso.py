@@ -3,6 +3,7 @@
 import argparse
 import base64
 from contextlib import contextmanager
+import gzip
 import json
 import os
 from pathlib import Path
@@ -53,7 +54,7 @@ QEMU_FAILURES = (
 BOOT_STAGES = frozenset((
     "checking-vm", "gdm-login-ready", "graphical-session-ready",
     "foundation-seed-ready", "foundation-login-started", "foundation-login-finished", "resolver-sandbox-verified",
-    "session-paths-verified", "profile-launcher-verified",
+    "session-paths-verified", "profile-launcher-verified", "apparmor-verified", "apparmor-compatibility-verified",
     "login-seat", "login-account", "login-service", "login-session-target", "login-shell", "login-ownership", "login-shell-store",
     "service-started", "observer-started", "secure-boot-verified", "first-boot-services-verified",
     "installed-entry-verified", "encrypted-root-verified", "observer-passed", "nix-first-boot-verified",
@@ -72,6 +73,7 @@ FOUNDATION_FAILURE = re.compile(
     rb"(?:seed|activation)(?:-(?:query|apply|configure|command|busy|invalid|io|exit|unit|not-started|inactive))?|"
     rb"activation-(?:pending|missing-pending)|resolver-(?:sandbox|mount)|"
     rb"shell-environment|manager-environment|login-shell|profile-launcher|home-closure|"
+    rb"apparmor-(?:enforcement|audit)|brew-setup|desktop-tools|"
     rb"session|login-service|session-target|ownership|shell-store) at line ([1-9][0-9]{0,3})\r?\n"
 )
 BOOT_SCREEN_TEXT = (
@@ -335,7 +337,11 @@ def credentials(program, command, extras=None, *, stock_installed=False, graphic
     }
     result = []
     for name, text in values.items():
-        encoded = base64.b64encode(text.encode("utf-8")).decode("ascii")
+        # SMBIOS Type 11 has a 64 KiB record budget for all credentials.
+        data = text.encode("utf-8")
+        if name == "finite-dakota-home.gz":
+            data = gzip.compress(data, mtime=0)
+        encoded = base64.b64encode(data).decode("ascii")
         result.extend(["-smbios", f"type=11,value=io.systemd.credential.binary:{name}={encoded}"])
     return result
 
@@ -648,7 +654,7 @@ def qualify(args, work):
             (HERE / "qualify-iso-phase.sh").read_text(),
             f"/usr/bin/bash %d/finite-dakota-qa {phase} {args.provider}",
             {"finite-dakota-observer": (HERE / "qualify-dakota-iso-guest.sh").read_text(),
-             "finite-dakota-home": (HERE / "qualify-iso-home.sh").read_text(),
+             "finite-dakota-home.gz": (HERE / "qualify-iso-home.sh").read_text(),
              "finite-foundation-revision": revision},
             stock_installed=True, graphical=phase == "begin",
         ))
@@ -706,7 +712,7 @@ def qualify(args, work):
             guest.shutdown()
     if ISO["file_sha256"](args.iso) != iso_sha256:
         raise ValueError("Dakota ISO changed during qualification")
-    result = {"schema": 3, "isoSha256": iso_sha256, "bootTests": receipts, "graphical": graphical,
+    result = {"schema": 4, "isoSha256": iso_sha256, "bootTests": receipts, "graphical": graphical,
               "desktop": {**desktop, "isoSha256": iso_sha256},
               "updateTransport": "verified-local-oci-archive"}
     PROOF["validate_stock"](result, args.provider, iso_sha256, payload_sha256, revision)
