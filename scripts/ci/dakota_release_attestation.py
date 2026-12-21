@@ -11,6 +11,7 @@ import tempfile
 
 from dakota_release_transport import (PUBLICATION_ASSET, finalize, live_publication,
                                       publication_bytes, publish, validate_publication)
+from github_api import get_json
 from release_set import GitHubClient
 
 
@@ -77,6 +78,7 @@ def protected_dispatch():
     if (os.environ.get('GITHUB_ACTIONS') != 'true'
             or os.environ.get('GITHUB_REPOSITORY') != REPOSITORY
             or os.environ.get('GITHUB_REF') != 'refs/heads/main'
+            or os.environ.get('GITHUB_REF_PROTECTED') != 'true'
             or os.environ.get('GITHUB_EVENT_NAME') != 'workflow_dispatch'
             or os.environ.get('GITHUB_WORKFLOW_REF') != f'{REPOSITORY}/{WORKFLOW}@refs/heads/main'
             or not SHA.fullmatch(revision)):
@@ -86,12 +88,59 @@ def protected_dispatch():
     return revision
 
 
-def require_immutable_releases(token):
-    if not token:
-        raise ValueError('A read-only release policy token is required for Dakota publication')
-    settings = GitHubClient(REPOSITORY, token=token).api('immutable-releases')
+class PolicyReader:
+    """Give qualification checks only a fresh, repository-scoped GET credential."""
+    def __init__(self, token, home):
+        if not token or token == os.environ.get('GH_TOKEN'):
+            raise ValueError('A distinct read-only release policy token is required for Dakota publication')
+        self.env = {key: os.environ[key] for key in ('PATH', 'SSL_CERT_FILE', 'NIX_SSL_CERT_FILE') if key in os.environ}
+        self.env.update(HOME=str(home), GH_TOKEN=token)
+
+    def api(self, endpoint):
+        return get_json(f'repos/{REPOSITORY}/{endpoint}', environment=self.env)
+
+    def protected_tip(self):
+        branch = self.api('branches/main')
+        sha = branch.get('commit', {}).get('sha')
+        if (branch.get('name') != 'main' or branch.get('protected') is not True
+                or not isinstance(sha, str) or not SHA.fullmatch(sha)):
+            raise ValueError('Cannot confirm the protected main revision')
+        return sha
+
+
+def require_immutable_releases(reader):
+    settings = reader.api('immutable-releases')
     if not isinstance(settings, dict) or settings.get('enabled') is not True:
         raise ValueError('Repository release immutability must be enabled before publication')
+
+
+def recheck_draft(publication, revision, token):
+    """Bind the attested draft to fresh merge, producer and signed-origin evidence."""
+    import dakota_native_origin as origin
+    from dakota_release_candidate import require, verify_producer
+
+    ids = publication['producerRun'], publication['producerAttempt'], publication['qualificationPr']
+    inputs = ('QUALIFICATION_RUN', 'QUALIFICATION_ATTEMPT', 'QUALIFICATION_PR')
+    require(publication['publisherRevision'] == revision
+            and all(os.environ.get(key) == str(value) for key, value in zip(inputs, ids)),
+            'Attested Dakota draft differs from the protected dispatch')
+    with tempfile.TemporaryDirectory(prefix='finite-gnome-prepublish-') as directory:
+        reader = PolicyReader(token, directory)
+        tip = reader.protected_tip()
+        # Use the same checks as staging without downloading the ISO again.
+        producer, pins, _, pilot, evidence, image = verify_producer(reader, *ids, revision)
+        pin = pins['dakota.json']
+        origin.check_pin(pin)
+        require(producer.revision == publication['sourceRevision'] and producer.merge == publication['qualificationMerge']
+                and pin['release'] == publication['baseRelease'] and pin['nativeDigest'] == publication['baseManifest']
+                and pin['update']['nativeDigest'] == publication['updateManifest']
+                and pilot['id'] == publication['pilotArtifactId'] and pilot['digest'] == publication['pilotArtifactDigest']
+                and evidence['id'] == publication['evidenceArtifactId'] and evidence['digest'] == publication['evidenceArtifactDigest']
+                and image['size_in_bytes'] == publication['isoSize'] and image['digest'] == 'sha256:' + publication['isoSha256'],
+                'Attested Dakota draft differs from the current qualification')
+        origin.verify_origin(pin, ids, origin.isolated_environment(Path(directory) / 'public'))
+        require_immutable_releases(reader)
+        require(reader.protected_tip() == tip, 'Protected main moved during the final Dakota check; retry the draft')
 
 
 def main():
@@ -118,8 +167,7 @@ def main():
         publish(client, candidate, args.assets, publisher, args.receipt)
     else:
         publication = verified_receipt(args.receipt)
-        require_immutable_releases(settings_token)
-        finalize(client, publication)
+        finalize(client, publication, recheck=lambda payload: recheck_draft(payload, revision, settings_token))
         with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
             print('tag=' + publication['tag'], file=output)
         print(f'Published https://github.com/{REPOSITORY}/releases/tag/{publication["tag"]}')

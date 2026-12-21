@@ -56,9 +56,13 @@ same `qualification_run`, `qualification_attempt` and `qualification_pr`.
 2. Run **Publish or withdraw Finite GNOME ISO** with `operation=publish`.
    Publication checks the signed origin against the same qualification.
 
-The publisher verifies the hosted receipts,
-splits the original ISO, and attests the publication receipt before the release
-goes public. The publisher then opens the hardware check PR for that release.
+The publisher verifies the hosted receipts, splits the original ISO and
+attests the publication receipt. Before exposing the draft it rechecks
+the merge and approval, current qualification inputs, exact artifacts, signed
+origin, release immutability and draft assets. If protected main moves during
+this final check, the draft stays private. Retry the failed job after the
+merge settles. A change to qualification inputs requires a fresh run and
+review. After publication the workflow opens the hardware check PR.
 Use `operation=propose` with the exact release tag if PR creation needs a retry.
 Use **Re-run failed jobs** on the original publication run to resume its draft.
 

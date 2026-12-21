@@ -357,7 +357,7 @@ def publish(client, candidate, assets, publisher, receipt):
     return payload
 
 
-def finalize(client, payload):
+def finalize(client, payload, *, recheck):
     """Make an attested exact draft visible as an immutable non-latest prerelease."""
     require_repository(client)
     validate_publication(payload)
@@ -372,6 +372,10 @@ def finalize(client, payload):
     publisher = {key: payload[key] for key in PUBLISHER_KEYS}
     identity = reservation_hash(candidate, {name: {key: value for key, value in item.items() if key != 'id'}
                                            for name, item in expected.items()})
+    # Expensive staging and attestation can outlive the qualification or its
+    # protected inputs. Only a new public write needs fresh authorization.
+    recheck(payload)
+    # Re-read the draft and every asset after the external checks finish.
     check_draft(client, release, candidate, identity, publisher)
     expected[PUBLICATION_ASSET] = manifest_record(payload)
     verify_inventory(client, release_id, expected, complete=True)

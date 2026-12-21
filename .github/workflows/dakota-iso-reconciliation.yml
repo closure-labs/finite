@@ -81,20 +81,27 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: ${{ runner.temp }}/finite-gnome-publication.json
-      - name: Mint read-only release policy token
+      - name: Mint read-only release policy and qualification token
         uses: $/.github/actions/review-app-token
         id: policy-token
         with:
           client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
           private-key: ${{ secrets.DECIDER_KEY }}
-          reason: Verify repository immutability before Finite GNOME publication
+          reason: Recheck release policy, merge approval and qualification before Finite GNOME publication
           permissions: |
+            actions: read
             administration: read
+            checks: read
+            contents: read
+            pull-requests: read
       - name: Verify receipt provenance and publish the immutable prerelease
         id: published
         env:
           GH_TOKEN: ${{ github.token }}
           FINITE_DAKOTA_SETTINGS_TOKEN: ${{ steps.policy-token.outputs.token }}
+          QUALIFICATION_RUN: ${{ inputs.qualification_run }}
+          QUALIFICATION_ATTEMPT: ${{ inputs.qualification_attempt }}
+          QUALIFICATION_PR: ${{ inputs.qualification_pr }}
         run: |
           nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_release_attestation.py publish \
             --receipt "$RUNNER_TEMP/finite-gnome-publication.json"
