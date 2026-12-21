@@ -32,12 +32,19 @@ jobs:
     name: Open an exact ISO withdrawal proposal
     # Only dispatched builds can publish. A failed or cancelled attempt can
     # still have uploaded the official ISO before recording its final receipt.
+    # Skip known non-producers. Old or unrecognized titles still get checked.
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
       ((github.event_name == 'workflow_run' &&
         github.event.workflow_run.head_branch == 'main' &&
         github.event.workflow_run.head_repository.full_name == github.repository &&
-        github.event.workflow_run.event == 'workflow_dispatch') ||
+        github.event.workflow_run.event == 'workflow_dispatch' &&
+        github.event.workflow_run.display_title != 'Build Finite [target:checks-only]' &&
+        github.event.workflow_run.display_title != 'Build Finite [target:finite]' &&
+        github.event.workflow_run.display_title != 'Build Finite [target:finite-dev]' &&
+        github.event.workflow_run.display_title != 'Build Finite [target:finite-vintage]' &&
+        github.event.workflow_run.display_title != 'Build Finite [target:finite-vintage-dev]' &&
+        github.event.workflow_run.display_title != 'Build Finite [target:finite-native-dev]') ||
        (github.event_name == 'workflow_dispatch' && inputs.operation == 'propose'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30

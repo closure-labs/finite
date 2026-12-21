@@ -89,6 +89,29 @@ class Savings(unittest.TestCase):
         self.assertNotIn("github.event_name == 'pull_request'", cache['save'])
         self.assertIn('nix-store-v2-', cache['restore-prefixes-first-match'])
 
+    def test_iso_cleanup_only_follows_successful_build_dispatches_or_manual_maintenance(self):
+        data = workflow('cache-maintenance')
+        triggers = data.get('on', data.get(True))
+        self.assertIn('workflow_dispatch', triggers)
+        self.assertEqual(triggers['workflow_run'], {
+            'workflows': ['Build Finite'], 'branches': ['main'], 'types': ['completed']})
+        cleanup = data['jobs']['iso-prune']
+        self.assertEqual(' '.join(cleanup['if'].split()), (
+            "github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && "
+            "vars.FINITE_QUALIFIED_ISO_PRESERVATION == 'true' && "
+            "(github.event_name == 'workflow_dispatch' || "
+            "(github.event_name == 'workflow_run' && "
+            "github.event.workflow_run.path == '.github/workflows/build.yml' && "
+            "github.event.workflow_run.head_repository.full_name == github.repository && "
+            "github.event.workflow_run.head_branch == 'main' && "
+            "github.event.workflow_run.event == 'workflow_dispatch' && "
+            "github.event.workflow_run.conclusion == 'success' && "
+            "github.event.workflow_run.display_title != 'Build Finite [target:finite-native]' && "
+            "github.event.workflow_run.display_title != 'Build Finite [target:finite-native-dev]' && "
+            "github.event.workflow_run.display_title != 'Build Finite [target:checks-only]'))"))
+        self.assertIn("format(' [target:{0}]', inputs.target)", workflow('build')['run-name'])
+        self.assertEqual(cleanup['steps'][-1]['run'], 'python3 scripts/bluebuild/prune-qualified-isos.py --apply')
+
     def test_v2_fallback_is_retired_only_after_two_bounded_dependency_generations(self):
         spec = importlib.util.spec_from_file_location('cache_retention_fixture', ROOT / 'tests/ci/prune-ci-caches.py')
         fixture = importlib.util.module_from_spec(spec)
