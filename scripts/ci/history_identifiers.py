@@ -32,6 +32,44 @@ FIXTURE_LABEL_POLICY = {
         'binding': {'kind': 'public-nix-fixture-label'},
     },
 }
+# Closed CL Decider PRs by number. Pin the SHA-256 of both the signed Git
+# commit contents and the single added packet. A ref alone proves neither.
+CLOSED_PACKETS = {
+    397: ('9e9e5637d36f11e48ad7cd302d317b63f0f4c66368fc5f93732fe9f22c2091a5',
+          'd2a6bcb23a2b730f587e503d161d965ae19275bf83b17aafab41cd99c47decff'),
+    398: ('ee1d6ef00d70e289fed067eadde97bc23373727b52b49c6ea18836d6fd538a3c',
+          'c1367e2b2b234a911905acb7c471710d33262edfd9ab9b994f57eccd97e58b1e'),
+    399: ('9cc802a51ff282e21e52715cb27866f99e33b37a9322a4e986ce5d09fdffee83',
+          '7b1d1120e9f5c18f25f8698e3fe5c33b5ac29b964a82ae71e5b81ef88f0c58ae'),
+    410: ('9042a27ddc2ddf2a09f416a2e1927ad715107668aed5366bbe1cfc1f90494065',
+          '1f127e39554b5e95ba182bf714e1bddb1e13b57415ce9958226fe46b3484a86e'),
+    411: ('25a4130b0b27a83291c0bf657e807ee678850b9eba83b6efbf9daf22eaf4ba67',
+          '84fee4da277b124f0b17173e93c6c4aa0f005c59e6fec8b9b879f52cfc2bc72c'),
+    414: ('0f5977a4b3879eba506eb236b804c0c08780e769723a3831dd78e78f4ec659ae',
+          '7c44689b09b65f5d11c12fe1b024253adc3d44129c6948be5975ce5d35158b88'),
+    416: ('a0ad256d39372fa06e2ad3797d791493496239abef43604280c5ea376716e9c4',
+          '8a109185a117cb253f90f3555afc0d7fe833f2fb4eb49ad0526b1934433a85dd'),
+    417: ('ef5f823339b002c8c6814384eb6f1c5457725d9fe04db546469567945c0927dc',
+          'e0e69cbdd6468495b621844f17ef8f8adb4d3110aa0c4ce6f7cfeb3156e26df1'),
+    419: ('b35b740c8668ba5550fab80651b828a268dbdb081a8ee7eafa697dbda9b0f158',
+          '9f21e06dfb3fb8fed73fc1512ddb89fdeb3174526c5e88696bb6248ccad68d67'),
+    610: ('7799277b113269e35401109c97cbfd484abaf24a6ef205091fe259db9f266599',
+          '90f3baaeeabd0c7551b56976a028e4791bd0275c9e55d474e0119ac1222ad140'),
+    655: ('b247e3650d9952e4a9cccab5f5514aa6e24fbc1bccacfd2db92ccac457697ab8',
+          '964898330dfe7f0f209620a749409508d33e7a0b70160a8ee7c6a8765b217058'),
+    744: ('b75aee4fa696a28184a0471525ee9faa023c156a96499fcdf69f11b3a6b35ac1',
+          'f31f32ae4aaa87502d58603ce04bda9a652ce1ee05a9e70bad72c5ae58ba08ed'),
+    747: ('e4f91640cfb256df13485d386f2aefb96ce535667485b71c6090641420b6a42a',
+          'd161ce624428f5a6d5af6ef516039ef9848f844c8b4a24a2dbccec355780c28d'),
+    748: ('07fd92834abe1029a0fbe43e329cc49b373a5764e2f6de025c39538d8e20c382',
+          'a117003925a7518bbd85b1d406961ef84201025ac0ad5358357dff6a5a9668b1'),
+    749: ('e938e5ebd59d6c30f5f4537b25bb4b968188512fb59b2c54c7083f22187b214c',
+          'e158286c30be0347cea03626d967d150587e80bb24cee962eeb6b22035a7c64b'),
+    750: ('212199ac2a5f7264b4009f852d32e9e76daab84b7135cdf2fb9c2203e269d315',
+          '6aff3e951e04519560630763db7bc8d543beb66f77708595af3761e787ec5d44'),
+    751: ('6bce5f8bf77ba1dfb42e86a4c436b51210d9e5a282d9ae10daa486d61bffb3af',
+          'f3fe3bb929bb829154a63f94db165ba6ef334cbe6e17020bc3c23679d741c4cf'),
+}
 HEX = re.compile('[a-f0-9]{64}')
 FINGERPRINT = re.compile(r'([a-f0-9]{40}):([A-Za-z0-9_./-]+):(generic-api-key|sourcegraph-access-token):([1-9][0-9]*)')
 JSON_LINE = re.compile(r'\s*"([^"\\\r\n]+)": "([A-Fa-f0-9]{40}|[A-Fa-f0-9]{64})",?\s*')
@@ -166,6 +204,33 @@ def source_identifier(candidate, fingerprint, item, blobs, packet_lines):
     return line, identifier
 
 
+def closed_packet_lines(candidate, commit, expected_commit, expected_digest):
+    """Prove the full pinned packet before selecting standalone finding ID lines."""
+    if (not 0 < int(packets.git(candidate, 'cat-file', '-s', commit)) <= 128 * 1024
+            or digest(packets.git(candidate, 'cat-file', 'commit', commit)) != expected_commit):
+        raise Invalid('closed-packet-commit')
+    parents = packets.git(candidate, 'rev-list', '--parents', '-1', commit).decode().split()
+    if len(parents) != 2 or parents[0] != commit:
+        raise Invalid('closed-packet-parent')
+    fields = packets.git(candidate, 'diff-tree', '--no-commit-id', '--no-renames',
+                         '--name-status', '-r', '-z', parents[1], commit).decode().split('\0')
+    if len(fields) != 3 or fields[0] != 'A' or fields[2] or not packets.PACKET.fullmatch(fields[1]):
+        raise Invalid('closed-packet-change')
+    path = fields[1]
+    oid = history_finding_ids.entry(candidate, commit, path)
+    if not oid or not 0 < int(packets.git(candidate, 'cat-file', '-s', oid.decode())) <= packets.MAX_DOCUMENT:
+        raise Invalid('closed-packet-blob')
+    raw = packets.git(candidate, 'cat-file', 'blob', oid.decode())
+    if digest(raw) != expected_digest:
+        raise Invalid('closed-packet-digest')
+    _, numbers = packets.proposal_lines(raw, path)
+    lines = raw.decode('ascii').splitlines()
+    selected = {lines[number - 1] for number in numbers}
+    if not selected or len(selected) != len(numbers):
+        raise Invalid('closed-packet-lines')
+    return path, selected
+
+
 def native_config(candidate, policy, *, require_complete=False):
     """Use upstream rule/commit/path/whole-line AND semantics, never a file ignore.
 
@@ -194,6 +259,22 @@ def native_config(candidate, policy, *, require_complete=False):
         line, _ = source_identifier(candidate, fingerprint, item, blobs, packet_lines)
         groups[rule, path, commit].add(line)
         used += 1
+    # These later heads are separate from the frozen 719-entry catalog.
+    # The same native AND rules bind the complete literal line to its
+    # immutable commit and path. A copy in another commit gets no allowance.
+    closed_count = closed_lines = 0
+    pins = {f'refs/remotes/pull/{number}/head': pair for number, pair in CLOSED_PACKETS.items()}
+    refs = packets.git(candidate, 'for-each-ref', '--format=%(refname) %(objectname)', *pins)
+    for record in refs.decode().splitlines():
+        ref, commit = record.split()
+        if ref not in pins or commit not in reachable:
+            raise Invalid('closed-packet-ref')
+        path, selected = closed_packet_lines(candidate, commit, *pins[ref])
+        closed_count += 1
+        closed_lines += len(selected)
+        if closed_lines > 20_000:
+            raise Invalid('closed-packet-budget')
+        groups['generic-api-key', path, commit].update(selected)
     lines = ['[extend]', 'useDefault = true']
     for rule in sorted({key[0] for key in groups}):
         lines.extend(['[[rules]]', 'id = ' + json.dumps(rule)])
@@ -204,6 +285,8 @@ def native_config(candidate, policy, *, require_complete=False):
                 'regexes = ' + json.dumps([r'\A\n?' + re.escape(line) + r'\z'
                     for line in sorted(groups[rule, path, commit])])])
     return ('\n'.join(lines) + '\n').encode(), {
-        'verifiedExactIdentifierCount': used,
+        'verifiedExactIdentifierCount': used + closed_lines,
+        'verifiedClosedPacketCount': closed_count,
+        'verifiedClosedPacketLineCount': closed_lines,
         'unreachableCatalogEntryCount': len(policy) - used,
         'ruleCommitPathGroups': len(groups)}
