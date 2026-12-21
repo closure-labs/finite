@@ -841,37 +841,47 @@ baseline, confirmed causes, current bottlenecks and ranked follow-up work.
 ### Check overlapping changes before queueing
 
 Two edits to different lines of the same governed file can merge cleanly in
-Git and still fail review validation. Before starting a long GNOME run, fetch
-`origin/main` and the proposed heads. From a trusted checkout, set `first` to
-the full commit ID of the earlier PR and `head` to the full commit ID of
-the later PR. For a longer queue use the preceding speculative merge commit
-as `first`.
+Git and still fail review validation. GitHub can also keep an earlier PR's
+files in a stacked comparison after that PR merges. Inspect the actual
+[PR file list](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests-files)
+that the [hosted preflight](../scripts/ci/validation-preflight.py) uses.
+
+From a trusted checkout with GitHub CLI signed in, fetch the PR heads
+and current main. Set `number` to the PR number and `first` to the commit
+immediately ahead in the queue. Use `origin/main` for the first entry or
+the preceding speculative merge commit for a longer queue.
 
 ```bash
-set -euo pipefail
-tree=$(git merge-tree --write-tree "$first" "$head")
-python3 - "$head" "$tree" <<'PY'
+python3 - "$number" "$first" <<'PY'
 import os, subprocess, sys
 sys.path.insert(0, 'scripts/ci')
-from governed_tree import governed
+from github_api import get_json
+from governed_tree import changed_paths, governed
 
-def changed(a, b):
-    paths = subprocess.check_output(['git', 'diff', '--no-renames', '--name-only', '-z', a, b, '--'])
-    return {os.fsdecode(p) for p in paths.split(b'\0') if p}
-
-head, tree = sys.argv[1:]
-base = subprocess.check_output(['git', 'merge-base', 'origin/main', head], text=True).strip()
-overlap = sorted(p for p in changed(base, head) & changed(head, tree) if governed(p))
+endpoint = f'repos/closure-labs/finite/pulls/{int(sys.argv[1])}'
+pr = get_json(endpoint)
+head = pr['head']['sha']
+count = pr['changed_files']
+files = []
+for page in range(1, (count + 99) // 100 + 1):
+    files.extend(get_json(f'{endpoint}/files?per_page=100&page={page}'))
+paths = changed_paths(files, count)
+tree = subprocess.check_output(['git', 'merge-tree', '--write-tree', sys.argv[2], head], text=True).strip()
+diff = subprocess.check_output(['git', 'diff', '--no-renames', '--name-only', '-z', head, tree, '--'])
+overlap = sorted(p for p in paths & {os.fsdecode(x) for x in diff.split(b'\0')} if governed(p))
 if overlap:
     raise SystemExit('Reconcile before review: ' + ', '.join(overlap))
+print('No overlapping governed changes found for', head)
 PY
 ```
 
-On a conflict, land the earlier change first, update the later branch and
-obtain a fresh review. If the GNOME qualification is already running, defer
-the overlapping cleanup until the qualified head lands. Pushing a new
-qualification head starts the entire run again. This local comparison cannot
-grant authority or replace the hosted preflight.
+When changes overlap, land the earlier change first, update the later
+branch and obtain a new review. For a long GNOME run, start from current
+main and defer overlapping cleanup until the qualified head lands. If an
+already merged parent still appears in the PR file list, compare the
+unchanged qualified branch against current main in a fresh PR. Verify the
+new file list and repeat human review and queue checks. A new push starts
+qualification again. This comparison grants no authority.
 
 ## Image vulnerability gate
 
