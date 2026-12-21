@@ -118,6 +118,11 @@ and 788 matches, including eight rated critical. The scanner could not
 identify the distribution. The 1,222 upstream build elements have a different
 scope. Only a scheduled origin scan satisfies the daily inventory check.
 
+The [first scheduled inventory](https://github.com/closure-labs/finite/actions/runs/50884995003)
+on 21 December reproduced all eight critical matches. The
+[advisory review](gnome-critical-triage.md) traces four of them to one
+HTTP/2 advisory in Gum and Git LFS.
+
 ## Why the reviews repeat
 
 This section describes the original incident at `7ecbd919`. For current
