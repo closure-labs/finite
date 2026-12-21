@@ -117,6 +117,10 @@ def members(archive, expected):
             raise ValueError('Invalid, duplicate or excessive payload archive member')
         if name not in ('.', CONTEXT, 'payload') and not name.startswith('payload/'):
             raise ValueError('Payload member escapes its root')
+        # A locked Nix tree is never group- or other-writable. Reject
+        # such modes before extraction could change the recorded tree hash.
+        if name not in ('.', CONTEXT) and not entry.issym() and entry.mode & 0o022:
+            raise ValueError('Writable group or other mode in image payload')
         total += entry.size
         if total > MAX_BYTES:
             raise ValueError('Payload expanded size exceeds limit')
@@ -357,6 +361,15 @@ def cache_producer(artifact, name, env, api):
             'runAttempt': str(producers[0]['run_attempt'])}
 
 
+def extract_checked(archive, temporary):
+    """Extract an inspected archive in a private directory with predictable Nix modes."""
+    # Keep the temporary root private even when the archive includes ".".
+    # Apply the mask to tar alone. Inheriting 077 loses read and execute
+    # bits from 0444/0555 outputs and changes the tree hash on repack.
+    subprocess.run(['tar', '--no-same-owner', '--no-same-permissions', '--no-overwrite-dir',
+                    '-C', temporary, '-xf', str(archive.resolve())], check=True, timeout=300, umask=0o022)
+
+
 def restore_cache(drv, destination, env, api=None, reader=transport):
     name = cache_name(drv)
     if api is None:
@@ -376,8 +389,7 @@ def restore_cache(drv, destination, env, api=None, reader=transport):
             archive = root / 'payload.tar'
             download_payload(artifact, archive, reader)
             summary, _ = inspect(archive, {**producer, 'drvPath': drv}, tree=True)
-            subprocess.run(['tar', '--no-same-owner', '-C', temporary, '-xf', str(archive.resolve())],
-                           check=True, timeout=300)
+            extract_checked(archive, temporary)
             payload = root / 'payload'
             if not complete(payload):
                 raise ValueError('Incomplete cached image payload')
@@ -519,8 +531,7 @@ def stage(archive, sha, revision, run, attempt, artifact_id, destination, env, a
     with tempfile.TemporaryDirectory(prefix='.finite-payload-', dir=destination.parent) as temporary:
         # Every member, parent, link and context was checked before extraction.
         # Extract into an empty directory; never through an existing tree/link.
-        subprocess.run(['tar', '--no-same-owner', '-C', temporary, '-xf', str(archive.resolve())],
-                       check=True, timeout=300)
+        extract_checked(archive, temporary)
         payload = Path(temporary) / 'payload'
         if not complete(payload):
             raise ValueError('Incomplete staged image payload')
