@@ -32,7 +32,7 @@ env:
 
 permissions:
   contents: read
-  packages: write
+  packages: read
   actions: read
 jobs:
   build:
@@ -48,9 +48,10 @@ jobs:
       group: finite-image-candidate-${{ inputs.channel }}
       cancel-in-progress: false
     uses: $/.github/workflows/image.yml
+    # Resuming an immutable digest only reads the registry and prior evidence.
     permissions:
       contents: read
-      packages: write
+      packages: read
       actions: read
     with:
       profile: ${{ inputs.profile }}
@@ -367,6 +368,10 @@ jobs:
 
   promote:
     needs: [build, security, sign, qualification]
+    permissions:
+      contents: read
+      packages: write
+      actions: read
     if: >-
       always() && !cancelled() && needs.build.result == 'success' &&
       needs.security.result == 'success' && needs.sign.result == 'success' &&
