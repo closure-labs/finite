@@ -196,7 +196,10 @@ Contract checks declare separate source inputs for home integration, Nix lifecyc
 firmware/ISO editors, dependency updates, workflow lint and repository policy.
 The full `.#ci-checks` aggregate remains required. Changes outside a group's
 inputs can reuse its existing Nix result; changed tests or their dependencies
-change the derivation normally. Documentation jobs install only missing tools.
+change the derivation normally. Documentation checks use the runner's
+Git and Python. The Foundation and lock updaters use the same
+[repository checker](../scripts/ci/repository-check.py) in text-only mode before
+they request PR credentials.
 
 With `FINITE_OPTIMIZED_CACHES=true`, small jobs realize pinned closures from
 public binary caches without an Actions restore; aggregate checks keep their

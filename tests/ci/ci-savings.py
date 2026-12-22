@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """CI cost controls retain full checks and publication authority boundaries."""
 import importlib.util
-import os
-import shutil
+import sys
 from pathlib import Path
 import subprocess
 import tempfile
@@ -10,7 +9,7 @@ import unittest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-BASH = shutil.which('bash')
+CHECKER = ROOT / 'scripts/ci/repository-check.py'
 
 
 def workflow(name):
@@ -18,22 +17,55 @@ def workflow(name):
 
 
 class Savings(unittest.TestCase):
-    def test_documentation_install_only_requests_missing_tools(self):
-        command = next(step['run'] for step in workflow('build')['jobs']['docs']['steps']
-                       if step.get('name') == 'Install documentation check tools')
-        for present in ((), ('rg',), ('file',), ('rg', 'file')):
-            with self.subTest(present=present), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                for name in (*present, 'sudo'):
-                    path = root / name
-                    path.write_text('#!' + BASH + '\nprintf "%s\\n" "$*" >> "$INSTALL_LOG"\n' if name == 'sudo' else '#!' + BASH + '\nexit 0\n')
-                    path.chmod(0o755)
-                log = root / 'commands'
-                subprocess.run([BASH, '-e', '-c', command], check=True,
-                               env={**os.environ, 'PATH': directory, 'INSTALL_LOG': str(log)})
-                missing = [package for executable, package in (('rg', 'ripgrep'), ('file', 'file')) if executable not in present]
-                self.assertEqual(log.read_text().splitlines() if log.exists() else [],
-                                 ['apt-get update', 'apt-get install --no-install-recommends -y ' + ' '.join(missing)] if missing else [])
+    def test_repository_checks_require_no_package_or_image_setup(self):
+        command = 'python3 -I scripts/ci/repository-check.py'
+        docs = workflow('build')['jobs']['docs']['steps']
+        self.assertTrue(docs[0]['uses'].startswith('actions/checkout@'))
+        self.assertEqual([step.get('run') for step in docs[1:]], [command])
+        for name in ('update-flake-lock', 'update-foundation'):
+            steps = next(iter(workflow(name)['jobs'].values()))['steps']
+            validate = next(step for step in steps if step.get('name') == 'Validate generated text')
+            self.assertEqual(validate['run'], command + ' --text-only')
+            self.assertIn(".outputs.changed == 'true'", validate['if'])
+            self.assertNotIn('image-tools', str(steps))
+
+    def test_repository_checks_cover_git_paths_text_and_links(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def check(*options):
+                return subprocess.run([sys.executable, '-I', CHECKER, *options],
+                                      cwd=root, capture_output=True, text=True)
+
+            self.assertNotEqual(check().returncode, 0)
+            subprocess.run(['git', 'init', '-q'], cwd=root, check=True)
+            self.assertNotEqual(check().returncode, 0)
+            (root / 'existing.md').write_text('# Title\n')
+            subprocess.run(['git', 'add', 'existing.md'], cwd=root, check=True)
+            (root / '.gitignore').write_text('ignored\nexisting.md\n')
+            (root / 'ignored').write_bytes(b'ignored \r')
+            (root / 'binary').write_bytes(b'\x00 \r')
+            (root / 'symlink').symlink_to('ignored')
+            path = root / 'folder' / '-name with\na newline.md'
+            path.parent.mkdir()
+            path.write_text('[ok](../existing.md#title) [section](#title) [url](https://example.org)\n')
+            self.assertEqual(check().returncode, 0)
+            path.write_text('[bad](missing.md#section)\n')
+            self.assertEqual(check('--text-only').returncode, 0)
+            self.assertIn('missing local link target', check().stderr)
+            path.write_text('[outside](../../)\n')
+            self.assertIn('outside checkout', check().stderr)
+            path.write_text('valid\n')
+            (root / 'existing.md').unlink()
+            self.assertEqual(check().returncode, 0)
+            for ending, message in ((b' \n', 'trailing whitespace'), (b'\t\n', 'trailing whitespace'),
+                                    (b'\r\n', 'carriage return'), (b'', 'missing final newline')):
+                with self.subTest(ending=ending):
+                    (root / 'existing.md').write_bytes(b'private fixture' + ending)
+                    result = check('--text-only')
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(message, result.stderr)
+                    self.assertNotIn('private fixture', result.stderr)
 
     def test_health_monitor_runs_only_on_schedule_or_request(self):
         data = workflow('delivery-health')

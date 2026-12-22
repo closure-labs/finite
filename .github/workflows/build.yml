@@ -122,18 +122,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install documentation check tools
-        run: |
-          missing=()
-          command -v rg >/dev/null || missing+=(ripgrep)
-          command -v file >/dev/null || missing+=(file)
-          if (( ${#missing[@]} )); then
-            sudo apt-get update
-            sudo apt-get install --no-install-recommends -y "${missing[@]}"
-          fi
-      - run: |
-          bash tests/repository/text-style.sh
-          bash tests/repository/markdown-links.sh
+      - name: Check text and local Markdown links
+        run: python3 -I scripts/ci/repository-check.py
 
   checks:
     name: Nix and runtime contracts

@@ -40,14 +40,12 @@ jobs:
           [[ $update =~ ^/nix/store/[a-z0-9]{32}-finite-update-locks$ ]]
           validate=$(nix build --file lib/ci-tools.nix ci-lock-validate --no-link --print-out-paths)
           [[ $validate =~ ^/nix/store/[a-z0-9]{32}-finite-ci-validate-locks$ ]]
-          public=$(nix build --file lib/ci-tools.nix image-tools --no-link --print-out-paths)
-          [[ $public =~ ^/nix/store/[a-z0-9]{32}-finite-ci-image-tools$ ]]
           queue=$(nix build --file lib/ci-tools.nix ci-trusted-update --no-link --print-out-paths)
           [[ $queue =~ ^/nix/store/[a-z0-9]{32}-finite-trusted-update$ ]]
           mapper=$(nix build --file lib/ci-tools.nix ci-github-actions-secrets --no-link --print-out-paths)
           [[ $mapper =~ ^/nix/store/[a-z0-9]{32}-finite-github-actions-secrets$ ]]
-          printf 'update=%s\nvalidate=%s\npublic=%s\nqueue=%s\nmapper=%s\n' \
-            "$update" "$validate" "$public" "$queue" "$mapper" >>"$GITHUB_OUTPUT"
+          printf 'update=%s\nvalidate=%s\nqueue=%s\nmapper=%s\n' \
+            "$update" "$validate" "$queue" "$mapper" >>"$GITHUB_OUTPUT"
 
       - name: Update the Flake and devenv locks
         id: source
@@ -63,9 +61,7 @@ jobs:
 
       - name: Validate generated text
         if: steps.source.outputs.changed == 'true'
-        env:
-          PUBLIC_TOOLS: ${{ steps.updater-tools.outputs.public }}
-        run: PATH="${PUBLIC_TOOLS}/bin:$PATH" bash tests/repository/text-style.sh
+        run: python3 -I scripts/ci/repository-check.py --text-only
 
       - name: Create short-lived Decider PR token
         id: lock-pr-token

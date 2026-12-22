@@ -36,12 +36,13 @@ python3 -B tests/ci/dakota-verify-closures.py
 bash tests/dakota/home-first-login.sh
 ```
 
-For documentation changes, run the same checks as **Build Finite** with
-`file` and `ripgrep` installed.
+For documentation changes, run the same checks as **Build Finite** from
+the checkout root with Git and Python 3. The check includes tracked files
+and untracked files outside Git's ignore rules. It skips symlinks and
+checks local Markdown file targets without following external URLs.
 
 ```bash
-bash tests/repository/text-style.sh
-bash tests/repository/markdown-links.sh
+python3 -I scripts/ci/repository-check.py
 ```
 
 Keep aggregate Nix evaluation, full image builds, ISO generation and VM
