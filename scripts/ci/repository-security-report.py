@@ -7,7 +7,9 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from urllib.parse import quote
 
+from decision_packets import decode_json
 from github_api import GitHubReadError, metadata_operation
 
 
@@ -23,6 +25,42 @@ KEY = re.compile(r'[A-Za-z0-9_.-]{1,120}')
 REPORT_LIMIT = 64 * 1024
 PAGE_LIMIT = 10
 DISPLAY_LIMIT = 40
+POLICY_DIR = Path(__file__).resolve().parents[2] / 'automation/github'
+
+
+def complete_pass(report):
+    """Only a clean audit has a predictable set of live reads."""
+    policy = decode_json((POLICY_DIR / 'repository-security.json').read_bytes())
+    rules = decode_json((POLICY_DIR / 'policies/main-merge-queue.json').read_bytes())
+    if policy['repository'] != REPOSITORY:
+        return False
+    prefix = f'repos/{REPOSITORY}'
+    ruleset = f"{prefix}/rulesets/{policy['main']['ruleset_id']}"
+    expected = {prefix, ruleset, prefix + '/actions/permissions', prefix + '/actions/permissions/selected-actions',
+                prefix + '/actions/permissions/workflow', prefix + '/automated-security-fixes',
+                prefix + '/vulnerability-alerts'}
+
+    def pages(path, items):
+        # API.pages reads through the first short page, even for exact multiples of 100.
+        for page in range(1, len(items) // 100 + 2):
+            expected.add(f'{path}?per_page=100&page={page}')
+
+    pages(prefix + '/rules/branches/main', rules['rules'])
+    pages(prefix + '/environments', policy['environments'])
+    for name, env in policy['environments'].items():
+        path = prefix + '/environments/' + quote(name, safe='')
+        expected.add(path)
+        pages(path + '/deployment_protection_rules', env['custom_protection_rules'])
+        if env['deployment_branch_policy']['custom_branch_policies']:
+            pages(path + '/deployment-branch-policies', env['deployment_branches'])
+
+    exclusions = {'legacy branch protection (effective rulesets checked)',
+                  'organization membership and secret access', 'environment secret values'}
+    if report['coverage'] == 'partial':
+        exclusions.add(f'{ruleset}.bypass_actors: not visible in read-only App mode; '
+                       'requires a separate administrator CLI audit')
+    return (sorted(report['inspected']) == sorted(expected)
+            and isinstance(report.get('excluded'), list) and sorted(report['excluded']) == sorted(exclusions))
 
 
 def summarize(path, outcome):
@@ -33,7 +71,7 @@ def summarize(path, outcome):
             raw = source.read(REPORT_LIMIT + 1)
         if len(raw) > REPORT_LIMIT:
             return 'unavailable', []
-        report = json.loads(raw)
+        report = decode_json(raw)
         if (not isinstance(report, dict) or type(report.get('schema')) is not int or report['schema'] != 1
                 or report.get('repository') != REPOSITORY or report.get('coverage') not in ('complete', 'partial')
                 or report.get('coverageScope') != 'reviewed repository policy' or report.get('unavailable') != []
@@ -43,11 +81,13 @@ def summarize(path, outcome):
         drift = report.get('drift')
         if not isinstance(drift, list) or any(not isinstance(key, str) or not KEY.fullmatch(key) for key in drift):
             return 'unavailable', []
-        if report.get('status') == 'pass' and outcome == 'success' and not drift:
+        # A genuinely missing environment or changed ruleset alters the drift
+        # inventory. Preserve those findings, but never close on missing reads.
+        if report.get('status') == 'pass' and outcome == 'success' and not drift and complete_pass(report):
             return 'pass', []
         if report.get('status') == 'drift' and outcome == 'failure' and drift:
             return 'drift', sorted(set(drift))[:DISPLAY_LIMIT]
-    except (OSError, ValueError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         pass
     return 'unavailable', []
 
