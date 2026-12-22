@@ -416,20 +416,18 @@ sudo journalctl -b -g 'apparmor=|avc:[[:space:]]+denied|audit_lost=|backlog limi
 
 Remove private paths, usernames and keys from any report.
 
-## Update a native pilot
+## Verify the GNOME origin
 
-This procedure applies only to compatible **Finite GNOME** pilots. Check
-the booted image with `sudo bootc status` first. For `finite-native`,
-`finite-native-dev`, Vintage or an older installer that lacks the required
-payload, follow the [clean installation guide](gnome-transition.md).
-
+Moving to another pilot requires a [clean ISO installation](gnome-transition.md).
 The installed bootc origin pins an immutable manifest. Ordinary
-`bootc upgrade` will stay on that digest. To move to another compatible
-native pilot, back up your data, verify the **new** release's attested
-publication receipt and checksums as above, and keep the new verified
-`iso-integrity.json` beside the receipt. Check the Finite signature with
-Cosign before staging the exact digest. Do this from the installed system
-only when you are ready to change the next boot.
+`bootc upgrade` stays on that digest. Different pilots can share the same
+origin while shipping different installer payloads. Keep the release tag
+and ISO checksum alongside the booted digest from `sudo bootc status`.
+
+After [authenticating the receipts](#download-verify-and-install-dakota),
+run this read-only check in the download directory with Bash, jq and Cosign.
+It verifies the Finite signature for the exact origin, qualification and
+upstream digest. It leaves the installed system unchanged.
 
 ```bash
 (
@@ -442,15 +440,12 @@ only when you are ready to change the next boot.
   cosign verify --certificate-identity https://github.com/closure-labs/finite/.github/workflows/dakota-native-origin.yml@refs/heads/main \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
     -a "qualification=$evidence" -a "vendor=$vendor" "$image"
-  sudo bootc switch "$image"
 )
 ```
 
-Inspect `bootc status` before restarting. After reboot, confirm the booted
-digest, Secure Boot, the mount and the same user profiles. For recovery,
-check the previous deployment in `bootc status` before using
-`sudo bootc rollback` and restarting. This procedure cannot add the
-first-install payload to an older stock Dakota system.
+Stop if verification fails. A valid origin signature alone cannot identify
+the installer. [Verify the complete ISO](#check-the-image-and-choose-a-provider)
+before writing installation media.
 
 ## Existing installations
 
@@ -460,7 +455,9 @@ VM disk snapshots. An unsuccessful upstream trial, including the
 [completed-download regression](native-nix-resume-backport.md), blocks
 publication. A validation artifact alone does not qualify a release.
 
-If a rollback restores a deployment without Nix units, return to the
+Before using `sudo bootc rollback` for recovery, check the previous
+deployment with `sudo bootc status`. If a rollback restores a deployment
+without Nix units, return to the
 provisioned deployment before continuing. See
 [recovery guidance](troubleshooting.md#finite-gnome-nix-recovery).
 

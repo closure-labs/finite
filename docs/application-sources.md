@@ -134,8 +134,9 @@ The check builds the generation. Apply activates it. To review a Foundation
 update, use `foundation home status` and `finite-home-update --check`.
 Run `finite-home-update` to stage, build and apply the update. The helper
 follows the installed Foundation channel. The personal `flake.lock` records
-the exact source. See [Update Foundation](configuration.md#update-foundation)
-and the [separate bootc update procedure](dakota-physical-pilot.md#update-a-native-pilot).
+the exact source. [Updating Foundation](configuration.md#update-foundation)
+changes your home environment. Moving to a new GNOME pilot requires a
+[clean ISO installation](gnome-transition.md).
 
 Foundation disables Home Manager's Flatpak auto-update and leaves unmanaged
 apps installed. Review Flatpak and Homebrew updates separately. Run Homebrew

@@ -273,7 +273,7 @@ build leaves the existing configuration in place. For a newly added input,
 
 Stop before applying an unexpectedly old image. Verify its digest,
 source and signature against the intended release. For GNOME, follow
-[the signed origin checks](dakota-physical-pilot.md#update-a-native-pilot).
+[the signed origin checks](dakota-physical-pilot.md#verify-the-gnome-origin).
 For an unpublished Vintage build, check whether Docker Buildx inherited
 `SOURCE_DATE_EPOCH=315532800` from a Nix shell. Finite's wrapper clears
 the variable before invoking BlueBuild. Do not bypass downgrade protection
