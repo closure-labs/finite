@@ -293,7 +293,15 @@ tag or public product, the exact main merge completed successfully with all
 three publication jobs skipped, and no correlated execution has started.
 That wait and a verified `waiting_approval` in the `release` environment
 are informational blockers. Missing merge evidence in the bounded history
-cannot establish a manual wait.
+cannot establish a manual wait. An unresolved publisher can be excluded
+only when it completed before the decision merged.
+
+After 150 newer builds, a published pair can fall outside the usual history.
+If the decision merge skipped all three publication jobs, health checks
+the manual dispatches on main since that merge. The lookup covers up to
+100 dispatches and inspects at most ten paired runs, newest first. Only
+an authenticated identity and three matching successful jobs establish
+publication. A truncated inventory or missing evidence requires inspection.
 
 Other states include `not_started`, `queued`, `running`, `failed`, `partial`,
 `published` and `unknown`. The report includes the run link and failing or

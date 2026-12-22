@@ -1015,8 +1015,9 @@ never authorize approval or publication. See [publication recovery](release-set-
 
 When the 150-build history is full and contains no routed publisher, the
 monitor can recover an older published pair through the exact merged
-decision PR. It checks the protected push, original identity artifact,
-all three publication jobs, both public inventories and source tags.
+decision PR. If the protected push skipped all three publication jobs, the
+monitor checks subsequent manual pair runs. It verifies the publisher's
+identity artifact, all three jobs, both public inventories and source tags.
 Ambiguous history or an expired identity leaves the publisher unverified.
 Inspect the original run before requesting any recovery. A monitoring
 failure alone is no reason to republish immutable assets.

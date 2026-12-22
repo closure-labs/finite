@@ -217,6 +217,11 @@ class PublisherHealth(unittest.TestCase):
             if endpoint == health.PREFIX + '/actions/workflows/build.yml/runs?branch=main&event=push&head_sha=' + 'c' * 40 + '&per_page=2':
                 self.requests.append(endpoint)
                 return self.pushes
+            if endpoint == health.PREFIX + '/actions/workflows/build.yml/runs?branch=main&event=workflow_dispatch&created=%3E%3D2026-12-01T13:00:00Z&per_page=100':
+                self.requests.append(endpoint)
+                return self.dispatches
+            if '/runs/98/attempts/2/jobs?' in endpoint:
+                return {'total_count': 3, 'jobs': [dict(job, run_id=98, conclusion='skipped') for job in self.merge_jobs]}
             return self.api(endpoint, **options)
         with patch.object(health.subprocess, 'run', side_effect=self.download):
             return health.inspect_publisher(self.proposal, api, history_limited=True, **kwargs)
@@ -241,6 +246,37 @@ class PublisherHealth(unittest.TestCase):
         self.public = list(health.CHANNELS)
         self.assertEqual(self.inspect_history(routed_runs=[dict(self.run, id=123)])['state'], 'unknown')
         self.assertFalse(any('state=closed' in endpoint for endpoint in self.requests))
+
+    def historical_dispatch(self):
+        self.historical_pair()
+        self.pushes['workflow_runs'] = [dict(self.run, id=98)]
+        self.merge_jobs = [dict(job) for job in self.jobs]
+        self.run.update(event='workflow_dispatch', created_at='2026-12-01T13:01:00Z',
+                        display_title='Build Finite [target:finite-vintage-pair]')
+        self.dispatches = {'total_count': 1, 'workflow_runs': [self.run]}
+
+    def test_limited_history_recovers_manual_dispatch_with_identity_and_all_phases(self):
+        self.historical_dispatch()
+        result = self.inspect_history()
+        self.assertEqual(result['state'], 'published')
+        self.assertTrue(result['runUrl'].endswith('/99/attempts/2'))
+        self.assertEqual(sum('event=workflow_dispatch' in endpoint for endpoint in self.requests), 1)
+        for field, value in (('event', 'push'), ('head_branch', 'other'), ('workflow_id', 3),
+                             ('head_repository', {'full_name': 'other/repo'}), ('repository', {}),
+                             ('created_at', '2026-12-01T12:59:59Z'), ('created_at', None),
+                             ('display_title', 'Build Finite [target:checks-only]'), ('run_attempt', 1)):
+            with self.subTest(field=field), patch.dict(self.run, {field: value}):
+                self.assertEqual(self.inspect_history()['state'], 'unknown')
+        with patch.dict(self.dispatches, total_count=2):
+            self.assertEqual(self.inspect_history()['state'], 'unknown')
+            with patch.dict(self.dispatches, workflow_runs=[self.run, self.run]):
+                self.assertEqual(self.inspect_history()['state'], 'unknown')
+        with patch.dict(self.jobs[1], conclusion='failure'):
+            self.assertEqual(self.inspect_history()['state'], 'unknown')
+        with patch.dict(self.artifact, expired=True):
+            self.assertEqual(self.inspect_history()['state'], 'unknown')
+        with patch.dict(self.pushes['workflow_runs'][0], conclusion='failure'):
+            self.assertEqual(self.inspect_history()['state'], 'unknown')
 
     def test_publisher_discovery_rejects_truncated_or_unbounded_inventories(self):
         for key in ('workflow_runs', 'artifacts', 'jobs'):
@@ -366,6 +402,15 @@ class PublisherHealth(unittest.TestCase):
                 self.assertTrue(waiting['healthy'])
                 self.assertEqual(waiting['release']['state'], 'awaiting_dispatch')
                 self.assertIn('manual publication', waiting['blockers'][-1])
+                earlier = dict(self.run, id=12, path='.github/workflows/publish-release-set.yml',
+                               updated_at='2026-12-01T12:59:59Z')
+                with patch.object(self, 'runs', [earlier]):
+                    self.assertEqual(report()['release']['state'], 'awaiting_dispatch')
+                    for stamp in (None, 'malformed', '2026-12-01T13:00:00Z', '2026-12-02T13:00:00Z'):
+                        with self.subTest(stamp=stamp), patch.dict(earlier, updated_at=stamp):
+                            self.assertFalse(report()['healthy'])
+                    with patch.dict(earlier, status='in_progress'):
+                        self.assertFalse(report()['healthy'])
                 for key, value in (('run_id', 2), ('run_attempt', 1), ('head_sha', 'd' * 40), ('status', 'queued')):
                     with self.subTest(key=key), patch.dict(self.jobs[0], {key: value}):
                         self.assertFalse(report()['healthy'])
