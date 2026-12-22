@@ -334,7 +334,7 @@ The retained daily public audit checks 28 channel digests per seven runs.
 | Accepted candidate | Main push and decision recovery could compete | Manually resume a retained Vintage candidate or request a fresh Vintage build |
 | Pending or incomplete scan | Reused and partial scans could request another pair | Check for same-scope pending evidence, otherwise report the manual build needed |
 | Scheduled work | Daily candidate rebuilds plus public audits | Daily signed public audits, six-hour missed-audit replay and GNOME integrity and package checks |
-| Dependency updates | Grouped Actions updates, pinned inputs and drift polling | Keep GNOME and shared input automation. Request legacy Bluefin, bootc and Determinate updates manually |
+| Dependency updates | Grouped Actions updates, pinned inputs and drift polling | Keep GNOME and shared input automation. Prepare legacy Bluefin, bootc and Determinate updates locally. The weekly Determinate check reports evidence only |
 | Manual dispatch and release decisions | Explicit targets, recovery and paired release publishing | Approved release merges can still publish a prepared pair. Recheck live candidate authority |
 | GNOME publication | Dedicated qualification branch, protected promotion and ISO hardware review | Same. Manual qualification on main remains validation only |
 

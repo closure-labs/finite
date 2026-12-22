@@ -630,11 +630,7 @@ class Gate(unittest.TestCase):
 
     def test_updater_authentication_and_preflight(self):
         import yaml
-        workflow = yaml.safe_load((ROOT / '.github/workflows/update-determinate-nix.yml').read_text())
-        steps = workflow['jobs']['update']['steps']
-        resolve = next(step for step in steps if step.get('id') == 'resolve')
-        self.assertEqual(resolve['env']['GH_TOKEN'], '${{ github.token }}')
-        for name in ['update-determinate-nix', 'update-flake-lock', 'update-foundation']:
+        for name in ['update-flake-lock', 'update-foundation']:
             workflow = yaml.safe_load((ROOT / f'.github/workflows/{name}.yml').read_text())
             self.assertEqual(workflow['permissions'], {'contents': 'read'})
             steps = workflow['jobs']['update']['steps']

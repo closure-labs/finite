@@ -157,7 +157,7 @@ def watch(pin, *, get_json=github_api.get_json, source=fetch_source, resolve=res
     if 'nativeBackport' not in pin or type(pin['nativeBackport']) not in (dict, type(None)):
         raise ValueError('sources/determinate-nix.json must declare nativeBackport')
     if pin['nativeBackport'] is None:
-        return {'schema': 1, 'status': 'retired', 'conditions': {},
+        return {'schema': 1, 'status': 'retired', 'tag': None, 'version': None, 'conditions': {},
                 'summary': 'Native Nix backport: already retired; nothing to watch.'}
     skipped = {'met': False, 'ran': False}
     conditions = {'upstreamClosed': upstream_closed(get_json), 'laterRelease': dict(skipped),
@@ -201,9 +201,9 @@ def pull_request_body(report):
         'retires the native Nix resume backport by setting `nativeBackport` to `null`',
         'in `sources/determinate-nix.json`. See `docs/native-nix-resume-backport.md`.',
         '',
-        'This pull request is proposed by the upstream watcher. It is never merged',
-        'automatically: it needs the full image and Secure Boot VM path, including the',
-        'signed-NAR complete-body/416 control against stock Nix, and human approval.',
+        'The read-only watcher supplied the evidence below. This change is never merged',
+        'automatically. It needs human approval and full image and Secure Boot VM checks,',
+        'including the signed-NAR complete-body/416 control against stock Nix.',
         '',
         '## Evidence',
         '',

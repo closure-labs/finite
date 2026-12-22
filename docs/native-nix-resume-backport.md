@@ -165,9 +165,8 @@ the same revision string from the pin that was previously a literal.
 
 ### What retiring entails
 
-1. Flip the switch to `null`, normally together with the installer bump to the
-   release that contains the fix. A manual run of the updater described in
-   "Upstream watcher" proposes exactly this change.
+1. [Prepare a legacy pin change](#prepare-a-legacy-pin-change) that sets the
+   switch to `null` and bumps the installer to the release with the proven fix.
 2. Before merging a change to `sources/determinate-nix.json`, qualify both
    images and run the Secure Boot VMs. The signed-NAR complete-body/416
    control then runs against stock Nix and is the guest verification this
@@ -184,10 +183,10 @@ the same revision string from the pin that was previously a literal.
 
 ## Upstream watcher
 
-`.github/workflows/update-determinate-nix.yml` checks upstream weekly. Scheduled
-runs report evidence without resolving an installer, requesting queue credentials
-or opening a pull request. To update the Vintage and Native installer pin, run
-`gh workflow run update-determinate-nix.yml --ref main` in `closure-labs/finite`.
+`.github/workflows/update-determinate-nix.yml` checks upstream weekly. To
+refresh the evidence, run `gh workflow run update-determinate-nix.yml --ref main`
+in `closure-labs/finite`. Both triggers report evidence without resolving an
+installer, requesting queue credentials or opening a pull request.
 GNOME uses the separate `sources/dakota-determinate-successor.json` pin.
 
 Both scheduled and manual runs execute
@@ -207,9 +206,9 @@ Both scheduled and manual runs execute
 4. Behaviour proof: `tests/nix/completed-resume-416.py` passes against the
    released binary and reports that release's version.
 
-Conditions 1 to 3 are cheap reads and gate whether condition 4 runs; only
-condition 4 authorises the proposal. The watcher prints JSON with the evidence
-for every condition and writes one line to the step summary.
+The first three checks must pass before the binary test runs. The watcher
+prints JSON with the evidence for every condition and writes one line to
+the step summary. A failed lookup or malformed response fails the check.
 
 The released binary is fetched with
 `nix build --max-jobs 0 github:DeterminateSystems/nix-src/<tag>#default`.
@@ -232,25 +231,35 @@ covers inconclusive results, including timeouts and unrelated errors. Stock
 Determinate Nix 3.24.3 exits 1 with `HTTP error 416`. The fixture can test any
 installed Nix.
 
-### What a manual run does with the result
+### Prepare a legacy pin change
 
-- Not released: one summary line, for example "Native Nix backport: fix not
-  released; upstream is still open (...)". The workflow skips installer
-  resolution while it waits for a proven release. A direct updater invocation
-  still refuses a newer installer while the switch is set.
-- Released: `finite-source-update determinate-nix` runs with
-  `FINITE_RETIRE_NATIVE_BACKPORT=<proven version>`. It bumps the pin to that
-  release and sets `nativeBackport` to `null` in the same change, and refuses
-  if the latest installer release is not exactly the proven version. The
-  workflow opens the pull request "sources: update Determinate Nix and retire
-  the native Nix backport" on `automation/retire-native-nix-backport` with the
-  evidence as its body. That pull request is never passed to the auto-merge
-  step; it needs the full path described under "What retiring entails" and
-  human approval.
-- Already retired: the watcher reports `retired` and the routine update runs.
+Only prepare a change if a remaining Vintage build needs it. From a clean
+checkout with Nix, jq and an authenticated GitHub CLI, rerun the checks
+locally. Save the report and a proposed review body outside the checkout.
 
-A watcher error (GitHub unavailable, unexpected response shape) fails the step
-and changes nothing.
+```bash
+set -euo pipefail
+tool=$(nix build --file lib/ci-tools.nix ci-source-update --no-link --print-out-paths)
+evidence=$(mktemp -d)
+"$tool/bin/finite-source-update" native-backport-watch "" "$evidence/review.md" >"$evidence/report.json"
+jq -r .summary "$evidence/report.json"
+```
+
+For `not-released`, keep the coupled installer and backport. For `released`,
+use the proven version in the same shell. The updater checks that the latest
+installer matches it exactly before changing the pin and retiring the backport.
+
+```bash
+version=$(jq -er 'select(.status == "released") | .version | select(type == "string" and length > 0)' "$evidence/report.json")
+FINITE_RETIRE_NATIVE_BACKPORT="$version" "$tool/bin/finite-source-update" determinate-nix
+git diff -- sources/determinate-nix.json
+```
+
+Review the diff and include `$evidence/review.md` in the pull request.
+Complete the [image and Secure Boot checks](#what-retiring-entails) and
+obtain human approval. If the report already says `retired`, an ordinary
+installer refresh uses `"$tool/bin/finite-source-update" determinate-nix`
+without the retirement variable.
 
 ### After the switch pull request merges
 
@@ -267,8 +276,8 @@ removing shared inputs. Use an ordinary reviewed change for cleanup.
    in `install-determinate-nix.sh`, `install-native-nix-runtime`,
    `check-native-nix-guest.py`, `vm-acceptance.sh` and `vm-functional.sh`.
    Decide then whether `finite-nix-runtime.service` is still wanted.
-4. Delete the `nativeBackport` field, the watcher step, the retiring pull
-   request step, `scripts/ci/native-backport-watch.py` and its test. Keep
+4. Delete the `nativeBackport` field, the watcher workflow,
+   `scripts/ci/native-backport-watch.py` and its test. Keep
    `tests/nix/completed-resume-416.py` as the regression check.
 5. Archive this document.
 
