@@ -55,11 +55,19 @@ session and check that the activated generation supplies Nix Software Center's
 command and visible launcher. The separate Foundation UKI trials use a
 different boot path.
 
-Stock schema 4 also records a headless Neovim run from the active generation,
-both Flatpak inventory queries, a separate Bubblewrap network isolation test
-and Homebrew's prefix and version. Schema 3 has no stock AppArmor or desktop
-tool probe results. An empty Flatpak list can pass. Test your chosen app,
-desktop portal, Flathub download or formula separately.
+Stock receipt schema 5 requires both tests below on each provider under
+the installed AppArmor policy. The Flatpak must launch in an isolated
+sandbox and draw a frame in the active Wayland session. Homebrew must
+install, link and execute a local formula in a temporary prefix. The
+observer verifies enforcement before and after the tests and rejects
+relevant audit denials. Neither probe needs a remote catalog.
+
+The [December 21 pilot](https://github.com/closure-labs/finite/releases/tag/finite-gnome-pilot-50771938360-1)
+uses schema 4. It checks AppArmor enforcement, a headless Neovim run,
+both Flatpak inventory queries, Bubblewrap network isolation and Homebrew's
+prefix and version. Schema 5 retains these checks. An empty Flatpak list
+can pass the inventory check. Test your chosen app, desktop portal, Flathub
+download or formula separately.
 
 ### Launch an isolated Flatpak offline
 

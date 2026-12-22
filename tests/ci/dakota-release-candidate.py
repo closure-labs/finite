@@ -111,12 +111,13 @@ def fixture():
                                       'shimPath': '/EFI/dakota/shimx64.efi', 'loaderPath': '/EFI/dakota/grubx64.efi'}}
     qualification = dict(schema=2, isoSha256=iso['sha256'], kitSha256=kit, providers={})
     for index, provider in enumerate(('determinate', 'community')):
-        result = dict(schema=4, isoSha256=iso['sha256'], bootTests=deepcopy(boots), updateTransport='verified-local-oci-archive',
+        result = dict(schema=5, isoSha256=iso['sha256'], bootTests=deepcopy(boots), updateTransport='verified-local-oci-archive',
                       graphical=dict(installer=True, recoveryPage=True, initialSetup=True, gdmLogin=True, waylandSession=True,
                                      displayHandover=True, liveAccount=True, firstBootLogin=True))
         result['desktop'] = dict(bootID=f'abcdef0{index}-1111-2222-3333-444444444444', isoSha256=iso['sha256'],
                                  provider=provider, foundation=dict(foundation, activated=True, apparmor=dict(
-                               enforcing=True, denials=0, nixpkgs=True, flatpak=True, homebrew=True)))
+                               enforcing=True, denials=0, nixpkgs=True, flatpak=True, homebrew=True,
+                               flatpakLaunch=True, homebrewInstall=True)))
         for boot in result['bootTests'].values():
             boot['nix']['provider'] = provider
         identity = dict(schema=1, sourceRevision=ORIGIN.revision, runId=str(ORIGIN.run),
@@ -485,6 +486,14 @@ class DakotaCandidate(unittest.TestCase):
             with self.subTest(checks=checks), self.assertRaisesRegex(ValueError, 'maintainer authority'):
                 self.client.api.return_value = dict(total_count=len(checks), check_runs=checks)
                 candidate.verify_merge_authority(self.client, ORIGIN.merge, merged)
+
+    def test_all_desktop_probes_are_immutable_qualification_inputs(self):
+        sha = 'd' * 40
+        probes = ['tests/integration/' + name for name in
+                  ('gnome-flatpak.sh', 'gnome-flatpak-frame.py', 'gnome-homebrew.sh')]
+        self.client.api.return_value = {'sha': sha, 'truncated': False, 'tree': [
+            {'type': 'blob', 'mode': '100644', 'path': path, 'sha': sha} for path in probes]}
+        self.assertEqual(set(candidate.checkout_tree(self.client, {'tree': {'sha': sha}})), set(probes))
 
     def test_git_tree_projection_refuses_partial_inventories(self):
         sha = 'a' * 40

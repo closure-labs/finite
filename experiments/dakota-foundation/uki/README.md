@@ -35,7 +35,9 @@ for [GNOME OS boot entries](https://gitlab.gnome.org/GNOME/gnome-build-meta/-/bl
 Finite uses bootc entries and signs the same `security=apparmor` argument
 into each UKI. No `updatectl` step is needed. The kernel selects AppArmor
 as its major security module in place of its compiled SELinux default.
-The stock Type 1 ISO keeps Dakota's original settings.
+The [stock Type 1 installer](../../../docs/dakota-physical-pilot.md#check-apparmor-after-installation)
+uses the same selector in the bootc entries for both deployments. It tests
+the installed desktop separately from this UKI trial.
 
 Dakota supplies the profiles and enables `apparmor.service`. The pinned
 Foundation `home/apparmor` Den aspect supplies the kernel argument, a loader

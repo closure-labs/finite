@@ -35,6 +35,8 @@ PHASES = providers.PHASES
 INPUT_ROOTS = ('.github/actions/', '.tack/', 'experiments/dakota-foundation/', 'files/dakota/', 'lib/', 'patches/nix/',
                'scripts/dakota/', 'scripts/native-installer/', 'sources/', 'tests/dakota/')
 INPUTS = {WORKFLOW, '.github/workflows/dakota-community-nix.yml', 'scripts/ci/dakota_provider_evidence.py',
+          'tests/integration/gnome-flatpak.sh', 'tests/integration/gnome-flatpak-frame.py',
+          'tests/integration/gnome-homebrew.sh',
           'tests/nix/completed-resume-416.py', 'tests/nix/community-resume-416.py',
           'files/system/usr/share/finite/secure-boot/finite-boot.pem', 'files/system/usr/share/finite/finite-logo.png',
           'flake.lock', 'devenv.lock', 'secretspec.toml',
