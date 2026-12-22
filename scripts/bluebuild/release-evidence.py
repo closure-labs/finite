@@ -41,32 +41,21 @@ def validate_run(run, workflow, revision):
 
 
 def validate_release_build(run, revision):
-    """A proposal inside the producer may use its completed qualification jobs."""
+    """Require a completed producer, including recovery after isolated downstream failures."""
     if run.get('event') not in ('push', 'schedule', 'workflow_dispatch'):
         raise ValueError('Build producer must be a trusted main event')
-    if run.get('status') == 'completed' and run.get('conclusion') == 'success':
+    if run.get('status') != 'completed':
+        raise ValueError('Release evidence requires a completed build attempt')
+    if run.get('conclusion') == 'success':
         validate_run(run, 'build.yml', revision)
         return
-    if run.get('status') != 'completed' and (run.get('status') != 'in_progress' or run.get('conclusion') is not None
-            or run.get('head_sha') != revision or run.get('head_branch') != 'main'
-            or run.get('path') != '.github/workflows/build.yml'
-            or run.get('repository', {}).get('full_name') != REPOSITORY
-            or run.get('head_repository', {}).get('full_name') != REPOSITORY
-            or os.environ.get('GITHUB_WORKFLOW_REF') != REPOSITORY + '/.github/workflows/build.yml@refs/heads/main'
-            or os.environ.get('GITHUB_REF') != 'refs/heads/main' or os.environ.get('GITHUB_JOB') != 'prepare-release'
-            or os.environ.get('GITHUB_EVENT_NAME') != run['event']
-            or os.environ.get('GITHUB_SHA') != revision
-            or str(run.get('id')) != os.environ.get('GITHUB_RUN_ID')
-            or str(run.get('run_attempt')) != os.environ.get('GITHUB_RUN_ATTEMPT')):
-        raise ValueError('In-progress release evidence requires this exact trusted build attempt')
     if type(run.get('id')) is not int or type(run.get('run_attempt')) is not int:
         raise ValueError('Missing release build attempt identity')
     pages = get_metadata(f'repos/{REPOSITORY}/actions/runs/{run["id"]}/attempts/{run["run_attempt"]}/jobs?per_page=100',
                          collection='jobs')
     jobs = [job for page in pages for job in page['jobs']]
     artifacts = artifact_names(str(run['id']))
-    active = (str(run['id']), str(run['run_attempt'])) if run.get('status') == 'in_progress' else None
-    if not eligible_build(run, jobs, artifacts, revision, active_run=active):
+    if not eligible_build(run, jobs, artifacts, revision):
         raise ValueError('This build attempt lacks its successful qualification, promotions or CI gate')
 
 

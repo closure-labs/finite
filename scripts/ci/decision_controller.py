@@ -501,6 +501,12 @@ def has_reused_evidence(directory):
                ('original-security-result.json', 'reuse-provenance.json'))
 
 
+def blocked_candidate(run_id, status):
+    return {'schema': 1, 'status': status, 'sourceRun': run_id,
+            'manualBuildRequired': False, 'requestedProfiles': list(PROFILES), 'authorizesPublication': False,
+            'reason': 'Fresh paired evidence is unavailable after Vintage production retirement. Keep the candidate blocked.'}
+
+
 def fresh_scan_status(origin):
     """Uncovered reused bytes need a fresh two-profile snapshot, not an inferred chain."""
     trusted_context()
@@ -508,8 +514,7 @@ def fresh_scan_status(origin):
     live = producer(origin['runId'], {'build.yml'})
     if any(live[key] != origin[key] for key in ('repository', 'workflow', 'runId', 'runAttempt', 'headSha')):
         raise ValueError('Producer changed before fresh consolidated scan request')
-    return {'schema': 1, 'status': 'fresh-scans-required', 'sourceRun': live['runId'],
-            'manualBuildRequired': True, 'requestedProfiles': list(PROFILES), 'authorizesPublication': False}
+    return blocked_candidate(live['runId'], 'fresh-scans-required')
 
 
 def decision_ids(profiles=PROFILES, *, scope=CANDIDATE):
@@ -658,8 +663,7 @@ def consolidation_status(origin, *, check_pending=True):
         pending = pending_proposal(findings, decision_ids(PROFILES), PROFILES)
         if pending:
             return pending
-    return {'schema': 1, 'status': 'consolidation-required', 'sourceRun': live['runId'],
-            'manualBuildRequired': True, 'requestedProfiles': list(PROFILES), 'authorizesPublication': False}
+    return blocked_candidate(live['runId'], 'consolidation-required')
 
 
 def validate_proposal_packet(proposal):

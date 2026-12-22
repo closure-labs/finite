@@ -208,11 +208,17 @@ class DeliveryPolicy(unittest.TestCase):
         self.assertEqual(impact['if'], "steps.target.outputs.selected != 'true'")
         for key in ('checks', 'nix', 'profiles'):
             self.assertEqual(jobs['impact']['outputs'][key],
-                             "${{ steps.release.outputs.%s || steps.target.outputs.%s || steps.impact.outputs.%s }}" %
-                             (key, key, key))
+                             "${{ steps.target.outputs.%s || steps.impact.outputs.%s }}" %
+                             (key, key))
 
-        release = next(step for step in steps if step.get('id') == 'release')
-        self.assertTrue(release['if'].startswith("github.event_name == 'workflow_dispatch' && "))
+        self.assertNotIn('release', {step.get('id') for step in steps})
+        self.assertNotIn('--build-selection', json.dumps(steps))
+        publish = jobs['publish']['if']
+        self.assertIn("needs.payload.result == 'skipped'", publish)
+        self.assertIn("inputs.resume_run != '' && inputs.resume_digest != ''", publish)
+        self.assertNotIn("needs.payload.result == 'success'", publish)
+        self.assertEqual(jobs['gate']['env']['RESUME_CANDIDATE'],
+                         "${{ inputs.resume_run != '' && inputs.resume_digest != '' }}")
         checks = {step.get('id'): step for step in jobs['checks']['steps']}
         self.assertEqual(checks['selection']['if'], "github.event_name == 'workflow_dispatch'")
         self.assertNotIn('native', checks)
@@ -224,20 +230,16 @@ class DeliveryPolicy(unittest.TestCase):
 
     def test_vintage_release_jobs_require_the_explicit_paired_dispatch(self):
         jobs = workflow('build')['jobs']
-        for name in ('prepare-release', 'release-prepare', 'release-sign', 'release-publish'):
+        self.assertNotIn('prepare-release', jobs)
+        for name in ('release-prepare', 'release-sign', 'release-publish'):
             with self.subTest(job=name):
                 guard = jobs[name]['if']
                 for check in ("!cancelled()", "github.repository == 'closure-labs/finite'",
                               "github.ref == 'refs/heads/main'", "github.event_name == 'workflow_dispatch'",
                               "inputs.target == 'finite-vintage-pair'"):
                     self.assertIn(check, guard)
-                if name == 'prepare-release':
-                    self.assertIn("inputs.proposal_hash == ''", guard)
-                    self.assertIn("needs.gate.result == 'success'", guard)
-                    self.assertIn("inputs.prepare_run != '' && needs.publish.result == 'skipped'", guard)
-                    continue
                 self.assertNotIn('||', guard)
-                self.assertIn("inputs.prepare_run == '' && inputs.proposal_hash != ''", guard)
+                self.assertIn("inputs.proposal_hash != ''", guard)
                 for need in ([jobs[name]['needs']] if isinstance(jobs[name]['needs'], str) else jobs[name]['needs']):
                     self.assertIn(f"needs.{need}.result == 'success'", guard)
                 origin = 'impact.outputs.proposal' if name == 'release-prepare' else 'release-prepare.outputs.proposal_hash'
@@ -248,7 +250,7 @@ class DeliveryPolicy(unittest.TestCase):
         build = workflow('build')
         events = build.get('on', build.get(True))
         inputs = events['workflow_dispatch']['inputs']
-        for obsolete in ('recovery_revision', 'manual_recovery', 'decision_request'):
+        for obsolete in ('recovery_revision', 'manual_recovery', 'decision_request', 'prepare_run'):
             self.assertNotIn(obsolete, inputs)
         steps = build['jobs']['impact']['steps']
         guard = next(step for step in steps if step.get('name') == 'Reject bot build dispatches')

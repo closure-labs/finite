@@ -130,7 +130,14 @@ follow the existing single-profile consolidation path.
 
 Optional `original-security-result.json` and `reuse-provenance.json` files remain bounded transport metadata. Their contents never establish human approval. Current valid native evidence may continue unattended when live human admission covers its findings.
 
-An uncovered reused scan cannot become a new decision packet by assigning it the later transport run's timestamps. For uncovered Vintage findings the controller first checks for a paired pending proposal that covers the observed risk and supersedes the current ledger. That check also precedes consolidation from a single-profile scan. A match avoids redundant build work and grants no authority. Otherwise the controller reports that an operator must run a full two-profile build without resume inputs to produce a fresh native snapshot. A covered single-profile resumed scan needs no additional build or review request.
+An uncovered reused scan cannot become a new decision packet by assigning
+it the later transport run's timestamps. For uncovered Vintage findings the
+controller checks for a pending paired proposal that covers the observed
+risk and supersedes the current ledger. It also performs that check before
+consolidating a single-profile scan. A match grants no authority. If a
+fresh paired snapshot is required, keep the candidate blocked. Vintage
+production has ended. A covered single-profile scan from a resumed run
+needs no additional build or review request.
 
 The decision workflow has read-only Actions access on every trigger.
 It can collect evidence, replay missed public audits and propose decisions.

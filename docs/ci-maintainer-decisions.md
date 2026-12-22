@@ -1,7 +1,7 @@
 # CI and publication implementation
 
-Vintage builds require [manual dispatch](ci-and-releases.md).
-Operators must request rebuilds to pick up floating DNF and BlueBuild inputs.
+[Vintage recovery](ci-and-releases.md#build-and-validate) requires a retained
+candidate. Recovery does not incorporate newer DNF or BlueBuild inputs.
 Publication still requires healthy scans, signed Bluefin provenance, Cosign
 signatures, and fresh-install and upgrade/rollback qualification. Scheduled
 audits continue for published images, including Native Stable and Native Dev

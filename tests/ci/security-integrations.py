@@ -177,24 +177,15 @@ class Integrations(unittest.TestCase):
         self.assertIn('attest', publication['jobs']['sign']['needs'])
         self.assertIn('security', publication['jobs']['sign']['needs'])
 
-    def test_review_app_profile_resolution_and_small_token_scope(self):
-        job = document('build')['jobs']['prepare-release']
-        steps = job['steps']
-        token_index = next(i for i, s in enumerate(steps) if uses(s, REVIEW_APP))
-        self.assertEqual(steps[token_index]['id'], 'decision-app')
-        self.assertEqual(permissions(steps[token_index]),
-                         {'administration': 'read', 'actions': 'read', 'contents': 'write',
-                          'pull-requests': 'write', 'members': 'read'})
-        self.assertFalse(any(uses(s, 'actions/create-github-app-token') for s in steps))
-        proposal = next(s for s in steps if s.get('name') == 'Propose the single official release approval')
-        origin = next(s for s in steps if s.get('name') == 'Retain qualified product manifest')
-        self.assertLess(steps.index(origin), steps.index(proposal))
-        self.assertEqual(origin['with']['path'], '.bluebuild/release-product-manifest.json')
-        self.assertFalse(any(s.get('with', {}).get('path') == '.bluebuild/release-set-packet/' for s in steps))
-        self.assertEqual(origin['with']['retention-days'], 90)
-        self.assertEqual(proposal['env']['REGISTRY_TOKEN'], '${{ github.token }}')
-        self.assertEqual(proposal['env']['GH_TOKEN'], '${{ steps.decision-app.outputs.token }}')
-        self.assertIn('propose --kind release-set', proposal['run'])
+    def test_build_cannot_create_new_vintage_proposals_or_request_app_write_access(self):
+        jobs = document('build')['jobs']
+        self.assertNotIn('prepare-release', jobs)
+        self.assertNotIn('propose --kind release-set', json.dumps(jobs))
+        for job in jobs.values():
+            for step in job.get('steps', []):
+                self.assertFalse(uses(step, 'actions/create-github-app-token'))
+                if uses(step, REVIEW_APP):
+                    self.assertEqual(set(permissions(step).values()), {'read'})
 
     def test_official_bundle_has_one_isolated_signer_and_distinct_publisher_credentials(self):
         jobs = release_jobs()
@@ -205,8 +196,6 @@ class Integrations(unittest.TestCase):
             self.assertFalse(job['concurrency']['cancel-in-progress'])
         self.assertIn('needs.impact.outputs.proposal', jobs['prepare']['if'])
         self.assertFalse((WORKFLOWS / 'release-set.yml').exists())
-        self.assertEqual(document('build')['jobs']['prepare-release']['concurrency']['group'],
-                         'finite-release-set-preparation-${{ inputs.prepare_run || github.run_id }}')
         self.assertEqual(jobs['sign']['environment'], 'release')
         self.assertEqual(jobs['sign']['needs'], 'release-prepare')
         self.assertEqual(jobs['publish']['needs'], ['release-prepare', 'release-sign'])

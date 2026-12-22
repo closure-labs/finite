@@ -36,7 +36,7 @@ approving.
 Each scope needs a fresh decision after the cutover, even for an empty
 snapshot. The 104 older acceptances no longer grant permission. Expect up
 to three initial public reviews, one for the Vintage pair and one per Native
-channel. Candidate reviews arise separately when an operator builds a channel.
+channel. Candidate reviews can still arise during recovery.
 Review each PR against the evidence from its own producer. A public audit
 cannot approve a candidate, even with identical findings. Pending reviews
 grant no authority. See the [original incident](ci-cd-audit.md#why-the-reviews-repeat).
@@ -44,9 +44,9 @@ grant no authority. See the [original incident](ci-cd-audit.md#why-the-reviews-r
 After a Vintage candidate approval merges, check whether the candidate still
 needs publication. To recover it, run **Build Finite** from current `main`
 with one Vintage target, the original `resume_run` and exact `resume_digest`.
-If the controller requires a fresh paired snapshot, use `target=finite-vintage-pair`
-without resume inputs. Older workflow attempts use the old review policy.
-See the [manual build options](ci-and-releases.md).
+If a fresh paired snapshot is required, leave that candidate blocked.
+Older workflow attempts use the old review policy. Follow the
+[recovery requirements](ci-and-releases.md#build-and-validate).
 
 ## Check a remediation
 

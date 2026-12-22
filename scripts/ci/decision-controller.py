@@ -39,7 +39,7 @@ def propose_findings(args, origin, findings, directory):
     reused = any(controller.has_reused_evidence(directory / profile) for profile in profiles)
     if reused and len(profiles) == 1 and profiles[0] in controller.NATIVE_PROFILES:
         raise ValueError('Native proposals require fresh same-run scan evidence')
-    # Deduplicate before asking for a fresh paired build for reused evidence.
+    # Reuse a pending review before reporting missing paired evidence.
     prior = controller.decision_ids(profiles, scope=scope)
     if args.disposition == 'accepted':
         pending = controller.pending_proposal(findings, prior, profiles, scope=scope)

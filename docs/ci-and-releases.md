@@ -62,11 +62,11 @@ the selected Nix/runtime contracts. A documentation-only change can skip the
 Nix aggregate. Missing comparison data selects full validation. Renames include
 both paths.
 
-**Vintage builds and publication require manual dispatch.** Main pushes
-check source changes, including recipe edits, release versions and security
-decisions. They skip legacy payload staging, image builds and publication.
-After the decision merges, [publish the approved pair](#publish-a-release)
-by providing its exact proposal hash.
+**Fresh Vintage production has ended.** Pushes to main still check source
+changes, including recipe edits, versions and decisions. On main, Build Finite
+can recover an existing candidate or release. A bare image target fails before
+payload staging or publication. For unpublished work, select one Vintage
+channel on a [validation branch](development.md#validate-an-iso).
 
 Native production has ended. Build Finite rejects `finite-native` and
 `finite-native-dev`. It no longer builds or seals Native images, uploads
@@ -78,25 +78,14 @@ Moving to GNOME requires a [clean installation](gnome-transition.md).
 | Manual action on protected main | Result |
 | --- | --- |
 | **Build Finite**, default `checks-only` | Run source checks without selecting any image or preparing a release |
-| **Build Finite**, target `finite-vintage-pair` | Qualify both Vintage profiles and prepare a paired proposal when the version is eligible |
-| **Build Finite**, target `finite-vintage` or `finite-vintage-dev` | Qualify one Vintage channel |
-| **Build Finite**, one Vintage target with `resume_run` and `resume_digest` | Requalify an existing candidate from a trusted main build |
+| One Vintage target with `resume_run` and `resume_digest` | Requalify a retained candidate from a trusted main run |
+| `finite-vintage-pair` with `proposal_hash` | [Publish the reviewed pair](#publish-a-release) or resume it with `packet_ref` |
 
-Replace old `target=finite` and `target=finite-dev` dispatches with
-`target=finite-vintage` and `target=finite-vintage-dev` respectively.
-One dispatch name per channel keeps equivalent builds in the same concurrency
-group. Registry aliases and the `finite` and `finite-dev` profile names in
-job logs and evidence remain unchanged.
-
-For Vintage drift, [inspect the published aliases locally](#manual-classic-and-dx-pins)
-and choose each intended target explicitly. Build Finite rejects the retired
-`reconcile` input. A normal `finite-vintage-pair` dispatch builds both profiles
-and can prepare a release proposal. Use the dedicated
-[Qualify Finite GNOME](../.github/workflows/dakota-pilot.yml) workflow for GNOME.
-
-For example, run `gh workflow run build.yml --ref main -f target=finite-vintage-dev`
-to qualify and publish Vintage Dev. Build Finite rejects bot dispatches.
-The upstream watcher and the decision workflow cannot start legacy builds.
+Use `finite-vintage` for the Standard profile and `finite-vintage-dev` for
+Developer. The `finite` and `finite-dev` names in historical evidence and
+registry aliases remain unchanged. Build Finite rejects bot dispatches and
+the retired `reconcile` input. [Inspect drift locally](#manual-classic-and-dx-pins).
+Use [Qualify Finite GNOME](../.github/workflows/dakota-pilot.yml) for GNOME.
 
 To recover a reviewed Vintage candidate, check for a completed publication,
 an active publisher or a newer pending candidate review before starting work.
@@ -107,10 +96,10 @@ digest in the original image evidence. Tags and artifact hashes are invalid.
 
 The [resume verifier](../scripts/bluebuild/publication.py) checks the origin,
 source ancestry, current build inputs and image identity. If the original
-image evidence has expired or inputs changed, request a fresh build. A
-missing or expired reusable scan can trigger a fresh scan of the same
-digest. Use `finite-vintage-pair` without resume inputs when a new paired
-review is needed.
+image evidence has expired or inputs changed, stop. Disregard any historical
+message suggesting a full build on main. A missing reusable
+scan may trigger a new scan of the same digest. If security review requires
+a new paired snapshot, the candidate stays blocked.
 Every publication still requires current security evidence, applicable human
 decisions and successful qualification. A public audit cannot authorize a
 candidate.
@@ -226,10 +215,9 @@ not total transfer duration. Verbose Nix output reports fetch and evaluation
 activity during checks; test and evaluation failures remain fatal.
 
 The premerge and main source checks retain the affected product plan for
-recipe, shared filesystem, boot and Nix inputs. Only a manual build selects
-images for assembly. Both image formats share the payload producer on protected
-main. Each image retains its own digest and boot evidence before its channel
-can advance.
+recipe, shared filesystem, boot and Nix inputs. Only an explicit validation
+branch dispatch selects a new image for assembly. Main recovery uses a
+retained candidate by digest and skips the shared build payload.
 
 Hosted checks evaluate the aggregate derivation in one process, then build that
 exact derivation in a separate process. This releases the Home Manager evaluation
@@ -246,18 +234,13 @@ use the queue's base and proposed merge revisions.
 | Run | Registry permissions | Signing |
 | --- | --- | --- |
 | Pull request or merge group | Read-only validation | No signing |
-| Trusted main build | Write | Unsigned candidate only |
+| Unpublished branch validation | Read | No signing |
 | Isolated main signer | Write | Environment-scoped `COSIGN_PRIVATE_KEY`, after security gate |
 
-Both paths use the same Docker builder and BlueBuild CLI v0.9.42, installed
-from the digest in `sources/bluebuild-cli.json` after signature verification.
-The Nix CI shell supplies the supporting tools. Invoking the verified CLI
-directly avoids duplicate cosign, SLSA verifier and CLI downloads during each
-image build. Each profile serializes candidate builds until the protected job
-verifies the BlueBuild output digest and reads back the immutable image. The CLI
-builds, caches and pushes an unsigned `candidate-PROFILE` tag and its generated
-candidate aliases. Stable candidate tags preserve per-profile layer caches. Public
-channel tags change only after verification succeeds.
+Branch validation uses Docker and BlueBuild CLI v0.9.42 from the digest in
+`sources/bluebuild-cli.json` after signature verification. The Nix CI shell
+supplies the supporting tools. The former main producer pushed unsigned
+candidate tags. Recovery reads the immutable image from the recorded run.
 
 The builder's `default-load=true` setting makes validation images available for
 inspection. The final-image step runs after the build and checks the
@@ -271,7 +254,7 @@ evidence and the live signature, then copies that
 same manifest to the profile's channel tags with `--preserve-digests`, and
 confirms each destination digest. Signatures remain valid because candidate and
 channel tags share the same repository and image digest. Scanner and VM jobs
-work from that digest while a later candidate can build. Legacy Cosign signing
+work from that same digest. Legacy Cosign signing
 serializes by subject digest. Final promotion takes the profile's public lock
 and rereads the primary channel and aliases. It accepts the recorded predecessor
 and alias states or the exact qualified digest. A retry retains successful writes
@@ -303,12 +286,10 @@ promotion still recheck reused evidence; predecessor ISO eligibility is unchange
 See [workstation qualification](workstation-qualification.md) for enforcement,
 upstream kernel/module preservation and durable release bundles.
 
-The OSTree images publish to `finite-vintage` and `finite-vintage-dev`. The
-standard image also publishes to `finite` and `latest`, and the developer image
-to `finite-dev`. The first Vintage publication qualifies an upgrade from the
-previously signed image at the corresponding old tag. Kernel and module updates
-arrive together through authenticated upstream image updates. See the
-[upstream preservation contract](upstream-kernel-variants.md) for details.
+The OSTree tags are `finite-vintage` and `finite-vintage-dev`. Standard also
+uses `finite` and `latest`, and Developer uses `finite-dev`. Recovering a
+candidate does not pull in new upstream fixes. See the
+[upstream preservation contract](upstream-kernel-variants.md).
 
 ## Bluefin updates and recovery
 
@@ -345,9 +326,9 @@ git diff -- recipes/
 Review the exact recipe changes in a PR through the protected queue.
 Recipe pins, the resolver, the updater workflow and trust policy remain
 release inputs for in-flight Vintage qualifications.
-After merge, use **Build Finite** on main for the intended Vintage targets.
-Editing a Native recipe leaves both published Native tags unchanged. To
-inspect Vintage delivery against approved inputs and public aliases locally,
+Recipe edits alone leave all four published tags unchanged. A changed pin
+can make a retained candidate ineligible. To inspect Vintage delivery
+against approved inputs and public aliases locally,
 run the following read-only check.
 
 ```bash
@@ -355,9 +336,7 @@ nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-u
 ```
 
 The local report lists drifted profiles in `profiles`. An empty list means
-all Vintage tags match the expected inputs. To rebuild one profile, use
-`finite-vintage` for `finite` or `finite-vintage-dev` for `finite-dev`.
-The check only reads the registry and prints the report.
+all Vintage tags match the expected inputs. The check only reads the registry and prints the report.
 
 Registry reads use four attempts at most, each bounded to 30 seconds, with 2, 4
 and 8-second retry delays for transient errors. Authentication failures, invalid
@@ -466,41 +445,21 @@ part of key rotation.
 For GNOME use the [pilot procedure](#finite-gnome-release-path). The paired
 procedure below applies to Vintage only.
 
-Stable `VERSION` values use numeric `MAJOR.MINOR.PATCH`. Development prereleases
-use `MAJOR.MINOR.PATCH-dev`, such as `0.8.2-dev`. Both use the paired preparation
-and publication jobs. Archived per-channel workflows document older releases.
-Before preparing a stable version, update `VERSION` and add its dated changelog
-entry through the protected queue.
+The remaining release path uses previously qualified Vintage products.
+Keep the recorded version and source revision. A stable pair uses numeric
+`MAJOR.MINOR.PATCH` and a development prerelease uses `MAJOR.MINOR.PATCH-dev`.
+Publication and health checks leave `VERSION` and `CHANGELOG.md` unchanged.
 
-1. Update `VERSION` and add a dated entry to `CHANGELOG.md` in a PR. The version
-   also identifies the staged Home Manager template.
-2. Pass `CI gate` and merge through the queue. Run
-   `gh workflow run build.yml --ref main -f target=finite-vintage-pair`. Wait for signed
-   builds, exact-digest qualification and promotion for both Vintage channels.
-3. **Build Finite** starts its **Prepare release** job after both
-   images qualify at the same revision with preserved ISOs. It creates one
-   immutable proposal for tags such as `finite-0.8.2` and `finite-dev-0.8.2`, or
-   `finite-0.8.2-dev` and `finite-dev-0.8.2-dev` for the prerelease. Manual
-   preparation uses **Build Finite** with `target=finite-vintage-pair` and `prepare_run` set to the successful same-revision build.
-4. Review both products, qualification evidence, scan decisions and claimed
-   physical-hardware results in the proposal. Obtain human approval for the
-   exact head and merge the decision through the protected queue.
-5. To publish, dispatch **Build Finite** on main with `target=finite-vintage-pair`
-   and `proposal_hash` set to the merged decision's full 64-character hash.
-   The signer rechecks approval in the protected environment.
-   See [Durable releases](workstation-qualification.md#durable-releases).
-   Do not publish a separate `vVERSION` release before installer qualification.
-
-Vintage publication and health checks leave `VERSION` and `CHANGELOG.md`
-unchanged. To start another Vintage development cycle, verify that both
-stable releases are public, include `SHA256SUMS` and `SHA256SUMS.bundle.json`,
-and have tags that resolve to the same commit. Recover a partial pair first.
-Open a PR that changes `VERSION` to the next development version (for example,
-`0.8.1` → `0.8.2-dev`) and updates the development notice and versioned entry
-in `CHANGELOG.md`. Preserve pending changes under Unreleased. After the PR
-passes review and merges through the queue, dispatch **Build Finite** with
-`target=finite-vintage-pair` to qualify both images and prepare a separate
-paired prerelease proposal for review.
+1. Check the merged release decision, existing tags, drafts and public
+   assets. If the pair is complete, stop. For partial releases, use
+   [the original packet](release-set-controller.md#approved-publication-and-recovery).
+2. Verify both products, qualification evidence, scan decisions and claimed
+   hardware results against that proposal. Stop if the decision or evidence
+   is unavailable. Build Finite no longer creates new Vintage proposals.
+3. Dispatch **Build Finite** on main with `target=finite-vintage-pair` and
+   `proposal_hash` set to the merged decision's full 64-character hash.
+   The protected signer and publisher recheck live authority. Preserve the
+   journal and immutable product references for any subsequent recovery.
 
 Prereleases set GitHub's `prerelease` flag and explicitly disable `make_latest`
 through the [GitHub release API](https://docs.github.com/en/rest/releases/releases#create-a-release).
@@ -510,17 +469,9 @@ identifies one immutable pair. Subsequent development commits leave those
 tags and assets in place. The six-hourly observer and manual health dispatch
 report publisher status and any recovery needs.
 
-A manually reviewed version bump may skip a reserved development version, such
-as `0.8.2-dev` → `0.8.3-dev`. Preparation requires the latest earlier stable patch
-in the same major/minor series to have a complete published pair. It discovers
-at most 1,000 release records and fails closed on incomplete inventories. A
-newer partial, reserved-tag or visible draft stable pair blocks preparation instead of falling back
-to an older pair. A skipped prerelease never supplies the stable baseline, and
-its payload, tags, assets and version reservation retain their original identity.
-
-Release records identify specific source revisions and image digests for
-reproducibility. Channel tags stay on their last successful promotion between
-manual builds.
+The earlier stable-pair prerequisite still applies to a retained prerelease.
+A partial release, reserved tag or visible draft requires reconciliation.
+The existing payload, tags and version reservation retain their original identity.
 
 ## Maintain dependencies and repository policy
 
@@ -626,7 +577,7 @@ ruleset=$(jq -er '.main.ruleset_id' automation/github/repository-security.json) 
 
 Use **Qualify Finite GNOME** on `main` for an isolated validation and
 **Verify published Finite GNOME integrity** for read-only public checks.
-Legacy builds require manual dispatch. Measure current job costs with
+Validate unpublished Vintage images on a branch. Measure current job costs with
 [Observe workflow costs](../.github/workflows/workflow-costs.yml).
 
 ## SecretSpec and local tasks
@@ -641,9 +592,9 @@ and historical Native runs.
 To retry, dispatch [Maintain trusted CI caches](../.github/workflows/cache-maintenance.yml)
 on `main`. Pruning requires two newer verified generations of the same profile.
 
-A paired Vintage release requires both original qualified ISOs. If either is
-missing or expired, enable preservation for both channels and qualify again
-on protected main.
+For an approved Vintage pair, follow
+[packet recovery](release-set-controller.md#approved-publication-and-recovery).
+Two separate qualification runs cannot replace the original pair.
 Predecessor ISO lookup excludes only the diagnostic local image entry point and
 the predecessor artifact reader from its input comparison. All other input
 contents and modes must match. Restored bytes still require authenticated
@@ -852,7 +803,7 @@ Two properties make this safe and are enforced, not assumed:
   is removed, GitHub rebuilds the entries behind it on a new ref.
 
 Each speculative entry validates its own assembled source tree. Production
-image work requires a separate qualification push or manual build.
+image work requires a GNOME qualification push or an unpublished Vintage branch run.
 
 The [CI optimization review](ci-optimization-review.md) records the 30-day
 baseline, confirmed causes, current bottlenecks and ranked follow-up work.
@@ -922,7 +873,7 @@ activation boundary. Technical verification failures stop publication.
 
 **Audit published image security** rescans all four published channels daily and can
 run manually. CL Decider monitors audit health and maintains a recovery issue.
-Release preparation also collects fresh scan evidence for its exact digest.
+The paired publisher also rescans both approved digests before publication.
 
 The health check scheduled every six hours also watches the [daily GNOME audit](dakota-physical-pilot.md#check-the-published-gnome-origin).
 It reports a failed or missing scheduled audit, skipped verification or
@@ -965,19 +916,10 @@ at the new revision. Sequence those merges after active publication finishes to
 avoid discarding completed work. In particular, a successful diagnostic run does
 not replace the production qualification record.
 
-A manual build on main that was already superseded when its turn arrived fails in `Stage
-shared image payload`, at the step `Stop obsolete publication before the payload
-build`, before any compilation. This is the same ancestry rule the image,
-security and qualification jobs apply later; it costs about a minute instead of
-the twenty-minute payload build. Recheck the selected revision before requesting a fresh
-manual build. A push to main runs source checks only. A run that becomes obsolete after this step still stops at the
-next job boundary.
-
-The payload job stages a shared locked Nix payload for Vintage. With
-`FINITE_PAYLOAD_REUSE=on`, it can reuse a verified protected-main artifact
-across Git revisions when the complete derivation matches. A cold or
-unverifiable entry builds locally. The [shared payload guide](shared-image-payload.md)
-describes the producer, archive checks and per-run provenance.
+Only unpublished branch builds stage a locked Vintage payload. The main
+recovery path checks the retained image and its source before proceeding.
+See [shared image payloads](shared-image-payload.md) for earlier artifact
+formats and provenance.
 
 ## Delivery resilience and release readiness
 
@@ -1023,26 +965,11 @@ Ambiguous history or an expired identity leaves the publisher unverified.
 Inspect the original run before requesting any recovery. A monitoring
 failure alone is no reason to republish immutable assets.
 
-For a new stable `VERSION` such as `0.8.2`, dispatch **Build Finite** on main
-with `target=finite-vintage-pair` to select both images and force fresh qualification. After both profiles succeed and preserve
-their qualified ISOs at that revision, **Build Finite** proceeds directly to
-**Prepare release**. Preparation checks readiness before
-installing tools or downloading products. A development version such as
-`0.8.2-dev` follows the same path only after its latest earlier stable pair succeeds.
-Unsupported version formats skip with an explanation. Existing paired releases, open bot release
-proposals and recorded release decisions prevent repeated preparation. Drafts,
-partial releases and existing tags require recovery of the approved products.
-The same version cannot silently replace tags or assets.
-
-A failed or cancelled preparation is visible on the producing build. After
-correcting the cause, use **Build Finite** with `target=finite-vintage-pair` and `prepare_run` set to a
-qualified producer at the same revision. Use `RUN_ID/ATTEMPT` to select the
-original attempt after a failed-job rerun. Its CI gate, both promotions, both
-qualifications and ISO artifacts must match. A failure confined to the separate
-native lane or the subsequent release preparation can be recovered this way.
-If the original OSTree producer failed, dispatch a fresh main build with `target=finite-vintage-pair`.
-Paired preparation can reuse authenticated inventory bytes from trusted main
-builds; vulnerability databases, findings and policy results are scanned anew.
+The retired `prepare_run` option required both qualified ISOs from a single
+producer at the current main revision. Fresh paired builds have ended.
+An unprepared version is informational. Drafts, partial releases and
+reserved tags still require investigation and recovery of the approved
+products. Never replace tags or assets under the same version.
 
 Human review of the exact paired proposal supplies the release approval. The
 main-only `release` environment scopes signing keys without a second manual

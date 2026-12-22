@@ -2,7 +2,8 @@
 
 For Finite GNOME, follow the [Dakota pilot guide](dakota-physical-pilot.md)
 on spare hardware. The instructions below cover legacy images on x86-64 UEFI
-systems. Vintage builds run on demand. Native production has ended.
+systems. Fresh production builds have ended for Vintage and Native.
+Existing installations may stop receiving fixes through these channels.
 Back up your system before testing GNOME. GNOME requires a clean ISO installation.
 
 For the OSTree edition, choose
@@ -60,9 +61,9 @@ Use the [current signing key and registry policy](ci-and-releases.md#image-signi
 before switching channels. The command below stages Finite Vintage. Use
 `finite-vintage-dev` in the image reference to stage Finite Vintage Dev. Switch
 only after the target tag has been published. The `finite` and `finite-dev`
-aliases still point to the respective Vintage channels. Both need a
-[manual build](ci-and-releases.md#build-and-validate) for new fixes. A daily
-security audit does not publish an update.
+aliases still point to the respective Vintage channels. Only a retained
+candidate can advance them through [manual recovery](ci-and-releases.md#build-and-validate).
+Daily security audits continue without publishing updates.
 
 ```bash
 sudo bootc switch --enforce-container-sigpolicy ghcr.io/closure-labs/finite:finite-vintage
@@ -119,11 +120,11 @@ authentication, graphics, camera, suspend/resume and Espanso if you use it.
 
 ## How the installer is built
 
-For Vintage, [Build Finite](https://github.com/closure-labs/finite/actions/workflows/build.yml)
+For a retained Vintage candidate, [Build Finite](https://github.com/closure-labs/finite/actions/workflows/build.yml)
 on protected main verifies the signed image, builds the installer and tests a
-copy in a [Secure Boot VM](development.md#validate-an-iso). A paired release
-requires the original qualified ISOs for both profiles. If either archive
-expires, maintainers must qualify again with ISO preservation enabled.
+copy in a [Secure Boot VM](development.md#validate-an-iso). Paired release
+recovery requires the approved packet and its original assets. A new
+qualification cannot replace a missing approved asset.
 
 To check an image independently, download the selected profile's evidence
 from the successful build. Set `image_ref` to the digest reference in

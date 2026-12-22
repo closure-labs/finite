@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: Run source checks or explicitly select Vintage images to build and qualify
+        description: Run checks, validate one Vintage image off main, or recover an existing candidate or pair on main
         type: choice
         default: checks-only
         options: [checks-only, finite-vintage-pair, finite-vintage, finite-vintage-dev]
@@ -30,12 +30,9 @@ on:
         type: boolean
         default: false
       qualify:
-        description: Force fresh Secure Boot tests on main, or boot one unpublished channel in a branch VM
+        description: Force fresh Secure Boot tests on resume, or boot one unpublished channel in a branch VM
         type: boolean
         default: false
-      prepare_run:
-        description: With finite-vintage-pair, prepare from qualified RUN_ID or RUN_ID/ATTEMPT at this main revision
-        type: string
       proposal_hash:
         description: With finite-vintage-pair, publish or resume an approved release manifest on main
         type: string
@@ -51,7 +48,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.event_name == 'pull_request_review' && format('finite-review-{0}', github.run_id) || github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && format('finite-main-{0}-{1}-{2}', github.sha, github.event_name, inputs.proposal_hash || inputs.prepare_run || inputs.target || 'checks-only') || format('finite-validation-{0}-{1}', github.ref, github.event_name == 'workflow_dispatch' && (inputs.diagnostic_security || inputs.qualify) && inputs.target || 'all') }}
+  group: ${{ github.event_name == 'pull_request_review' && format('finite-review-{0}', github.run_id) || github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && format('finite-main-{0}-{1}-{2}', github.sha, github.event_name, inputs.proposal_hash || inputs.target || 'checks-only') || format('finite-validation-{0}-{1}', github.ref, github.event_name == 'workflow_dispatch' && (inputs.diagnostic_security || inputs.qualify) && inputs.target || 'all') }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
 jobs:
@@ -81,10 +78,9 @@ jobs:
       pull-requests: read
     outputs:
       proposal: ${{ steps.target.outputs.proposal }}
-      release: ${{ steps.release.outputs.ready }}
-      checks: ${{ steps.release.outputs.checks || steps.target.outputs.checks || steps.impact.outputs.checks }}
-      nix: ${{ steps.release.outputs.nix || steps.target.outputs.nix || steps.impact.outputs.nix }}
-      profiles: ${{ steps.release.outputs.profiles || steps.target.outputs.profiles || steps.impact.outputs.profiles }}
+      checks: ${{ steps.target.outputs.checks || steps.impact.outputs.checks }}
+      nix: ${{ steps.target.outputs.nix || steps.impact.outputs.nix }}
+      profiles: ${{ steps.target.outputs.profiles || steps.impact.outputs.profiles }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -107,7 +103,6 @@ jobs:
         env:
           RELEASE_TARGET: ${{ inputs.target || 'checks-only' }}
           PROPOSAL_HASH: ${{ inputs.proposal_hash }}
-          PREPARE_RUN: ${{ inputs.prepare_run }}
           PACKET_REF: ${{ inputs.packet_ref }}
           FORCE_QUALIFY: ${{ inputs.qualify || false }}
           RESUME_RUN: ${{ inputs.resume_run || '' }}
@@ -117,14 +112,6 @@ jobs:
       - id: impact
         if: steps.target.outputs.selected != 'true'
         run: python3 scripts/ci/impact.py
-
-      - name: Select both images for an unpublished release version
-        id: release
-        if: github.event_name == 'workflow_dispatch' && github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && steps.target.outputs.publication_only != 'true' && steps.target.outputs.proposal == '' && inputs.target == 'finite-vintage-pair'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
-        run: python3 scripts/ci/release-readiness.py --build-selection
 
   docs:
     if: github.event_name != 'pull_request_review'
@@ -181,7 +168,7 @@ jobs:
           # existing read-only capability on the consuming step.
           GH_TOKEN: ${{ github.repository == 'closure-labs/finite' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.token || '' }}
         run: python3 scripts/ci/nix-checks.py
-      # Pushes validate sources. Building or releasing Vintage requires a manual dispatch.
+      # Only branch validation and exact candidate recovery select an image.
       - name: Select images from payload dependencies
         if: github.event_name == 'workflow_dispatch'
         id: selection
@@ -205,7 +192,11 @@ jobs:
   payload:
     name: Stage shared image payload
     needs: [impact, docs, checks]
-    if: needs.checks.outputs.images == 'true' && github.event_name == 'workflow_dispatch' && (inputs.resume_run || '') == '' && (inputs.resume_digest || '') == ''
+    if: >-
+      needs.checks.outputs.images == 'true' && github.event_name == 'workflow_dispatch' &&
+      startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main' &&
+      (inputs.target == 'finite-vintage' || inputs.target == 'finite-vintage-dev') &&
+      (inputs.resume_run || '') == '' && (inputs.resume_digest || '') == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -228,13 +219,6 @@ jobs:
       - uses: $/.github/actions/setup-nix
         with:
           job-profile: image
-      # A superseded main run otherwise builds the payload for about twenty
-      # minutes before the image job rejects it with this same check.
-      - name: Stop obsolete publication before the payload build
-        if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/bluebuild/qualification-preflight.py --revision "$GITHUB_SHA"
       - name: Materialize the shared image payload
         id: materialize
         uses: $/.github/actions/materialize-image-payload
@@ -260,7 +244,9 @@ jobs:
     name: Validate (${{ matrix.profile }})
     needs: [impact, docs, checks, payload]
     # An explicitly dispatched branch build can diagnose an unpublished image.
-    if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && needs.checks.outputs.images == 'true'
+    if: >-
+      github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/') &&
+      github.ref != 'refs/heads/main' && needs.checks.outputs.images == 'true' && needs.payload.result == 'success'
     permissions:
       contents: read
       pull-requests: read
@@ -296,9 +282,8 @@ jobs:
           needs.checks.result == 'success' && needs.checks.outputs.images == 'true' &&
           github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
           github.event_name == 'workflow_dispatch' &&
-          ((needs.payload.result == 'success' && (inputs.resume_run || '') == '' &&
-            (inputs.resume_digest || '') == '') || (needs.payload.result == 'skipped' &&
-            (inputs.resume_run || '') != '' && (inputs.resume_digest || '') != '')) }}
+          (inputs.target == 'finite-vintage' || inputs.target == 'finite-vintage-dev') &&
+          needs.payload.result == 'skipped' && inputs.resume_run != '' && inputs.resume_digest != '' }}
     permissions:
       contents: read
       packages: write
@@ -317,14 +302,9 @@ jobs:
     with:
       profile: ${{ matrix.profile }}
       channel: ${{ matrix.channel }}
-      force_qualification: ${{ inputs.qualify || needs.impact.outputs.release == 'true' }}
+      force_qualification: ${{ inputs.qualify || false }}
       resume_run: ${{ inputs.resume_run || '' }}
       resume_digest: ${{ inputs.resume_digest || '' }}
-      payload_artifact_id: ${{ needs.payload.outputs.artifact_id }}
-      payload_sha256: ${{ needs.payload.outputs.sha256 }}
-      payload_revision: ${{ needs.payload.outputs.revision }}
-      payload_run: ${{ needs.payload.outputs.run }}
-      payload_attempt: ${{ needs.payload.outputs.attempt }}
 
   gate:
     # A skipped review job must never satisfy the required CI gate context.
@@ -336,111 +316,12 @@ jobs:
     env:
       NEEDS: ${{ toJSON(needs) }}
       TRUSTED_PUBLICATION: ${{ github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}
-      RESUME_CANDIDATE: ${{ (inputs.resume_run || '') != '' || (inputs.resume_digest || '') != '' }}
+      RESUME_CANDIDATE: ${{ inputs.resume_run != '' && inputs.resume_digest != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: python3 scripts/ci/gate.py
-
-  prepare-release:
-    name: Prepare release / prepare
-    needs: [impact, gate, publish]
-    if: >-
-      ${{ !cancelled() && github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
-      github.event_name == 'workflow_dispatch' && inputs.target == 'finite-vintage-pair' &&
-      inputs.proposal_hash == '' && needs.impact.result == 'success' && needs.gate.result == 'success' &&
-      ((needs.impact.outputs.release == 'true' && needs.publish.result == 'success') ||
-       (inputs.prepare_run != '' && needs.publish.result == 'skipped')) }}
-    concurrency:
-      group: finite-release-set-preparation-${{ inputs.prepare_run || github.run_id }}
-      cancel-in-progress: false
-    runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    permissions:
-      contents: read
-      actions: read
-      pull-requests: read
-      packages: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
-    steps:
-      - name: Monitor hosted runner
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
-        with:
-          egress-policy: audit
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Check version and paired release readiness
-        id: readiness
-        env:
-          BUILD_RUN: ${{ inputs.prepare_run || github.run_id }}
-        run: python3 scripts/ci/release-readiness.py --build-run "$BUILD_RUN"
-      - uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
-        if: steps.readiness.outputs.ready == 'true'
-        with:
-          skip-if-available: "80G"
-      - uses: $/.github/actions/setup-nix
-        with:
-          job-profile: controller
-        if: steps.readiness.outputs.ready == 'true'
-      - name: Collect both qualified images and fresh scan evidence
-        if: steps.readiness.outputs.ready == 'true'
-        id: packet
-        env:
-          BUILD_RUN: ${{ steps.readiness.outputs.producer }}
-        run: |
-          nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/prepare-release-set.py \
-            --build-run "$BUILD_RUN" --output-directory .bluebuild/release-set-packet
-      - name: Hash the qualified release products
-        if: steps.readiness.outputs.ready == 'true'
-        run: python3 scripts/ci/release_artifact.py .bluebuild/release-set-packet .bluebuild/release-product-manifest.json
-      - name: Retain qualified product manifest
-        if: steps.readiness.outputs.ready == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-set-manifest-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .bluebuild/release-product-manifest.json
-          include-hidden-files: true
-          if-no-files-found: error
-          retention-days: 90
-      - name: Show release review summary
-        if: steps.readiness.outputs.ready == 'true'
-        run: cat .bluebuild/release-set-packet/summary.md >> "$GITHUB_STEP_SUMMARY"
-      # Installation and cutover are separate operator steps. Until configured,
-      # this workflow prepares reviewable evidence and grants no release authority.
-      - name: Resolve scoped decision App identity
-        id: decision-app
-        if: steps.readiness.outputs.ready == 'true' && (vars.FINITE_REVIEW_APP_ID != '')
-        uses: $/.github/actions/review-app-token
-        with:
-          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
-          private-key: ${{ secrets.DECIDER_KEY }}
-          reason: Finite release proposal App
-          permissions: |
-            administration: read
-            members: read
-            actions: read
-            contents: write
-            pull-requests: write
-      - name: Propose the single official release approval
-        if: steps.readiness.outputs.ready == 'true' && (vars.FINITE_REVIEW_APP_ID != '')
-        env:
-          GH_TOKEN: ${{ steps.decision-app.outputs.token }}
-          REGISTRY_TOKEN: ${{ github.token }}
-          FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
-          FINITE_REVIEW_APP_ID: ${{ vars.FINITE_REVIEW_APP_ID }}
-        run: |
-          nix develop --file lib/ci-tools.nix release --command bash <<'PROPOSE'
-          set -euo pipefail
-          printf '%s' "$REGISTRY_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          trap 'oras logout ghcr.io >/dev/null 2>&1 || true' EXIT
-          python3 scripts/ci/decision-controller.py propose --kind release-set \
-            --packet-directory .bluebuild/release-set-packet \
-            --proposal .bluebuild/release-set-packet/release-set-proposal.json
-          PROPOSE
 
   release-prepare:
     name: Publish release / prepare
@@ -451,7 +332,7 @@ jobs:
     if: >-
       ${{ !cancelled() && github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
       github.event_name == 'workflow_dispatch' && inputs.target == 'finite-vintage-pair' &&
-      inputs.prepare_run == '' && inputs.proposal_hash != '' &&
+      inputs.proposal_hash != '' &&
       needs.impact.result == 'success' && needs.gate.result == 'success' &&
       needs.impact.outputs.proposal == inputs.proposal_hash }}
     concurrency:
@@ -595,7 +476,7 @@ jobs:
     if: >-
       ${{ !cancelled() && github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
       github.event_name == 'workflow_dispatch' && inputs.target == 'finite-vintage-pair' &&
-      inputs.prepare_run == '' && inputs.proposal_hash != '' &&
+      inputs.proposal_hash != '' &&
       needs.release-prepare.result == 'success' &&
       needs.release-prepare.outputs.proposal_hash == inputs.proposal_hash }}
     concurrency:
@@ -707,7 +588,7 @@ jobs:
     if: >-
       ${{ !cancelled() && github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
       github.event_name == 'workflow_dispatch' && inputs.target == 'finite-vintage-pair' &&
-      inputs.prepare_run == '' && inputs.proposal_hash != '' &&
+      inputs.proposal_hash != '' &&
       needs.release-prepare.result == 'success' && needs.release-sign.result == 'success' &&
       needs.release-prepare.outputs.proposal_hash == inputs.proposal_hash }}
     concurrency:
