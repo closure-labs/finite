@@ -344,7 +344,6 @@ def main():
         plan = product_plan([])
     selected = plan['profiles']
     plan['profiles'] = [profile for profile in selected if profile in PROFILES]
-    plan['native_profiles'] = [profile for profile in selected if profile in NATIVE_PRODUCTS]
     with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
         for name, value in plan.items():
             print(f'{name}={json.dumps(value, separators=(",", ":"))}', file=output)
@@ -352,7 +351,7 @@ def main():
         summary.write('### Selected checks\n\nDocumentation checks run for every change.\n\n')
         summary.write(f'- Nix/runtime checks: {"run" if plan["checks"] else "skip"}\n')
         summary.write(f'- Compare Nix payloads: {"yes" if plan["nix"] else "no"}\n')
-        summary.write(f'- Products selected by paths: {", ".join(selected) or "none"}\n')
+        summary.write(f'- Profiles affected by source changes: {", ".join(selected) or "none"}\n')
 
 
 if __name__ == '__main__':

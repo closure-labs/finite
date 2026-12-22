@@ -376,6 +376,7 @@ class Selection(unittest.TestCase):
 
     def test_detection_error_runs_full_checks(self):
         output = run_script('impact.py', {}, GITHUB_EVENT_NAME='push')
+        self.assertEqual(set(output), {'checks', 'nix', 'profiles'})
         self.assertEqual(output['checks'], 'true')
         self.assertEqual(json.loads(output['profiles']), sorted(impact.PROFILES))
 

@@ -711,8 +711,12 @@ touch scanned
                 impact.main()
             outputs = dict(line.split('=', 1) for line in Path('output').read_text().splitlines())
             self.assertEqual({k: json.loads(v) for k, v in outputs.items()}, {
-                'checks': True, 'nix': nix, 'profiles': list(profiles), 'native_profiles': list(native),
+                'checks': True, 'nix': nix, 'profiles': list(profiles),
             })
+            # Continue reporting affected Native sources without selecting them for production.
+            affected = ', '.join(sorted((*profiles, *native))) or 'none'
+            self.assertEqual(Path('summary').read_text().splitlines()[-1],
+                             '- Profiles affected by source changes: ' + affected)
 
         with tempfile.TemporaryDirectory() as temporary, contextlib.chdir(temporary):
             subprocess.run(['git', 'init', '-q'], check=True)
