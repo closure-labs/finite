@@ -411,15 +411,20 @@ on the exact candidate in qualification.
 GNOME uses keyless signing. [Verify the workflow identity, issuer, qualification and vendor digest](dakota-physical-pilot.md#update-a-native-pilot).
 
 The `cosign.pub` trust key and container policy below belong to Vintage and
-Native. For retained Vintage candidates, [Build Finite](../.github/workflows/build.yml)
-still forwards `COSIGN_PRIVATE_KEY` and `COSIGN_PASSWORD` to the
-[reusable publication workflow](../.github/workflows/publication.yml).
-Only the signing step reads those secrets. Its job uses the main-only
-`image-signing` environment. Vintage release assets use the separate
-main-only `release` environment. Review secret names and scopes in both
-environments and the caller before removing any shared copy. Never print
-the values. An environment secret takes precedence over a
-[passed secret with the same name](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-inputs-and-secrets-in-a-reusable-workflow).
+Native. For retained Vintage candidates, keep `COSIGN_PRIVATE_KEY` in the
+main-only `image-signing` environment. The separate main-only `release`
+environment holds the key for Vintage release assets. If the key is encrypted,
+configure `COSIGN_PASSWORD` in each signing environment too. A repository
+copy is unnecessary.
+
+[Build Finite](../.github/workflows/build.yml) must still
+[pass the secrets by name](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-inputs-and-secrets-in-a-reusable-workflow)
+to the [reusable workflow](../.github/workflows/publication.yml). Without
+that mapping GitHub supplies an empty value, even for an environment secret.
+The signer receives the environment value only at its signing step.
+Declaring the key required checks the mapping. The signer also rejects a
+missing key or a public key that differs from `cosign.pub` before signing.
+Check secret names and scopes without printing values.
 
 Verify a published digest from a trusted checkout.
 

@@ -610,6 +610,37 @@ if sys.argv[1] == 'systemd-run':
 
 
 class PublicationBoundary(unittest.TestCase):
+    def test_signing_secret_references_stay_in_the_two_protected_steps(self):
+        # The reusable job needs the named workflow_call mapping even when
+        # the values exist only in the protected environment.
+        keys = ('COSIGN_PRIVATE_KEY', 'COSIGN_PASSWORD')
+        for workflow, job, environment, profile in (
+                ('publication', 'sign', 'image-signing', 'image-signing'),
+                ('build', 'release-sign', 'release', 'release-signing')):
+            with self.subTest(workflow=workflow):
+                config = yaml.safe_load((ROOT / f'.github/workflows/{workflow}.yml').read_text())
+                jobs = config['jobs']
+                signer = jobs[job]
+                self.assertEqual(signer['environment'], environment)
+                steps = [step for step in signer['steps']
+                         if f'finite-ci-secrets-run {profile} --' in step.get('run', '')]
+                self.assertEqual(len(steps), 1)
+                step, = steps
+                for key in keys:
+                    expected = '${{ secrets.' + key + ' }}'
+                    self.assertEqual(step['env'].pop(key), expected)
+                    if workflow == 'build':
+                        self.assertEqual(jobs['publish']['secrets'].pop(key), expected)
+                    else:
+                        self.assertEqual(config[True]['workflow_call']['secrets'].pop(key),
+                                         {'required': key == 'COSIGN_PRIVATE_KEY'})
+                # The signing command itself reads the variables by name.
+                command = step.pop('run')
+                self.assertNotIn('secrets.', command.casefold())
+                remaining = json.dumps(config).upper()
+                for key in keys:
+                    self.assertNotIn(key, remaining)
+
     def test_only_the_isolated_signer_receives_the_key(self):
         publication = yaml.safe_load((ROOT / '.github/workflows/publication.yml').read_text())['jobs']
         image = (ROOT / '.github/workflows/image.yml').read_text()
