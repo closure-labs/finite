@@ -106,8 +106,9 @@ memory. Keep AppArmor and the Nix sandbox enabled.
 bash tests/integration/gnome-homebrew.sh
 ```
 
-Bubblewrap gives the test its own home, temporary files and network
-namespace. The script extracts the image's Homebrew seed into that home,
+Bubblewrap gives the test a private home at `/home/qa`, temporary files
+and a separate network namespace. The script extracts the image's Homebrew
+seed into a disposable `/home/linuxbrew/.linuxbrew` inside the sandbox,
 installs a checksummed local formula and verifies the receipt, link and
 command output. The test discards the temporary prefix on exit. It does
 not exercise your existing prefix, remote bottles or Brew's own build

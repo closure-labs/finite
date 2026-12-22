@@ -2,8 +2,9 @@
 
 The [offline verifier](../scripts/ci/dakota_verify_closures.py) compares
 the active Home Manager generation and its Nix store paths after first login
-in the community and Determinate Nix test VMs. It reads six original Actions
-ZIPs in memory without extracting files or contacting GitHub.
+in the community and Determinate Nix test VMs. It also reports the AppArmor
+and desktop checks recorded for each provider. It reads six original
+Actions ZIPs in memory without extracting files or contacting GitHub.
 
 ## Save the evidence
 
@@ -26,19 +27,22 @@ as a JSON array in `trusted/artifacts.json`. Keep `name`, `id`, `size_in_bytes`,
 `digest` and `workflow_run`. Preserve that metadata separately. A digest
 supplied only by the sender of the ZIPs cannot establish their origin.
 
-From a trusted checkout, use GitHub CLI and jq. This example uses the
-[qualification](https://github.com/closure-labs/finite/actions/runs/50771938360)
-for the [published pilot](https://github.com/closure-labs/finite/releases/tag/finite-gnome-pilot-50771938360-1).
-For another run, replace the run, attempt, head and Foundation revision.
+Use GitHub CLI and jq from a trusted checkout. The example selects the
+[qualification for #832](https://github.com/closure-labs/finite/actions/runs/50965123044).
+For the [December 21 pilot](https://github.com/closure-labs/finite/releases/tag/finite-gnome-pilot-50771938360-1),
+use [run 50771938360](https://github.com/closure-labs/finite/actions/runs/50771938360)
+and head `da176871ee45d2831adc39306a4745cf36f88647` instead. Both runs used
+attempt 1 and the same Foundation revision. Qualification alone does not
+establish which pilot is published.
 After expiry, use previously saved ZIPs and trusted metadata or choose
 another complete attempt.
 
 ```bash
 set -euo pipefail
 repo=closure-labs/finite
-run=50771938360
+run=50965123044
 attempt=1
-head=da176871ee45d2831adc39306a4745cf36f88647
+head=b41151ea2f74eb29660b078b8d52d4ff71aff8b9
 foundation=7350db496c229ecc82cf4bdb2fc2b09824180da2
 evidence=$(mktemp -d)
 mkdir "$evidence/trusted" "$evidence/qualification"
@@ -87,16 +91,27 @@ supply the corresponding identifiers.
 python3 scripts/ci/dakota_verify_closures.py "$evidence/qualification" \
   --artifacts "$evidence/trusted/artifacts.json" --run "$run" --attempt "$attempt" \
   --head "$head" --foundation "$foundation" >"$evidence/comparison.json"
-jq '{schema, commonPathCount, storeComparedPathCount,
+jq '{schema, stockSchema, commonPathCount, storeComparedPathCount,
      differences: (if .schema == 2 then (.storeMismatches | length) else null end),
-     providers: (.providers | map_values({pathCount, unique: (.onlyPaths | length)}))}' \
+     providers: (.providers | map_values({pathCount, unique: (.onlyPaths | length), desktopAppArmor}))}' \
   "$evidence/comparison.json"
 ```
 
-The published example used schema 2. Both guests had 1,121 paths, all
-shared. All 1,121 store records matched, with no provider-only paths.
-For schema 1, the absence of a difference count cannot establish byte
-equality.
+Both runs used Home Manager inventory `schema` 2. In each run the two
+guests shared all 1,121 paths and the corresponding store records matched.
+The stock receipt uses a separate `stockSchema`. Check each provider's
+`desktopAppArmor` for the probes that ran under the installed policy.
+
+- The December 21 pilot used stock schema 4. Both providers recorded
+  enforcement, zero relevant denials, Neovim from Home Manager, Flatpak
+  inventory and Homebrew discovery.
+- The #832 qualification used stock schema 5. Both providers also recorded
+  `flatpakLaunch` and `homebrewInstall`. The [desktop probes](application-sources.md#what-the-iso-tests-cover)
+  launched a Flatpak in a Wayland session and installed and ran a local
+  formula in a disposable Homebrew prefix.
+
+An omitted probe provides no evidence for that operation. A successful
+probe does not establish confinement of individual applications.
 
 The verifier checks each archive against GitHub's digest, compares the
 preparation and final package, then binds each path list to its stock

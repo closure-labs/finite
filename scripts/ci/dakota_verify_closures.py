@@ -98,6 +98,8 @@ def verify(args):
     combined = object_json(package[FINAL])
     require(type(combined['schema']) is int, 'Invalid final qualification schema')
     providers.validate(combined, receipt, attempt, historical_closures=True)
+    # Validation requires a common stock schema independent of the Home Manager inventory format.
+    stock_schema = combined['providers']['community']['stock']['result']['schema']
     require(len({targets['stock']['result']['desktop']['bootID'] for targets in combined['providers'].values()})
             == len(providers.PROVIDERS), 'Providers reused the same desktop boot')
     details, paths, stores = {}, {}, {}
@@ -107,7 +109,8 @@ def verify(args):
                                                         files['stock-' + provider][STOCK], stock)
         if store is not None:
             stores[provider] = store
-        details[provider] = dict(generation=generation, pathCount=len(paths[provider]))
+        details[provider] = dict(generation=generation, pathCount=len(paths[provider]),
+                                 desktopAppArmor=stock['result']['desktop']['foundation']['apparmor'])
     require(not stores or stores.keys() == paths.keys(), 'Guest inventories must use the same schema')
     common = paths['community'] & paths['determinate']
     for provider, group in paths.items():
@@ -115,7 +118,7 @@ def verify(args):
     report = dict(schema=2 if stores else 1, scope='installed-vm-home-manager-path-comparison', authorizesPublication=False,
                   runId=str(args.run), runAttempt=str(attempt), sourceRevision=args.revision,
                   foundationRevision=args.foundation, isoSha256=combined['isoSha256'], kitSha256=combined['kitSha256'],
-                  providers=details, commonPathCount=len(common), commonPaths=sorted(common))
+                  stockSchema=stock_schema, providers=details, commonPathCount=len(common), commonPaths=sorted(common))
     if stores:
         mismatches = {}
         for path in report['commonPaths']:

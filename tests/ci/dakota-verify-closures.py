@@ -74,6 +74,43 @@ class GuestEvidence(unittest.TestCase):
         home = json.loads(files[verifier.HOME])
         files[verifier.HOME] = encode(dict(home, schema=2, paths=sorted(store), pathCount=len(store), store=store))
 
+    def update_desktop(self, provider, schema, policy):
+        stock = self.combined['providers'][provider]['stock']
+        stock['result']['schema'] = schema
+        stock['result']['desktop']['foundation']['apparmor'] = policy
+        self.files['qualification'][verifier.FINAL] = encode(self.combined)
+        raw = encode(stock)
+        self.files['stock-' + provider][verifier.STOCK] = raw
+        files = self.files['home-closure-' + provider]
+        home = json.loads(files[verifier.HOME])
+        files[verifier.HOME] = encode(dict(home, stockQualificationSha256=hashlib.sha256(raw).hexdigest()))
+
+    def test_desktop_evidence_reports_only_the_probes_in_each_stock_schema(self):
+        basic = dict(enforcing=True, denials=0, nixpkgs=True, flatpak=True, homebrew=True)
+        for provider in ('community', 'determinate'):
+            self.add_store(provider, {GENERATION: entry(GENERATION, LIBRARY), LIBRARY: entry(LIBRARY)})
+        for schema, expected in [(5, dict(basic, flatpakLaunch=True, homebrewInstall=True)), (4, basic)]:
+            with self.subTest(schema=schema):
+                if schema == 4:
+                    for provider in ('community', 'determinate'):
+                        self.update_desktop(provider, schema, expected)
+                result = self.verify()
+                self.assertEqual(result['schema'], 2)
+                self.assertEqual(result['stockSchema'], schema)
+                self.assertIs(result['authorizesPublication'], False)
+                for provider in ('community', 'determinate'):
+                    self.assertEqual(result['providers'][provider]['desktopAppArmor'], expected)
+
+    def test_inconsistent_or_failed_desktop_probes_cannot_be_reported(self):
+        policy = self.combined['providers']['community']['stock']['result']['desktop']['foundation']['apparmor']
+        for field, value in [('enforcing', False), ('denials', 1), ('flatpakLaunch', False), ('homebrewInstall', 1)]:
+            self.update_desktop('community', 5, {**policy, field: value})
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'AppArmor'):
+                self.verify()
+        self.update_desktop('community', 4, dict(enforcing=True, denials=0, nixpkgs=True, flatpak=True, homebrew=True))
+        with self.assertRaisesRegex(ValueError, 'mixed stock'):
+            self.verify()
+
     def test_same_or_different_closures_are_observations_only(self):
         result = self.verify()
         self.assertEqual(result['schema'], 1)

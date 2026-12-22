@@ -399,14 +399,22 @@ Bubblewrap network namespace and run Brew's prefix and version commands.
 On the separate desktop boot, the regular user also runs an
 [isolated Flatpak with Wayland](application-sources.md#launch-an-isolated-flatpak-offline)
 and [installs a local formula](application-sources.md#install-a-local-homebrew-formula-offline).
-The VM checks for relevant kernel and audit denials before reporting success.
-An unreadable, empty or incomplete audit log fails the check.
+The VM reads the combined kernel and audit journal for this boot. It fails
+if the journal cannot be synchronized or read, the combined query returns
+no entries, or it finds relevant denials, reported audit loss or a backlog
+limit warning. Unreported gaps can go undetected.
 These checks do not prove that every application is confined or that a
 Flathub download, graphical portal or third-party formula works. Test your
 chosen app and formula on the pilot. Keep AppArmor and Nix sandboxing
-enabled. For a failure, inspect `sudo journalctl -b -u apparmor.service`
-and `sudo journalctl -k -b -g 'apparmor='` locally. Remove private paths,
-usernames and keys from any report.
+enabled. For a failure, inspect both journal sources locally.
+
+```bash
+sudo journalctl -b -u apparmor.service
+sudo journalctl -b -g 'apparmor=|avc:[[:space:]]+denied|audit_lost=|backlog limit exceeded' \
+  _TRANSPORT=kernel + _TRANSPORT=audit
+```
+
+Remove private paths, usernames and keys from any report.
 
 ## Update a native pilot
 
