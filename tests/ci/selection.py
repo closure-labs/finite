@@ -141,7 +141,7 @@ class Selection(unittest.TestCase):
             'files/system/usr/libexec/finite/example': common,
             'recipes/finite-dev.yml': {'finite-dev'},
             'recipes/finite-native-dev.yml': {'finite-native-dev'},
-            '.github/workflows/build.yml': native,
+            '.github/workflows/build.yml': set(),
             '.github/workflows/image.yml': common,
             '.github/workflows/native-production-validation.yml': set(),
             'scripts/native-installer/validation-guest.py': native,
@@ -162,28 +162,11 @@ class Selection(unittest.TestCase):
         shipped = 'files/system/etc/example'
         self.assertEqual(set(impact.product_plan([shipped], {shipped})['profiles']), common)
 
-    def test_checkout_workflow_selects_native_only_if_producers_change(self):
-        workflow = ('env: {BOOT: one}\njobs:\n  native-root: {uses: image.yml}\n'
-                    '  native-seal: {steps: [{run: seal}]}\n  publish: {steps: [{run: upload}]}\n')
-        base, head = 'a' * 40, 'b' * 40
-        event = {'before': base, 'after': head}
-        path = image_identity.NATIVE_BUILD
-        for edited, selected in ((workflow.replace('run: upload', 'run: release'), False),
-                                 (workflow + '# formatting\n', False),
-                                 (workflow.replace('BOOT: one', 'BOOT: two'), True),
-                                 (workflow.replace('run: seal', 'run: other'), True),
-                                 (workflow.replace('image.yml', 'other.yml'), True),
-                                 ('jobs: {}', True)):
-            with self.subTest(edited=edited), unittest.mock.patch.dict(os.environ, GITHUB_SHA=head), \
-                    unittest.mock.patch.object(impact.subprocess, 'check_output', side_effect=[workflow, edited]) as git:
-                changed = impact.native_workflow_changed('push', event, [path])
-                plan = impact.product_plan([path, 'scripts/ci/release_scans.py'], native_jobs_changed=changed)
-                self.assertEqual(set(plan['profiles']), image_identity.NATIVE_PRODUCTS if selected else set())
-                self.assertEqual([call.args[0][-1] for call in git.call_args_list], [base + ':' + path, head + ':' + path])
-        with unittest.mock.patch.object(impact.subprocess, 'check_output') as git:
-            self.assertFalse(impact.native_workflow_changed('push', event, ['docs/example.md']))
-            self.assertTrue(impact.native_workflow_changed('schedule', {}, [path]))
-            git.assert_not_called()
+    def test_retired_native_producers_cannot_issue_new_image_identities(self):
+        # Archived producer definitions are tested in image-identity.py.
+        for profile in image_identity.NATIVE_PRODUCTS:
+            with self.subTest(profile=profile), self.assertRaisesRegex(ValueError, 'producer definitions'):
+                image_identity.identity(profile, ROOT, '/nix/store/test-payload.drv')
 
     def test_release_evidence_and_native_helpers_take_their_own_routes(self):
         scanner = 'scripts/ci/release_scans.py'
@@ -502,18 +485,13 @@ class Payloads(unittest.TestCase):
         self.assertEqual(output['images'], 'true')
         self.assertEqual({row['profile'] for row in json.loads(output['matrix'])['include']}, set(impact.PROFILES))
 
-    def test_manual_native_stable_does_not_add_vintage_jobs_or_emit_a_channel(self):
-        output = run_script('payloads.py', {}, GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_SHA='a' * 40,
-                            IMPACT=json.dumps({'nix': 'false', 'profiles': '[]',
-                                               'native_profiles': '["finite-native"]'}))
-        self.assertEqual(set(output), {'images', 'matrix'})
-        self.assertEqual(output['images'], 'false')
-        self.assertEqual(json.loads(output['matrix']), {'include': []})
-
-    def test_native_dev_payloads_are_rejected_even_with_a_valid_dispatch_event(self):
-        with self.assertRaises(subprocess.CalledProcessError):
-            run_script('payloads.py', {}, GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_SHA='a' * 40,
-                       IMPACT=json.dumps({'nix': 'false', 'profiles': '[]', 'native_profiles': '["finite-native-dev"]'}))
+    def test_native_payloads_are_rejected_even_with_a_valid_dispatch_event(self):
+        for profile in image_identity.NATIVE_PRODUCTS:
+            for field in ('native_profiles', 'profiles'):
+                values = {'nix': 'false', 'profiles': '[]', field: json.dumps([profile])}
+                with self.subTest(profile=profile, field=field), self.assertRaises(subprocess.CalledProcessError):
+                    run_script('payloads.py', {}, GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_SHA='a' * 40,
+                               IMPACT=json.dumps(values))
 
     def test_check_only_outputs_an_empty_matrix(self):
         for event in ('push', 'workflow_dispatch'):
@@ -599,15 +577,21 @@ class Gate(unittest.TestCase):
                     bad[job]['result'] = result
                     self.assertTrue(gate.failures(bad, False, event))
 
-    def test_native_only_main_still_requires_shared_payload(self):
-        needs = self.needs(True, [], publish=True)
-        needs['checks']['outputs']['native_channel'] = 'finite-native'
-        self.assertTrue(gate.failures(needs, True, 'workflow_dispatch'))
-        needs['payload']['result'] = 'success'
-        self.assertEqual(gate.failures(needs, True, 'workflow_dispatch'), [])
-        for unsupported in ('finite-native-dev', 'invalid'):
-            needs['checks']['outputs']['native_channel'] = unsupported
-            self.assertTrue(gate.failures(needs, True, 'workflow_dispatch'))
+    def test_native_dispatches_fail_even_on_protected_main(self):
+        for profile in image_identity.NATIVE_PRODUCTS:
+            for output in ('channel', 'impact', 'matrix'):
+                with self.subTest(profile=profile, output=output):
+                    needs = self.needs(True, [], publish=True)
+                    selection = needs['checks']['outputs']
+                    if output == 'channel':
+                        selection['native_channel'] = profile
+                    elif output == 'impact':
+                        needs['impact']['outputs']['native_profiles'] = json.dumps([profile])
+                    else:
+                        selection['matrix'] = json.dumps({'include': [{'profile': profile, 'channel': profile}]})
+                        selection['images'] = 'true'
+                        needs['payload']['result'] = needs['publish']['result'] = 'success'
+                    self.assertTrue(gate.failures(needs, True, 'workflow_dispatch'))
 
     def test_unknown_events_and_premerge_publication_fail_closed(self):
         for event in ('', 'pull_request_target', 'workflow_run', 'schedule', 'unknown'):

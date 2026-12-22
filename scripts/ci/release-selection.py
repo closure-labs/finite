@@ -58,7 +58,7 @@ def select(event_name, target):
             return None  # Keep event-based impact selection for pushes and reviews.
         raise ValueError('Explicit release targets require workflow_dispatch')
     if target == CHECKS_ONLY:
-        return {'checks': True, 'nix': False, 'profiles': [], 'native_profiles': []}
+        return {'checks': True, 'nix': False, 'profiles': []}
     if target == VINTAGE_PAIR:
         return {'checks': True, 'nix': False, 'profiles': sorted(ACTIVE_PROFILES)}
     # All Nix/runtime checks still run. With no revision diff to compare, select
@@ -130,13 +130,7 @@ def main():
                         os.environ.get('GITHUB_REPOSITORY', ''), os.environ.get('GITHUB_REF', ''))
     proposal, publication_only = release_route(os.environ)
     if publication_only:
-        plan = {'checks': False, 'nix': False, 'profiles': [], 'native_profiles': []}
-    elif target == 'finite-native':
-        if (os.environ['GITHUB_EVENT_NAME'] != 'workflow_dispatch'
-                or os.environ.get('GITHUB_REPOSITORY') != 'closure-labs/finite'
-                or os.environ.get('GITHUB_REF') != 'refs/heads/main'):
-            raise ValueError('Native qualification requires an explicit protected main dispatch')
-        plan = {'checks': True, 'nix': False, 'profiles': [], 'native_profiles': [target]}
+        plan = {'checks': False, 'nix': False, 'profiles': []}
     else:
         plan = select(os.environ['GITHUB_EVENT_NAME'], target)
     validate_resume(os.environ['GITHUB_EVENT_NAME'], target,

@@ -26,10 +26,12 @@
 
 ## Vintage and Native references
 
-These use different images, installer formats and update rules. Builds require
-manual dispatch. None of the channel switches below install GNOME.
+Vintage builds require manual dispatch. Native builds and publication have
+ended. Both retain daily audits of the signed public images. Moving to
+GNOME requires a [clean ISO installation](gnome-transition.md).
 
 - [Legacy installation and recovery](installation.md)
+- [Verify or withdraw a published Native Stable ISO](native-stable-promotion.md)
 - [Legacy workstation qualification](workstation-qualification.md)
 - [Release history](../CHANGELOG.md)
 

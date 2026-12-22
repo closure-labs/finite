@@ -2,7 +2,7 @@
 
 For Finite GNOME, follow the [Dakota pilot guide](dakota-physical-pilot.md)
 on spare hardware. The instructions below cover legacy images on x86-64 UEFI
-systems. Vintage and Native Stable builds run on demand and updates may pause.
+systems. Vintage builds run on demand. Native production has ended.
 Back up your system before testing GNOME. GNOME requires a clean ISO installation.
 
 For the OSTree edition, choose
@@ -74,19 +74,21 @@ channels. Finite no longer supports converting an OSTree workstation to
 Native. For Finite GNOME, verify your backup and follow the
 [clean ISO installation guide](gnome-transition.md).
 
-## Existing Native Dev installations
+## Existing Native installations
 
-Builds and ISO uploads for `finite-native-dev` have ended. The published tag
-remains in place and receives daily security audits. The installed system
-will receive no new image fixes through that tag. Keep your working deployment
-and recovery media. To move to Finite GNOME, [back up your data and prepare
-for a clean ISO installation](gnome-transition.md). Do not use `bootc switch`
-to convert the system.
+Builds, ISO uploads and tag updates for `finite-native` and `finite-native-dev`
+have ended. Both published tags remain in place and receive daily security
+audits. Installed systems will receive no new image fixes through those tags.
+
+Keep your working deployment and recovery media. You can still
+[verify a retained Native Stable ISO](native-stable-promotion.md#download-the-published-stable-iso).
+To move to Finite GNOME, [back up your data and prepare for a clean ISO
+installation](gnome-transition.md). Do not use `bootc switch` to convert the system.
 
 ## Update your system
 
-When a new Vintage or Native Stable image is available on your current
-channel, stage it, review it and reboot.
+When a new Vintage image is available on your current channel, stage it,
+review it and reboot.
 
 ```bash
 sudo bootc upgrade

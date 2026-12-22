@@ -1,61 +1,26 @@
-# Stable native promotion
+# Native Stable media and withdrawal
 
-## Configure the stable ISO transport
+Hosted production of Native Stable and Native Dev has ended. The signed
+`finite-native` and `finite-native-dev` tags still receive [daily security
+audits](security-review.md#find-a-waiting-decision). Build Finite no longer
+publishes new tags or media for these channels. To move to Finite GNOME,
+follow the [clean ISO installation guide](gnome-transition.md).
 
-Before enabling stable publication, a repository administrator provisions the
-`native-iso-publication` GitHub environment. Restrict deployments to the `main`
-branch and disable administrator bypass. Native Dev publication has ended.
+## Earlier publication records
 
-Generate a dedicated classic X25519 `age` identity in a directory accessible only
-to its custodian. With `age` 1.4 or newer, run `age-keygen -pq=false -o identity`
-and derive the public recipient with `age-keygen -y identity`. Set the repository
-Actions variable `FINITE_NATIVE_ISO_AGE_RECIPIENT` to the `age1…` recipient. Set
-the environment secret `FINITE_NATIVE_ISO_AGE_IDENTITY` to the single
-`AGE-SECRET-KEY-1…` line. Keep a secure recovery copy. Retain the old identity
-until any pending publication or withdrawal drill finishes before rotating the
-pair. Use separate identities for ISO transport and signing.
-
-Dispatch Build Finite on protected main with target `finite-native`. The run
-checks the public recipient and main-only environment policy before building the
-shared payload or Native root. It checks the private identity at publication.
-
-Qualification binds the signed UKI, registry image digest, independently
-imported composefs root, kernel, and ISO checksum to the same source revision
-and producer. It verifies graphical recovery unlock and Escape-to-details,
-stages the exact candidate against the signed stable predecessor, checks `/etc`, `/var`, and
-`/nix` through rollback, and rehearses the workstation Btrfs layout with the
-exact production ISO. Review the retained `migration-acceptance.json` and
-`verity-stress.json` alongside the fresh install and lifecycle reports.
-
-When the public `finite-native` tag is absent, the run uses the reviewed
-[bootstrap baseline](../sources/native-stable-predecessor.json) and requires
-its Finite OCI signature, matching native profile, distinct composefs root,
-and production boot certificate. Otherwise the run uses the tag's current
-immutable digest. Review new stable scan findings in their own maintainer proposal.
-After an accepted security decision changes main, dispatch from that revised
-protected source so the next run uses the current decisions.
-
-The protected run signs the exact digest after VM, migration and security
-qualification. Promotion verifies its signature and rechecks the current source,
-ISO and public predecessor before moving the tag. Qualification uploads
-only encrypted stable media. The publication runner decrypts it locally after
-admission, checks the qualified ISO and installation manifest, and records a
-durable publication intent. It uploads the official plaintext archive after
-verifying the public tag by digest.
-
-If the tag write succeeded and the publication job failed afterward, retry the
-failed job on the original run while the exact digest and source remain eligible.
-An already uploaded archive is checked against the original intent and reused.
-If the tag has moved or the source inputs have changed, prepare and qualify a new
-candidate. If security evidence expires, refresh it against the same sealed
-digest before another promotion attempt. A withdrawn or expired download stays
-unavailable on retry. If an earlier upload stopped after it started and the
-artifact is missing, the original run cannot publish that media again.
-[Release pipeline](ci-and-releases.md)
+The [former publication procedure](https://github.com/closure-labs/finite/blob/0f97b09c5dc0ba010f96e96187815b5935583686/docs/native-stable-promotion.md)
+describes the encrypted transfer between qualification and publication.
+Qualification checked the signed UKI, independently imported composefs root,
+Secure Boot, graphical unlock and rollback against the signed predecessor.
+Publication required the exact signed image digest, verified ISO and installation
+manifest. The publisher recorded its intent before moving the public tag
+and uploading the official archive. Preserve those receipts when investigating
+a previous release. Do not rerun an older publishing job to replace withdrawn
+or expired media.
 
 ## Download the published stable ISO
 
-Successful stable promotion records the official download in
+Successful stable promotion recorded the official download in
 `native-iso-publication.json`. Find it in
 `native-stable-iso-publication-<run>-<promotion-attempt>` on the same Build Finite
 run. The receipt identifies the exact download artifact, its archive digest, the
@@ -63,27 +28,17 @@ qualified ISO SHA-256 and the published OCI digest. The qualification and
 promotion attempts can differ when promotion reuses evidence from an earlier
 attempt of the same run.
 
-Sign in to GitHub to download the linked Actions artifact. Stable ISOs are
-retained for 30 days from upload. Check the extracted ISO against `SHA256SUMS`
-and compare its SHA-256 with the publication receipt before writing the media.
-The encrypted transfer expires separately after seven days.
-
-## Optional post-publication XPS checks
-
-Use the published image digest from `production-input.json` and the predecessor
-from `predecessor.image` in `production-lifecycle.json` in the same run. Verify
-the image signature and compare `sudo bootc status --json` with the predecessor
-before testing an upgrade on an XPS already running native. Set `image` to the
-verified digest reference, then run `sudo bootc switch --enforce-container-sigpolicy "$image"`.
-Check the staged digest and composefs root against the production evidence before
-rebooting. On the new deployment, check Secure Boot and both unlock paths, then
-run `sudo bootc rollback` and reboot to confirm the predecessor boots. Check any
-existing legacy boot path separately. Skip this upgrade test on OSTree hosts.
-Moving to Finite GNOME requires a [clean ISO installation](gnome-transition.md).
+Sign in to GitHub to download the linked Actions artifact if still available.
+The official archive had a 30-day retention window. The encrypted transfer
+expired separately after seven days. Match the original archive SHA-256
+with the publication receipt, then check the extracted ISO against
+`SHA256SUMS` and the ISO SHA-256 in that receipt. Verify the [image
+signature](ci-and-releases.md#image-signing) on the recorded OCI digest.
+Stop if the evidence is missing or any check fails.
 
 ## Revoke a published stable ISO
 
-After a manual Native stable build on protected main, the reconciler checks
+For an earlier Native Stable build on protected main, the reconciler checks
 for a published ISO even if the run failed or was cancelled. It skips known
 source-only, Vintage and historical Native Dev run titles. This includes
 the explicit `finite-vintage-pair` target. Older runs without a target in the
@@ -122,8 +77,8 @@ the original protected intent and verifies the uploaded bytes before proposing
 withdrawal. If GitHub retained the final receipt but reported its upload as
 failed or cancelled, use that receipt's attempt. The reconciler checks the
 receipt against the original intent and verifies the official archive before
-reusing it. If the failure happened before the archive upload, retry the original
-protected publication while its source and digest remain eligible.
+reusing it. If the failure happened before the archive upload, there is no
+hosted download to withdraw.
 
 Deletion permanently removes the hosted download. Copies already saved can
 still be used offline with their original signatures. Installed systems keep

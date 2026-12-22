@@ -46,25 +46,21 @@ class Resources(unittest.TestCase):
                              {'max-jobs': 1, 'cores': cores, 'eval-cores': cores})
         with self.assertRaisesRegex(ValueError, 'Unknown Nix resource mode'):
             resources.budget(4, 16 * resources.GIB, 'typo')
-        workflow = yaml.safe_load((ROOT / '.github/workflows/build.yml').read_text())
-        steps = workflow['jobs']['native-exact-media']['steps']
-        setup = next(step for step in steps if step.get('uses') == '$/.github/actions/setup-nix')
-        self.assertEqual(setup['with']['resource-mode'], 'native-qualification')
-        self.assertTrue(any('watch-memory.py python3 scripts/ci/vm_tools.py' in step.get('run', '') for step in steps))
 
-    def test_native_tools_use_the_locked_runtime_on_protected_main(self):
+    def test_gnome_qualification_retains_bounded_nix_and_vm_setup(self):
         workflows = ROOT / '.github/workflows'
-        producers = yaml.safe_load((workflows / 'native-qualification-inputs.yml').read_text())['jobs']
-        self.assertEqual(set(producers), {'runtime'})
-        runtime = producers['runtime']
-        self.assertIn("github.workflow_ref == 'closure-labs/finite/.github/workflows/build.yml@refs/heads/main'",
-                      runtime['if'])
-        self.assertNotIn('qualification/', runtime['if'])
-        runtime_steps = runtime['steps']
-        setup = next(step for step in runtime_steps if step.get('uses') == '$/.github/actions/setup-nix')
-        self.assertEqual(setup['with']['resource-mode'], 'native-qualification')
-        self.assertTrue(any('watch-memory.py python3 scripts/bluebuild/stage-bootc-runtime.py' in step.get('run', '')
-                            for step in runtime_steps))
+        self.assertFalse((workflows / 'native-qualification-inputs.yml').exists())
+        image = yaml.safe_load((workflows / 'image.yml').read_text())
+        self.assertNotIn('runtime_artifact_id', image[True]['workflow_call']['inputs'])
+        for step in image['jobs']['build']['steps']:
+            self.assertNotIn('stage-bootc-runtime.py', step.get('run', ''))
+        pilot = yaml.safe_load((workflows / 'dakota-pilot.yml').read_text())
+        for name in ('prepare', 'stock'):
+            steps = pilot['jobs'][name]['steps']
+            setup = next(step for step in steps if step.get('uses') == '$/.github/actions/setup-nix')
+            self.assertEqual(setup['with']['resource-mode'], 'native-qualification')
+            self.assertTrue(any('watch-memory.py bash scripts/dakota/qualify-hosted.sh' in step.get('run', '')
+                                for step in steps))
 
     def test_verify_rejects_ignored_settings_and_wrong_client(self):
         value = resources.budget(4, 16 * resources.GIB)

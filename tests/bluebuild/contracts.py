@@ -115,17 +115,18 @@ class BlueBuildContracts(unittest.TestCase):
         self.assertEqual((settings / 'disabled.preset').read_text(), 'disable kiri.service\n')
         self.assertEqual((settings / 'group.conf').read_text(), 'g kiri -\n')
 
-    def test_ostree_publication_and_native_signing_are_separate(self):
-        publication = read('.github/workflows/publication.yml')
-        self.assertEqual(publication['jobs']['build']['uses'], '$/.github/workflows/image.yml')
-        self.assertIs(publication['jobs']['build']['with']['publish'], True)
-        native = read('.github/workflows/build.yml')
-        root = native['jobs']['native-root']
-        self.assertEqual(root['uses'], '$/.github/workflows/image.yml')
-        self.assertIs(root['with']['publish'], True)
+    def test_only_vintage_profiles_can_reach_bluebuild_publication(self):
+        workflow = read('.github/workflows/build.yml')
+        self.assertEqual(workflow['env']['FINITE_CI_VARS'], '${{ toJSON(vars) }}')
+        self.assertNotIn('native-root', workflow['jobs'])
+        publication = read('.github/workflows/publication.yml')['jobs']['build']
+        self.assertEqual(publication['uses'], '$/.github/workflows/image.yml')
+        self.assertIs(publication['with']['publish'], True)
         for name in ('artifact_id', 'sha256', 'revision', 'run', 'attempt'):
-            self.assertEqual(root['with']['payload_' + name], '${{ needs.payload.outputs.' + name + ' }}')
-        self.assertEqual(native['env']['FINITE_CI_VARS'], '${{ toJSON(vars) }}')
+            key = 'payload_' + name
+            self.assertEqual(publication['with'][key], '${{ inputs.' + key + ' }}')
+            for job in ('images', 'publish'):
+                self.assertEqual(workflow['jobs'][job]['with'][key], '${{ needs.payload.outputs.' + name + ' }}')
         # A manual paired release always uses the two Vintage channels.
         import sys
         sys.path.insert(0, str(ROOT / 'scripts/ci'))

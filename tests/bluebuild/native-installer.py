@@ -841,74 +841,30 @@ class Media(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'distinct boot of the same production UKI'):
                     qualify([], Path('.'), Path('.'), 'recovery', proof, baseline)
 
-    def test_production_workflow_requires_protected_main_for_signing(self):
+    def test_native_build_and_signing_jobs_are_retired(self):
         import yaml
 
-        document = yaml.safe_load((ROOT / '.github/workflows/build.yml').read_text())
-        self.assertEqual(document['permissions'], {'contents': 'read'})
-        dispatch = document.get('on', document.get(True))['workflow_dispatch']
-        self.assertNotIn('graphical_unlock', dispatch['inputs'])
-        jobs = {name.removeprefix('native-'): job for name, job in document['jobs'].items()
-                if name.startswith('native-')}
-        for name in ('root', 'seal', 'exact-media', 'security', 'attest', 'registry-sign', 'stable-promote'):
-            self.assertIn("github.ref == 'refs/heads/main'", jobs[name]['if'])
-        seal = jobs['seal']
-        self.assertEqual(seal['environment'], 'boot-signing')
-        self.assertIn('native-root', seal['needs'])
-        self.assertIn("needs.native-root.result == 'success'", seal['if'])
-        self.assertIn("github.event_name == 'workflow_dispatch'", seal['if'])
-        self.assertNotIn('uses', seal)
-        secret_steps = [(name, step['name'], key) for name, job in jobs.items()
-                        for step in job.get('steps', []) for key, value in step.get('env', {}).items()
-                        if 'secrets.' in value]
-        self.assertEqual(secret_steps, [
-            ('seal', 'Seal native archive with scoped production key', 'FINITE_BOOT_SIGNING_KEY'),
-            ('registry-sign', 'Sign only the independently accepted immutable digest', 'COSIGN_PRIVATE_KEY'),
-            ('registry-sign', 'Sign only the independently accepted immutable digest', 'COSIGN_PASSWORD'),
-            ('stable-promote', 'Decrypt and verify the authorized exact ISO locally', 'FINITE_NATIVE_ISO_AGE_IDENTITY'),
-        ])
-        triggers = document.get('on', document.get(True))
+        workflows = ROOT / '.github/workflows'
+        build = yaml.safe_load((workflows / 'build.yml').read_text())
+        self.assertEqual(build['permissions'], {'contents': 'read'})
+        triggers = build.get('on', build.get(True))
         self.assertNotIn('schedule', triggers)
-        self.assertIn('workflow_dispatch', triggers)
-        self.assertNotIn('promote', jobs)
-        for name, job in jobs.items():
-            self.assertIn("needs.checks.outputs.native_channel == 'finite-native'", job['if'], name)
-            self.assertNotIn('finite-native-dev', job['if'], name)
-            self.assertIn("github.event_name == 'workflow_dispatch'", job['if'], name)
-            self.assertNotIn("github.event_name == 'schedule'", job['if'], name)
-            self.assertNotIn("github.event_name == 'push'", job['if'], name)
-        self.assertIn('finite-native-candidate-', jobs['root']['concurrency']['group'])
-        self.assertNotIn('concurrency', seal)
-        self.assertIn('needs.checks.outputs.native_channel', jobs['stable-promote']['concurrency']['group'])
-        signer = jobs['registry-sign']
-        self.assertEqual(signer['needs'], ['checks', 'native-seal', 'native-exact-media', 'native-security', 'native-attest'])
-        self.assertEqual(signer['environment'], 'image-signing')
-        self.assertLess(next(i for i, step in enumerate(signer['steps']) if 'native-publication.py' in step.get('run', '')),
-                        next(i for i, step in enumerate(signer['steps']) if 'COSIGN_PRIVATE_KEY' in step.get('env', {})))
-        self.assertIn('native-registry-sign', jobs['stable-promote']['needs'])
-        for job in (signer, jobs['stable-promote']):
-            review = next(step for step in job['steps'] if step.get('id') == 'review-token')
-            admission = next(step for step in job['steps'] if 'native-publication.py' in step.get('run', ''))
-            self.assertLess(job['steps'].index(review), job['steps'].index(admission))
-            self.assertIn('steps.review-token.outputs.token', admission['env']['GH_TOKEN'])
-        self.assertNotIn('always()', jobs['stable-promote']['if'])
-        upload = next(step['run'] for step in seal['steps'] if 'skopeo' in step.get('run', '')
-                      and 'copy --preserve-digests' in step['run'])
-        self.assertIn('python3 scripts/bluebuild/native_oci.py', upload)
-        self.assertIn('candidate-sealed-$PROFILE-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT', upload)
-        self.assertIn('--digestfile "$RUNNER_TEMP/native-uploaded-digest" "$layout" "docker://$stage"', upload)
-        inspect = next(step['run'] for step in seal['steps'] if 'inspect-built.sh' in step.get('run', ''))
-        self.assertIn('true "$(cat "$RUNNER_TEMP/native-uploaded-digest")"', inspect)
-        self.assertEqual(jobs['exact-media']['needs'], ['checks', 'native-tools', 'native-root', 'native-seal'])
-        consumer = next(step for step in jobs['exact-media']['steps'] if 'hosted-production.sh' in step.get('run', ''))
-        self.assertEqual(consumer['env']['DIGEST'], '${{ needs.native-seal.outputs.digest }}')
-        self.assertEqual(consumer['env']['SEAL_ARTIFACT'], '${{ needs.native-seal.outputs.evidence }}')
-        self.assertEqual(consumer['env']['SOURCE_REVISION'], '${{ needs.native-root.outputs.source_revision }}')
-        self.assertEqual(consumer['env']['GRAPHICAL_UNLOCK'], 'true')
-        self.assertNotIn('GRAPHICAL_UNLOCK', jobs['seal']['env'])
-        self.assertEqual(jobs['exact-media']['permissions']['packages'], 'read')
-        self.assertNotIn('secrets', jobs['exact-media'])
-        self.assertNotIn('always()', jobs['exact-media']['steps'][-1].get('if', ''))
+        inputs = triggers['workflow_dispatch']['inputs']
+        self.assertNotIn('graphical_unlock', inputs)
+        self.assertTrue({'finite-native', 'finite-native-dev'}.isdisjoint(inputs['target']['options']))
+        self.assertFalse(any(name.startswith('native-') for name in build['jobs']))
+        self.assertNotIn('native_channel', build['jobs']['checks']['outputs'])
+
+        # GNOME still signs its UKI on protected main. No other workflow
+        # should resolve the boot key or sign a Native image.
+        signers = [path.name for path in workflows.glob('*.yml') if 'FINITE_BOOT_SIGNING_KEY' in path.read_text()]
+        self.assertEqual(signers, ['dakota-uki-candidate.yml'])
+        signer = yaml.safe_load((workflows / signers[0]).read_text())['jobs']['sign']
+        self.assertEqual(signer['environment'], 'boot-signing')
+        for guard in ("github.ref == 'refs/heads/main'", 'github.ref_protected', "github.event_name == 'workflow_dispatch'"):
+            self.assertIn(guard, signer['if'])
+        [sign] = [step for step in signer['steps'] if 'FINITE_BOOT_SIGNING_KEY' in step.get('env', {})]
+        self.assertIn('--profile finite-dakota-foundation', sign['run'])
 
     def test_native_receipts_follow_successful_producers_across_partial_retries(self):
         attempt = runpy.run_path(str(self.directory / 'artifact-attempt.py'))['producer_attempt']
@@ -919,16 +875,6 @@ class Media(unittest.TestCase):
                         'image-finite-native-dev-11-2', 'image-finite-native-10-1', 'image-finite-native-dev-10-01'):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 attempt(invalid, 'image-finite-native-dev', '10', '3')
-
-        import yaml
-        build = yaml.safe_load((ROOT / '.github/workflows/build.yml').read_text())['jobs']
-        jobs = {name.removeprefix('native-'): job for name, job in build.items() if name.startswith('native-')}
-        for name in ('registry-sign', 'stable-promote'):
-            self.assertEqual(jobs[name]['env']['SECURITY_ATTEMPT'], '${{ needs.native-security.outputs.attempt }}')
-            self.assertEqual(jobs[name]['env']['VM_ATTEMPT'], '${{ needs.native-exact-media.outputs.attempt }}')
-        self.assertEqual(jobs['attest']['with']['evidence_attempt'], '${{ needs.native-security.outputs.attempt }}')
-        self.assertEqual(jobs['root']['with']['payload_artifact_id'], '${{ needs.payload.outputs.artifact_id }}')
-        self.assertEqual(jobs['root']['with']['runtime_artifact_id'], '${{ needs.native-tools.outputs.runtime_id }}')
 
     def test_disposable_native_workflows_are_retired(self):
         workflows = ROOT / '.github/workflows'

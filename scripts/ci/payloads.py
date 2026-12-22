@@ -8,7 +8,7 @@ import subprocess
 from urllib.parse import urlencode
 
 from impact import PROFILES, revisions
-from image_identity import NATIVE_PRODUCTS, PRODUCTS
+from image_identity import PRODUCTS
 
 
 def evaluate(revision):
@@ -58,23 +58,19 @@ def main():
     try:
         values = json.loads(os.environ['IMPACT'])
         plan = {name: json.loads(values[name]) for name in ('nix', 'profiles')}
-        native = json.loads(values.get('native_profiles', '[]'))
         if (type(plan['nix']) is not bool or not isinstance(plan['profiles'], list)
                 or not set(plan['profiles']) <= set(PROFILES)
-                or not isinstance(native, list) or not set(native) <= NATIVE_PRODUCTS):
+                or json.loads(values.get('native_profiles', '[]')) != []):
             raise ValueError('Invalid initial selection')
-        if os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch' and native not in ([], ['finite-native']):
-            raise ValueError('Only Native stable can be dispatched')
-        plan['profiles'] = sorted(set(plan['profiles']) | set(native))
         selected, evidence = refine(
             plan, os.environ['GITHUB_EVENT_NAME'],
-            json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text()), os.environ['GITHUB_SHA'],
+            json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text()), os.environ['GITHUB_SHA'], products=PROFILES,
         )
     except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError) as error:
         if os.environ.get('GITHUB_EVENT_NAME') == 'workflow_dispatch':
             raise SystemExit('Invalid manual selection. Refusing to expand the image matrix.') from error
         print(f'::warning::Payload comparison unavailable; selecting all images ({type(error).__name__}).')
-        selected = sorted(PRODUCTS)
+        selected = sorted(PROFILES)
     matrix = {'include': [{'profile': profile, 'channel': PROFILES[profile]} for profile in selected if profile in PROFILES]}
     with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
         print(f'images={str(bool(matrix["include"])).lower()}', file=output)

@@ -67,7 +67,8 @@ class NativeIsoReconciliation(unittest.TestCase):
         retired = {'finite', 'finite-dev', 'finite-native-dev'}
         self.assertTrue(retired.isdisjoint(targets))
         self.assertIn('finite-vintage-pair', targets)
-        nonproducers = (set(targets) | retired) - {'finite-native'}
+        self.assertNotIn('finite-native', targets)
+        nonproducers = set(targets) | retired
         self.assertEqual(set(excluded), {f'Build Finite [target:{target}]' for target in nonproducers})
         self.assertEqual(guard.count('display_title'), len(excluded))
         self.assertIn("github.event.workflow_run.head_branch == 'main'", guard)

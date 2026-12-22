@@ -24,6 +24,13 @@ Run `finite-configure` to change roles and optional packages. Edit
 `~/.config/home-manager/customize.nix` for personal settings. Run
 `foundation home check` before `foundation home apply`.
 
+## Existing Native installations
+
+Native Stable and Native Dev no longer receive new image builds. Their
+published tags still receive daily security audits. Keep your recovery
+media and follow the [clean installation guide](docs/gnome-transition.md)
+before moving to Finite GNOME.
+
 ## Help and development
 
 - [Back up and reinstall](docs/gnome-transition.md)

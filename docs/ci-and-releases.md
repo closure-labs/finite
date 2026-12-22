@@ -62,23 +62,23 @@ the selected Nix/runtime contracts. A documentation-only change can skip the
 Nix aggregate. Missing comparison data selects full validation. Renames include
 both paths.
 
-**Vintage and Native Stable builds require manual dispatch.** Main pushes
+**Vintage builds require manual dispatch.** Main pushes
 check source changes, including recipe edits, release versions and security
 decisions. They skip legacy payload staging and image builds. Merging an
 approved release proposal still starts publication of the reviewed pair.
 
-Native Dev production has ended. Build Finite rejects `finite-native-dev`
-and no longer uploads Native Dev ISOs or promotes that tag. Daily security
-audits continue on all four published channels. Request rebuilds for fixes
-on the remaining targets. For Native Dev users, follow the
-[clean GNOME installation guide](gnome-transition.md).
+Native production has ended. Build Finite rejects `finite-native` and
+`finite-native-dev`. It no longer builds or seals Native images, uploads
+encrypted or public Native ISOs, or updates either Native tag. Daily security
+audits continue on all four published channels. Maintainers can still
+[verify or withdraw a published Native Stable ISO](native-stable-promotion.md).
+Moving to GNOME requires a [clean installation](gnome-transition.md).
 
 | Manual action on protected main | Result |
 | --- | --- |
 | **Build Finite**, default `checks-only` | Run source checks without selecting any image or preparing a release |
 | **Build Finite**, target `finite-vintage-pair` | Qualify both Vintage profiles and prepare a paired proposal when the version is eligible |
 | **Build Finite**, target `finite-vintage` or `finite-vintage-dev` | Qualify one Vintage channel |
-| **Build Finite**, target `finite-native` | Qualify Native Stable with sealing, media and [publication checks](native-stable-promotion.md) |
 | **Build Finite**, one Vintage target with `resume_run` and `resume_digest` | Requalify an existing candidate from a trusted main build |
 
 Replace old `target=finite` and `target=finite-dev` dispatches with
@@ -109,7 +109,7 @@ source ancestry, current build inputs and image identity. If the original
 image evidence has expired or inputs changed, request a fresh build. A
 missing or expired reusable scan can trigger a fresh scan of the same
 digest. Use `finite-vintage-pair` without resume inputs when a new paired
-review is needed. For Native Stable, request a fresh `finite-native` build.
+review is needed.
 Every publication still requires current security evidence, applicable human
 decisions and successful qualification. A public audit cannot authorize a
 candidate.
@@ -344,12 +344,10 @@ git diff -- recipes/
 Review the exact recipe changes in a PR through the protected queue.
 Recipe pins, the resolver, the updater workflow and trust policy remain
 release inputs for in-flight Vintage qualifications.
-After merge, use **Build Finite** on main for each intended target.
-For example, run `gh workflow run build.yml --ref main -f target=finite-native`
-to qualify Native Stable after a Classic update. Updating the DX recipe
-leaves the published Native Dev tag unchanged. To inspect Vintage delivery
-against approved inputs and public aliases locally, run the following
-read-only check.
+After merge, use **Build Finite** on main for the intended Vintage targets.
+Editing a Native recipe leaves both published Native tags unchanged. To
+inspect Vintage delivery against approved inputs and public aliases locally,
+run the following read-only check.
 
 ```bash
 nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py reconcile
@@ -582,8 +580,8 @@ the report lists them under `excluded` for a separate administrator CLI audit.
 The [repeat audit](https://github.com/closure-labs/finite/actions/runs/50721516816)
 also found no drift or unavailable endpoints. Both reported partial coverage.
 An independent read of main ruleset `20912451` returned an empty bypass list.
-The Native ISO environment is for legacy media. Both GNOME publishers use
-the protected `release` environment.
+Repository policy still checks the legacy Native ISO environment after
+retirement. Both GNOME publishers use the protected `release` environment.
 
 If drift recurs, use a trusted checkout of `main` for the administrator audit.
 Compare current settings with the [reviewed policy](../automation/github/repository-security.json).
@@ -602,12 +600,12 @@ a change, resolve that with the administrator before proceeding.
    sections. The PR workflows use separate App or personal access tokens.
 3. In **Settings → Environments**, check the full list for
    `native-iso-publication`. A single API 404 cannot establish absence.
-   Hold Native Stable dispatches during setup. If absent, create the environment.
+   If absent, review the discrepancy against current repository policy.
    Under **Deployment branches and tags**, choose **Selected branches and tags**
    and allow only the branch `main`, with no tags or wildcards. Disable
    administrator bypass. Escalate any extra protections for review before
-   removing them. Keep secrets untouched. The [ISO transport checks](native-stable-promotion.md#configure-the-stable-iso-transport)
-   separately require the matching recipient and environment identity.
+   removing them. Keep secrets untouched. The [ISO withdrawal procedure](native-stable-promotion.md#revoke-a-published-stable-iso)
+   remains available for previously published media.
 4. Repeat the administrator audit. Require a passing result with complete
    coverage and empty drift. Run **Audit repository security policy** on
    `main` to refresh the issue. If only the read-only App can inspect Actions,
@@ -636,7 +634,7 @@ use comma-separated supported channel names or `all` for a broader rollout.
 Preservation, predecessor ISO reuse and pruning apply only to selected
 channels while the preservation switch is enabled. ISO pruning runs after
 successful **Build Finite** dispatches on `main`. It skips `checks-only`
-and Native runs, including historical Native Dev runs.
+and historical Native runs.
 To retry, dispatch [Maintain trusted CI caches](../.github/workflows/cache-maintenance.yml)
 on `main`. Pruning requires two newer verified generations of the same profile.
 
@@ -970,7 +968,7 @@ the twenty-minute payload build. Recheck the selected revision before requesting
 manual build. A push to main runs source checks only. A run that becomes obsolete after this step still stops at the
 next job boundary.
 
-The payload job stages the same locked Nix payload for native and OSTree. With
+The payload job stages a shared locked Nix payload for Vintage. With
 `FINITE_PAYLOAD_REUSE=on`, it can reuse a verified protected-main artifact
 across Git revisions when the complete derivation matches. A cold or
 unverifiable entry builds locally. The [shared payload guide](shared-image-payload.md)
@@ -981,10 +979,8 @@ describes the producer, archive checks and per-run provenance.
 Protected-main OSTree qualification installs the exact signed candidate under
 Secure Boot with encrypted storage and enforcing SELinux. It verifies Nix and
 Home Manager on fresh install and tests upgrade and rollback when a predecessor
-exists. Native Stable seals the root, boots its exact installer, verifies
-graphical unlock and requires a scan and signature for the published digest.
-PR and merge-group jobs run without registry-write or
-signing credentials. Explicit diagnostic branch builds stay unprivileged and
+exists. PR and merge-group jobs run without registry-write or signing
+credentials. Explicit diagnostic branch builds stay unprivileged and
 do not supply production release evidence.
 
 The GDM SELinux fixture accepts an absent state directory or a DynamicUser
@@ -998,8 +994,8 @@ state. Unexpected file types fail with a named diagnostic.
 Its read-only publisher monitor and its separate issue reporter run independently.
 The summary links the latest recorded qualification and promotion for
 all four channels and reports failing jobs. Manual channels have no promotion
-deadline. Missing signed public audits still trigger alerts. Native Stable
-and historical Native Dev results link to exact VM and promotion attempts
+deadline. Missing signed public audits still trigger alerts. Historical
+Native results link to exact VM and promotion attempts
 in the same bounded main build history. If the latest run skipped a phase,
 the summary still shows the last success. Check the published-image audit
 for public tag digests.

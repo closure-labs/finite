@@ -1,5 +1,9 @@
 # Native bootc runtime
 
+Hosted Native builds and publication have ended. Use these instructions
+only for local inspection of legacy inputs. For Finite GNOME, follow the
+[clean installation guide](gnome-transition.md).
+
 `sources/bootc-runtime.json` pins the upstream runtime shared by both Native
 recipes and the Native installer. The official release replaced
 the temporary snapshot of [upstream PR #2573](https://github.com/bootc-dev/bootc/pull/2573),
@@ -43,12 +47,9 @@ contains the required XBOOTLDR fix and verifies the archive's declared
 version before recording its SHA-256. If no newer release qualifies, the pin
 stays unchanged.
 
-For a security update, confirm the release includes the relevant fix. Review
-the tag, commit and checksum, then submit only `sources/bootc-runtime.json`
-through the protected PR queue. After merge, dispatch **Build Finite** on
-`main` with `target=finite-native` to qualify Native Stable. See
-[stable promotion](native-stable-promotion.md) for the installer checks.
-Native Dev builds have been retired.
+Review the tag, commit and checksum against the expected upstream release.
+Changing a local runtime pin leaves the installed systems, published tags
+and [previously qualified media](native-stable-promotion.md) unchanged.
 
 ## Related components
 

@@ -68,7 +68,7 @@ class ReleaseSelection(unittest.TestCase):
     def test_profile_names_cannot_dispatch_builds_or_recovery(self):
         main = {'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_REF': 'refs/heads/main'}
         branch = {**main, 'GITHUB_REF': 'refs/heads/qualification/foundation'}
-        for alias in ('finite', 'finite-dev'):
+        for alias in ('finite', 'finite-dev', 'finite-native', 'finite-native-dev'):
             for options in (main, {**main, 'RESUME_RUN': '42', 'RESUME_DIGEST': 'sha256:' + 'a' * 64},
                             {**branch, 'FORCE_QUALIFY': 'true'}, {**branch, 'DIAGNOSTIC_SECURITY': 'true'}):
                 with self.subTest(target=alias, options=options):
@@ -102,7 +102,7 @@ class ReleaseSelection(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('No images selected', summary)
             self.assertEqual(dict(line.split('=', 1) for line in output.splitlines()), {
-                'selected': 'true', 'checks': 'true', 'nix': 'false', 'profiles': '[]', 'native_profiles': '[]',
+                'selected': 'true', 'checks': 'true', 'nix': 'false', 'profiles': '[]',
             })
         for change in ({'RELEASE_TARGET': 'automatic'}, {'RECONCILE': 'true'}, {'FORCE_QUALIFY': 'true'},
                        {'DIAGNOSTIC_SECURITY': 'true'},
@@ -255,22 +255,6 @@ class ReleaseSelection(unittest.TestCase):
                       {'PREPARE_RUN': '19', 'GITHUB_REF': 'refs/heads/feature'}):
             with self.subTest(extra=extra):
                 result, output, _ = self.invoke(**(trusted | extra))
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(output, '')
-
-    def test_only_native_stable_can_be_selected_on_protected_main(self):
-        trusted = {'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_REF': 'refs/heads/main',
-                   'RELEASE_TARGET': 'finite-native'}
-        result, output, _ = self.invoke(**trusted)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        values = dict(line.split('=', 1) for line in output.splitlines())
-        self.assertEqual(json.loads(values['native_profiles']), ['finite-native'])
-        self.assertEqual(json.loads(values['profiles']), [])
-        self.assertEqual(values['checks'], 'true')
-        for changes in ({'RELEASE_TARGET': 'finite-native-dev'}, {'GITHUB_REPOSITORY': 'fork/finite'},
-                        {'GITHUB_REF': 'refs/heads/wip'}, {'RECONCILE': 'true'}, {'GITHUB_EVENT_NAME': 'schedule'}):
-            with self.subTest(changes=changes):
-                result, output, _ = self.invoke(**(trusted | changes))
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(output, '')
 
