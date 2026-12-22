@@ -6,21 +6,30 @@ trap 'echo "Finite UKI VM check failed at line $LINENO" >&2' ERR
 finish() {
     local rc=$?
     if [[ -n ${installed_boot:-} ]]; then
-        # Include audit-transport events alongside messages emitted by the kernel.
-        # Preserve the raw records even when a later regression check fails.
-        if journalctl --boot --no-pager --output=cat _TRANSPORT=kernel + _TRANSPORT=audit |
-            awk '(/avc:[[:space:]]+denied/ || /apparmor="(DENIED|KILLED|ERROR)"/) &&
-                 (/finite_nix_|finite-nix|comm="(nix|determinate-nix)/ || /\/nix\//) {
-                   print "FINITE_UKI_VM_AVC " $0
-                 }'; then
+        # Keep both journal transports inside the guest. A read error, dropped
+        # records or a relevant denial must never produce a clean receipt.
+        if journalctl --sync 2>/dev/null &&
+            journalctl --boot --quiet --no-pager --output=cat _TRANSPORT=kernel + _TRANSPORT=audit 2>/dev/null |
+            awk '
+              NF && $0 != "-- No entries --" { seen = 1 }
+              /audit(:|\[).*(audit_lost=[1-9]|backlog limit exceeded)/ { bad = 1 }
+              /apparmor="(DENIED|KILLED|ERROR)"|avc:[[:space:]]+denied/ &&
+                (/\/nix\/|finite[-_]nix|finite-home|linuxbrew|[Hh]omebrew|[Ff]latpak|snap-confine/ ||
+                 /profile="ping"|comm="(nix|determinate-nix|foundation|home-manager|nh"|nvim|bwrap|brew|ruby|gnome-shell|gdm)/) {
+                bad = 1
+              }
+              END { exit (!seen || bad) }
+            '; then
             echo FINITE_UKI_VM_AUDIT_COLLECTED
         else
-            rc=1
+            echo FINITE_UKI_VM_AUDIT_FAILED
+            if (( rc == 0 )); then rc=1; fi
         fi
     fi
     echo "FINITE_UKI_VM_EXIT $rc"
     sync
     systemctl --no-block poweroff || true
+    exit "$rc"
 }
 trap finish EXIT
 
@@ -65,8 +74,7 @@ secure_boot=$(mokutil --sb-state)
 printf '%s\n' "$secure_boot"
 [[ ${secure_boot%%$'\n'*} == 'SecureBoot enabled' && $secure_boot != *'validation is disabled'* ]]
 [[ $(findmnt -nr -o FSTYPE --mountpoint /sysroot) == btrfs ]]
-findmnt -nr -o OPTIONS --mountpoint / | tr ',' '\n' | grep -qx verity=require
-cat /proc/cmdline
+findmnt -nr -o OPTIONS --mountpoint / | tr ',' '\n' | grep -x verity=require >/dev/null
 cat /sys/kernel/security/lockdown
 grep -Eq '\[(integrity|confidentiality)\]' /sys/kernel/security/lockdown
 # This credential comes from the host's pinned Foundation build. Check it
@@ -75,7 +83,7 @@ verifier=${CREDENTIALS_DIRECTORY:?}/foundation-apparmor-verify
 [[ -s $verifier && $2 =~ ^[a-f0-9]{64}$ ]]
 [[ $(sha256sum < "$verifier") == "$2  -" ]]
 if ! "$BASH" "$verifier" --verify; then
-    journalctl --boot --no-pager -u apparmor.service >&2
+    echo "AppArmor enforcement check failed" >&2
     exit 1
 fi
 echo FINITE_UKI_VM_APPARMOR_ENFORCING
