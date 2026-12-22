@@ -62,10 +62,11 @@ the selected Nix/runtime contracts. A documentation-only change can skip the
 Nix aggregate. Missing comparison data selects full validation. Renames include
 both paths.
 
-**Vintage builds require manual dispatch.** Main pushes
+**Vintage builds and publication require manual dispatch.** Main pushes
 check source changes, including recipe edits, release versions and security
-decisions. They skip legacy payload staging and image builds. Merging an
-approved release proposal still starts publication of the reviewed pair.
+decisions. They skip legacy payload staging, image builds and publication.
+After the decision merges, [publish the approved pair](#publish-a-release)
+by providing its exact proposal hash.
 
 Native production has ended. Build Finite rejects `finite-native` and
 `finite-native-dev`. It no longer builds or seals Native images, uploads
