@@ -176,9 +176,8 @@ class Premerge(unittest.TestCase):
         self.assertLess(steps.index(vm), next(i for i, step in enumerate(steps) if step.get('name') == 'Save build evidence'))
 
     def test_release_and_health_keep_human_boundaries(self):
-        prep = workflow('build')['jobs']['prepare-release']['steps']
-        readiness = next(i for i, step in enumerate(prep) if step.get('id') == 'readiness')
-        self.assertTrue(all('steps.readiness.outputs.ready' in step.get('if', '') for step in prep[readiness + 1:]))
+        self.assertNotIn('prepare-release', workflow('build')['jobs'])
+        self.assertIn('needs.impact.outputs.proposal == inputs.proposal_hash', workflow('build')['jobs']['release-prepare']['if'])
         self.assertEqual(workflow('build')['jobs']['release-sign']['environment'], 'release')
         jobs = workflow('delivery-health')['jobs']
         health = jobs['reconcile']['steps']

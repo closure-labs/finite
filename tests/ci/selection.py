@@ -525,24 +525,37 @@ class Gate(unittest.TestCase):
             'docs': {'result': 'success'},
             'repository-secrets': {'result': 'skipped' if publish else 'success'},
             'checks': {'result': 'success' if checks else 'skipped', 'outputs': {'images': str(bool(selected)).lower(), 'matrix': json.dumps(matrix)} if checks and publish else {}},
-            'payload': {'result': 'success' if selected and publish else 'skipped'},
+            'payload': {'result': 'skipped'},
             'images': {'result': 'skipped'},
             'publish': {'result': 'success' if selected and publish else 'skipped'},
         }
 
-    def test_all_valid_routes(self):
+    def test_automatic_checks_and_manual_checks_without_fresh_publication(self):
         for checks, selected in [(False, []), (True, []), (True, ['finite']), (True, sorted(impact.PROFILES))]:
-            for publish in (False, True):
-                self.assertEqual(gate.failures(self.needs(checks, selected, publish), publish, 'workflow_dispatch' if publish else 'merge_group'), [])
+            self.assertEqual(gate.failures(self.needs(checks, selected), False, 'merge_group'), [])
+            main = self.needs(checks, selected, True)
+            if selected:
+                main['payload']['result'] = 'success'
+                self.assertTrue(gate.failures(main, True, 'workflow_dispatch'))
+            else:
+                self.assertEqual(gate.failures(main, True, 'workflow_dispatch'), [])
+
+    def test_resume_cannot_select_the_pair_or_add_an_undeclared_profile(self):
+        for selected, explicit in ((sorted(impact.PROFILES), sorted(impact.PROFILES)), (['finite'], [])):
+            needs = self.needs(True, selected, True)
+            needs['impact']['outputs']['profiles'] = json.dumps(explicit)
+            self.assertTrue(gate.failures(needs, True, 'workflow_dispatch', True))
 
     def test_failed_cancelled_or_unexpectedly_skipped_jobs_block(self):
         for publish in (False, True):
-            good = self.needs(True, sorted(impact.PROFILES), publish)
-            for job in ('impact', 'docs', 'checks', *(('payload', 'publish') if publish else ())):
+            good = self.needs(True, ['finite'], publish)
+            event = 'workflow_dispatch' if publish else 'merge_group'
+            self.assertEqual(gate.failures(good, publish, event, publish), [])
+            for job in ('impact', 'docs', 'checks', *(('publish',) if publish else ())):
                 for result in ('failure', 'cancelled', 'skipped'):
                     needs = copy.deepcopy(good)
                     needs[job]['result'] = result
-                    self.assertTrue(gate.failures(needs, publish, 'workflow_dispatch' if publish else 'merge_group'), (job, result))
+                    self.assertTrue(gate.failures(needs, publish, event, publish), (job, result))
         needs = self.needs(False, [])
         needs['impact']['outputs'] = {}
         self.assertTrue(gate.failures(needs, False, 'merge_group'))
@@ -612,7 +625,6 @@ class Gate(unittest.TestCase):
 
     def test_resume_skips_only_payload_and_still_requires_successful_publication(self):
         needs = self.needs(True, ['finite'], True)
-        needs['payload']['result'] = 'skipped'
         self.assertEqual(gate.failures(needs, True, 'workflow_dispatch', True), [])
         for job in ('impact', 'docs', 'checks', 'publish'):
             for result in ('failure', 'cancelled', 'skipped'):
@@ -745,11 +757,10 @@ class Gate(unittest.TestCase):
 
     def test_missing_matrix_and_omitted_explicit_image_block(self):
         needs = self.needs(True, ['finite'], publish=True)
-        needs['checks']['outputs'] = {}
-        self.assertTrue(gate.failures(needs, True, 'workflow_dispatch'))
-        needs = self.needs(True, ['finite'], publish=True)
-        needs['checks']['outputs'] = {'images': 'false', 'matrix': '{"include":[]}'}
-        self.assertTrue(gate.failures(needs, True, 'workflow_dispatch'))
+        self.assertEqual(gate.failures(needs, True, 'workflow_dispatch', True), [])
+        for outputs in ({}, {'images': 'false', 'matrix': '{"include":[]}'}):
+            needs['checks']['outputs'] = outputs
+            self.assertTrue(gate.failures(needs, True, 'workflow_dispatch', True))
 
 
 if __name__ == '__main__':

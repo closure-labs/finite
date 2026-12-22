@@ -215,16 +215,7 @@ class Readiness(unittest.TestCase):
         worker = {**origin, 'name': 'Prepare release / prepare', 'status': 'in_progress'}
         completed = [{**job, **origin, 'status': 'completed'}
                      for job in [*jobs, {'name': 'CI gate', 'conclusion': 'success'}]]
-        self.assertTrue(ready.eligible_build(active, [*completed, worker], artifacts, SHA, active_run=('5', '2')))
         self.assertFalse(ready.eligible_build(active, [*completed, worker], artifacts, SHA))
-        for changed in ({'run_id': 6}, {'run_attempt': 1}, {'head_sha': 'b' * 40},
-                        {'status': 'queued'}, {'name': 'prepare'}):
-            self.assertFalse(ready.eligible_build(active, [*completed, {**worker, **changed}],
-                                                  artifacts, SHA, active_run=('5', '2')))
-        self.assertFalse(ready.eligible_build(active, [*completed, worker], artifacts, SHA, active_run=('5', '1')))
-        self.assertFalse(ready.eligible_build(active, [*completed[:-1], worker], artifacts, SHA, active_run=('5', '2')))
-        self.assertFalse(ready.eligible_build(active, [*completed[:-1], {**completed[-1], 'run_attempt': 1}, worker],
-                                              artifacts, SHA, active_run=('5', '2')))
         failed = dict(run, conclusion='failure')
         downstream = {**origin, 'name': 'Prepare release / prepare', 'conclusion': 'failure', 'status': 'completed'}
         for lane in ('Prepare release / prepare', 'Native production / exact-media', 'Build native tools / runtime'):
@@ -249,6 +240,18 @@ class Readiness(unittest.TestCase):
         for value in ('0', '17/0', '17/2/3', '../17', '17/01'):
             with self.assertRaises(ValueError):
                 ready.read_build_run(value, api)
+
+    def test_readiness_requires_an_existing_build_reference(self):
+        cli_spec = importlib.util.spec_from_file_location('readiness_cli', ROOT / 'scripts/ci/release-readiness.py')
+        cli = importlib.util.module_from_spec(cli_spec)
+        cli_spec.loader.exec_module(cli)
+        for extra in ([], ['--build-selection'], ['--build-selection', '--build-run', '5']):
+            with (patch.object(sys, 'argv', ['readiness', *extra]),
+                  patch.object(cli, 'release_status') as status,
+                  contextlib.redirect_stderr(None), self.assertRaises(SystemExit) as error):
+                cli.main()
+            self.assertEqual(error.exception.code, 2)
+            status.assert_not_called()
 
     def test_preparation_finds_required_jobs_and_isos_on_a_later_page(self):
         cli_spec = importlib.util.spec_from_file_location('readiness_cli', ROOT / 'scripts/ci/release-readiness.py')
@@ -294,7 +297,7 @@ class Readiness(unittest.TestCase):
         report = delivery.inspect(SHA, self.version, BOT, api, now)
         self.assertFalse(report['healthy'])
         self.assertIn('phase (fresh)', report['problems'][0])
-        self.assertIn('Waiting for both', report['release']['reason'])
+        self.assertIn('No qualified pair is available', report['release']['reason'])
         for channel in ready.CHANNELS:
             self.assertEqual(report['channels'][channel]['promoted']['runId'], 7)
         self.assertIn('/actions/runs/7', delivery.summary(report))
@@ -540,8 +543,8 @@ class DeliveryHistory(unittest.TestCase):
         self.assertTrue(report['healthy'])
         self.assertIsNone(report['buildRun'])
         self.assertEqual(report['release']['state'], 'unprepared')
-        self.assertIn('Waiting for both', report['release']['reason'])
-        self.assertEqual(report['blockers'], ['Release 1.2.3 requires a manual paired qualification.'])
+        self.assertIn('Fresh Vintage production has ended', report['release']['reason'])
+        self.assertEqual(report['blockers'], ['Release 1.2.3 has no matching retained pair.'])
         self.assertEqual(status('recovery')['problems'], ['Partial release'])
 
     def test_partial_channels_and_bounded_unknown_are_not_failed_publication(self):

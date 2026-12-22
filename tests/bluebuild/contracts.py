@@ -31,14 +31,11 @@ class BlueBuildContracts(unittest.TestCase):
     def test_obsolete_publication_stops_before_expensive_setup_without_gating_prs(self):
         image = read('.github/workflows/image.yml')['jobs']['build']['steps']
         security = read('.github/workflows/publication.yml')['jobs']['security']['steps']
-        payload = read('.github/workflows/build.yml')['jobs']['payload']['steps']
-        stop = next(step for step in payload if step.get('name') == 'Stop obsolete publication before the payload build')
-        # Only trusted main publication is checked; queue payloads stay ungated.
-        self.assertEqual(stop['if'], "github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && "
-                         "github.event_name == 'workflow_dispatch'")
+        payload = read('.github/workflows/build.yml')['jobs']['payload']
+        self.assertIn("github.ref != 'refs/heads/main'", payload['if'])
+        self.assertFalse(any('qualification-preflight.py' in step.get('run', '') for step in payload['steps']))
         for steps, name, expensive in (
-                (payload, 'Stop obsolete publication before the payload build', 'Materialize the shared image payload'),
-                (image,'Stop obsolete publication before image setup', 'Make room for the image build'),
+                (image, 'Stop obsolete publication before image setup', 'Make room for the image build'),
                 (security, 'Stop obsolete publication before security setup', 'Reuse authenticated publisher evidence from this build')):
             index = next(i for i, step in enumerate(steps) if step.get('name') == name)
             self.assertEqual(steps[index - 1]['uses'], '$/.github/actions/setup-nix')
@@ -124,9 +121,9 @@ class BlueBuildContracts(unittest.TestCase):
         self.assertIs(publication['with']['publish'], True)
         for name in ('artifact_id', 'sha256', 'revision', 'run', 'attempt'):
             key = 'payload_' + name
-            self.assertEqual(publication['with'][key], '${{ inputs.' + key + ' }}')
-            for job in ('images', 'publish'):
-                self.assertEqual(workflow['jobs'][job]['with'][key], '${{ needs.payload.outputs.' + name + ' }}')
+            self.assertNotIn(key, publication['with'])
+            self.assertNotIn(key, workflow['jobs']['publish']['with'])
+            self.assertEqual(workflow['jobs']['images']['with'][key], '${{ needs.payload.outputs.' + name + ' }}')
         # A manual paired release always uses the two Vintage channels.
         import sys
         sys.path.insert(0, str(ROOT / 'scripts/ci'))

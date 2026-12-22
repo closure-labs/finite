@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Select an explicit manual channel without relaxing validation or publication."""
+"""Select unpublished branch validation or existing Vintage evidence on main."""
 import json
 import os
 import re
@@ -29,6 +29,8 @@ def validate_diagnostic(enabled, event_name, target, run, digest, repository, re
 
 def validate_resume(event_name, target, run, digest, repository, ref):
     if not run and not digest:
+        if target in CHANNELS and (not ref.startswith('refs/heads/') or ref in ('refs/heads/', 'refs/heads/main')):
+            raise ValueError('Fresh Vintage builds require a non-main branch. Resume an existing candidate on main.')
         return
     if (not isinstance(run, str) or not re.fullmatch(r'[1-9][0-9]*', run)
             or not isinstance(digest, str) or not re.fullmatch(r'sha256:[0-9a-f]{64}', digest)
@@ -59,34 +61,29 @@ def select(event_name, target):
     if target == CHECKS_ONLY:
         return {'checks': True, 'nix': False, 'profiles': []}
     if target == VINTAGE_PAIR:
-        return {'checks': True, 'nix': False, 'profiles': sorted(ACTIVE_PROFILES)}
+        raise ValueError('Vintage pairs require an approved proposal_hash')
     # All Nix/runtime checks still run. With no revision diff to compare, select
     # the requested profile directly instead of invoking payload comparison.
     return {'checks': True, 'nix': False, 'profiles': [CHANNELS[target]]}
 
 
 def release_route(env):
-    """Route only explicit preparation or publication requests on protected main."""
+    """Route only explicit requests for existing proposals on protected main."""
     event = env['GITHUB_EVENT_NAME']
     protected = env.get('GITHUB_REPOSITORY') == 'closure-labs/finite' and env.get('GITHUB_REF') == 'refs/heads/main'
     proposal = env.get('PROPOSAL_HASH', '')
-    prepare = env.get('PREPARE_RUN', '')
     packet = env.get('PACKET_REF', '')
-    if proposal or packet or prepare:
+    if proposal or packet:
         if event != 'workflow_dispatch' or not protected:
             raise ValueError('Release recovery requires a manual dispatch on protected main')
-        if prepare:
-            if proposal or packet or not re.fullmatch(r'[1-9][0-9]{0,19}(/[1-9][0-9]{0,9})?', prepare):
-                raise ValueError('Prepare requires one build run ID with an optional attempt')
-        elif not re.fullmatch('[0-9a-f]{64}', proposal):
+        if not re.fullmatch('[0-9a-f]{64}', proposal):
             raise ValueError('Publication requires an approved proposal hash')
         if env.get('RELEASE_TARGET') != VINTAGE_PAIR:
             raise ValueError('Release recovery requires finite-vintage-pair')
         if (any(env.get(key) for key in ('RESUME_RUN', 'RESUME_DIGEST'))
                 or any(env.get(key) == 'true' for key in ('DIAGNOSTIC_SECURITY', 'FORCE_QUALIFY'))):
             raise ValueError('Release recovery cannot be combined with image qualification options')
-        return proposal, True
-    return '', False
+    return proposal
 
 
 def main():
@@ -98,10 +95,14 @@ def main():
         inputs = payload.get('inputs', {}) if isinstance(payload, dict) else None
         if not isinstance(inputs, dict) or 'reconcile' in inputs:
             raise ValueError('Invalid dispatch inputs. Omit the retired reconcile option.')
+        if 'prepare_run' in inputs:
+            raise ValueError('Vintage proposal preparation is retired. Omit prepare_run.')
+    if os.environ.get('PREPARE_RUN'):
+        raise ValueError('Vintage proposal preparation is retired. Omit prepare_run.')
     target = os.environ.get('RELEASE_TARGET', CHECKS_ONLY)
     if target == VINTAGE_PAIR and (os.environ.get('GITHUB_REPOSITORY') != 'closure-labs/finite'
                                    or os.environ.get('GITHUB_REF') != 'refs/heads/main'):
-        raise ValueError('Paired Vintage builds require protected main')
+        raise ValueError('Vintage pair recovery requires protected main')
     if target == CHECKS_ONLY and os.environ.get('FORCE_QUALIFY') == 'true':
         raise ValueError('Qualification requires an explicit image target')
     diagnostic = os.environ.get('DIAGNOSTIC_SECURITY', 'false')
@@ -111,8 +112,8 @@ def main():
     validate_diagnostic(diagnostic == 'true', os.environ['GITHUB_EVENT_NAME'], target,
                         os.environ.get('RESUME_RUN', ''), os.environ.get('RESUME_DIGEST', ''),
                         os.environ.get('GITHUB_REPOSITORY', ''), os.environ.get('GITHUB_REF', ''))
-    proposal, publication_only = release_route(os.environ)
-    if publication_only:
+    proposal = release_route(os.environ)
+    if proposal:
         plan = {'checks': False, 'nix': False, 'profiles': []}
     else:
         plan = select(os.environ['GITHUB_EVENT_NAME'], target)
@@ -122,17 +123,14 @@ def main():
     with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
         if proposal:
             print('proposal=' + proposal, file=output)
-        if publication_only:
-            print('publication_only=true', file=output)
         print('selected=' + str(plan is not None).lower(), file=output)
         if plan is not None:
             for name, value in plan.items():
                 print(name + '=' + json.dumps(value, separators=(',', ':')), file=output)
     if plan is not None:
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-            if publication_only:
-                summary.write(f'Publishing approved release proposal `{proposal}`.\n' if proposal else
-                              f'Preparing qualified build `{os.environ["PREPARE_RUN"]}` for review.\n')
+            if proposal:
+                summary.write(f'Publishing approved release proposal `{proposal}`.\n')
             elif target == CHECKS_ONLY:
                 summary.write('Source checks only. No images selected.\n')
             else:

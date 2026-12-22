@@ -854,7 +854,7 @@ class DerivationCache(Fixture):
 
 
 class Wiring(unittest.TestCase):
-    def test_one_producer_and_both_consumers_share_exact_native_outputs(self):
+    def test_only_branch_images_consume_exact_payload_outputs(self):
         jobs = workflow('build')['jobs']
         producer = jobs['payload']
         self.assertEqual(producer['needs'], ['impact', 'docs', 'checks'])
@@ -862,8 +862,9 @@ class Wiring(unittest.TestCase):
         self.assertNotIn('secrets', producer)
         for name in ('images', 'publish'):
             self.assertIn('payload', jobs[name]['needs'])
-            for key in ('artifact_id', 'sha256', 'revision', 'run', 'attempt'):
-                self.assertEqual(jobs[name]['with']['payload_'+key], '${{ needs.payload.outputs.'+key+' }}')
+        for key in ('artifact_id', 'sha256', 'revision', 'run', 'attempt'):
+            self.assertEqual(jobs['images']['with']['payload_'+key], '${{ needs.payload.outputs.'+key+' }}')
+            self.assertNotIn('payload_'+key, jobs['publish']['with'])
         self.assertIn('payload', jobs['gate']['needs'])
         for name in ('images', 'publish'):
             self.assertFalse(jobs[name]['strategy']['fail-fast'])
@@ -873,17 +874,32 @@ class Wiring(unittest.TestCase):
     def test_pr_no_images_and_resume_skip_new_compilation(self):
         producer = workflow('build')['jobs']['payload']
         for condition in ("needs.checks.outputs.images == 'true'", "github.event_name == 'workflow_dispatch'",
+                          "startsWith(github.ref, 'refs/heads/')", "github.ref != 'refs/heads/main'",
                           "(inputs.resume_run || '') == ''", "(inputs.resume_digest || '') == ''"):
             self.assertIn(condition, producer['if'])
         publish = workflow('build')['jobs']['publish']
-        for condition in ("!cancelled()", "needs.payload.result == 'success'", "needs.payload.result == 'skipped'",
+        self.assertNotIn("needs.payload.result == 'success'", publish['if'])
+        for condition in ("!cancelled()", "inputs.resume_run != ''", "inputs.resume_digest != ''", "needs.payload.result == 'skipped'",
                           "needs.checks.result == 'success'", "needs.impact.result == 'success'", "needs.docs.result == 'success'"):
             self.assertIn(condition, publish['if'])
 
-    def test_publication_forwards_all_inputs_and_validation_precedes_download(self):
+    def test_publication_only_resumes_and_validation_precedes_download(self):
+        publication = workflow('publication')
+        inputs = publication.get('on', publication.get(True))['workflow_call']['inputs']
+        build = publication['jobs']['build']
+        self.assertIn("github.ref == 'refs/heads/main'", build['if'])
+        self.assertIn('inputs.profile == inputs.channel', build['if'])
+        for suffix in ('', '-dev'):
+            self.assertIn(f"inputs.profile == 'finite{suffix}' && github.event.inputs.target == 'finite-vintage{suffix}'",
+                          build['if'])
         for key in ('artifact_id', 'sha256', 'revision', 'run', 'attempt'):
-            self.assertEqual(workflow('publication')['jobs']['build']['with']['payload_'+key],
-                             '${{ inputs.payload_'+key+' }}')
+            self.assertNotIn('payload_'+key, inputs)
+            self.assertNotIn('payload_'+key, build['with'])
+        for name in ('resume_run', 'resume_digest'):
+            self.assertIs(inputs[name]['required'], True)
+            self.assertIn(f"inputs.{name} != ''", build['if'])
+            self.assertIn(f'inputs.{name} == github.event.inputs.{name}', build['if'])
+            self.assertEqual(build['with'][name], '${{ inputs.' + name + ' }}')
         steps = workflow('image')['jobs']['build']['steps']
         validate = next(s for s in steps if s.get('name') == 'Validate payload outputs before setup or download')
         download = next(s for s in steps if s.get('name') == 'Download the validated shared payload')

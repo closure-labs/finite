@@ -266,7 +266,7 @@ class PrepareTests(unittest.TestCase):
                 scans.from_build(run, 'finite', image, self.output / 'wrong-archive')
             self.assertFalse((self.output / 'wrong-archive').exists())
 
-    def test_in_progress_proposal_requires_own_gated_build_at_same_attempt(self):
+    def test_preparation_waits_for_completion_even_with_all_qualifications(self):
         helper = module.helper_module()
         repo = 'closure-labs/finite'
         run = {'conclusion': None, 'status': 'in_progress', 'head_branch': 'main',
@@ -284,17 +284,19 @@ class PrepareTests(unittest.TestCase):
                         GITHUB_SHA=self.revision, GITHUB_EVENT_NAME='push', GITHUB_JOB='prepare-release'), \
                 patch.object(helper, 'artifact_names', return_value=artifacts), \
                 patch.object(helper, 'get_metadata', return_value=[{'jobs': jobs}]) as pages:
-            helper.validate_release_build(run, self.revision)
-            with patch.dict(os.environ, GITHUB_JOB='some-other-job'), \
-                    self.assertRaisesRegex(ValueError, 'this exact trusted build'):
+            with self.assertRaisesRegex(ValueError, 'completed build attempt'):
                 helper.validate_release_build(run, self.revision)
+            pages.assert_not_called()
+            # A historical preparation failure may be retried using the exact
+            # completed qualifications and promotions from the same attempt.
+            run.update(status='completed', conclusion='failure')
+            jobs[0].update(status='completed', conclusion='failure')
+            helper.validate_release_build(run, self.revision)
+            with self.assertRaisesRegex(ValueError, 'lacks its successful'):
+                helper.validate_release_build({**run, 'run_attempt': 1}, self.revision)
             jobs[-1]['conclusion'] = 'skipped'
             with self.assertRaisesRegex(ValueError, 'lacks its successful'):
                 helper.validate_release_build(run, self.revision)
-            pages.reset_mock()
-            with self.assertRaisesRegex(ValueError, 'this exact trusted build'):
-                helper.validate_release_build({**run, 'run_attempt': 1}, self.revision)
-            pages.assert_not_called()
 
     def test_authenticate_build_requires_same_main_revision_and_completed_trusted_event(self):
         run = {'conclusion': 'success', 'status': 'completed', 'head_branch': 'main',

@@ -113,18 +113,17 @@ class ReleaseSelection(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(output, '')
 
-    def test_explicit_vintage_pair_requires_main(self):
-        trusted = {'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_REF': 'refs/heads/main',
-                   'RELEASE_TARGET': 'finite-vintage-pair'}
-        result, output, _ = self.invoke(**trusted)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('profiles=["finite","finite-dev"]', output)
-        self.assertNotIn('native_profiles', output)
-        for change in ({'GITHUB_REF': 'refs/heads/feature'}, {'GITHUB_REPOSITORY': 'fork/finite'},
-                       {'GITHUB_EVENT_NAME': 'push'}):
-            result, output, _ = self.invoke(**(trusted | change))
-            self.assertNotEqual(result.returncode, 0)
-            self.assertEqual(output, '')
+    def test_main_rejects_all_new_vintage_builds_before_selection(self):
+        trusted = {'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_REF': 'refs/heads/main'}
+        for target in (*selection.CHANNELS, 'finite-vintage-pair'):
+            for options in ({}, {'FORCE_QUALIFY': 'true'}, {'RESUME_RUN': '19'},
+                            {'RESUME_DIGEST': 'sha256:' + 'a' * 64}, {'GITHUB_REF': 'refs/tags/v1'}):
+                with self.subTest(target=target, options=options):
+                    result, output, summary = self.invoke(RELEASE_TARGET=target, **(trusted | options))
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual((output, summary), ('', ''))
+        with self.assertRaises(ValueError):
+            selection.select('workflow_dispatch', 'finite-vintage-pair')
 
     def test_nonmanual_events_cannot_narrow_required_checks(self):
         for event in ('push', 'pull_request', 'merge_group', 'schedule', 'unknown'):
@@ -144,9 +143,16 @@ class ReleaseSelection(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'event.json'
             path.write_text(json.dumps({'inputs': {'target': target}}))
-            result, output, _ = self.invoke(**trusted, GITHUB_EVENT_PATH=str(path))
+            result, output, _ = self.invoke(**trusted, GITHUB_EVENT_PATH=str(path), PROPOSAL_HASH='a' * 64)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn('profiles=["finite","finite-dev"]', output)
+            self.assertIn('profiles=[]', output)
+            self.assertIn('proposal=' + 'a' * 64, output)
+            for value in ('19', '19/2', '', None):
+                path.write_text(json.dumps({'inputs': {'target': target, 'prepare_run': value}}))
+                result, output, summary = self.invoke(**trusted, GITHUB_EVENT_PATH=str(path), PROPOSAL_HASH='a' * 64)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('preparation is retired', result.stderr)
+                self.assertEqual((output, summary), ('', ''))
             for value in ('true', True, 'false', None):
                 path.write_text(json.dumps({'inputs': {'target': target, 'reconcile': value}}))
                 for options in ({}, {'PREPARE_RUN': '19'}, {'PROPOSAL_HASH': 'a' * 64}):
@@ -168,7 +174,7 @@ class ReleaseSelection(unittest.TestCase):
             'repository-secrets': {'result': 'skipped'},
             'checks': {'result': 'success', 'outputs': {'images': 'true',
                        'matrix': json.dumps({'include': [{'profile': profile, 'channel': impact.PROFILES[profile]}]})}},
-            'payload': {'result': 'success'},
+            'payload': {'result': 'skipped' if publish else 'success'},
             'images': {'result': 'skipped' if publish else 'success'},
             'publish': {'result': 'success' if publish else 'skipped'},
         }
@@ -177,16 +183,16 @@ class ReleaseSelection(unittest.TestCase):
         for channel in selection.CHANNELS:
             for publish in (False, True):
                 needs = self.needs(channel, publish)
-                self.assertEqual(gate.failures(needs, publish, 'workflow_dispatch'), [])
+                self.assertEqual(gate.failures(needs, publish, 'workflow_dispatch', publish), [])
                 for job in ('docs', 'checks', 'publish' if publish else 'images'):
                     for status in ('failure', 'cancelled', 'skipped'):
                         bad = copy.deepcopy(needs)
                         bad[job]['result'] = status
                         with self.subTest(channel=channel, publish=publish, job=job, status=status):
-                            self.assertTrue(gate.failures(bad, publish, 'workflow_dispatch'))
+                            self.assertTrue(gate.failures(bad, publish, 'workflow_dispatch', publish))
                 missing = copy.deepcopy(needs)
                 missing['checks']['outputs'] = {'images': 'false', 'matrix': '{"include":[]}'}
-                self.assertTrue(gate.failures(missing, publish, 'workflow_dispatch'))
+                self.assertTrue(gate.failures(missing, publish, 'workflow_dispatch', publish))
 
     def invoke(self, **environment):
         with tempfile.TemporaryDirectory() as directory:
@@ -201,7 +207,7 @@ class ReleaseSelection(unittest.TestCase):
 
     def test_command_outputs_are_compatible_with_github_and_payload_selection(self):
         for channel, profile in selection.CHANNELS.items():
-            result, output, summary = self.invoke(RELEASE_TARGET=channel)
+            result, output, summary = self.invoke(RELEASE_TARGET=channel, GITHUB_REF='refs/heads/validation')
             self.assertEqual(result.returncode, 0, result.stderr)
             values = dict(line.split('=', 1) for line in output.splitlines())
             self.assertEqual(values.pop('selected'), 'true')
@@ -239,13 +245,13 @@ class ReleaseSelection(unittest.TestCase):
     def test_recovery_selects_only_the_approved_release_stage(self):
         trusted = {'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_REF': 'refs/heads/main',
                    'RELEASE_TARGET': 'finite-vintage-pair'}
-        for options in ({'PROPOSAL_HASH': 'a' * 64}, {'PREPARE_RUN': '19'}, {'PREPARE_RUN': '19/2'},
+        for options in ({'PROPOSAL_HASH': 'a' * 64},
                         {'PROPOSAL_HASH': 'a' * 64, 'PACKET_REF': 'ghcr.io/closure-labs/finite-decisions@sha256:' + 'b' * 64}):
             with self.subTest(options=options):
                 result, output, _ = self.invoke(**trusted, **options)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 values = dict(line.split('=', 1) for line in output.splitlines())
-                self.assertEqual(values['publication_only'], 'true')
+                self.assertEqual(values['selected'], 'true')
                 self.assertEqual(values['checks'], 'false')
                 self.assertEqual(values['profiles'], '[]')
                 self.assertEqual(values.get('proposal'), options.get('PROPOSAL_HASH'))
@@ -258,6 +264,7 @@ class ReleaseSelection(unittest.TestCase):
                       {'PROPOSAL_HASH': 'a' * 64, 'RELEASE_TARGET': 'finite-vintage-dev'},
                       {'PROPOSAL_HASH': 'a' * 64, 'GITHUB_REPOSITORY': 'fork/finite'},
                       {'PROPOSAL_HASH': 'a' * 64, 'GITHUB_REF': 'refs/heads/other'},
+                      {'PREPARE_RUN': '19'}, {'PREPARE_RUN': '19/2'},
                       {'PREPARE_RUN': '19/0'}, {'PREPARE_RUN': '19', 'PROPOSAL_HASH': 'a' * 64},
                       {'PREPARE_RUN': '19', 'RELEASE_TARGET': 'finite-vintage'}, {'PREPARE_RUN': '19', 'FORCE_QUALIFY': 'true'},
                       {'PREPARE_RUN': '19', 'GITHUB_REF': 'refs/heads/feature'}):

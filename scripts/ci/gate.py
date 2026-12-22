@@ -49,8 +49,10 @@ def failures(needs, publish, event, resume=False):
             selected = [row['profile'] for row in rows]
             if len(selected) != len(set(selected)) or any(row != {'profile': row['profile'], 'channel': PROFILES[row['profile']]} for row in rows):
                 raise ValueError('Invalid image matrix')
-            if not set(explicit) <= set(selected):
-                raise ValueError('An explicit image input was skipped')
+            if selected != explicit or len(selected) > 1:
+                raise ValueError('Manual image validation requires one matching explicit profile')
+            if selected and publish and not resume:
+                raise ValueError('Fresh Vintage production builds are retired')
             images = bool(selected)
             if selection['images'] != str(images).lower():
                 raise ValueError('Inconsistent image selection')

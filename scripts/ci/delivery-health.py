@@ -398,7 +398,8 @@ def inspect_history(revision, version, bot, api, now, observe):
         if release['state'] == 'unprepared' and selected is None:
             release['reason'] = 'Waiting for both successful same-revision qualifications and preserved ISOs.'
             if MANUAL_CHANNELS.issuperset(CHANNELS):
-                blockers.append('Release ' + version + ' requires a manual paired qualification.')
+                release['reason'] = 'No qualified pair is available at this revision. Fresh Vintage production has ended.'
+                blockers.append('Release ' + version + ' has no matching retained pair.')
             else:
                 problems.append('Release ' + version + ': ' + release['reason'])
         if release['state'] == 'recovery':

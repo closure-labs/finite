@@ -184,7 +184,7 @@ def isolated_failure(run, jobs, *, allow_prepare):
         and job.get('conclusion') in ('failure', 'timed_out', 'cancelled') for job in failed)
 
 
-def eligible_build(run, jobs, artifacts, revision, *, active_run=None):
+def eligible_build(run, jobs, artifacts, revision):
     if (run.get('path') != '.github/workflows/build.yml' or run.get('head_sha') != revision
             or run.get('head_branch') != 'main'
             or run.get('event') not in ('push', 'schedule', 'workflow_dispatch')
@@ -193,16 +193,9 @@ def eligible_build(run, jobs, artifacts, revision, *, active_run=None):
         return False
     required = {f'Publish ({channel}) / {phase}' for channel in CHANNELS
                 for phase in ('qualification / aggregate', 'promote')}
-    recovering = isolated_failure(run, jobs, allow_prepare=True)
-    if active_run is not None or recovering:
-        if active_run is not None and (active_run != (str(run['id']), str(run['run_attempt'])) or run.get('status') != 'in_progress'
-                or run.get('conclusion') is not None):
-            return False
+    if isolated_failure(run, jobs, allow_prepare=True):
         jobs = [job for job in jobs if job.get('run_id') == run['id']
                 and job.get('run_attempt') == run['run_attempt'] and job.get('head_sha') == revision]
-        preparing = [job for job in jobs if job.get('name') == 'Prepare release / prepare']
-        if active_run is not None and (len(preparing) != 1 or preparing[0].get('status') != 'in_progress'):
-            return False
         required.add('CI gate')
         jobs = [job for job in jobs if job.get('status') == 'completed']
     elif run.get('status') != 'completed' or run.get('conclusion') != 'success':

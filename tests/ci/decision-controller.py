@@ -579,7 +579,7 @@ touch scanned
                     self.assertEqual(result.returncode, status, result.stderr)
                     self.assertEqual((directory / 'scanned').exists(), scanned)
 
-    def test_single_profile_consolidation_requires_manual_build(self):
+    def test_single_profile_stays_blocked_without_recommending_retired_build(self):
         jobs = [{**{'run_id': 7, 'run_attempt': 2, 'head_sha': HEAD, 'status': 'completed', 'conclusion': 'success'},
                  'name': f'Publish (finite) / {name}'} for name in ('build / build', 'security')]
         window = (datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2026, 1, 1, 2, tzinfo=timezone.utc))
@@ -596,7 +596,8 @@ touch scanned
             result = mod.consolidation_status(ORIGIN)
             pending.assert_called_once_with([], ['a' * 64], mod.PROFILES)
             self.assertEqual(result['status'], 'consolidation-required')
-            self.assertTrue(result['manualBuildRequired'])
+            self.assertFalse(result['manualBuildRequired'])
+            self.assertIn('Keep the candidate blocked', result['reason'])
             self.assertFalse(result['authorizesPublication'])
             api.assert_not_called()
             mod.collection.side_effect = [jobs, artifacts()[:1]]
@@ -953,13 +954,14 @@ touch scanned
             self.assertIsNone(mod.pending_proposal(scan('finite', '/kernel/2'), [], scope='published-audit'))
             self.assertIsNone(mod.pending_proposal(scan('finite-native-dev', '/kernel/1'), [], ('finite-native-dev',)))
 
-    def test_uncovered_reused_scan_reports_manual_full_build(self):
+    def test_uncovered_reused_scan_keeps_recovery_blocked(self):
         with mock.patch.object(mod, 'trusted_context'), mock.patch.object(mod, 'require_live_authority_rule'), \
                 mock.patch.object(mod, 'producer', return_value=ORIGIN), mock.patch.object(mod, 'api') as api:
             result = mod.fresh_scan_status(ORIGIN)
             self.assertEqual(result['status'], 'fresh-scans-required')
             self.assertFalse(result['authorizesPublication'])
-            self.assertTrue(result['manualBuildRequired'])
+            self.assertFalse(result['manualBuildRequired'])
+            self.assertIn('Keep the candidate blocked', result['reason'])
             api.assert_not_called()
 
     def test_reused_presence_only_signals_refresh_and_cannot_grant_authority(self):

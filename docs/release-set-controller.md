@@ -12,7 +12,7 @@ The version is either numeric `MAJOR.MINOR.PATCH` or its development prerelease
 `MAJOR.MINOR.PATCH-dev`. Prerelease identity is derived from this reviewed version,
 not a publication input. Both GitHub pages must retain that prerelease flag and
 cannot become latest. See [the release lifecycle](ci-and-releases.md#publish-a-release)
-for the stable-pair prerequisite and the manual Vintage version PR.
+for the stable-pair prerequisite and recovery requirements.
 
 Only immutable product assets belong in this mapping. Large qualified ISOs are
 deterministically split into 1900 MiB parts before approval; `isoSha256` retains
@@ -71,19 +71,12 @@ including partial execution, permanent version conflicts, CAS contention,
 changed remote assets, local symlinks, mismatched qualification, and idempotent
 retry. No live release is created by these tests.
 
-On trusted main, **Build Finite** starts **Prepare release / prepare** after its CI gate,
-both promotions, both qualifications and their preserved ISOs succeed for that
-attempt. Preparation checks its own in-progress job and producer identity,
-collects the release packet, and opens the paired proposal when the review App
-is configured. For manual preparation, dispatch **Build Finite** on main with
-`target=finite-vintage-pair` and `prepare_run`
-set to the completed producer at the same revision (`RUN_ID` or `RUN_ID/ATTEMPT`).
-A completed producer with an isolated native or subsequent preparation failure
-can supply the same attempt’s successful OSTree gate, promotions, qualification and ISOs. An existing published or proposed version skips preparation.
-The initial packet reference belongs in the PR review material or immutable
-external evidence storage; refreshed evidence must not enter the immutable
-release proposal envelope. Root controller integration must reauthenticate
-accepted scan decisions and the merged release approval before execution.
+**Build Finite** no longer creates new Vintage release proposals. The
+retired `prepare_run` route required both qualified images in the same
+attempt at the current revision. Independent candidate recoveries cannot
+be combined into a new pair. Retain the original packet reference in the
+PR review material or immutable external evidence storage. Keep refreshed
+evidence outside the immutable release proposal envelope.
 
 ## Approved publication and recovery
 

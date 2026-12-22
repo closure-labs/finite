@@ -136,7 +136,8 @@ hash actually installed in the guest. These branch receipts cover fresh
 installation and the configured headless checks. They carry validation-only
 provenance and leave public image tags and release evidence untouched.
 
-On protected main, a Vintage **Build Finite** dispatch can publish the image.
+Protected main can only recover an eligible retained Vintage candidate
+by exact run and digest. A branch build cannot become that candidate.
 Its [qualification workflow](../.github/workflows/qualification.yml) verifies the
 signed image, builds the installer and boots a copy in a disposable UEFI VM.
 It checks Home Manager activation and, when a predecessor exists, wrong-key

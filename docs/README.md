@@ -26,8 +26,9 @@
 
 ## Vintage and Native references
 
-Vintage builds require manual dispatch. Native builds and publication have
-ended. Both retain daily audits of the signed public images. Moving to
+Native production has ended. Vintage retains [recovery on main](ci-and-releases.md#build-and-validate)
+and unpublished validation on branches. All four signed public images
+still receive daily audits. Moving to
 GNOME requires a [clean ISO installation](gnome-transition.md).
 
 - [Legacy installation and recovery](installation.md)

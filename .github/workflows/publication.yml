@@ -1,4 +1,4 @@
-name: Publish qualified BlueBuild image
+name: Resume a qualified Vintage candidate
 on:
   workflow_call:
     inputs:
@@ -13,25 +13,10 @@ on:
         default: false
       resume_run:
         type: string
-        default: ""
+        required: true
       resume_digest:
         type: string
-        default: ""
-      payload_artifact_id:
-        type: string
-        default: ""
-      payload_sha256:
-        type: string
-        default: ""
-      payload_revision:
-        type: string
-        default: ""
-      payload_run:
-        type: string
-        default: ""
-      payload_attempt:
-        type: string
-        default: ""
+        required: true
     secrets:
       DECIDER_KEY:
         required: false
@@ -51,7 +36,14 @@ permissions:
   actions: read
 jobs:
   build:
-    # Serialize the mutable cache tag's write and verified digest readback.
+    # Never call the image builder in fresh-build mode on the publication path.
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'closure-labs/finite' &&
+      github.ref == 'refs/heads/main' && inputs.resume_run != '' && inputs.resume_digest != '' &&
+      inputs.resume_run == github.event.inputs.resume_run && inputs.resume_digest == github.event.inputs.resume_digest &&
+      inputs.profile == inputs.channel &&
+      ((inputs.profile == 'finite' && github.event.inputs.target == 'finite-vintage') ||
+       (inputs.profile == 'finite-dev' && github.event.inputs.target == 'finite-vintage-dev'))
     concurrency:
       group: finite-image-candidate-${{ inputs.channel }}
       cancel-in-progress: false
@@ -67,11 +59,6 @@ jobs:
       force_qualification: ${{ inputs.force_qualification }}
       resume_run: ${{ inputs.resume_run }}
       resume_digest: ${{ inputs.resume_digest }}
-      payload_artifact_id: ${{ inputs.payload_artifact_id }}
-      payload_sha256: ${{ inputs.payload_sha256 }}
-      payload_revision: ${{ inputs.payload_revision }}
-      payload_run: ${{ inputs.payload_run }}
-      payload_attempt: ${{ inputs.payload_attempt }}
 
   security:
     needs: build
