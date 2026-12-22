@@ -39,6 +39,11 @@ def governed(path):
             or path.startswith('lib/ci-'))
 
 
+def valid_path(path):
+    return (isinstance(path, str) and '\0' not in path
+            and all(part not in ('', '.', '..') for part in path.split('/')))
+
+
 def tree(api, repository, sha):
     if not isinstance(sha, str) or not SHA.fullmatch(sha):
         raise ValueError('Tree lookup requires immutable commit SHA')
@@ -47,11 +52,10 @@ def tree(api, repository, sha):
         raise ValueError('Cannot prove complete merge-group tree identity')
     entries = {}
     for item in value['tree']:
-        if not isinstance(item, dict) or not isinstance(item.get('path'), str):
+        if not isinstance(item, dict) or not valid_path(item.get('path')):
             raise ValueError('Invalid tree response')
-        if (not item['path'] or item['path'].startswith('/') or any(part in ('', '.', '..') for part in item['path'].split('/'))
-                or (item.get('type'), item.get('mode')) not in {('tree', '040000'), ('blob', '100644'),
-                    ('blob', '100755'), ('blob', '120000'), ('commit', '160000')}
+        if ((item.get('type'), item.get('mode')) not in {
+                ('tree', '040000'), ('blob', '100644'), ('blob', '100755'), ('blob', '120000'), ('commit', '160000')}
                 or not isinstance(item.get('sha'), str) or not SHA.fullmatch(item['sha'])):
             raise ValueError('Invalid tree entry identity')
         if item['path'] in entries:
@@ -60,20 +64,57 @@ def tree(api, repository, sha):
     return entries
 
 
+def inventory_snapshot(pull, repository, number):
+    """Bind a paginated file list to one open PR and an unchanged comparison."""
+    if (not isinstance(pull, dict) or pull.get('state') != 'open'
+            or type(pull.get('number')) is not int or pull['number'] != number
+            or type(pull.get('changed_files')) is not int or pull['changed_files'] < 1):
+        return None
+    head, base = pull.get('head'), pull.get('base')
+    if (not isinstance(base, dict) or base.get('ref') != 'main'
+            or not isinstance(base.get('repo'), dict) or base['repo'].get('full_name') != repository
+            or not isinstance(head, dict) or not isinstance(head.get('sha'), str) or not SHA.fullmatch(head['sha'])
+            or not isinstance(base.get('sha'), str) or not SHA.fullmatch(base['sha'])):
+        return None
+    return head['sha'], base['sha'], pull['changed_files']
+
+
+def file_inventory(api, endpoint, count):
+    """List PR files up to GitHub's 3,000-file limit. Never use a partial page."""
+    if type(count) is not int or not 1 <= count <= 3000:
+        raise ValueError('Incomplete PR file inventory')
+    files = []
+    for page in range(1, (count + 99) // 100 + 1):
+        items = api(endpoint + f'/files?per_page=100&page={page}')
+        if not isinstance(items, list) or len(items) != min(100, count - len(files)):
+            raise ValueError('Incomplete PR file inventory')
+        files.extend(items)
+    return files, changed_paths(files, count)
+
 
 def changed_paths(files, count):
     if type(count) is not int or not isinstance(files, list) or len(files) != count or not files:
         raise ValueError('Incomplete PR file inventory')
-    paths = set()
+    # Count each destination once across pages. A swap can legitimately put a
+    # previous filename in another row's filename field.
+    filenames, previous, renamed = set(), set(), set()
     for item in files:
-        if not isinstance(item, dict) or not isinstance(item.get('filename'), str):
+        if (not isinstance(item, dict) or not valid_path(item.get('filename'))
+                or item.get('status') not in ('added', 'removed', 'modified', 'renamed', 'copied', 'changed', 'unchanged')):
             raise ValueError('Invalid changed-file inventory')
-        paths.add(item['filename'])
-        if item.get('previous_filename'):
-            if not isinstance(item['previous_filename'], str):
+        if item['filename'] in filenames:
+            raise ValueError('Duplicate PR filename')
+        filenames.add(item['filename'])
+        if item['status'] == 'renamed' or 'previous_filename' in item:
+            old = item.get('previous_filename')
+            if not valid_path(old) or old == item['filename']:
                 raise ValueError('Invalid renamed path')
-            paths.add(item['previous_filename'])
-    return paths
+            if item['status'] == 'renamed':
+                if old in renamed:
+                    raise ValueError('Duplicate PR rename source')
+                renamed.add(old)
+            previous.add(old)
+    return filenames | previous
 
 
 def compare(api, repository, target, head, paths, *, queued=None):

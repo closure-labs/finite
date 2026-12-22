@@ -8,7 +8,7 @@ import sys
 
 from github_api import get_json
 import dependency_update as dependency
-from governed_tree import SHA, changed_paths, compare, governed
+from governed_tree import SHA, compare, file_inventory, governed, inventory_snapshot
 
 
 def inspect(event, env, api=get_json):
@@ -33,22 +33,11 @@ def inspect(event, env, api=get_json):
         raise ValueError('Invalid validation PR number')
     endpoint = f'repos/{repository}/pulls/{number}'
     pull = api(endpoint)
-    if (pull.get('state') != 'open' or pull.get('base', {}).get('ref') != 'main'
-            or pull.get('base', {}).get('repo', {}).get('full_name') != repository
-            or not isinstance(pull.get('head', {}).get('sha'), str)
-            or not SHA.fullmatch(pull['head']['sha'])
-            or (head is not None and head != pull['head']['sha'])):
+    snapshot = inventory_snapshot(pull, repository, number)
+    if snapshot is None or (head is not None and head != snapshot[0]):
         raise ValueError('PR head moved or target changed; validate and review the current head')
-    head = pull['head']['sha']
-    files = []
-    for page in range(1, 31):
-        items = api(endpoint + f'/files?per_page=100&page={page}')
-        if not isinstance(items, list) or len(items) > 100:
-            raise ValueError('Invalid PR file inventory')
-        files.extend(items)
-        if len(items) < 100:
-            break
-    paths = changed_paths(files, pull.get('changed_files'))
+    head, _, count = snapshot
+    files, paths = file_inventory(api, endpoint, count)
     author = pull.get('user', {})
     expected_bot = env.get('FINITE_REVIEW_BOT_LOGIN', '')
     if (re.fullmatch(r'[A-Za-z0-9_-]+\[bot\]', expected_bot)
@@ -66,10 +55,7 @@ def inspect(event, env, api=get_json):
                              'Approval or auto-merge on the original PR cannot change its submitter.')
     sensitive = compare(api, repository, target, head, paths)
     latest = api(endpoint)
-    if (latest.get('head', {}).get('sha') != head or latest.get('state') != 'open'
-            or latest.get('base', {}).get('ref') != 'main'
-            or latest.get('base', {}).get('repo', {}).get('full_name') != repository
-            or latest.get('base', {}).get('sha') != pull.get('base', {}).get('sha')):
+    if inventory_snapshot(latest, repository, number) != snapshot:
         raise ValueError('PR changed during preflight; validate and review its current head')
     if reference and api(f'repos/{repository}/git/ref/{reference}').get('object', {}).get('sha') != target:
         raise ValueError('Merge group changed during preflight; validate the current queue head')
