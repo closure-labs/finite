@@ -188,6 +188,58 @@ done
 # separately from the VM. A valid CLI alone cannot qualify a stock desktop.
 source scripts/dakota/qualify-iso-home.sh
 (
+  CREDENTIALS_DIRECTORY=$scratch/credentials
+  mkdir "$CREDENTIALS_DIRECTORY"
+  home=/home/finite-desktop
+  for file in gnome-flatpak.sh gnome-flatpak-frame.py gnome-homebrew.sh; do
+    gzip -c "tests/integration/$file" > "$CREDENTIALS_DIRECTORY/$file.gz"
+  done
+  session() {
+    local option
+    [[ $* == 'systemd-run --user '* ]] || return 1
+    for option in --wait --collect --expand-environment=no --working-directory="$home" \
+      --property=Standard{Input,Output,Error}=null --property=RuntimeMaxSec=180 --property=TimeoutStopSec=10; do
+      [[ " $* " == *" $option "* ]] || return 1
+    done
+    case "$step" in
+      flatpak-launch) [[ $* == *" /usr/bin/bash -p $destination/gnome-flatpak.sh --wayland" ]] || return 1 ;;
+      homebrew-install) [[ $* == *" /usr/bin/bash -p $destination/gnome-homebrew.sh" ]] || return 1 ;;
+      *) return 1 ;;
+    esac
+    calls+=("$step")
+    printf 'private test output\n'
+    [[ $failure != "$step" ]]
+  }
+  for failure in success flatpak-launch homebrew-install; do
+    calls=()
+    destination=$scratch/$failure
+    result=success
+    check_desktop_probes "$destination" > "$scratch/output" || result=$step
+    [[ $result == "$failure" && ! -s $scratch/output ]]
+    if [[ $failure == flatpak-launch ]]; then
+      [[ ${calls[*]} == flatpak-launch ]]
+    else
+      [[ ${calls[*]} == 'flatpak-launch homebrew-install' ]]
+    fi
+    [[ $(stat -c %a "$destination") == 755 ]]
+    for file in gnome-flatpak.sh gnome-flatpak-frame.py gnome-homebrew.sh; do
+      [[ $(stat -c %a "$destination/$file") == 444 ]]
+      cmp -s "tests/integration/$file" "$destination/$file"
+    done
+  done
+  calls=()
+  for failure in missing invalid empty; do
+    probe=$CREDENTIALS_DIRECTORY/gnome-flatpak-frame.py.gz
+    case $failure in
+      missing) unlink "$probe" ;;
+      invalid) printf 'invalid' > "$probe" ;;
+      empty) gzip -c </dev/null > "$probe" ;;
+    esac
+    if check_desktop_probes "$scratch/$failure-probe" > "$scratch/output" 2>&1; then exit 1; fi
+    [[ $step == desktop-probes && ${#calls[@]} == 0 && ! -s $scratch/output ]]
+  done
+)
+(
   journalctl() {
     if [[ $* == --sync ]]; then return "${sync_status:-0}"; fi
     [[ $* == '--boot --quiet --no-pager --output=cat _TRANSPORT=kernel + _TRANSPORT=audit' ]] || return 1

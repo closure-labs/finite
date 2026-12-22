@@ -390,6 +390,8 @@ systemctl() {
         self.assertEqual(credentials["finite-foundation-revision"], revision.encode())
         self.assertIn(b"LoadCredential=finite-dakota-home.gz\n", credentials[unit_id])
         self.assertIn(b"LoadCredential=finite-foundation-revision\n", credentials[unit_id])
+        with self.assertRaisesRegex(ValueError, "SMBIOS"):
+            HARNESS["credentials"]("a" * 49152, command)
 
     def test_only_separate_desktop_boot_can_download_the_user_profile(self):
         command = ["-no-reboot", "-nic", "none", "-m", "6144"]
@@ -406,12 +408,69 @@ systemctl() {
                          (ROOT / "scripts/dakota/qualify-iso-home.sh").read_bytes())
         self.assertEqual(credentials["finite-home-store"], (ROOT / "scripts/dakota/home-store.py").read_bytes())
         self.assertIn(b"LoadCredential=finite-home-store\n", credentials["systemd.extra-unit.finite-dakota-iso.service"])
+        for name in ("gnome-flatpak.sh", "gnome-flatpak-frame.py", "gnome-homebrew.sh"):
+            self.assertEqual(gzip.decompress(credentials[name + ".gz"]), (ROOT / "tests/integration" / name).read_bytes())
+            self.assertIn(f"LoadCredential={name}.gz\n".encode(), credentials["systemd.extra-unit.finite-dakota-iso.service"])
         self.assertLess(sum(len(value) for value in desktop[len(command) + 1::2]), 64 * 1024)
         self.assertIn(b"ExecStart=/usr/bin/bash %d/finite-dakota-qa desktop\n",
                       credentials["systemd.extra-unit.finite-dakota-iso.service"])
         for unsafe in ([], ["-nic", "user"], command + ["-nic", "none"]):
             with self.assertRaisesRegex(ValueError, "isolated stock VM"):
                 HARNESS["desktop_arguments"](unsafe, revision)
+
+    def test_desktop_rejects_missing_empty_oversized_and_redirected_probes(self):
+        arguments = HARNESS["desktop_arguments"]
+        with tempfile.TemporaryDirectory() as directory, patch.dict(arguments.__globals__, APP_PROBES=Path(directory)):
+            probe = Path(directory) / "gnome-homebrew.sh"
+            for name in ("gnome-flatpak.sh", "gnome-flatpak-frame.py"):
+                (probe.parent / name).write_text("valid")
+            for case in ("missing", "empty", "oversized", "symlink"):
+                with self.subTest(case=case), self.assertRaisesRegex(ValueError, "desktop app probe"):
+                    probe.unlink(missing_ok=True)
+                    if case == "symlink":
+                        probe.symlink_to("gnome-flatpak.sh")
+                    elif case == "empty":
+                        probe.touch()
+                    elif case == "oversized":
+                        probe.write_bytes(b"x" * 65537)
+                    arguments(["-nic", "none"], "a" * 40)
+
+    def test_only_an_enforcing_desktop_with_both_app_probes_can_issue_the_extended_receipt(self):
+        script = ROOT / "scripts/dakota/qualify-iso-home.sh"
+        guest = script.read_text()
+        start = guest.index("if [[ $phase == desktop ]]; then", guest.index("\nstep=verification\n"))
+        end = guest.index("\nif [[ $phase == desktop ]]; then", guest.index("\nreceipt=$(", start))
+        block = guest[start:end].replace("/usr/libexec/foundation-dakota-apparmor-verify", "verify")
+        mocks = r"""
+source "$1"
+phase=$2
+failure=$3
+activated=false
+if [[ $phase == desktop ]]; then activated=true; fi
+uid=1000
+revision=test
+checks=0
+verify() { ((checks+=1)); [[ $1 == --verify && $failure != "verify-$checks" ]]; }
+wait_for_homebrew() { [[ $phase == desktop && $failure != brew ]]; }
+as_user() { [[ $phase == desktop && $failure != tools ]]; }
+check_desktop_probes() { [[ $phase == desktop && $checks == 1 && $failure != probes ]]; }
+"""
+        for phase in ("begin", "desktop"):
+            failures = ["verify-1"] + (["brew", "tools", "probes", "verify-2"] if phase == "desktop" else [])
+            for failure in ["", *failures]:
+                with self.subTest(phase=phase, failure=failure):
+                    command = mocks + block + '\nprintf "%s" "$receipt"'
+                    result = subprocess.run(["bash", "-euc", command, "qa", script, phase, failure],
+                                            text=True, capture_output=True)
+                    if failure:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertEqual(result.stdout, "")
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        policy = {"enforcing": True, "denials": 0}
+                        if phase == "desktop":
+                            policy.update(nixpkgs=True, flatpak=True, homebrew=True, flatpakLaunch=True, homebrewInstall=True)
+                        self.assertEqual(json.loads(result.stdout)["apparmor"], policy)
 
     def test_shell_search_paths_need_exact_nul_separated_environment_entries(self):
         script = ROOT / "scripts/dakota/qualify-iso-home.sh"
@@ -790,6 +849,10 @@ systemctl() {
         console = b"".join(f"FINITE_DAKOTA_BOOT_STAGE {stage}\r\n".encode() for stage in stages)
         self.assertEqual(inspect(console, "begin"), (stages, None))
         self.assertEqual(inspect(console, "desktop"), (stages, None))
+        for stage in ("desktop-probes", "flatpak-launch", "homebrew-install"):
+            marker = f"Dakota Foundation desktop failed during {stage} at line 117\n".encode()
+            self.assertEqual(inspect(marker, "desktop"), ((), f"Foundation failed during {stage} at line 117"))
+            self.assertEqual(inspect(marker.replace(b"117", b"117 private details"), "desktop"), ((), None))
         for stage in ("cleanup", "seat", "greeter", "shell", "login-account", "session", "login-service",
                       "session-target", "ownership"):
             marker = f"FINITE_DAKOTA_BOOT_STAGE gdm-login-ready\nDakota Foundation begin failed during {stage} at line 117\n"

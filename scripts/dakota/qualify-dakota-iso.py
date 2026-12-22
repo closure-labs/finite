@@ -25,6 +25,7 @@ ISO = runpy.run_path(str(NATIVE / "qualify-iso.py"))
 TPM_QEMU = ("/usr/bin/python3", "-I", str(HERE / "tpm-qemu.py"))
 PROOF = runpy.run_path(str(HERE.parent / "ci/dakota_provider_evidence.py"))
 HOME_STORE = HERE / "home-store.py"
+APP_PROBES = HERE.parents[1] / "tests/integration"
 home_closure = runpy.run_path(str(HOME_STORE))["home_closure"]
 TARGET = "finite-dakota-target"
 MEMORY_MIB = 6144
@@ -73,7 +74,7 @@ FOUNDATION_FAILURE = re.compile(
     rb"(?:seed|activation)(?:-(?:query|apply|configure|command|busy|invalid|io|exit|unit|not-started|inactive))?|"
     rb"activation-(?:pending|missing-pending)|resolver-(?:sandbox|mount)|"
     rb"shell-environment|manager-environment|login-shell|profile-launcher|home-closure|"
-    rb"apparmor-(?:enforcement|audit)|brew-setup|desktop-tools|"
+    rb"apparmor-(?:enforcement|audit)|brew-setup|desktop-tools|desktop-probes|flatpak-launch|homebrew-install|"
     rb"session|login-service|session-target|ownership|shell-store) at line ([1-9][0-9]{0,3})\r?\n"
 )
 BOOT_SCREEN_TEXT = (
@@ -339,10 +340,12 @@ def credentials(program, command, extras=None, *, stock_installed=False, graphic
     for name, text in values.items():
         # SMBIOS Type 11 has a 64 KiB record budget for all credentials.
         data = text.encode("utf-8")
-        if name == "finite-dakota-home.gz":
+        if name.endswith(".gz"):
             data = gzip.compress(data, mtime=0)
         encoded = base64.b64encode(data).decode("ascii")
         result.extend(["-smbios", f"type=11,value=io.systemd.credential.binary:{name}={encoded}"])
+    if sum(map(len, result[1::2])) >= 64 * 1024:
+        raise ValueError("Dakota credentials exceed the SMBIOS Type 11 budget")
     return result
 
 
@@ -531,10 +534,18 @@ def desktop_arguments(command, revision):
         raise ValueError("Expected an isolated stock VM before desktop activation")
     result = command.copy()
     result[result.index("-nic") + 1] = "user,model=virtio-net-pci,ipv6=off"
+    # Test the same offline app installs as a physical pilot, without
+    # adding the test programs to the ISO or the six lifecycle boots.
+    extras = {"finite-foundation-revision": revision, "finite-home-store": HOME_STORE.read_text()}
+    for name in ("gnome-flatpak.sh", "gnome-flatpak-frame.py", "gnome-homebrew.sh"):
+        source = APP_PROBES / name
+        if source.is_symlink() or not source.is_file() or not 0 < source.stat().st_size <= 64 * 1024:
+            raise ValueError("Invalid desktop app probe")
+        extras[name + ".gz"] = source.read_text()
     result.extend(credentials(
         (HERE / "qualify-iso-home.sh").read_text(),
         "/usr/bin/bash %d/finite-dakota-qa desktop",
-        {"finite-foundation-revision": revision, "finite-home-store": HOME_STORE.read_text()},
+        extras,
         stock_installed=True, graphical=True))
     return result
 
@@ -712,7 +723,7 @@ def qualify(args, work):
             guest.shutdown()
     if ISO["file_sha256"](args.iso) != iso_sha256:
         raise ValueError("Dakota ISO changed during qualification")
-    result = {"schema": 4, "isoSha256": iso_sha256, "bootTests": receipts, "graphical": graphical,
+    result = {"schema": 5, "isoSha256": iso_sha256, "bootTests": receipts, "graphical": graphical,
               "desktop": {**desktop, "isoSha256": iso_sha256},
               "updateTransport": "verified-local-oci-archive"}
     PROOF["validate_stock"](result, args.provider, iso_sha256, payload_sha256, revision)
