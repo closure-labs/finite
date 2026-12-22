@@ -212,6 +212,18 @@ class BlueBuildContracts(unittest.TestCase):
         self.assertEqual(gate['if'], "always() && github.event_name != 'pull_request_review'")
         self.assertEqual(set(gate['needs']), {'impact', 'docs', 'checks', 'payload', 'images', 'publish', 'repository-secrets'})
 
+    def test_vintage_resume_cannot_write_packages(self):
+        publication = read('.github/workflows/publication.yml')
+        reader = {'contents': 'read', 'packages': 'read', 'actions': 'read'}
+        jobs = publication['jobs']
+        self.assertEqual(publication['permissions'], reader)
+        self.assertEqual(jobs['build']['permissions'], reader)
+        self.assertEqual(jobs['security']['permissions'], reader)
+        self.assertEqual(jobs['promote']['permissions'], {**reader, 'packages': 'write'})
+        writers = {name for name, job in jobs.items()
+                   if job.get('permissions', publication['permissions']).get('packages') == 'write'}
+        self.assertEqual(writers, {'attest', 'sign', 'qualification', 'promote'})
+
     def test_legacy_writer_locks_do_not_serialize_immutable_qualification(self):
         caller = read('.github/workflows/build.yml')
         jobs = read('.github/workflows/publication.yml')['jobs']
