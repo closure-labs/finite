@@ -213,8 +213,6 @@ class DeliveryPolicy(unittest.TestCase):
 
         release = next(step for step in steps if step.get('id') == 'release')
         self.assertTrue(release['if'].startswith("github.event_name == 'workflow_dispatch' && "))
-        # Merging an approved packet can still publish existing signed bytes.
-        self.assertIn("needs.impact.outputs.proposal != ''", jobs['release-prepare']['if'])
         checks = {step.get('id'): step for step in jobs['checks']['steps']}
         self.assertEqual(checks['selection']['if'], "github.event_name == 'workflow_dispatch'")
         self.assertNotIn('native', checks)
@@ -223,6 +221,28 @@ class DeliveryPolicy(unittest.TestCase):
         self.assertEqual(jobs['gate']['env']['TRUSTED_PUBLICATION'],
                          "${{ github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && "
                          "github.event_name == 'workflow_dispatch' }}")
+
+    def test_vintage_release_jobs_require_the_explicit_paired_dispatch(self):
+        jobs = workflow('build')['jobs']
+        for name in ('prepare-release', 'release-prepare', 'release-sign', 'release-publish'):
+            with self.subTest(job=name):
+                guard = jobs[name]['if']
+                for check in ("!cancelled()", "github.repository == 'closure-labs/finite'",
+                              "github.ref == 'refs/heads/main'", "github.event_name == 'workflow_dispatch'",
+                              "inputs.target == 'finite-vintage-pair'"):
+                    self.assertIn(check, guard)
+                if name == 'prepare-release':
+                    self.assertIn("inputs.proposal_hash == ''", guard)
+                    self.assertIn("needs.gate.result == 'success'", guard)
+                    self.assertIn("inputs.prepare_run != '' && needs.publish.result == 'skipped'", guard)
+                    continue
+                self.assertNotIn('||', guard)
+                self.assertIn("inputs.prepare_run == '' && inputs.proposal_hash != ''", guard)
+                for need in ([jobs[name]['needs']] if isinstance(jobs[name]['needs'], str) else jobs[name]['needs']):
+                    self.assertIn(f"needs.{need}.result == 'success'", guard)
+                origin = 'impact.outputs.proposal' if name == 'release-prepare' else 'release-prepare.outputs.proposal_hash'
+                self.assertIn(f"needs.{origin} == inputs.proposal_hash", guard)
+        self.assertEqual(jobs['release-prepare']['needs'], ['impact', 'gate'])
 
     def test_obsolete_automatic_recovery_requests_stop_before_selection(self):
         build = workflow('build')

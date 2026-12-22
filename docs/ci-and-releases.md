@@ -62,10 +62,11 @@ the selected Nix/runtime contracts. A documentation-only change can skip the
 Nix aggregate. Missing comparison data selects full validation. Renames include
 both paths.
 
-**Vintage builds require manual dispatch.** Main pushes
+**Vintage builds and publication require manual dispatch.** Main pushes
 check source changes, including recipe edits, release versions and security
-decisions. They skip legacy payload staging and image builds. Merging an
-approved release proposal still starts publication of the reviewed pair.
+decisions. They skip legacy payload staging, image builds and publication.
+After the decision merges, [publish the approved pair](#publish-a-release)
+by providing its exact proposal hash.
 
 Native production has ended. Build Finite rejects `finite-native` and
 `finite-native-dev`. It no longer builds or seals Native images, uploads
@@ -482,10 +483,12 @@ entry through the protected queue.
    `finite-0.8.2-dev` and `finite-dev-0.8.2-dev` for the prerelease. Manual
    preparation uses **Build Finite** with `target=finite-vintage-pair` and `prepare_run` set to the successful same-revision build.
 4. Review both products, qualification evidence, scan decisions and claimed
-   physical-hardware results in the proposal. Its exact-head human approval and
-   the protected signing environment remain required; there is no duplicate
-   environment reviewer. Merging the decision starts paired
-   publication; see [Durable releases](workstation-qualification.md#durable-releases).
+   physical-hardware results in the proposal. Obtain human approval for the
+   exact head and merge the decision through the protected queue.
+5. To publish, dispatch **Build Finite** on main with `target=finite-vintage-pair`
+   and `proposal_hash` set to the merged decision's full 64-character hash.
+   The signer rechecks approval in the protected environment.
+   See [Durable releases](workstation-qualification.md#durable-releases).
    Do not publish a separate `vVERSION` release before installer qualification.
 
 Vintage publication and health checks leave `VERSION` and `CHANGELOG.md`
@@ -1005,15 +1008,17 @@ Publisher identity artifacts bind each execution to its merged proposal, payload
 version and native run attempt before preparation transfers. Health verifies the
 native artifact binding, SHA-256 and bounded JSON before reporting queued,
 running, environment approval wait, failed, partial or published states. Missing
-or uncorrelated legacy metadata reports unknown with inspection guidance. Failed,
-partial and missing publishers make health fail even when builds succeeded;
-native environment approval waits are informational blockers. These observations
+or uncorrelated legacy metadata reports unknown with inspection guidance.
+Failed, partial and unexplained missing publications make health fail even
+when builds succeeded. A [verified manual dispatch wait](release-set-controller.md#publisher-health-correlation)
+and a native environment approval wait are informational blockers. These observations
 never authorize approval or publication. See [publication recovery](release-set-controller.md#upload-and-publication-recovery).
 
 When the 150-build history is full and contains no routed publisher, the
 monitor can recover an older published pair through the exact merged
-decision PR. It checks the protected push, original identity artifact,
-all three publication jobs, both public inventories and source tags.
+decision PR. If the protected push skipped all three publication jobs, the
+monitor checks subsequent manual pair runs. It verifies the publisher's
+identity artifact, all three jobs, both public inventories and source tags.
 Ambiguous history or an expired identity leaves the publisher unverified.
 Inspect the original run before requesting any recovery. A monitoring
 failure alone is no reason to republish immutable assets.
@@ -1041,8 +1046,8 @@ builds; vulnerability databases, findings and policy results are scanned anew.
 
 Human review of the exact paired proposal supplies the release approval. The
 main-only `release` environment scopes signing keys without a second manual
-reviewer. Merging the proposal starts **Publish approved two-image
-release**. Its existing journal, immutable packet, fresh admission checks and
+reviewer. Merging the proposal records the decision. The publisher starts
+only on explicit dispatch. Its journal, immutable packet, fresh admission checks and
 partial-publication recovery remain in force. Archived per-channel release and
 recovery workflows remain available as historical source.
 Manual publication uses **Build Finite** on main with `target=finite-vintage-pair` and the approved

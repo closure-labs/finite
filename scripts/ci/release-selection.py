@@ -3,7 +3,6 @@
 import json
 import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 
@@ -67,7 +66,7 @@ def select(event_name, target):
 
 
 def release_route(env):
-    """Identify a recorded proposal without treating the push itself as approval."""
+    """Route only explicit preparation or publication requests on protected main."""
     event = env['GITHUB_EVENT_NAME']
     protected = env.get('GITHUB_REPOSITORY') == 'closure-labs/finite' and env.get('GITHUB_REF') == 'refs/heads/main'
     proposal = env.get('PROPOSAL_HASH', '')
@@ -87,23 +86,7 @@ def release_route(env):
                 or any(env.get(key) == 'true' for key in ('DIAGNOSTIC_SECURITY', 'FORCE_QUALIFY'))):
             raise ValueError('Release recovery cannot be combined with image qualification options')
         return proposal, True
-    if event != 'push' or not protected:
-        return '', False
-    payload = json.loads(Path(env['GITHUB_EVENT_PATH']).read_text())
-    before, after = payload['before'], payload['after']
-    if (after != env['GITHUB_SHA'] or not all(re.fullmatch('[0-9a-f]{40}', rev) and int(rev, 16)
-                                              for rev in (before, after))):
-        raise ValueError('Cannot identify protected push revisions')
-    raw = subprocess.check_output(['git', 'diff', '--name-status', '--no-renames', '-z', before, after, '--'])
-    fields = raw.split(b'\0')[:-1]
-    changes = list(zip(fields[::2], fields[1::2], strict=True))
-    proposals = [path for status, path in changes if status == b'A' and
-                 re.fullmatch(rb'automation/decisions/releases/[0-9a-f]{64}\.json', path)]
-    if len(proposals) > 1:
-        raise ValueError('Multiple release decisions merged together; dispatch each approved proposal explicitly')
-    if not proposals:
-        return '', False
-    return proposals[0].rsplit(b'/', 1)[1][:-5].decode(), len(changes) == 1
+    return '', False
 
 
 def main():
@@ -159,5 +142,5 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (KeyError, ValueError, OSError, subprocess.SubprocessError) as error:
+    except (KeyError, ValueError, OSError) as error:
         sys.exit(f'Release selection failed: {error}')

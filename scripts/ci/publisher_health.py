@@ -13,6 +13,28 @@ from release_versions import prerelease
 from security_decisions import canonical_hash
 
 IDENTITY_LIMIT = 64 * 1024
+PUBLICATION_JOBS = ('Publish release / prepare', 'Publish release / sign', 'Publish release / publish')
+
+
+def github_time(value):
+    if isinstance(value, str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z', value):
+        return datetime.fromisoformat(value)
+    raise ValueError('Missing or invalid GitHub timestamp')
+
+
+def finished_before(run, merged_at):
+    try:
+        return run.get('status') == 'completed' and github_time(run.get('updated_at')) < github_time(merged_at)
+    except ValueError:
+        return False
+
+
+def verified_phases(run, jobs, conclusion):
+    phases = [job for job in jobs if job.get('name') in PUBLICATION_JOBS]
+    return (run.get('status') == 'completed' and sorted(job['name'] for job in phases) == sorted(PUBLICATION_JOBS)
+            and all(job.get('run_id') == run['id'] and job.get('run_attempt') == run['run_attempt']
+                    and job.get('head_sha') == run['head_sha'] and job.get('status') == 'completed'
+                    and job.get('conclusion') == conclusion for job in phases))
 
 
 def publisher_inventory(response, field):
@@ -171,7 +193,49 @@ def decision_merge_run(proposal_hash, api):
             or any(run.get(side, {}).get('full_name') != REPOSITORY for side in ('repository', 'head_repository'))
             or any(type(run.get(key)) is not int or run[key] <= 0 for key in ('id', 'run_attempt'))):
         raise ValueError('Publisher push differs from the merged release proposal')
-    return run
+    github_time(pull['merged_at'])
+    return run, pull['merged_at']
+
+
+def publisher_jobs(run, api):
+    jobs = api(PREFIX + f'/actions/runs/{run["id"]}/attempts/{run["run_attempt"]}/jobs?per_page=100')
+    return publisher_inventory(jobs, 'jobs')
+
+
+def historical_publisher(expected, api, identity_reader):
+    """Recover legacy merge publications or a subsequent explicit pair dispatch."""
+    merge, merged_at = decision_merge_run(expected['proposalHash'], api)
+    phases = publisher_jobs(merge, api)
+    if not verified_phases(merge, phases, 'skipped'):
+        attempt = matched_attempt(publisher_artifacts(merge, api), merge, expected, api, identity_reader)
+        if attempt is None:
+            raise ValueError('Publisher identity refers to another proposal')
+        return merge, attempt, phases
+    if merge.get('conclusion') != 'success':
+        raise ValueError('Unsuccessful decision merge cannot establish a manual publication')
+    result = api(PREFIX + '/actions/workflows/build.yml/runs?branch=main&event=workflow_dispatch'
+                 + f'&created=%3E%3D{merged_at}&per_page=100')
+    pairs = []
+    for run in publisher_inventory(result, 'workflow_runs'):
+        if (not isinstance(run, dict) or run.get('event') != 'workflow_dispatch'
+                or run.get('workflow_id') != 309269603 or run.get('path') != '.github/workflows/build.yml'
+                or run.get('head_branch') != 'main' or not re.fullmatch('[0-9a-f]{40}', run.get('head_sha') or '')
+                or any((run.get(side) or {}).get('full_name') != REPOSITORY for side in ('repository', 'head_repository'))
+                or any(type(run.get(key)) is not int or run[key] <= 0 for key in ('id', 'run_attempt'))
+                or github_time(run.get('created_at')) < github_time(merged_at)):
+            raise ValueError('Invalid protected manual dispatch inventory')
+        if run.get('display_title') == 'Build Finite [target:finite-vintage-pair]':
+            pairs.append(run)
+    if len(pairs) > 10 or len({run['id'] for run in pairs}) != len(pairs):
+        raise ValueError('Too many or duplicate historical pair dispatches')
+    for run in sorted(pairs, key=lambda item: item['id'], reverse=True):
+        phases = publisher_jobs(run, api)
+        if verified_phases(run, phases, 'skipped'):
+            continue  # A paired image build also uses this dispatch title.
+        attempt = matched_attempt(publisher_artifacts(run, api), run, expected, api, identity_reader)
+        if attempt is not None:
+            return run, attempt, phases
+    raise ValueError('No authenticated manual publisher for this decision')
 
 
 def publisher_artifacts(run, api):
@@ -193,7 +257,8 @@ def matched_attempt(artifacts, run, expected, api, identity_reader):
     return producer['run_attempt']
 
 
-def inspect_publisher(proposal, api, identity_reader=read_identity, *, routed_runs=(), history_limited=False):
+def inspect_publisher(proposal, api, identity_reader=read_identity, *, routed_runs=(), history_limited=False,
+                      skipped_merges=()):
     proposal_hash = canonical_hash(proposal)
     expected = {'schema': 1, 'proposalHash': proposal_hash, 'payloadDigest': canonical_hash(proposal['payload']),
                 'version': proposal['payload']['version'], 'repository': REPOSITORY,
@@ -203,7 +268,7 @@ def inspect_publisher(proposal, api, identity_reader=read_identity, *, routed_ru
     runs = [] if legacy is None else legacy['workflow_runs']
     if not isinstance(runs, list) or len(runs) >= 100:
         raise ValueError('Publisher run inventory is incomplete')
-    candidates, unknown = [], []
+    candidates, unknown, unresolved = [], [], []
     for run in [*runs, *routed_runs]:
         if (run.get('path') not in ('.github/workflows/build.yml', '.github/workflows/publish-release-set.yml')
                 or run.get('head_branch') != 'main'
@@ -217,6 +282,7 @@ def inspect_publisher(proposal, api, identity_reader=read_identity, *, routed_ru
         try:
             attempt = matched_attempt(artifacts, run, expected, api, identity_reader)
         except (ValueError, RuntimeError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
+            unresolved.append(run)
             unknown.append({'runUrl': link, 'reason': str(error) + '; inspect identity and native producer.'})
             continue
         if attempt is not None:
@@ -227,28 +293,33 @@ def inspect_publisher(proposal, api, identity_reader=read_identity, *, routed_ru
     historical = history_limited and not routed_runs and not candidates and public == 'published'
     if historical:
         try:
-            run = decision_merge_run(proposal_hash, api)
-            attempt = matched_attempt(publisher_artifacts(run, api), run, expected, api, identity_reader)
-            if attempt is None:
-                raise ValueError('Publisher identity refers to another proposal')
+            run, attempt, phases = historical_publisher(expected, api, identity_reader)
         except (ValueError, RuntimeError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
             return {'state': 'unknown', 'reason': 'Cannot verify historical publisher: ' + str(error)}
         link = f'https://github.com/{REPOSITORY}/actions/runs/{run["id"]}/attempts/{run["run_attempt"]}'
         candidates.append((run, link, attempt))
     if not candidates:
+        if not public and skipped_merges:
+            merge, merged_at = decision_merge_run(proposal_hash, api)
+            # An older publisher may have no identity. Never disregard an
+            # unresolved attempt that could postdate the approved decision.
+            if ((merge['id'], merge['run_attempt'], merge['head_sha']) in skipped_merges
+                    and all(finished_before(run, merged_at) for run in unresolved)):
+                return {'state': 'awaiting_dispatch', 'proposalHash': proposal_hash,
+                        'reason': 'The merged Vintage pair requires manual publication with its proposal hash.'}
         if unknown:
             return {'state': 'unknown', **unknown[0], 'uncorrelatedRuns': unknown}
+        if public == 'partial':
+            return {'state': 'partial', 'reason': 'One channel is public without a correlated publisher. Inspect recovery.'}
+        if public == 'published':
+            return {'state': 'unknown', 'reason': 'Public products lack an authenticated publisher identity.'}
         return {'state': 'not_started', 'reason': 'No correlated publisher run; inspect the merged release decision.'}
     run, link, identity_attempt = max(candidates, key=lambda value: (value[0]['id'], value[0]['run_attempt']))
-    jobs = api(PREFIX + f'/actions/runs/{run["id"]}/attempts/{run["run_attempt"]}/jobs?per_page=100')
-    phases = publisher_inventory(jobs, 'jobs')
+    if not historical:
+        phases = publisher_jobs(run, api)
     if run['path'] == '.github/workflows/build.yml':
-        names = ('Publish release / prepare', 'Publish release / sign', 'Publish release / publish')
-        phases = [job for job in phases if job.get('name') in names]
-        if historical and (run.get('status') != 'completed' or sorted(job['name'] for job in phases) != sorted(names)
-                           or any(job.get('run_id') != run['id'] or job.get('run_attempt') != run['run_attempt']
-                                  or job.get('head_sha') != run['head_sha'] or job.get('status') != 'completed'
-                                  or job.get('conclusion') != 'success' for job in phases)):
+        phases = [job for job in phases if job.get('name') in PUBLICATION_JOBS]
+        if historical and not verified_phases(run, phases, 'success'):
             return {'state': 'unknown', 'runUrl': link, 'reason': 'Incomplete or unsuccessful historical publisher phases'}
     failed = [job for job in phases if job.get('conclusion') in ('failure', 'cancelled', 'timed_out', 'action_required', 'startup_failure')]
     phase = None

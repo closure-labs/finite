@@ -123,9 +123,9 @@ product transfers and tool realization, before checking admission or exposing
 signing/publishing credentials. All live human approval and signature
 checks remain enforced.
 
-Inventory reuse authenticates this publishing workflow on trusted hosted main
-for its push and manual dispatch events, as well as the manual preparation
-workflow. It reuses inventory bytes only; vulnerability findings, database
+Inventory reuse authenticates manual publishing and preparation runs on
+trusted hosted main. Historical push receipts remain verifiable.
+It reuses inventory bytes only. Vulnerability findings, database
 freshness and current security admission are evaluated again for both images.
 
 The signer binds the main-only `release` environment directly in **Build Finite**,
@@ -152,12 +152,12 @@ digest and bounded regular members before extraction. Expired signed artifacts
 require the immutable signed OCI packet. Missing or conflicting remote evidence
 stops recovery rather than overwriting or retargeting anything.
 
-Merging one new canonical release decision on main routes **Build Finite**
-to the paired publisher. Manual dispatch remains available for recovery. The push handler
-uses the authenticated before/after comparison, requires exactly one newly added
-release ledger record, verifies its canonical filename, and then performs the
-same live human authority checks. Multiple release decisions in one push require
-an explicit dispatch rather than an arbitrary selection.
+Merging a release decision records approval. Publication requires an explicit
+dispatch for each approved pair. Use the 64 lowercase hexadecimal characters
+in the filename `automation/decisions/releases/<proposal_hash>.json`. Check
+the version, both channels and the original packet against the reviewed PR.
+The workflow and executor check the dispatch before using the proposal.
+Dispatch alone cannot authorize signing or publication.
 
 Preparation uploads a small `release-set-manifest-RUN-ATTEMPT` artifact with
 the source revision, run, attempt, size and SHA-256 for every product packet
@@ -288,12 +288,26 @@ and reports the current attempt's status and phase. A malformed current identity
 cannot fall back to an earlier one. Changed preparation or missing native proof
 remains unknown.
 
-Health reports `not_started`, `queued`, `running`, `waiting_approval`, `failed`,
-`partial`, `published` or `unknown`, with the native run link and failing or
-blocked phase when available. A successful build or recorded decision does not
-prove publication. Public products are checked independently; failed, partial,
-missing and uncorrelated publication states are unhealthy. A verified native
-`release` environment wait is an informational blocker. Legacy runs without
+Health reports `awaiting_dispatch` when the recorded proposal has no draft,
+tag or public product, the exact main merge completed successfully with all
+three publication jobs skipped, and no correlated execution has started.
+That wait and a verified `waiting_approval` in the `release` environment
+are informational blockers. Missing merge evidence in the bounded history
+cannot establish a manual wait. An unresolved publisher can be excluded
+only when it completed before the decision merged.
+
+After 150 newer builds, a published pair can fall outside the usual history.
+If the decision merge skipped all three publication jobs, health checks
+the manual dispatches on main since that merge. The lookup covers up to
+100 dispatches and inspects at most ten paired runs, newest first. Only
+an authenticated identity and three matching successful jobs establish
+publication. A truncated inventory or missing evidence requires inspection.
+
+Other states include `not_started`, `queued`, `running`, `failed`, `partial`,
+`published` and `unknown`. The report includes the run link and failing or
+blocked phase when available. A successful build or recorded decision does
+not prove publication. Failed, partial, unexplained missing and uncorrelated
+publication states are unhealthy. Legacy runs without
 identity metadata remain unknown and require native-run inspection. Health reads
 metadata only; it does not approve, clean assets, dispatch preparation or restart
 publication. Explicit recovery continues to use the original approved bytes.

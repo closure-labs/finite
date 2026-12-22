@@ -181,8 +181,7 @@ jobs:
           # existing read-only capability on the consuming step.
           GH_TOKEN: ${{ github.repository == 'closure-labs/finite' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.token || '' }}
         run: python3 scripts/ci/nix-checks.py
-      # Pushes validate source and may route an approved release packet.
-      # Building new Vintage images requires a manual dispatch.
+      # Pushes validate sources. Building or releasing Vintage requires a manual dispatch.
       - name: Select images from payload dependencies
         if: github.event_name == 'workflow_dispatch'
         id: selection
@@ -349,9 +348,10 @@ jobs:
     needs: [impact, gate, publish]
     if: >-
       ${{ !cancelled() && github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
-      needs.impact.result == 'success' && needs.gate.result == 'success' &&
+      github.event_name == 'workflow_dispatch' && inputs.target == 'finite-vintage-pair' &&
+      inputs.proposal_hash == '' && needs.impact.result == 'success' && needs.gate.result == 'success' &&
       ((needs.impact.outputs.release == 'true' && needs.publish.result == 'success') ||
-       (github.event_name == 'workflow_dispatch' && inputs.prepare_run != '' && needs.publish.result == 'skipped')) }}
+       (inputs.prepare_run != '' && needs.publish.result == 'skipped')) }}
     concurrency:
       group: finite-release-set-preparation-${{ inputs.prepare_run || github.run_id }}
       cancel-in-progress: false
@@ -444,11 +444,16 @@ jobs:
 
   release-prepare:
     name: Publish release / prepare
-    needs: impact
+    needs: [impact, gate]
     outputs:
       recovered_signed: ${{ steps.prepare.outputs.recovered_signed }}
       proposal_hash: ${{ steps.prepare.outputs.proposal_hash }}
-    if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && needs.impact.outputs.proposal != ''
+    if: >-
+      ${{ !cancelled() && github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' && inputs.target == 'finite-vintage-pair' &&
+      inputs.prepare_run == '' && inputs.proposal_hash != '' &&
+      needs.impact.result == 'success' && needs.gate.result == 'success' &&
+      needs.impact.outputs.proposal == inputs.proposal_hash }}
     concurrency:
       group: finite-release-prepare-${{ needs.impact.outputs.proposal }}
       cancel-in-progress: false
@@ -587,7 +592,12 @@ jobs:
   release-sign:
     name: Publish release / sign
     needs: release-prepare
-    if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main'
+    if: >-
+      ${{ !cancelled() && github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' && inputs.target == 'finite-vintage-pair' &&
+      inputs.prepare_run == '' && inputs.proposal_hash != '' &&
+      needs.release-prepare.result == 'success' &&
+      needs.release-prepare.outputs.proposal_hash == inputs.proposal_hash }}
     concurrency:
       group: finite-release-sign-${{ needs.release-prepare.outputs.proposal_hash }}
       cancel-in-progress: false
@@ -694,7 +704,12 @@ jobs:
   release-publish:
     name: Publish release / publish
     needs: [release-prepare, release-sign]
-    if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main'
+    if: >-
+      ${{ !cancelled() && github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' && inputs.target == 'finite-vintage-pair' &&
+      inputs.prepare_run == '' && inputs.proposal_hash != '' &&
+      needs.release-prepare.result == 'success' && needs.release-sign.result == 'success' &&
+      needs.release-prepare.outputs.proposal_hash == inputs.proposal_hash }}
     concurrency:
       group: finite-release-publish-${{ needs.release-prepare.outputs.proposal_hash }}
       cancel-in-progress: false

@@ -393,29 +393,18 @@ def download_execution(output, signed=True, github=None, *, metadata_only=False)
     return artifact
 
 
-
-def proposal_from_push(github=None, event=None):
-    if os.environ.get('GITHUB_EVENT_NAME') != 'push':
-        raise ValueError('A release proposal hash is required for manual recovery')
-    event = event if event is not None else load_json(os.environ['GITHUB_EVENT_PATH'])
-    before, after = event.get('before', ''), os.environ.get('GITHUB_SHA', '')
-    if (not re.fullmatch(r'[0-9a-f]{40}', before) or before == '0' * 40
-            or not re.fullmatch(r'[0-9a-f]{40}', after)):
-        raise ValueError('Automatic release requires an exact existing main push range')
-    comparison = (github or controller.api)(f'repos/{controller.REPOSITORY}/compare/{before}...{after}')
-    files = comparison.get('files')
-    if comparison.get('status') != 'ahead' or not isinstance(files, list) or len(files) >= 300:
-        raise ValueError('Cannot establish complete automatic release proposal diff')
-    releases = [item for item in files if item.get('filename', '').startswith('automation/decisions/releases/')]
-    if len(releases) != 1 or releases[0].get('status') != 'added':
-        raise ValueError('Automatic release requires exactly one newly added decision')
-    match = re.fullmatch(r'automation/decisions/releases/([0-9a-f]{64})\.json', releases[0]['filename'])
-    if match is None:
-        raise ValueError('Automatic release path is not a canonical decision identity')
-    proposal = load_json(ROOT / releases[0]['filename'])
-    if canonical_hash(proposal) != match[1] or proposal.get('kind') != 'release-set':
-        raise ValueError('Automatic release proposal differs from its immutable ledger path')
-    return match[1]
+def require_dispatch(proposal_hash):
+    """Bind every new execution phase to the exact manual publication request."""
+    controller.trusted_context()
+    if os.environ.get('GITHUB_EVENT_NAME') != 'workflow_dispatch':
+        raise ValueError('Vintage release publication requires workflow_dispatch')
+    if not re.fullmatch(r'[0-9a-f]{64}', proposal_hash):
+        raise ValueError('Invalid release proposal identity')
+    event = load_json(os.environ['GITHUB_EVENT_PATH'])
+    inputs = event.get('inputs') if isinstance(event, dict) else None
+    if (not isinstance(inputs, dict) or inputs.get('target') != 'finite-vintage-pair'
+            or inputs.get('proposal_hash') != proposal_hash or inputs.get('prepare_run')):
+        raise ValueError('Vintage pair dispatch does not match the explicit release proposal')
 
 
 @contextmanager
@@ -478,9 +467,9 @@ def materialize_products(output, proposal, reference, *, staged=False, retain_ar
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('phase', choices=('identity', 'stage', 'prepare', 'signing-request', 'download', 'check', 'sign', 'persist-signed', 'stage-publication', 'commit-publication', 'publish'))
-    parser.add_argument('--proposal-hash', default='')
+    parser.add_argument('--proposal-hash', required=True)
     parser.add_argument('--packet-ref', default='')
     parser.add_argument('--unsigned', action='store_true')
     parser.add_argument('--metadata-only', action='store_true')
@@ -492,9 +481,7 @@ def main():
         parser.error('--staged is only valid for prepare')
     if args.metadata_only and args.phase not in ('download', 'check', 'sign', 'persist-signed'):
         parser.error('--metadata-only is only valid for metadata handoff phases')
-    controller.trusted_context()
-    if not args.proposal_hash:
-        args.proposal_hash = proposal_from_push()
+    require_dispatch(args.proposal_hash)
     output = args.directory
     # Sign runs only in a protected job immediately after a separate fresh check;
     # keys never enter the authority or scanner subprocesses.

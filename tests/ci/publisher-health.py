@@ -16,6 +16,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/ci'))
 import publisher_health as health
+import release_readiness
 from security_decisions import canonical_hash
 spec = importlib.util.spec_from_file_location('delivery_health', ROOT / 'scripts/ci/delivery-health.py')
 delivery = importlib.util.module_from_spec(spec)
@@ -216,6 +217,11 @@ class PublisherHealth(unittest.TestCase):
             if endpoint == health.PREFIX + '/actions/workflows/build.yml/runs?branch=main&event=push&head_sha=' + 'c' * 40 + '&per_page=2':
                 self.requests.append(endpoint)
                 return self.pushes
+            if endpoint == health.PREFIX + '/actions/workflows/build.yml/runs?branch=main&event=workflow_dispatch&created=%3E%3D2026-12-01T13:00:00Z&per_page=100':
+                self.requests.append(endpoint)
+                return self.dispatches
+            if '/runs/98/attempts/2/jobs?' in endpoint:
+                return {'total_count': 3, 'jobs': [dict(job, run_id=98, conclusion='skipped') for job in self.merge_jobs]}
             return self.api(endpoint, **options)
         with patch.object(health.subprocess, 'run', side_effect=self.download):
             return health.inspect_publisher(self.proposal, api, history_limited=True, **kwargs)
@@ -234,12 +240,43 @@ class PublisherHealth(unittest.TestCase):
 
     def test_discovery_requires_a_complete_pair_and_no_observed_routed_publisher(self):
         self.historical_pair()
-        self.assertEqual(self.inspect()['state'], 'not_started')
+        self.assertEqual(self.inspect()['state'], 'unknown')
         self.public.pop()
-        self.assertNotEqual(self.inspect_history()['state'], 'published')
+        self.assertEqual(self.inspect_history()['state'], 'partial')
         self.public = list(health.CHANNELS)
         self.assertEqual(self.inspect_history(routed_runs=[dict(self.run, id=123)])['state'], 'unknown')
         self.assertFalse(any('state=closed' in endpoint for endpoint in self.requests))
+
+    def historical_dispatch(self):
+        self.historical_pair()
+        self.pushes['workflow_runs'] = [dict(self.run, id=98)]
+        self.merge_jobs = [dict(job) for job in self.jobs]
+        self.run.update(event='workflow_dispatch', created_at='2026-12-01T13:01:00Z',
+                        display_title='Build Finite [target:finite-vintage-pair]')
+        self.dispatches = {'total_count': 1, 'workflow_runs': [self.run]}
+
+    def test_limited_history_recovers_manual_dispatch_with_identity_and_all_phases(self):
+        self.historical_dispatch()
+        result = self.inspect_history()
+        self.assertEqual(result['state'], 'published')
+        self.assertTrue(result['runUrl'].endswith('/99/attempts/2'))
+        self.assertEqual(sum('event=workflow_dispatch' in endpoint for endpoint in self.requests), 1)
+        for field, value in (('event', 'push'), ('head_branch', 'other'), ('workflow_id', 3),
+                             ('head_repository', {'full_name': 'other/repo'}), ('repository', {}),
+                             ('created_at', '2026-12-01T12:59:59Z'), ('created_at', None),
+                             ('display_title', 'Build Finite [target:checks-only]'), ('run_attempt', 1)):
+            with self.subTest(field=field), patch.dict(self.run, {field: value}):
+                self.assertEqual(self.inspect_history()['state'], 'unknown')
+        with patch.dict(self.dispatches, total_count=2):
+            self.assertEqual(self.inspect_history()['state'], 'unknown')
+            with patch.dict(self.dispatches, workflow_runs=[self.run, self.run]):
+                self.assertEqual(self.inspect_history()['state'], 'unknown')
+        with patch.dict(self.jobs[1], conclusion='failure'):
+            self.assertEqual(self.inspect_history()['state'], 'unknown')
+        with patch.dict(self.artifact, expired=True):
+            self.assertEqual(self.inspect_history()['state'], 'unknown')
+        with patch.dict(self.pushes['workflow_runs'][0], conclusion='failure'):
+            self.assertEqual(self.inspect_history()['state'], 'unknown')
 
     def test_publisher_discovery_rejects_truncated_or_unbounded_inventories(self):
         for key in ('workflow_runs', 'artifacts', 'jobs'):
@@ -333,6 +370,61 @@ class PublisherHealth(unittest.TestCase):
         self.artifact = dict(self.artifact, id=11, name='release-execution-identity-99-3')
         self.artifacts.append(self.artifact)
         self.assertEqual(self.inspect()['state'], 'unknown')
+
+    def test_dispatch_wait_requires_a_matching_skipped_merge_and_no_products(self):
+        self.historical_pair()
+        self.public = []
+        for job in self.jobs:
+            job['conclusion'] = 'skipped'
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            decisions = root / 'automation/decisions/releases'
+            decisions.mkdir(parents=True)
+            (decisions / (canonical_hash(self.proposal) + '.json')).write_text(json.dumps(self.proposal))
+
+            def api(endpoint, **kwargs):
+                if '/pulls?state=closed' in endpoint:
+                    return self.decisions
+                if '/workflows/build.yml/' in endpoint:
+                    if 'event=push' in endpoint:
+                        return self.pushes
+                    return {'workflow_runs': [self.run]}
+                if '/git/ref/tags/' in endpoint:
+                    return None
+                return self.api(endpoint, **kwargs)
+
+            with patch.object(delivery, '__file__', str(root / 'scripts/ci/delivery-health.py')), \
+                    patch.object(release_readiness, '__file__', str(root / 'scripts/ci/release_readiness.py')):
+                def report():
+                    return delivery.inspect('a' * 40, '1.2.3', None, api, datetime.now(timezone.utc))
+
+                waiting = report()
+                self.assertTrue(waiting['healthy'])
+                self.assertEqual(waiting['release']['state'], 'awaiting_dispatch')
+                self.assertIn('manual publication', waiting['blockers'][-1])
+                earlier = dict(self.run, id=12, path='.github/workflows/publish-release-set.yml',
+                               updated_at='2026-12-01T12:59:59Z')
+                with patch.object(self, 'runs', [earlier]):
+                    self.assertEqual(report()['release']['state'], 'awaiting_dispatch')
+                    for stamp in (None, 'malformed', '2026-12-01T13:00:00Z', '2026-12-02T13:00:00Z'):
+                        with self.subTest(stamp=stamp), patch.dict(earlier, updated_at=stamp):
+                            self.assertFalse(report()['healthy'])
+                    with patch.dict(earlier, status='in_progress'):
+                        self.assertFalse(report()['healthy'])
+                for key, value in (('run_id', 2), ('run_attempt', 1), ('head_sha', 'd' * 40), ('status', 'queued')):
+                    with self.subTest(key=key), patch.dict(self.jobs[0], {key: value}):
+                        self.assertFalse(report()['healthy'])
+                with patch.object(self, 'jobs', self.jobs[:2]):
+                    self.assertFalse(report()['healthy'])
+                with patch.object(self, 'jobs', self.jobs + [self.jobs[1]]):
+                    self.assertFalse(report()['healthy'])
+                with patch.object(self, 'pushes', {**self.pushes, 'workflow_runs': [dict(self.run, id=17)]}):
+                    self.assertFalse(report()['healthy'])
+                with patch.object(delivery, 'release_status', return_value={'state': 'recovery'}):
+                    self.assertFalse(report()['healthy'])
+                self.artifacts = []
+                self.jobs[0]['conclusion'] = 'failure'
+                self.assertFalse(report()['healthy'])
 
     def test_healthy_builds_do_not_hide_failed_publisher_and_wait_is_informational(self):
         with tempfile.TemporaryDirectory() as temporary:
