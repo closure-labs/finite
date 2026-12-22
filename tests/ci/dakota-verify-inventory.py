@@ -1,6 +1,8 @@
 """Check downloaded GNOME artifacts without access to GitHub, a registry or a scanner."""
+from contextlib import redirect_stdout
 from datetime import datetime, timezone
 import hashlib
+import io
 import json
 from pathlib import Path
 import runpy
@@ -53,7 +55,7 @@ class OfflineInventory(unittest.TestCase):
         self.enterContext(patch('subprocess.Popen', side_effect=AssertionError('Unexpected subprocess')))
         self.enterContext(patch('socket.socket', side_effect=AssertionError('Unexpected network access')))
 
-    def origin(self):
+    def origin(self, **observations):
         catalog = ORIGIN['catalog']()
         catalog['source'].update(name=verifier.IMAGE, version=DIGEST)
         package = ORIGIN['PACKAGE']
@@ -65,6 +67,7 @@ class OfflineInventory(unittest.TestCase):
                     relationships=[dict(spdxElementId='SPDXRef-DOCUMENT', relationshipType='DESCRIBES',
                                         relatedSpdxElement=root['SPDXID'])])
         scan = ORIGIN['grype'](WHEN)
+        scan.update(observations)
         index = verifier.triage.indexed_packages(catalog, DIGEST)
         report = verifier.triage.summarize(scan, DIGEST, index, WHEN)
         files = {'sbom.syft.json': encoded(catalog), 'sbom.spdx.json': encoded(spdx),
@@ -99,6 +102,58 @@ class OfflineInventory(unittest.TestCase):
         for result in (origin, vendor):
             self.assertEqual(result['nativeDigest'], DIGEST)
             self.assertFalse(result['authorizesPublication'])
+
+    def test_critical_summary_counts_only_active_matches_and_preserves_distinct_ids(self):
+        direct = {'artifact': ORIGIN['PACKAGE'].copy(), 'matchDetails': [{'type': 'exact-direct-match'}],
+                  'vulnerability': {'id': 'GO-2026-1111', 'severity': 'Critical'},
+                  'relatedVulnerabilities': [{'id': 'CVE-2026-1111'}, {'id': 'CVE-2026-1111'}]}
+        cpe = {'artifact': ORIGIN['PACKAGE'].copy(), 'matchDetails': [{'type': 'cpe-match'}],
+               'vulnerability': {'id': 'CVE-2026-1111', 'severity': 'Critical'}}
+        high = {**cpe, 'vulnerability': {'id': 'CVE-2026-2222', 'severity': 'High'}}
+        files = self.origin(matches=[direct, high, cpe, direct], ignoredMatches=[cpe])
+        digest = self.pack(files)
+        default = verifier.verify('origin', self.archive, digest, self.publication)
+        args = ['verify', 'origin', str(self.archive), '--digest', digest, '--publication',
+                str(self.publication), '--critical-summary']
+        with patch.object(sys, 'argv', args), redirect_stdout(io.StringIO()) as output:
+            verifier.main()
+        result = json.loads(output.getvalue())
+        self.assertEqual(result.pop('criticalSummary'), {
+            'instances': 3, 'packages': 1, 'byAdvisory': [
+                {'id': 'CVE-2026-1111', 'instances': 1, 'packages': 1, 'cpeOnly': 1, 'relatedCves': []},
+                {'id': 'GO-2026-1111', 'instances': 2, 'packages': 1, 'cpeOnly': 0,
+                 'relatedCves': ['CVE-2026-1111']}]})
+        self.assertEqual(result, default)
+        self.assertEqual(default['matches'], 4)
+        self.assertFalse(default['authorizesPublication'])
+
+    def test_critical_summary_distinguishes_packages_with_the_same_name_and_version(self):
+        def match(key, related):
+            return {'artifact': dict(ORIGIN['PACKAGE'], id=key),
+                    'matchDetails': [{'type': 'cpe-match'}, {'type': 'exact-direct-match'}],
+                    'vulnerability': {'id': 'GO-2026-1111', 'severity': 'Critical'},
+                    'relatedVulnerabilities': related}
+
+        observations = [match('a', [{'id': 'CVE-2026-9999'}, {'id': 'other'}]), match('b', None),
+                        match('c', [{'id': 'CVE-2026-1111'}])]
+        result = verifier.critical_summary({'matches': observations})
+        self.assertEqual(verifier.critical_summary({'matches': list(reversed(observations))}), result)
+        self.assertEqual(result['packages'], 3)
+        self.assertEqual(result['byAdvisory'], [{'id': 'GO-2026-1111', 'instances': 3, 'packages': 3,
+                                                 'cpeOnly': 0, 'relatedCves': ['CVE-2026-1111', 'CVE-2026-9999']}])
+
+    def test_summary_requires_verified_origin_and_handles_zero_matches(self):
+        files = self.origin()
+        result = verifier.verify('origin', self.archive, self.pack(files), self.publication, critical=True)
+        self.assertEqual(result['criticalSummary'], {'instances': 0, 'packages': 0, 'byAdvisory': []})
+        with self.assertRaisesRegex(ValueError, 'origin inventory'):
+            verifier.verify('vendor', self.archive, self.pack(self.vendor()), self.publication, critical=True)
+        receipt = json.loads(files['inventory.json'])
+        receipt['triage']['matches']['instances'] = 1
+        files['inventory.json'] = encoded(receipt)
+        with patch.object(verifier, 'critical_summary', side_effect=AssertionError('Unverified summary')):
+            with self.assertRaisesRegex(ValueError, 'receipt differs'):
+                verifier.verify('origin', self.archive, self.pack(files), self.publication, critical=True)
 
     def test_early_schema_two_requires_the_complete_original_summary(self):
         files = self.origin()

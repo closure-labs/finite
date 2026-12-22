@@ -124,7 +124,29 @@ def verify_vendor(files, hashes, digest, binding):
     return {'scope': expected['scope'], 'elements': graph['elements'], 'sources': graph['sources']}
 
 
-def verify(kind, archive, digest, publication):
+def critical_summary(scan):
+    """Count verified active observations. Related CVEs are review leads, never automatic merges."""
+    packages, rows = set(), {}
+    for match in scan['matches']:
+        advisory = match['vulnerability']
+        if advisory['severity'] != 'Critical':
+            continue
+        name, package = advisory['id'], match['artifact']['id']
+        packages.add(package)
+        row = rows.setdefault(name, {'instances': 0, 'packages': set(), 'cpeOnly': 0, 'relatedCves': set()})
+        row['instances'] += 1
+        row['packages'].add(package)
+        row['cpeOnly'] += all(detail['type'] == 'cpe-match' for detail in match['matchDetails'])
+        row['relatedCves'].update(item['id'] for item in match.get('relatedVulnerabilities') or []
+                                  if re.fullmatch(r'CVE-[0-9]{4}-[0-9]{4,}', item['id']))
+    return {'instances': sum(row['instances'] for row in rows.values()), 'packages': len(packages),
+            'byAdvisory': [{'id': name, 'instances': row['instances'], 'packages': len(row['packages']),
+                            'cpeOnly': row['cpeOnly'], 'relatedCves': sorted(row['relatedCves'])}
+                           for name, row in sorted(rows.items())]}
+
+
+def verify(kind, archive, digest, publication, *, critical=False):
+    require(not critical or kind == 'origin', 'A critical summary requires an origin inventory')
     raw = bounded_file(publication, RECEIPT_LIMIT)
     pilot = object_json(raw)
     require(publication_bytes(pilot) == raw, 'Expected the canonical authenticated pilot receipt')
@@ -132,6 +154,8 @@ def verify(kind, archive, digest, publication):
     files, hashes = evidence(archive, digest, kind)
     check = verify_origin if kind == 'origin' else verify_vendor
     details = check(files, hashes, pilot['baseManifest'], binding)
+    if critical:
+        details['criticalSummary'] = critical_summary(files['vulnerabilities.json'])
     return {**binding, **details, 'nativeDigest': pilot['baseManifest'], 'artifactDigest': digest,
             'authorizesPublication': False}
 
@@ -142,9 +166,11 @@ def main():
     parser.add_argument('archive', type=Path)
     parser.add_argument('--digest', required=True, help='Independent sha256: digest from the trusted audit run')
     parser.add_argument('--publication', type=Path, required=True, help='Already authenticated finite-gnome-publication.json')
+    parser.add_argument('--critical-summary', action='store_true',
+                        help='Count active critical matches by advisory and distinct package ID (origin only)')
     args = parser.parse_args()
     try:
-        result = verify(args.kind, args.archive, args.digest, args.publication)
+        result = verify(args.kind, args.archive, args.digest, args.publication, critical=args.critical_summary)
     except (OSError, ValueError, TypeError, AttributeError, KeyError, zipfile.BadZipFile, RecursionError) as error:
         parser.exit(1, f'GNOME inventory verification failed: {error}\n')
     print(json.dumps(result, indent=2))
