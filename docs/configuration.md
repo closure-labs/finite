@@ -1,16 +1,23 @@
 # Configure your environment
 
-Choose roles and optional packages with `finite-configure`. Add personal apps
-and settings in `~/.config/home-manager/`. Your Home Manager configuration uses
-a pinned [Foundation](https://github.com/closure-labs/foundation) source and
-carries across system updates.
+On Finite GNOME, wait for [first desktop login](dakota-physical-pilot.md#first-desktop-login)
+to finish before editing your configuration. Run the commands below as
+your desktop user. Both Nix providers use the same Foundation tools.
 
 ## Your personal configuration
 
-Edit `customize.nix` or `modules/local.nix` to add packages and settings. These
-modules receive Foundation's `inputs`, `pkgs`, and `finiteHomeAssets`, along
-with inputs you declare in your personal flake. Use `profile.json` to see your
-selected roles and packages.
+Run `finite-configure` to choose roles and optional packages. The
+[account setup service](../files/dakota/iso/home-first-login) creates
+`~/.config/home-manager/` for the `bluefin-gnomeos` preset. Keep your
+account identity and `home.stateVersion` unchanged during routine updates.
+
+| File | Purpose |
+| --- | --- |
+| `profile.json` | Account, hardware, roles and package choices |
+| `customize.nix` and `modules/local.nix` | Personal Home Manager settings |
+| `flake.nix` and `flake.lock` | Declared inputs and their exact revisions |
+
+For example, add a Nix package and a user Flatpak in `customize.nix`.
 
 ```nix
 {pkgs, ...}: {
@@ -19,85 +26,66 @@ selected roles and packages.
 }
 ```
 
-Run `foundation home check` to build your changes and `foundation home apply`
-to prepare and activate the staged generation with rollback support.
-Keep `home.stateVersion` unchanged when updating. Track your modules, profile,
-`flake.nix`, and `flake.lock` together in your own Git repository.
+Build the candidate, review the result and activate it.
+
+```bash
+foundation home check
+foundation home apply
+foundation home software inventory
+```
+
+Check [which provider supplies an app](application-sources.md#identify-the-active-command)
+before adding a duplicate. Review [Flatpak and Homebrew updates](application-sources.md#keep-applications-current)
+separately. Back up your configuration and application data. Keep secrets
+out of Nix expressions and any files copied into the Nix store.
+
+For the Support role, check [Espanso's host requirements](https://github.com/closure-labs/foundation/blob/7350db496c229ecc82cf4bdb2fc2b09824180da2/docs/ESPANSO.md)
+before granting keyboard access. The legacy `finite-keyboard-access`
+helper belongs to the BlueBuild images.
 
 ## Add custom flake inputs
 
-Declare additional inputs in `~/.config/home-manager/flake.nix` and access them
-through `inputs` in your personal modules.
-
-```bash
-nix flake lock ~/.config/home-manager
-nh home build
-nh home switch
-```
+Declare extra inputs in `~/.config/home-manager/flake.nix` and use
+`inputs` in your personal modules. Save the existing flake and lock first.
+Run `nix flake lock ~/.config/home-manager` and review the lock diff.
+If Foundation or its dependency pins changed unexpectedly, stop and restore
+the saved files. Run `foundation home check` before `foundation home apply`.
 
 ## Update Foundation
 
-Run `finite-home-update --check` to see the available candidate. Run
-`finite-home-update` to stage, build and apply it, or use `ujust update` as part
-of your regular updates. When the helper tracks Foundation's `main` branch,
-it waits for CI to pass before installing that commit. Background checks notify
-you when an update is available. Use `finite-app-status --review` to open
-the review window or `finite-app-status --json` to read update status.
+Check the installed channel and preview the candidate.
 
-To manage inputs directly, use `nh home switch -u` for all inputs,
-`nh home switch -U foundation` for Foundation alone, or `nh home switch` to
-activate the existing lock. These commands use NH's own update and activation
-path. Use `flake.lock` to identify the active source if `foundation.json` still
-records an earlier revision. To opt in from a fixed commit, set the Foundation
-input URL to `github:closure-labs/foundation/main` before updating that input.
+```bash
+foundation home status
+finite-home-update --check
+```
 
-The staged updater runs as your desktop user with a 3 GiB memory limit,
-one build job and one core. For a larger profile, run
-`FOUNDATION_BUILD_MEMORY_MAX=5G finite-home-update`. A successful update keeps
-a `home-manager.previous.*` backup. If activation fails, the updater restores
-the previous configuration and attempts to reactivate it. Review any Homebrew
-and Flatpak changes separately.
+Run `finite-home-update` to resolve the candidate again, build it and
+activate it. The [installed wrapper](../scripts/dakota/home-tools.nix)
+runs Foundation's home updater. On a maintenance branch, the updater
+checks the exact upstream revision and CI result. An explicit release
+pin stays fixed until you select a release. The personal `flake.lock`
+records the exact source. An [OS update](dakota-physical-pilot.md#update-a-native-pilot)
+leaves this configuration in place.
+
+If the build fails, check the user journal before changing resource
+limits. The [pilot's Foundation revision](https://github.com/closure-labs/foundation/blob/7350db496c229ecc82cf4bdb2fc2b09824180da2/docs/ACTIVATION.md#recover-from-a-failure)
+requests a 5 GiB memory limit for the Nix client. Daemon builds run
+outside that user scope. After an activation failure, check the previous
+generation and the `~/.config/home-manager.previous.*` backups.
+Restoring a generation cannot undo separate Flatpak or Homebrew changes.
+See [GNOME recovery](troubleshooting.md#finite-gnome-nix-recovery).
 
 ## Migrate the former copied template
 
-Run `finite-home-migrate --check` to build and inspect a candidate. When it is
-ready, run `finite-home-migrate` to apply it. Migration keeps your account
-profile, personal modules, and extra inputs while adopting Foundation's tested
-dependency pins, which can select older snapshots. Review modified shared files,
-custom flake outputs, Git checkouts and symlinked configurations manually if
-the helper stops. Keep the previous configuration and Home Manager generation
-for recovery.
-
-If your installation lacks the migration helper, use the published entry point.
-
-```bash
-nix run github:closure-labs/foundation/v0.2.0#home-migrate -- --check
-```
-
-## Git-backed Espanso snapshots
-
-Keep private repository URLs, commit hashes and content hashes in your personal
-`modules/local.nix`. Home Manager can fetch pinned Git snapshots and link the
-selected files into Espanso's configuration directory.
-[Espanso snapshot setup](https://github.com/closure-labs/foundation/blob/main/docs/ESPANSO.md)
-
-## Host permissions and provisioning
-
-The Support role includes Espanso's Wayland backend. A host administrator can
-grant keyboard access with `sudo finite-keyboard-access enable`. This grants
-raw keyboard access to programs running as active local seat users. Inspect
-the setting with `finite-keyboard-access status`. To revoke it, run
-`sudo finite-keyboard-access disable` and reboot.
+For a move from Vintage or Native, [back up and reinstall from the GNOME ISO](gnome-transition.md).
+Keep the newly generated flake and restore reviewed personal settings
+selectively. The [legacy template instructions](https://github.com/closure-labs/finite/blob/1936faa30428743fff45892dbc0826e826b4e5ce/docs/configuration.md#migrate-the-former-copied-template)
+apply only to existing legacy accounts.
 
 ## Enable GPU access for Nix apps
 
-If Home Manager prompts you after activation, run the generated
-`non-nixos-gpu-setup` helper as instructed.
-
-## Provision a user
-
-Run `/usr/libexec/finite/home-init --profile PROFILE` as the account you want to
-provision. The initializer accepts YAML or JSON, builds the configuration, and
-installs it from the image's pinned Foundation source. To provision with
-cloud-init, see [application sources and provisioning](application-sources.md).
-Use the update or migration command for existing configurations.
+On legacy installations, use the generated `non-nixos-gpu-setup` helper
+only if Home Manager requests it. On Finite GNOME, check the
+[installed desktop and active generation](dakota-physical-pilot.md#verify-nix-after-installation)
+before diagnosing an application.
