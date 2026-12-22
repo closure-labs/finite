@@ -70,6 +70,19 @@ class Preflight(unittest.TestCase):
         self.files = [{'filename': 'docs/example.md', 'status': 'modified'}]
         self.assertFalse(self.check()['authorizesPublication'])
 
+    def test_gnome_guest_rename_checks_the_old_path_in_the_queue(self):
+        path = 'files/dakota/apparmor/foundation-dakota-apparmor-verify'
+        self.files = [{'filename': 'docs/moved.md', 'previous_filename': path, 'status': 'renamed'}]
+        self.reviewed = []
+        self.target[0]['path'] = path
+        self.env['GITHUB_EVENT_NAME'] = 'merge_group'
+        self.event = {'merge_group': {'head_sha': TARGET, 'base_ref': 'refs/heads/main',
+                      'head_ref': 'refs/heads/gh-readonly-queue/main/pr-7-abcdef0'}}
+        with self.assertRaisesRegex(ValueError, 'differs from approved'):
+            self.check()
+        self.target = []
+        self.assertFalse(self.check()['authorizesPublication'])
+
     def test_missing_public_bot_setting_defers_to_authoritative_app_check(self):
         self.pull['user'] = {'type': 'Bot', 'login': 'dependabot[bot]'}
         for value in ('', 'malformed', 'app[bot]\ninjected'):
