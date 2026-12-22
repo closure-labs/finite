@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hosted native vulnerability evidence for an unpublished local OCI candidate.
+"""Hosted vulnerability evidence for an unpublished Vintage OCI candidate.
 
 This diagnostic does not execute image code, authenticate a release signature,
 or grant publication eligibility. The production vulnerability policy is reused.
@@ -24,7 +24,8 @@ SPEC.loader.exec_module(scan_module)
 policy_module = scan_module.policy_module
 LIMIT = policy_module.MANIFEST_LIMIT
 DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
-PROFILES = {'finite', 'finite-dev', 'finite-native-dev'}
+PROFILES = {'finite', 'finite-dev'}
+IMAGE_STAGE = 'assembled-ostree-image'
 CONFIG_TYPES = {'application/vnd.oci.image.config.v1+json', 'application/vnd.docker.container.image.v1+json'}
 LAYER_TYPES = {'application/vnd.oci.image.layer.v1.tar', 'application/vnd.oci.image.layer.v1.tar+gzip',
                'application/vnd.oci.image.layer.v1.tar+zstd', 'application/vnd.docker.image.rootfs.diff.tar',
@@ -251,7 +252,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('layout', type=Path)
     parser.add_argument('directory', type=Path)
-    parser.add_argument('--profile', required=True)
+    parser.add_argument('--profile', required=True, choices=sorted(PROFILES))
     parser.add_argument('--identity', required=True)
     parser.add_argument('--approved-baseline', type=Path,
                         help='Caller-authenticated baseline receipt; required by risk policies')
@@ -283,10 +284,9 @@ def main(argv=None):
             (directory / 'approved-baseline.json').write_bytes(context_raw)
         (directory / 'local-index.json').write_bytes(candidate['indexRaw'])
         (directory / 'image-config.json').write_bytes(candidate['configRaw'])
-        stage = 'native-root-before-sealing' if args.profile == 'finite-native-dev' else 'assembled-ostree-image'
         write_json(directory / 'source-provenance.json', {
             'schema': 1, 'sourceType': 'locally-built-unpublished', 'signatureVerified': False,
-            'imageStage': stage,
+            'imageStage': IMAGE_STAGE,
             'releaseEligible': False, 'image': image, 'immutableManifestDigest': image.split('@')[1],
             'scannedManifestDigest': candidate['platformDigest'], 'configurationDigest': candidate['configurationDigest'],
             'revision': os.environ['GITHUB_SHA'], 'repository': 'closure-labs/finite',
@@ -338,7 +338,7 @@ def main(argv=None):
         if (result['status'] == 'blocked') != bool(result['blocked'] or holds):
             raise ValueError('Native policy status contradicts blocking findings or source release blockers')
         result.update({'sourceType': 'locally-built-unpublished', 'signatureVerified': False, 'releaseEligible': False})
-        result['imageStage'] = stage
+        result['imageStage'] = IMAGE_STAGE
         if maintainer:
             result['admissionStatus'] = 'not-evaluated'
         code = 0 if result['status'] in ('pass', 'complete') else 1
