@@ -557,6 +557,12 @@ errors and API failures. The next clean comparison closes it. While the issue is
 open, unchanged status and displayed keys leave it alone. The issue links to
 the run that last updated it and the full audit history.
 
+Before closing the issue, the [reporter](../scripts/ci/repository-security-report.py)
+checks every expected endpoint against the policy at the workflow revision.
+Missing, duplicate or unexpected reads and inconsistent coverage exclusions
+make a passing comparison unavailable. A drift report can have fewer reads
+when an environment is missing. The issue still lists the affected setting.
+
 Both drift and unavailable evidence fail the audit. Partial coverage alone
 does not. If GitHub withholds ruleset bypass actors from the read-only App,
 the report lists them under `excluded` for a separate administrator CLI audit.

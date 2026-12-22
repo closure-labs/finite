@@ -340,16 +340,35 @@ class RepositorySecurityReport(unittest.TestCase):
         return {'number': number, 'state': state, 'title': security_report.TITLE, 'user': security_report.BOT.copy(),
                 'body': security_report.MARKER + '\nPrior result', **fields}
 
+    def live_report(self):
+        repo = 'repos/closure-labs/finite'
+        page = '?per_page=100&page=1'
+        paths = ['', '/actions/permissions', '/actions/permissions/selected-actions', '/actions/permissions/workflow',
+                 '/automated-security-fixes', '/vulnerability-alerts', '/environments' + page,
+                 '/rules/branches/main' + page, '/rulesets/20912451']
+        for name in ('boot-signing', 'package-cleanup', 'image-signing', 'release', 'native-iso-publication'):
+            path = '/environments/' + name
+            paths.extend([path, path + '/deployment-branch-policies' + page, path + '/deployment_protection_rules' + page])
+        return {'schema': 1, 'repository': security_report.REPOSITORY, 'status': 'pass', 'drift': [],
+                'coverage': 'partial', 'coverageScope': 'reviewed repository policy', 'unavailable': [],
+                'inspected': [repo + path for path in paths],
+                'excluded': ['legacy branch protection (effective rulesets checked)',
+                             'organization membership and secret access', 'environment secret values',
+                             repo + '/rulesets/20912451.bypass_actors: not visible in read-only App mode; '
+                             'requires a separate administrator CLI audit']}
+
     def test_projection_only_accepts_valid_live_reports_matching_comparison(self):
-        document = {'schema': 1, 'repository': security_report.REPOSITORY, 'status': 'pass', 'drift': [],
-                    'coverage': 'partial', 'coverageScope': 'reviewed repository policy', 'unavailable': [],
-                    'inspected': ['repos/closure-labs/finite/actions/permissions/workflow']}
+        document = self.live_report()
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / 'report.json'
             self.assertEqual(security_report.summarize(path, 'failure'), ('unavailable', []))
             for changes, outcome, expected in (
                 ({}, 'success', ('pass', [])),
+                ({'coverage': 'complete', 'excluded': document['excluded'][:-1]}, 'success', ('pass', [])),
+                ({'inspected': document['inspected'][::-1]}, 'success', ('pass', [])),
                 ({'status': 'drift', 'drift': [self.drift]}, 'failure', ('drift', [self.drift])),
+                ({'status': 'drift', 'drift': ['environments.native-iso-publication'],
+                  'inspected': document['inspected'][:-3]}, 'failure', ('drift', ['environments.native-iso-publication'])),
                 ({}, 'failure', ('unavailable', [])),
                 ({'status': 'drift', 'drift': [self.drift]}, 'success', ('unavailable', [])),
                 ({}, 'skipped', ('unavailable', [])),
@@ -361,6 +380,54 @@ class RepositorySecurityReport(unittest.TestCase):
                 with self.subTest(changes=changes, outcome=outcome):
                     path.write_text(json.dumps({**document, **changes}))
                     self.assertEqual(security_report.summarize(path, outcome), expected)
+
+    def test_incomplete_or_inconsistent_evidence_cannot_close_a_drift_alert(self):
+        doc = self.live_report()
+        reads, excluded = doc['inspected'], doc['excluded']
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'report.json'
+            for item in reads:
+                with self.subTest(missing=item):
+                    path.write_text(json.dumps(dict(doc, inspected=[p for p in reads if p != item])))
+                    self.assertEqual(security_report.summarize(path, 'success'), ('unavailable', []))
+            for changes in (
+                {'inspected': [reads[3]]}, {'inspected': reads + [reads[0]]},
+                {'inspected': reads[:-1] + ['repos/other/repo/environments/release']},
+                {'inspected': reads + [None]}, {'coverage': 'complete'},
+                {'excluded': excluded[:-1]}, {'excluded': excluded + [excluded[0]]},
+                {'excluded': excluded + ['unknown control']}, {'excluded': []},
+            ):
+                with self.subTest(changes=changes):
+                    path.write_text(json.dumps({**doc, **changes}))
+                    self.assertEqual(security_report.summarize(path, 'success'), ('unavailable', []))
+            path.write_text('{"inspected":[],' + json.dumps(doc)[1:])
+            self.assertEqual(security_report.summarize(path, 'success'), ('unavailable', []))
+            del doc['excluded']
+            path.write_text(json.dumps(doc))
+            output = Path(temporary) / 'output'
+            env = dict(self.environment, COMPARE_OUTCOME='success', GITHUB_OUTPUT=str(output))
+            self.assertEqual(security_report.main(['summarize', str(path)], env), 1)
+            self.assertEqual(output.read_text(), 'state=unavailable\ndrift=\n')
+
+    def test_pass_uses_checked_in_environment_names_and_page_boundaries(self):
+        doc = self.live_report()
+        policy = json.loads((security_report.POLICY_DIR / 'repository-security.json').read_bytes())
+        env = policy['environments'].pop('release')
+        env['deployment_branches'] = [{'name': f'topic-{i}', 'type': 'branch'} for i in range(100)]
+        policy['environments']['release/test'] = env
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'policies').mkdir()
+            rules = Path('policies/main-merge-queue.json')
+            (root / rules).write_bytes((security_report.POLICY_DIR / rules).read_bytes())
+            (root / 'repository-security.json').write_text(json.dumps(policy))
+            with patch.object(security_report, 'POLICY_DIR', root):
+                self.assertFalse(security_report.complete_pass(doc))
+                doc['inspected'] = [p.replace('/release', '/release%2Ftest') for p in doc['inspected']]
+                self.assertFalse(security_report.complete_pass(doc))
+                doc['inspected'].append('repos/closure-labs/finite/environments/release%2Ftest/'
+                                        'deployment-branch-policies?per_page=100&page=2')
+                self.assertTrue(security_report.complete_pass(doc))
 
     def test_report_distinguishes_drift_and_protected_unavailability(self):
         for state in ('', 'unavailable', 'pass'):
