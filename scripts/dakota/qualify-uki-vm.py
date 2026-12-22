@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Install and boot the independently verified Dakota UKI in disposable QEMU guests."""
 import argparse
-from collections import Counter
 from functools import cache
 import hashlib
 import json
@@ -90,12 +89,10 @@ def guest(work, name, arguments, seconds, *, negative=False):
         evidence = records.read_bytes().decode(errors='replace')
         # A signed boot attests success only through the private virtio port.
         text = text + '\n' + evidence if negative else evidence
-        # Keep diagnostics even when the guest failed before the final audit.
-        report = denial_summary(evidence.splitlines())
-        if report:
-            (work / f'{name}-audit.log').write_text(json.dumps(report, indent=2) + '\n')
         if guest_marker(evidence, 'FINITE_UKI_VM_PCR11_FAILED'):
             raise ValueError(f'{name} failed measured boot: missing or invalid StubPcrKernelImage (PCR 11)')
+        if guest_marker(evidence, 'FINITE_UKI_VM_AUDIT_FAILED'):
+            raise ValueError(f'{name} failed kernel audit or lacked complete journal evidence')
     if code or (not negative and re.findall(r'(?m)^FINITE_UKI_VM_EXIT ([^\r\n]*)\r?$', text) != ['0']):
         raise ValueError(f'{name} failed, see {log}')
     return text
@@ -252,31 +249,10 @@ def verify_activation(console):
         raise ValueError('Missing or out-of-order restricted Foundation activation evidence')
 
 
-def denial_summary(lines):
-    """Group unexpected AVCs for review without logging paths, arguments or PIDs."""
-    counts = Counter()
-    for record in lines:
-        if not record.startswith('FINITE_UKI_VM_AVC '):
-            continue
-        match = re.search(
-            r'avc:\s+denied\s+\{([\w ]+)\}.*?\bscontext=\w+:\w+:(\w+):'
-            r'.*?\btcontext=\w+:\w+:(\w+):.*?\btclass=(\w+)\b.*?\bpermissive=([01])\b', record)
-        if match:
-            permissions, source, target, kind, permissive = match.groups()
-            counts[source, target, kind, ' '.join(sorted(permissions.split())), permissive] += 1
-        else:
-            counts['unknown', 'unknown', 'unknown', 'unknown', 'unknown'] += 1
-    return [dict(source=source, target=target, objectClass=kind, permissions=permissions,
-                 permissive=permissive, count=count)
-            for (source, target, kind, permissions, permissive), count in counts.most_common()]
-
-
 def check_denials(text, phase):
-    if not guest_marker(text, 'FINITE_UKI_VM_AUDIT_COLLECTED'):
-        raise ValueError('Missing kernel audit evidence for ' + phase)
-    denials = sum(line.startswith('FINITE_UKI_VM_AVC ') for line in text.splitlines())
-    if denials:
-        raise ValueError(f'{denials} Nix denials require review in {phase}.records')
+    if (not guest_marker(text, 'FINITE_UKI_VM_AUDIT_COLLECTED')
+            or any(line.startswith(('FINITE_UKI_VM_AUDIT_FAILED', 'FINITE_UKI_VM_AVC')) for line in text.splitlines())):
+        raise ValueError('Missing or failed kernel audit evidence for ' + phase)
 
 
 def audit(work, provider):

@@ -20,6 +20,7 @@ WORKFLOW = yaml.safe_load((ROOT / '.github/workflows/dakota-community-nix.yml').
 IMAGE = dict(manifest='manifest', root='root', ukiSha256='sha', signerDerSha256='signer')
 APPARMOR = 'FINITE_UKI_VM_APPARMOR_ENFORCING\n'
 AUDIT = 'FINITE_UKI_VM_AUDIT_COLLECTED\n'
+FAILED_AUDIT = 'FINITE_UKI_VM_AUDIT_FAILED\n'
 BOOT = ('FINITE_UKI_VM_EVIDENCE {"manifest":"manifest","composefs":{"verity":"root"},"StubPcrKernelImage":"11"}\n'
         'FINITE_UKI_VM_BOOTED_SHA sha\n' + APPARMOR + AUDIT)
 USER = 'FINITE_UKI_VM_NIX_UNPRIVILEGED\n'
@@ -400,24 +401,25 @@ journalctl() {
                     if content is not None:
                         credential.write_text(content)
                     result = subprocess.run([
-                        'bash', '-euc', 'CREDENTIALS_DIRECTORY=$1; journalctl() { :; }\n' + probe,
+                        'bash', '-euc', 'CREDENTIALS_DIRECTORY=$1; journalctl() { echo private; }\n' + probe,
                         'guest', directory, hashlib.sha256(expected.encode()).hexdigest(),
                     ], text=True, capture_output=True)
                     self.assertEqual(result.returncode == 0, success, result.stderr)
                     self.assertEqual(result.stdout, APPARMOR if success else '')
+                    self.assertNotIn('private', result.stderr)
 
     def test_apparmor_evidence_must_be_a_unique_guest_marker(self):
         self.assertIs(VM['compare'](BOOT, IMAGE)['appArmorEnforcing'], True)
         for invalid in ('', 'Foundation user output | ' + APPARMOR, APPARMOR * 2):
             with self.assertRaises(ValueError):
                 VM['compare'](BOOT.replace(APPARMOR, invalid), IMAGE)
-        for invalid in ('', AUDIT + 'FINITE_UKI_VM_AVC apparmor="DENIED" comm="nix"\n'):
+        for invalid in ('', FAILED_AUDIT + AUDIT, AUDIT + 'FINITE_UKI_VM_AVC apparmor="DENIED" comm="nix"\n'):
             with self.assertRaises(ValueError):
                 VM['compare'](BOOT.replace(AUDIT, invalid), IMAGE)
 
     def test_positive_boot_requires_unique_exit_on_the_private_port(self):
         success = 'FINITE_UKI_VM_EXIT 0\n'
-        for evidence in (None, '', success, success * 2, success + 'FINITE_UKI_VM_EXIT 1\n'):
+        for evidence in (None, '', success, success * 2, FAILED_AUDIT + success, success + 'FINITE_UKI_VM_EXIT 1\n'):
             with self.subTest(evidence=evidence), tempfile.TemporaryDirectory() as directory, \
                     patch('subprocess.Popen') as qemu:
                 work = Path(directory)
@@ -461,17 +463,53 @@ journalctl() {
                 self.assertNotEqual(issue().returncode, 0)
                 phase['appArmorEnforcing'] = True
 
-    def test_guest_audit_catches_both_nix_providers_and_keeps_avcs(self):
+    def test_guest_audit_needs_synced_complete_journal_without_disclosing_records(self):
         source = VM['GUEST']
-        awk = source.split("awk '", 1)[1].split("'; then", 1)[0]
-        bad = ['apparmor="DENIED" comm="nix-daemon"', 'apparmor="KILLED" comm="determinate-nix"',
-               'apparmor="DENIED" comm="worker" name="/nix/store/file"',
-               'avc:  denied  { read } comm="nix"']
-        lines = bad + ['apparmor="STATUS" name="/nix/store/file"', 'apparmor="DENIED" comm="other"']
-        result = subprocess.run(['awk', awk], input='\n'.join(lines), text=True, check=True, capture_output=True)
-        self.assertEqual(result.stdout.splitlines(), ['FINITE_UKI_VM_AVC ' + line for line in bad])
-        with self.assertRaisesRegex(ValueError, 'denials'):
-            VM['check_denials'](AUDIT + result.stdout, 'stage')
+        probe = source[source.index('finish() {'):source.index('esp_device() {')]
+        harness = r"""
+sync() { :; }
+systemctl() { :; }
+journalctl() {
+    if [[ $* == --sync ]]; then
+        synced=true
+        return "$sync_status"
+    fi
+    [[ $synced == true && $* == '--boot --quiet --no-pager --output=cat _TRANSPORT=kernel + _TRANSPORT=audit' ]] || return 2
+    printf '%s\n' "$records"
+    return "$read_status"
+}
+synced=false
+installed_boot=$1
+sync_status=$2
+read_status=$3
+records=$4
+""" + probe + 'exit "$5"\n'
+
+        def run(records, boot='installed', sync='0', read='0', previous='0'):
+            result = subprocess.run(['bash', '-Eeuo', 'pipefail', '-c', harness,
+                                     'qa', boot, sync, read, records, previous], text=True, capture_output=True)
+            self.assertEqual(result.stderr, '')
+            self.assertTrue(result.stdout.endswith(f'FINITE_UKI_VM_EXIT {result.returncode}\n'))
+            return result.stdout
+
+        clean = 'kernel ready\napparmor="STATUS" name="/nix/store/private"\napparmor="DENIED" comm="other"'
+        self.assertEqual(run(clean), AUDIT + 'FINITE_UKI_VM_EXIT 0\n')
+        self.assertEqual(run(clean, previous='7'), AUDIT + 'FINITE_UKI_VM_EXIT 7\n')
+        self.assertEqual(run('', boot=''), 'FINITE_UKI_VM_EXIT 0\n')
+        failed = FAILED_AUDIT + 'FINITE_UKI_VM_EXIT 1\n'
+        self.assertEqual(run(clean, sync='1'), failed)
+        self.assertEqual(run(clean, read='1'), failed)
+        self.assertEqual(run('', previous='7'), FAILED_AUDIT + 'FINITE_UKI_VM_EXIT 7\n')
+        for empty in ('', '   ', '-- No entries --'):
+            self.assertEqual(run(empty), failed)
+        for event in ('audit: audit_lost=1', 'audit: backlog limit exceeded',
+                      'apparmor="DENIED" comm="nix-daemon"', 'apparmor="KILLED" comm="determinate-nix"',
+                      'apparmor="ERROR" comm="home-manager"', 'apparmor="DENIED" comm="foundation"',
+                      'apparmor="DENIED" profile="ping"', 'apparmor="DENIED" profile="/usr/lib/snapd/snap-confine"',
+                      'apparmor="DENIED" comm="worker" name="/nix/store/file"',
+                      'avc:  denied  { read } comm="nix"', 'avc: denied scontext=finite_nix_build_t'):
+            with self.subTest(event=event):
+                self.assertEqual(run(clean + '\n' + event + ' path="/private"'), failed)
 
     def test_live_mount_checks_reject_host_writes_and_missing_or_shadowed_binds(self):
         guest = VM['GUEST']
@@ -491,24 +529,11 @@ journalctl() {
         with self.assertRaises(ValueError):
             verify(mounts[:-1] + [mounts[-1].replace('tmpfs', 'ext4')])
 
-    def test_denial_summary_retains_unparsed_and_enforcing_events_without_guest_paths(self):
-        event = ('FINITE_UKI_VM_AVC avc: denied { write read } for pid=1 path="/sensitive" '
-                 'scontext=system_u:system_r:finite_nix_build_t:s0 '
-                 'tcontext=system_u:object_r:finite_nix_cache_t:s0 tclass=file permissive=1')
-        report = VM['denial_summary']([event, event.replace('write read', 'read write'),
-                                       event.replace('permissive=1', 'permissive=0'),
-                                       'FINITE_UKI_VM_AVC malformed /sensitive', 'unrelated'])
-        self.assertEqual([row['count'] for row in report], [2, 1, 1])
-        self.assertEqual([row['permissive'] for row in report], ['1', '0', 'unknown'])
-        self.assertEqual(report[0]['permissions'], 'read write')
-        self.assertNotIn('sensitive', json.dumps(report))
-
     def test_audit_requires_live_isolation_and_zero_denials_on_every_boot(self):
         # A once-exempt sandbox denial must also fail on a native image.
         denial = ('FINITE_UKI_VM_AVC avc:  denied  { add_name } for pid=1 '
                   'scontext=system_u:system_r:finite_nix_build_t:s0 '
                   'tcontext=system_u:object_r:finite_nix_store_t:s0 tclass=dir permissive=1\n')
-        self.assertEqual(VM['denial_summary']([denial])[0]['count'], 1)
         collected = 'FINITE_UKI_VM_AUDIT_COLLECTED\n'
         isolated = 'FINITE_UKI_VM_SERVICE_ISOLATED community\n'
         valid = isolated + collected
@@ -519,7 +544,7 @@ journalctl() {
                 path.write_text(valid)
             self.assertIs(VM['audit'](work, 'community'), True)
             for path in paths:
-                for bad in (isolated, collected, collected + valid, isolated + valid,
+                for bad in (isolated, collected, collected + valid, isolated + valid, FAILED_AUDIT + valid,
                             'Foundation user output | ' + valid, valid.replace('community', 'determinate'),
                             denial + valid, denial.replace('permissive=1', 'permissive=0') + valid,
                             'FINITE_UKI_VM_AVC malformed\n' + valid):

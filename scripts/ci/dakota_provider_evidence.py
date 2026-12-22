@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 
+STOCK_SCHEMA = 5
 PROVIDERS = ('determinate', 'community')
 TARGETS = ('stock', 'uki')
 PHASES = ('begin', 'tpm', 'recovery', 'stage', 'updated', 'rolled-back')
@@ -29,9 +30,9 @@ def validate_foundation_media(media, revision):
         raise ValueError('Dakota ISO lacks the pinned Foundation revision or archive digest')
 
 
-def validate_foundation(receipt, revision, activated, phase, *, stock_schema=4):
+def validate_foundation(receipt, revision, activated, phase, *, stock_schema=STOCK_SCHEMA):
     fields = {'revision', 'preset', 'user', 'seeded', 'sessionStore', 'activated'}
-    if stock_schema == 4:
+    if stock_schema >= 4:
         fields.add('apparmor')
     if (not isinstance(receipt, dict)
             or receipt.keys() != fields
@@ -39,21 +40,36 @@ def validate_foundation(receipt, revision, activated, phase, *, stock_schema=4):
             or receipt['user'] != 'finite-desktop' or receipt['seeded'] is not True
             or receipt['sessionStore'] is not True or receipt['activated'] is not activated):
         raise ValueError(f'Dakota Foundation session differs in {phase}')
-    if stock_schema == 4:
+    if stock_schema >= 4:
         policy = receipt['apparmor']
         probes = {'enforcing'}
         if activated:
             probes.update(('nixpkgs', 'flatpak', 'homebrew'))
+            if stock_schema == STOCK_SCHEMA:
+                probes.update(('flatpakLaunch', 'homebrewInstall'))
         if (not isinstance(policy, dict) or policy.keys() != probes | {'denials'}
                 or any(policy[name] is not True for name in probes)
                 or type(policy['denials']) is not int or policy['denials'] != 0):
             raise ValueError(f'Dakota AppArmor enforcement or desktop compatibility failed in {phase}')
 
 
-def validate_stock(stock, provider, iso, kit, revision, *, published_schema3=False):
-    # Only the read-only audit of an already attested installer may read
-    # pre-AppArmor evidence. New packaging and publication always require v4.
-    schema = 3 if published_schema3 else 4
+def recorded_schema(results, allowed):
+    # Read-only verification can recognize a previous receipt generation.
+    # Never combine a provider's weaker checks with another's newer evidence.
+    schema = None
+    for targets in results.values():
+        stock = targets.get('stock') if isinstance(targets, dict) else None
+        result = stock.get('result') if isinstance(stock, dict) else None
+        current = result.get('schema') if isinstance(result, dict) else None
+        if type(current) is not int or current not in allowed or (schema is not None and current != schema):
+            raise ValueError('Missing, unsupported or mixed stock qualification schemas')
+        schema = current
+    return schema
+
+
+def validate_stock(stock, provider, iso, kit, revision, *, schema=STOCK_SCHEMA):
+    if type(schema) is not int or schema not in (3, 4, STOCK_SCHEMA):
+        raise ValueError('Unsupported stock qualification schema')
     if (not isinstance(stock, dict) or stock.get('isoSha256') != iso or not isinstance(stock.get('bootTests'), dict)
             or stock['bootTests'].keys() != set(PHASES)):
         raise ValueError(f'{provider} stock qualification lacks the exact ISO and six boot receipts')
@@ -87,7 +103,7 @@ def validate_stock(stock, provider, iso, kit, revision, *, published_schema3=Fal
     validate_foundation(desktop['foundation'], revision, True, 'desktop', stock_schema=schema)
 
 
-def validate(receipt, checkpoint, attempt):
+def validate(receipt, checkpoint, attempt, *, historical_closures=False):
     revision = foundation_revision()
     files = checkpoint['files']
     kit = files['nix-provisioning.tar.gz']['sha256']
@@ -96,6 +112,8 @@ def validate(receipt, checkpoint, attempt):
             or receipt['schema'] != 2 or receipt['kitSha256'] != kit or receipt['isoSha256'] != iso
             or not isinstance(receipt['providers'], dict) or receipt['providers'].keys() != set(PROVIDERS)):
         raise ValueError('Expected both Nix providers on the exact prepared ISO and provisioning kit')
+    schema = (recorded_schema(receipt['providers'], (4, STOCK_SCHEMA))
+              if historical_closures else STOCK_SCHEMA)
     for provider, targets in receipt['providers'].items():
         if not isinstance(targets, dict) or targets.keys() != set(TARGETS):
             raise ValueError('Both stock and UKI qualification receipts are required')
@@ -110,7 +128,7 @@ def validate(receipt, checkpoint, attempt):
                 raise ValueError(f'{provider} {target} qualification used a different kit, run, attempt or revision')
         if any(targets['uki'][check] is not True for check in UKI_CHECKS):
             raise ValueError(f'{provider} UKI AppArmor, isolation, GC, switch or download qualification failed')
-        validate_stock(targets['stock']['result'], provider, iso, kit, revision)
+        validate_stock(targets['stock']['result'], provider, iso, kit, revision, schema=schema)
 
 
 def validate_base_shims(receipt, verifier):

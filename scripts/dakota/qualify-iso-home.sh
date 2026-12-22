@@ -306,6 +306,43 @@ check_desktop_tools() {
   check_homebrew /home/linuxbrew/.linuxbrew
 }
 
+# Keep both the launch and its descendants inside a bounded desktop user
+# unit. Only its exit status reaches the observer. App output stays private.
+run_app_probe() {
+  session systemd-run --user --quiet --wait --collect --expand-environment=no \
+    --property=StandardInput=null --property=StandardOutput=null --property=StandardError=null \
+    --property=RuntimeMaxSec=180 --property=TimeoutStopSec=10 --working-directory="$home" \
+    /usr/bin/bash -p "$@" >/dev/null
+}
+
+check_desktop_probes() {
+  local dir=$1 file
+  step=desktop-probes
+  # Export only the three public test files, never the credential directory.
+  # The observer owns the directory on /run for this disposable boot.
+  mkdir -m 0700 -- "$dir" || return 1
+  for file in gnome-flatpak.sh gnome-flatpak-frame.py gnome-homebrew.sh; do
+    gzip -dc -- "$CREDENTIALS_DIRECTORY/$file.gz" 2>/dev/null > "$dir/$file" || return 1
+    [[ -s $dir/$file ]] || return 1
+    chmod 0444 -- "$dir/$file" || return 1
+  done
+  chmod 0755 -- "$dir" || return 1
+  step='flatpak-launch'
+  run_app_probe "$dir/gnome-flatpak.sh" --wayland || return 1
+  step=homebrew-install
+  run_app_probe "$dir/gnome-homebrew.sh" || {
+    case $? in
+      41) step=homebrew-sandbox ;;
+      42) step=homebrew-seed ;;
+      43) step=homebrew-catalog ;;
+      44) step=homebrew-tap ;;
+      45) step=homebrew-formula ;;
+      46) step=homebrew-receipt ;;
+    esac
+    return 1
+  }
+}
+
 # The default desktop-tools capability installs Xinux. Require a visible
 # GIO entry from this generation that resolves to its executable, not a
 # same-named host application. Do not run a GUI installer or change PATH.
@@ -587,17 +624,21 @@ step=verification
 as_user /usr/bin/bash -peuo pipefail -c "$(declare -f check_foundation_pin check_consumer check_home)"$'\ncheck_home "$@"' check "$uid" "$revision" "$phase" "$home"
 [[ /nix -ef /var/home/nix && ! -L /nix && ! -L /var/home/nix ]]
 if [[ $phase == desktop ]]; then
+  step=apparmor-enforcement
+  /usr/libexec/foundation-dakota-apparmor-verify --verify >/dev/null
   step='brew-setup'
   wait_for_homebrew /etc/.linuxbrew /home/linuxbrew/.linuxbrew/bin/brew
   step=desktop-tools
   as_user /usr/bin/timeout 60 /usr/bin/bash -peuo pipefail -c \
     "$(declare -f check_desktop_tools check_nixpkgs_app check_flatpak_sandbox check_homebrew)"$'\ncheck_desktop_tools "$@"' check "$uid"
+  check_desktop_probes /run/finite-desktop-probes
 fi
 step=apparmor-enforcement
 /usr/libexec/foundation-dakota-apparmor-verify --verify >/dev/null
 receipt=$(jq -cn --arg revision "$revision" --argjson activated "$activated" \
   '{revision:$revision, preset:"bluefin-gnomeos", user:"finite-desktop", seeded:true, sessionStore:true, activated:$activated,
-    apparmor:({enforcing:true,denials:0} + (if $activated then {nixpkgs:true,flatpak:true,homebrew:true} else {} end))}')
+    apparmor:({enforcing:true,denials:0} + (if $activated then
+      {nixpkgs:true,flatpak:true,homebrew:true,flatpakLaunch:true,homebrewInstall:true} else {} end))}')
 if [[ $phase == desktop ]]; then
   printf '\nFINITE_DAKOTA_BOOT_STAGE apparmor-compatibility-verified\n' >&2
   step='home-closure'

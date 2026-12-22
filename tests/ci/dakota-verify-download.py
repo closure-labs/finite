@@ -116,6 +116,11 @@ class DownloadTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'ISO differs'):
             self.verify(iso=link)
 
+    def test_current_and_new_installed_apparmor_receipts(self):
+        for version in (4, 5):
+            self.write_files(schema=version)
+            self.assertEqual(self.verify(), self.publication)
+
     def test_reject_historical_stock_evidence(self):
         self.write_files(schema=3)
         with self.assertRaisesRegex(ValueError, 'AppArmor'):

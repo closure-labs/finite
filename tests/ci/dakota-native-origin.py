@@ -654,6 +654,23 @@ class InstallerIntegrityTests(unittest.TestCase):
             self.verify()
         self.fetch.assert_not_called()
 
+    def test_published_inventory_is_not_a_new_launch_or_a_mixed_qualification(self):
+        def verify():
+            audit.installer.verify_receipts(self.publication, self.pin, self.foundation,
+                                             self.media, self.qualification)
+
+        for provider in ('community', 'determinate'):
+            stock = self.qualification['providers'][provider]['stock']['result']
+            for key in ('flatpakLaunch', 'homebrewInstall'):
+                del stock['desktop']['foundation']['apparmor'][key]
+                with self.assertRaises(ValueError):
+                    verify()
+            stock['schema'] = 4
+            if provider == 'community':
+                with self.assertRaisesRegex(ValueError, 'mixed'):
+                    verify()
+        verify()
+
     def test_audit_reads_pre_apparmor_publications_but_never_mixes_generations(self):
         def verify():
             audit.installer.verify_receipts(self.publication, self.pin, self.foundation,

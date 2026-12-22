@@ -349,18 +349,24 @@ and the installed identity.
 
 ### Check AppArmor after installation
 
-New Type 1 qualifications require stock receipt schema 4 for both Nix
-providers. Earlier schema 3 installers tested AppArmor only in the
-[separate UKI trials](../experiments/dakota-foundation/uki/README.md#apparmor-on-the-foundation-uki).
-Check the authenticated `dakota-iso-qualification.json` before installing.
+New Type 1 qualifications require stock receipt schema 5 on both providers.
+The [December 21 pilot](https://github.com/closure-labs/finite/releases/tag/finite-gnome-pilot-50771938360-1)
+uses schema 4. It verifies the installed policy and the basic desktop tools.
+Only schema 5 proves a Flatpak launch and local formula installation.
+Keep the Home Manager profile schema separate.
+
+After [authenticating the download](#download-verify-and-install-dakota),
+check the evidence for the **new** probes in the signed qualification.
+This check intentionally fails on earlier media.
 
 ```bash
 jq -e '
   .providers | keys == ["community", "determinate"] and
   all(.[]; .stock.result |
-    .schema == 4 and
+    .schema == 5 and
     (.desktop.foundation.apparmor ==
-      {enforcing:true, denials:0, nixpkgs:true, flatpak:true, homebrew:true}) and
+      {enforcing:true, denials:0, nixpkgs:true, flatpak:true, homebrew:true,
+       flatpakLaunch:true, homebrewInstall:true}) and
     (.bootTests | length == 6 and
       all(.[]; .nix.foundation.apparmor == {enforcing:true, denials:0})))
 ' dakota-iso-qualification.json
@@ -390,7 +396,11 @@ flatpak list --app
 The installed VM tests start Neovim from the activated Home Manager
 generation, query system and user Flatpak inventories, test an isolated
 Bubblewrap network namespace and run Brew's prefix and version commands.
-They check for relevant kernel and audit denials before reporting success.
+On the separate desktop boot, the regular user also runs an
+[isolated Flatpak with Wayland](application-sources.md#launch-an-isolated-flatpak-offline)
+and [installs a local formula](application-sources.md#install-a-local-homebrew-formula-offline).
+The VM checks for relevant kernel and audit denials before reporting success.
+An unreadable, empty or incomplete audit log fails the check.
 These checks do not prove that every application is confined or that a
 Flathub download, graphical portal or third-party formula works. Test your
 chosen app and formula on the pilot. Keep AppArmor and Nix sandboxing

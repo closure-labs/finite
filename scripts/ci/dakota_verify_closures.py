@@ -97,7 +97,7 @@ def verify(args):
             'Prepared pilot input or update digest mismatch')
     combined = object_json(package[FINAL])
     require(type(combined['schema']) is int, 'Invalid final qualification schema')
-    providers.validate(combined, receipt, attempt)
+    providers.validate(combined, receipt, attempt, historical_closures=True)
     require(len({targets['stock']['result']['desktop']['bootID'] for targets in combined['providers'].values()})
             == len(providers.PROVIDERS), 'Providers reused the same desktop boot')
     details, paths, stores = {}, {}, {}

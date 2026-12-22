@@ -160,14 +160,15 @@ class Qualification(unittest.TestCase):
         if target == 'stock':
             desktop = dict(bootID='aaaaaaaa-1111-2222-3333-444444444444', provider=provider,
                            isoSha256=ISO, foundation=dict(FOUNDATION, activated=True, apparmor=dict(
-                               enforcing=True, denials=0, nixpkgs=True, flatpak=True, homebrew=True)))
+                               enforcing=True, denials=0, nixpkgs=True, flatpak=True, homebrew=True,
+                               flatpakLaunch=True, homebrewInstall=True)))
             boots = {
                 phase: {'bootID': f'{index:08d}-1111-2222-3333-444444444444',
                         'nix': {'provider': provider, 'payloadSha256': KIT, 'foundation': FOUNDATION,
                                 'nativeNixMount': True, 'rootReadOnly': True, 'privateNixMount': True}}
                 for index, phase in enumerate(evidence.PHASES)
             }
-            record['result'] = dict(schema=4, updateTransport='verified-local-oci-archive', isoSha256=ISO,
+            record['result'] = dict(schema=5, updateTransport='verified-local-oci-archive', isoSha256=ISO,
                                     desktop=desktop, bootTests=boots, graphical=GRAPHICAL)
         else:
             record.update(roundTrip=True, signedNar=True, transferResume=True, serviceIsolation=True, liveGc=True,
@@ -348,13 +349,19 @@ class Qualification(unittest.TestCase):
                             with self.assertRaisesRegex(ValueError, phase):
                                 evidence.validate(result, CHECKPOINT, 2)
                             policy[key] = original
+            stock['schema'] = 4
+            for key in ('flatpakLaunch', 'homebrewInstall'):
+                del stock['desktop']['foundation']['apparmor'][key]
+            with self.assertRaisesRegex(ValueError, 'required boot'):
+                evidence.validate(result, CHECKPOINT, 2)
+            evidence.validate_stock(stock, provider, ISO, KIT, FOUNDATION['revision'], schema=4)
             for boot in stock['bootTests'].values():
                 del boot['nix']['foundation']['apparmor']
             del stock['desktop']['foundation']['apparmor']
             stock['schema'] = 3
             with self.assertRaisesRegex(ValueError, 'required boot'):
                 evidence.validate(result, CHECKPOINT, 2)
-            evidence.validate_stock(stock, provider, ISO, KIT, FOUNDATION['revision'], published_schema3=True)
+            evidence.validate_stock(stock, provider, ISO, KIT, FOUNDATION['revision'], schema=3)
             result = evidence.combine(self.root, CHECKPOINT, 2)
 
     def test_desktop_must_match_its_provider_iso_and_a_fresh_boot(self):
