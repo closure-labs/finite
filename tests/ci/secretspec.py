@@ -292,6 +292,28 @@ class Resolution(unittest.TestCase):
             self.assertEqual(json.loads(result.stdout), {**{name: 'false' for name in FLAGS}, SELECTOR: 'finite', SOURCE_MODE: 'off'})
             self.assertNotIn('fixture-only', result.stdout)
 
+    def test_signers_accept_absent_empty_and_supplied_passwords_but_require_the_key(self):
+        # Return only a status. The hosted secret reference can be empty even
+        # when the variable is present in the environment.
+        probe = ('import os, sys; '
+                 'expected = "fixture-password" if sys.argv[1] == "supplied" else ""; '
+                 'sys.exit(os.environ.get("COSIGN_PASSWORD") != expected or '
+                 'os.environ.get("COSIGN_PRIVATE_KEY") != "fixture-key")')
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            for profile in ('image-signing', 'release-signing'):
+                for case, password in (('absent', None), ('empty', ''), ('supplied', 'fixture-password')):
+                    with self.subTest(profile=profile, case=case):
+                        values = {'COSIGN_PRIVATE_KEY': 'fixture-key'}
+                        if password is not None:
+                            values['COSIGN_PASSWORD'] = password
+                        result = self.run_cli(directory, profile, values=values,
+                                              command=[sys.executable, '-c', probe, case])
+                        self.assertEqual(result.returncode, 0)
+                missing = self.run_cli(directory, profile, values={'COSIGN_PASSWORD': 'fixture-password'},
+                                       command=[sys.executable, '-c', 'pass'])
+                self.assertNotEqual(missing.returncode, 0)
+
     def test_signing_and_read_scopes_never_inherit_other_task_credentials(self):
         values = {'COSIGN_PRIVATE_KEY': 'fixture-key', 'CACHIX_AUTH_TOKEN': 'fixture-cache',
                   'GH_TOKEN': 'fixture-read', 'MERGE_QUEUE_TOKEN': 'fixture-updater', 'SECAUDIT_PEM': 'fixture-audit'}
