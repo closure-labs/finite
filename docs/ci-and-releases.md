@@ -438,8 +438,10 @@ An environment secret with the same name takes precedence for that job.
 
 If signing fails, check secret names, repository access and environment
 scopes without printing values. A required mapping can still supply an
-empty value. Before registry access the image signer checks for a key,
-derives its public key and compares it with `cosign.pub`. If derivation
+empty value. Both signers derive the public key and compare it with
+`cosign.pub`. The image signer checks before registry login. The release
+signer checks before signing either channel's manifest and still verifies
+both signed bundles afterward. If derivation
 fails, verify the intended passphrase settings before rotating keys.
 An absent optional password alone is no reason to change a working key.
 
