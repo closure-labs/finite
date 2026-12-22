@@ -221,6 +221,8 @@ class DeliveryPolicy(unittest.TestCase):
                          "${{ inputs.resume_run != '' && inputs.resume_digest != '' }}")
         checks = {step.get('id'): step for step in jobs['checks']['steps']}
         self.assertEqual(checks['selection']['if'], "github.event_name == 'workflow_dispatch'")
+        self.assertEqual(checks['selection']['run'], 'python3 scripts/ci/payloads.py')
+        self.assertEqual(checks['selection']['env']['IMPACT'], "${{ toJSON(needs.impact.outputs) }}")
         self.assertNotIn('native', checks)
         self.assertNotIn('native_channel', jobs['checks']['outputs'])
         self.assertNotIn('native_profiles', jobs['impact']['outputs'])

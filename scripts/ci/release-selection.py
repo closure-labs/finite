@@ -62,8 +62,7 @@ def select(event_name, target):
         return {'checks': True, 'nix': False, 'profiles': []}
     if target == VINTAGE_PAIR:
         raise ValueError('Vintage pairs require an approved proposal_hash')
-    # All Nix/runtime checks still run. With no revision diff to compare, select
-    # the requested profile directly instead of invoking payload comparison.
+    # Keep all Nix/runtime checks and scope the image matrix to the requested profile.
     return {'checks': True, 'nix': False, 'profiles': [CHANNELS[target]]}
 
 

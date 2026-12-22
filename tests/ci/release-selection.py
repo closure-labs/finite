@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise manual channel selection through payload selection and the CI gate."""
+"""Exercise manual channel selection through the image matrix and the CI gate."""
 import copy
 import importlib.util
 import json
@@ -57,12 +57,6 @@ class ReleaseSelection(unittest.TestCase):
             with self.subTest(channel=channel):
                 plan = selection.select('workflow_dispatch', channel)
                 self.assertEqual(plan, {'checks': True, 'nix': False, 'profiles': [profile]})
-                def unexpected_evaluation(_revision):
-                    self.fail('Explicit manual scope must not require a nonexistent base revision')
-                selected, evidence = payloads.refine(plan, 'workflow_dispatch', {}, 'a' * 40,
-                                                     evaluator=unexpected_evaluation)
-                self.assertEqual(selected, [profile])
-                self.assertIsNone(evidence)
 
     def test_profile_names_cannot_dispatch_builds_or_recovery(self):
         main = {'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_REF': 'refs/heads/main'}
@@ -205,14 +199,13 @@ class ReleaseSelection(unittest.TestCase):
                                          **environment}, capture_output=True, text=True)
             return result, output.read_text() if output.exists() else '', summary.read_text() if summary.exists() else ''
 
-    def test_command_outputs_are_compatible_with_github_and_payload_selection(self):
+    def test_command_outputs_are_compatible_with_the_manual_matrix(self):
         for channel, profile in selection.CHANNELS.items():
             result, output, summary = self.invoke(RELEASE_TARGET=channel, GITHUB_REF='refs/heads/validation')
             self.assertEqual(result.returncode, 0, result.stderr)
             values = dict(line.split('=', 1) for line in output.splitlines())
             self.assertEqual(values.pop('selected'), 'true')
-            plan = {key: json.loads(value) for key, value in values.items()}
-            self.assertEqual(payloads.refine(plan, 'workflow_dispatch', {}, 'a' * 40)[0], [profile])
+            self.assertEqual(payloads.manual_profiles('workflow_dispatch', values), [profile])
             self.assertIn(channel, summary)
         result, output, summary = self.invoke(GITHUB_EVENT_NAME='push')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -236,6 +229,8 @@ class ReleaseSelection(unittest.TestCase):
             result, output, _ = self.invoke(**trusted, RELEASE_TARGET=target)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(f'profiles=["{profile}"]', output)
+            values = dict(line.split('=', 1) for line in output.splitlines())
+            self.assertEqual(payloads.manual_profiles('workflow_dispatch', values), [profile])
             self.assertIn('checks=true', output)
         for target in ('finite-native', 'finite-native-dev', 'finite-vintage-pair', 'checks-only'):
             result, output, _ = self.invoke(**trusted, RELEASE_TARGET=target)

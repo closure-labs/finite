@@ -169,12 +169,12 @@ jobs:
           GH_TOKEN: ${{ github.repository == 'closure-labs/finite' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.token || '' }}
         run: python3 scripts/ci/nix-checks.py
       # Only branch validation and exact candidate recovery select an image.
-      - name: Select images from payload dependencies
+      - name: Format the manual Vintage image matrix
         if: github.event_name == 'workflow_dispatch'
         id: selection
         env:
           IMPACT: ${{ toJSON(needs.impact.outputs) }}
-        run: nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/payloads.py
+        run: python3 scripts/ci/payloads.py
 
       - name: Retain Nix setup and check observations including failures
         if: always()
