@@ -209,6 +209,15 @@ manually on main to retry. `FINITE_CACHIX_WRITER=true` independently enables
 the successful-main check writer for small, bounded check outputs. Keep this
 general writer disabled pending net savings.
 
+[Maintain trusted CI caches](../.github/workflows/cache-maintenance.yml)
+prunes Actions caches on `main` every six hours. Ordinary main pushes
+share dependency-keyed check caches and leave cleanup to this schedule.
+A manual maintenance dispatch or completion of a trusted manual build
+still requests immediate cleanup, even if a later build step failed.
+Retries of historical scheduled builds do the same. All cache cleanup
+requests share one lock and require a complete inventory before deletion.
+The maintenance schedule cannot publish to Cachix or prune qualified ISOs.
+
 Nix uses its native 15-second connection timeout, 60-second stalled-download
 timeout and three download attempts. The stall timeout measures inactivity,
 not total transfer duration. Verbose Nix output reports fetch and evaluation
