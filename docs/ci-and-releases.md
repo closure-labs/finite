@@ -352,10 +352,9 @@ and 8-second retry delays for transient errors. Authentication failures, invalid
 metadata and exhausted retries fail explicitly. Only GHCR's `manifest unknown`
 response denotes a missing public tag; a generic 404 or outage is an error.
 
-Use the read-only Classic pilot to record the current standard input and the
-authenticated `stable` candidate. Run kernel regression, encrypted boot,
-migration, and security qualification on the reported digest before proposing a
-channel change. Both developer profiles continue to follow Bluefin DX.
+The read-only Classic pilot compares the current Standard input with the
+authenticated upstream `stable` candidate. It records historical channel
+evidence only. Fresh Vintage and Native production has ended.
 
 ```bash
 nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py stable-pilot
@@ -409,18 +408,20 @@ on the exact candidate in qualification.
 
 ## Image signing
 
-For GNOME, [verify the workflow identity, issuer, qualification and vendor digest](dakota-physical-pilot.md#update-a-native-pilot).
-The following public key and container policy belong to Vintage and Native.
+GNOME uses keyless signing. [Verify the workflow identity, issuer, qualification and vendor digest](dakota-physical-pilot.md#update-a-native-pilot).
 
-`cosign.pub` is the public trust key. The matching private key belongs in the
-`image-signing` environment's `COSIGN_PRIVATE_KEY` Actions secret. This
-environment admits only `main`. Release-asset signing uses a separate copy in
-the main-only `release` environment. The exact release-proposal review supplies
-the manual release approval; that environment scopes signing secrets without a
-second reviewer. Builders and scanners receive no
-signing key; remove the repository-wide copy after migration and retirement of
-older workflows. Verify a published digest from
-a trusted checkout:
+The `cosign.pub` trust key and container policy below belong to Vintage and
+Native. For retained Vintage candidates, [Build Finite](../.github/workflows/build.yml)
+still forwards `COSIGN_PRIVATE_KEY` and `COSIGN_PASSWORD` to the
+[reusable publication workflow](../.github/workflows/publication.yml).
+Only the signing step reads those secrets. Its job uses the main-only
+`image-signing` environment. Vintage release assets use the separate
+main-only `release` environment. Review secret names and scopes in both
+environments and the caller before removing any shared copy. Never print
+the values. An environment secret takes precedence over a
+[passed secret with the same name](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-inputs-and-secrets-in-a-reusable-workflow).
+
+Verify a published digest from a trusted checkout.
 
 ```bash
 cosign verify --new-bundle-format=false --key cosign.pub IMAGE_REFERENCE
@@ -540,11 +541,19 @@ the report lists them under `excluded` for a separate administrator CLI audit.
 
 [Issue #591](https://github.com/closure-labs/finite/issues/591) closed on
 21 December 2026 after the [first clean audit](https://github.com/closure-labs/finite/actions/runs/50720892772).
-The [repeat audit](https://github.com/closure-labs/finite/actions/runs/50721516816)
-also found no drift or unavailable endpoints. Both reported partial coverage.
-An independent read of main ruleset `20912451` returned an empty bypass list.
-Repository policy still checks the legacy Native ISO environment after
-retirement. Both GNOME publishers use the protected `release` environment.
+The [scheduled audit](https://github.com/closure-labs/finite/actions/runs/50884980798)
+that day inspected 24 endpoints with no drift or unavailable reads. Coverage
+was partial. An independent read of active main ruleset `20912451` returned
+an empty bypass list. Repository policy still checks the retired Native ISO
+environment. Both GNOME publishers use the protected `release` environment.
+
+For each new audit, check the repository, main revision and run attempt.
+Download the matching `repository-security-<run>-<attempt>` artifact and
+verify the ZIP's SHA-256 against GitHub's artifact digest before extraction.
+In `repository-security-audit.json`, require `status: pass`, empty `drift`
+and `unavailable` arrays, and the expected `inspected` endpoints for that
+revision. Review `coverage` and every entry in `excluded`. A green job alone
+cannot establish that the bypass list is empty.
 
 If drift recurs, use a trusted checkout of `main` for the administrator audit.
 Compare current settings with the [reviewed policy](../automation/github/repository-security.json).
@@ -579,7 +588,11 @@ a change, resolve that with the administrator before proceeding.
 
 ```bash
 ruleset=$(jq -er '.main.ruleset_id' automation/github/repository-security.json) &&
-  gh api "repos/closure-labs/finite/rulesets/$ruleset" | jq -e '.bypass_actors == []'
+  name=$(jq -er '.name' automation/github/policies/main-merge-queue.json) &&
+  gh api "repos/closure-labs/finite/rulesets/$ruleset" |
+    jq -e --argjson id "$ruleset" --arg name "$name" '
+      .id == $id and .name == $name and
+      .enforcement == "active" and .bypass_actors == []'
 ```
 
 ## Hosted diagnostic checks
@@ -735,7 +748,9 @@ are indexed under [reports](reports.md#releases-and-measurements).
 
 ## Update reliability and measurement
 
-Source lookups use at most four GET attempts, with a 30-second attempt timeout,
+Foundation and backport watchers use the [GitHub metadata client](../scripts/ci/github_api.py)
+for up to three attempts in 45 seconds per GET. Source downloads through
+[http-get.py](../scripts/ci/http-get.py) use up to four attempts with a 30-second attempt timeout,
 10-second socket timeout and 150-second total retry budget. Retry delays start
 at 2, 4 and 8 seconds; a larger `Retry-After` is honored only if it fits within
 the budget. Authentication, permission and malformed-release errors fail without
@@ -835,19 +850,35 @@ python3 - "$number" "$first" <<'PY'
 import os, subprocess, sys
 sys.path.insert(0, 'scripts/ci')
 from github_api import get_json
-from governed_tree import changed_paths, governed
+from governed_tree import SHA, changed_paths, governed
 
-endpoint = f'repos/closure-labs/finite/pulls/{int(sys.argv[1])}'
-pr = get_json(endpoint)
-head = pr['head']['sha']
-count = pr['changed_files']
+repo = 'closure-labs/finite'
+endpoint = f'repos/{repo}/pulls/{int(sys.argv[1])}'
+
+def snapshot():
+    pr = get_json(endpoint)
+    head, base, count = pr['head']['sha'], pr['base'], pr['changed_files']
+    if (pr['state'] != 'open' or base['repo']['full_name'] != repo or base['ref'] != 'main'
+            or not SHA.fullmatch(head) or not SHA.fullmatch(base['sha'])
+            or type(count) is not int or not 1 <= count <= 3000):
+        raise SystemExit('Cannot verify this PR against main')
+    return head, base['sha'], count
+
+head, base, count = snapshot()
 files = []
 for page in range(1, (count + 99) // 100 + 1):
-    files.extend(get_json(f'{endpoint}/files?per_page=100&page={page}'))
+    items = get_json(f'{endpoint}/files?per_page=100&page={page}')
+    if not isinstance(items, list) or len(items) != min(100, count - len(files)):
+        raise SystemExit('Incomplete file list')
+    files.extend(items)
 paths = changed_paths(files, count)
+if len({item['filename'] for item in files}) != count:
+    raise SystemExit('Duplicate PR file')
 tree = subprocess.check_output(['git', 'merge-tree', '--write-tree', sys.argv[2], head], text=True).strip()
 diff = subprocess.check_output(['git', 'diff', '--no-renames', '--name-only', '-z', head, tree, '--'])
 overlap = sorted(p for p in paths & {os.fsdecode(x) for x in diff.split(b'\0')} if governed(p))
+if snapshot() != (head, base, count):
+    raise SystemExit('The PR changed during inspection. Fetch and repeat.')
 if overlap:
     raise SystemExit('Reconcile before review: ' + ', '.join(overlap))
 print('No overlapping governed changes found for', head)
@@ -914,9 +945,12 @@ publication. The following ancestry rules apply to manual BlueBuild products.
 
 Promotion retains the exact qualified revision and digest. A newer main revision
 is acceptable only when GitHub proves it descends from that revision and the
-complete comparison changes only `README.md`, `CHANGELOG.md`, `.great_cto/tasks.md`
-or files under `docs/`. Renames check both paths; incomplete comparisons, unknown
-file statuses, divergent history and API failures cannot authorize promotion.
+[complete comparison](../scripts/bluebuild/publication.py) lists fewer than
+300 files. Allowed paths are `README.md`, `CHANGELOG.md`, `.great_cto/tasks.md`,
+files under `docs/`, `scripts/ci/bluefin-pr-identity.py` and
+`tests/automation/bluefin-upstream.py`. Renames must pass on both paths.
+Incomplete comparisons, unknown file statuses, divergent history and API
+failures cannot authorize promotion.
 The main reference is checked again after the comparison, and the public channel
 must still match the predecessor recorded before qualification.
 
@@ -932,24 +966,25 @@ formats and provenance.
 
 ## Delivery resilience and release readiness
 
-Protected-main OSTree qualification installs the exact signed candidate under
-Secure Boot with encrypted storage and enforcing SELinux. It verifies Nix and
-Home Manager on fresh install and tests upgrade and rollback when a predecessor
-exists. PR and merge-group jobs run without registry-write or signing
-credentials. Explicit diagnostic branch builds stay unprivileged and
-do not supply production release evidence.
+For GNOME, check the authenticated receipt for both Nix providers. The
+[published pilot](https://github.com/closure-labs/finite/releases/tag/finite-gnome-pilot-50771938360-1)
+records AppArmor enforcement and zero relevant denials on six stock boot
+tests and the desktop for each provider. Its schema 4 checks include Home
+Manager and Neovim, Flatpak inventory and Homebrew discovery. See
+[desktop test coverage](application-sources.md#what-the-iso-tests-cover)
+and [AppArmor after installation](dakota-physical-pilot.md#check-apparmor-after-installation)
+before relying on a particular app or formula.
 
-The GDM SELinux fixture accepts an absent state directory or a DynamicUser
-symlink. It creates its mount target inside a private overlay of `/var/lib`,
-removes only the overlay copy of a symlink, and binds disposable fixture data.
-Native policy data remains visible. It checks recursive relabeling, preserved
-ownership and modes, migration, and repeatability without changing real GDM
-state. Unexpected file types fail with a named diagnostic.
+Only retained Vintage candidates use the protected SELinux qualification
+path described here. Check the signed candidate under Secure Boot with
+encrypted storage, Nix and Home Manager. Preserve any required predecessor
+upgrade and rollback evidence for those candidates. Diagnostic branch
+builds cannot supply production release evidence.
 
 **Delivery and decision pipeline health** runs every six hours and on demand.
 Its read-only publisher monitor and its separate issue reporter run independently.
 The summary links the latest recorded qualification and promotion for
-all four channels and reports failing jobs. Manual channels have no promotion
+the four legacy channels and reports failing jobs. Manual channels have no promotion
 deadline. Missing signed public audits still trigger alerts. Historical
 Native results link to exact VM and promotion attempts
 in the same bounded main build history. If the latest run skipped a phase,
@@ -984,8 +1019,8 @@ Human review of the exact paired proposal supplies the release approval. The
 main-only `release` environment scopes signing keys without a second manual
 reviewer. Merging the proposal records the decision. The publisher starts
 only on explicit dispatch. Its journal, immutable packet, fresh admission checks and
-partial-publication recovery remain in force. Archived per-channel release and
-recovery workflows remain available as historical source.
+partial-publication recovery remain in force. The [former per-channel workflows](https://github.com/closure-labs/finite/tree/c85a069ecf06b943d751332540e7e5f7aa1155d8/.github/workflows)
+are available in Git history.
 Manual publication uses **Build Finite** on main with `target=finite-vintage-pair` and the approved
 `proposal_hash`. Supply `packet_ref` to recover the immutable signed packet.
 
