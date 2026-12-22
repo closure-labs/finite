@@ -1,8 +1,14 @@
 # Review security findings
 
-CL Decider opens a pull request when image scans need a human decision. The
-legacy profiles share a review, and each Native profile has its own. A proposal
-includes a findings summary, vulnerability links and the complete evidence packet.
+For Finite GNOME, [check the pilot inventory](gnome-inventory.md) against
+the signed origin and [review the installed packages](gnome-closure-verification.md).
+The [critical findings review](gnome-critical-triage.md) shows how to check
+which components and code paths an advisory affects.
+
+For legacy images, CL Decider opens a pull request when a scan needs a human
+decision. The Vintage profiles share a review, and each Native profile has
+its own. A proposal includes a findings summary, vulnerability links and
+the complete evidence packet.
 
 Only a current member of **Super Admins** with maintain or admin repository
 access can authorize a decision. Approval applies to the exact reviewed PR head.
@@ -25,6 +31,13 @@ health, signatures and exact-image boot qualification are checked independently
 for every publication. Merging an acceptance starts no legacy builds.
 
 ## When several reviews arrive together
+
+Match each review to its own PR. To check the current commit, run
+`gh pr view NUMBER --repo closure-labs/finite --json headRefOid --jq .headRefOid`
+with that PR's number. If you use a
+[Comment review](automation/security-decisions.md#authoritative-human-decision),
+the command must name this exact commit. If you submitted another PR's
+commit by mistake, submit a new review with the correct one.
 
 Check whether each proposal comes from a **published image audit** or a
 **candidate scan**. The PR links the producer attempt. Automatic acceptance

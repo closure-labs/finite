@@ -88,8 +88,10 @@ installation](gnome-transition.md). Do not use `bootc switch` to convert the sys
 
 ## Update your system
 
-When a new Vintage image is available on your current channel, stage it,
-review it and reboot.
+These commands apply only to Vintage. Use them if a retained candidate
+has been published on your current channel. Native tags are frozen.
+For Finite GNOME, first [check the booted digest](../SECURITY.md#identify-your-image)
+and follow the [pilot guidance](dakota-physical-pilot.md#update-a-native-pilot).
 
 ```bash
 sudo bootc upgrade
