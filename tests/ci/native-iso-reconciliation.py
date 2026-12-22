@@ -296,17 +296,35 @@ class NativeIsoFallback(unittest.TestCase):
         self.assertEqual(worker.publication_or_recovery(42, 2), (self.payload, self.run))
         self.verify_archive.assert_called_once_with(self.exact_media, self.intent)
 
-    def test_publisher_retries_only_the_original_verified_upload(self):
-        self.interrupt_receipt(1, 'failure')
-        current = {**self.intent, 'promotionAttempt': 2}
-        self.assertEqual(recovery.find_official(current, current_attempt=2), {
-            'status': 'uploaded', 'artifact': self.exact_media, 'artifactAttempt': 1, 'prior_intent': True})
-        self.verify_archive.assert_called_once_with(self.exact_media, self.intent)
-        with self.assertRaisesRegex(ValueError, 'intent differs from the retry'):
-            recovery.find_official({**current, 'previousDigest': 'sha256:' + 'c' * 64}, current_attempt=2)
-        self.archives.pop(ARTIFACT['name'])
-        self.assertEqual(recovery.find_official(current, current_attempt=2), {
-            'status': 'unavailable', 'prior_intent': True})
+    def test_withdrawal_recovery_rejects_ambiguous_historical_uploads(self):
+        for artifact in (self.intent_archive, self.exact_media):
+            with self.subTest(name=artifact['name']), patch.dict(self.archives, {
+                    artifact['name']: [artifact, {**artifact, 'id': 91}]}):
+                with self.assertRaisesRegex(ValueError, 'Ambiguous original'):
+                    worker.publication_or_recovery(42, 1)
+        self.verify_archive.assert_not_called()
+
+    def test_withdrawal_recovery_rejects_changed_issuer_or_attempt(self):
+        for change in ({'producerRun': 43}, {'sourceRevision': '9' * 40}, {'ciphertextArtifactId': False},
+                       {'recipient': 'missing'}, {'promotionAttempt': 2}):
+            with self.subTest(change=change), patch.dict(self.intent, change), self.assertRaises(ValueError):
+                worker.publication_or_recovery(42, 1)
+        for change in ({'run_attempt': 2}, {'head_branch': 'topic'},
+                       {'head_repository': {**self.repo, 'id': 8}}):
+            with self.subTest(change=change), patch.dict(self.run, change), self.assertRaisesRegex(
+                    ValueError, 'exact completed protected producer'):
+                worker.publication_or_recovery(42, 1)
+        self.verify_archive.assert_not_called()
+
+    def test_expired_original_can_only_confirm_an_exact_prior_withdrawal(self):
+        expired = {**self.exact_media, 'expired': True}
+        self.archives[expired['name']] = [expired]
+        self.media.return_value = expired
+        self.assertIsNone(worker.publication_or_recovery(42, 1))
+        self.assertIsNone(worker.publication_or_recovery(42, 1, approved_withdrawal={**self.payload, 'artifactId': 99}))
+        self.assertEqual(worker.publication_or_recovery(42, 1, approved_withdrawal=self.payload),
+                         (self.payload, self.run))
+        self.verify_archive.assert_not_called()
 
     def test_rejects_interrupted_receipts_outside_the_bound_attempt_or_protected_steps(self):
         artifact = self.interrupt_receipt(1, 'failure')

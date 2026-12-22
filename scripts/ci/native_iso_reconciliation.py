@@ -154,8 +154,6 @@ def publication_for(run_id, attempt):
 
 def original_upload(run_id, attempt):
     """Authenticate the original protected intent, tag write and upload window."""
-    # The producer recovery helper imports this module's normal receipt reader.
-    # Keep that reader separate so the two fallback paths cannot recurse.
     import native_iso_recovery as recovery
 
     base = f'repos/{REPOSITORY}/actions/runs/{run_id}'
@@ -260,22 +258,18 @@ def publication_or_recovery(run_id, attempt, *, verify_media=True, approved_with
         publication = None
     if publication is not None:
         return publication
-    recovered = recover_original_upload(run_id, attempt, verify_media=verify_media,
-                                        approved_withdrawal=approved_withdrawal, interrupted=interrupted)
-    return recovered[:2] if recovered is not None else None
+    return recover_original_upload(run_id, attempt, verify_media=verify_media,
+                                   approved_withdrawal=approved_withdrawal, interrupted=interrupted)
 
 
-def recover_original_upload(run_id, attempt, *, verify_media=True, approved_withdrawal=None,
-                            interrupted=None, expected_intent=None):
-    """Authenticate the original upload and return its publication, run and media metadata."""
+def recover_original_upload(run_id, attempt, *, verify_media, approved_withdrawal, interrupted):
+    """Authenticate the original upload and return its publication and run for withdrawal."""
     original = original_upload(run_id, attempt)
     if original is None:
         if interrupted is not None:
             raise ValueError('Interrupted Native stable ISO receipt lacks its original protected upload')
         return None
     intent, run, upload = original
-    if expected_intent is not None and intent != {**expected_intent, 'promotionAttempt': attempt}:
-        raise ValueError('Original Native stable ISO intent differs from the retry')
 
     import native_iso_recovery as recovery
 
@@ -295,7 +289,7 @@ def recover_original_upload(run_id, attempt, *, verify_media=True, approved_with
         # merged response identifies it, and this branch can only report absence.
         approved_withdrawal = validate_publication(approved_withdrawal)
         if later := later_receipt(run, approved_withdrawal):
-            return (*later, None)
+            return later
         if upload['conclusion'] != 'success':
             return None
         if any(approved_withdrawal[key] != value for key, value in payload.items()):
@@ -303,7 +297,7 @@ def recover_original_upload(run_id, attempt, *, verify_media=True, approved_with
         media = media_metadata(client, approved_withdrawal, run)
         if media is not None and (not media['expired'] or not recovery.in_upload_window(media, run, upload)):
             raise ValueError('Native stable ISO metadata changed during unavailable-media verification')
-        return approved_withdrawal, run, None
+        return approved_withdrawal, run
 
     listed_media, = listed
     payload = validate_publication({**payload, 'artifactId': listed_media['id'],
@@ -316,12 +310,12 @@ def recover_original_upload(run_id, attempt, *, verify_media=True, approved_with
             or not recovery.in_upload_window(media, run, upload)):
         raise ValueError('Recovered Native stable ISO differs from its original protected upload')
     if media['expired']:
-        return (payload, run, None) if approved_withdrawal == payload else None
+        return (payload, run) if approved_withdrawal == payload else None
     if verify_media:
         recovery.verify_archive(media, intent)
         if media_metadata(client, payload, run) != media:
             raise ValueError('Recovered Native stable ISO changed during archive verification')
-    return payload, run, media
+    return payload, run
 
 
 def media_metadata(client, payload, run):
