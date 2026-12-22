@@ -60,7 +60,7 @@ jobs:
 
       - name: Validate generated text
         if: steps.release.outputs.changed == 'true'
-        run: nix develop --file lib/ci-tools.nix shell --command bash tests/repository/text-style.sh
+        run: python3 -I scripts/ci/repository-check.py --text-only
 
       - name: Create short-lived Decider PR token
         id: foundation-pr-token

@@ -526,7 +526,7 @@ class UpdaterBoundaries(unittest.TestCase):
     GUARD = "github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main'"
     TOOL_NAMES = {
         'ci-update-locks': 'finite-update-locks', 'ci-lock-validate': 'finite-ci-validate-locks',
-        'ci-source-update': 'finite-source-update', 'image-tools': 'finite-ci-image-tools',
+        'ci-source-update': 'finite-source-update',
         'ci-trusted-update': 'finite-trusted-update', 'ci-queue-dependabot': 'finite-queue-dependabot',
         'ci-github-actions-secrets': 'finite-github-actions-secrets',
     }
@@ -597,7 +597,9 @@ class UpdaterBoundaries(unittest.TestCase):
                     self.assertLess(steps.index(source), steps.index(validate))
                     self.assertLess(steps.index(validate), first_credential)
                     self.assertEqual(validate['if'], changed)
-                    self.assertIn('steps.updater-tools.outputs.public', validate['env']['PUBLIC_TOOLS'])
+                    self.assertNotIn('image-tools', prepare['run'])
+                    self.assertNotIn('env', validate)
+                    self.assertEqual(validate['run'], 'python3 -I scripts/ci/repository-check.py --text-only')
                     lock_validation = next(step for step in steps if step.get('name') == 'Validate synchronized locks')
                     self.assertEqual(lock_validation['if'], changed)
                     self.assertIn('steps.updater-tools.outputs.validate', lock_validation['env']['VALIDATE_TOOL'])
@@ -645,7 +647,7 @@ class UpdaterBoundaries(unittest.TestCase):
                         values = dict(line.split('=', 1) for line in output.splitlines())
                         expected = {
                             'queue-dependabot': {'queue', 'mapper'},
-                            'update-flake-lock': {'update', 'public', 'queue', 'mapper', 'validate'},
+                            'update-flake-lock': {'update', 'queue', 'mapper', 'validate'},
                             'update-determinate-nix': {'update'},
                         }[name]
                         self.assertEqual(set(values), expected)
