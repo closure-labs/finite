@@ -449,7 +449,7 @@ class ExecutionTests(unittest.TestCase):
                             self.assertEqual(os.environ['GH_TOKEN'], 'fresh-app')
                             self.assertNotIn('ARTIFACT_READ_TOKEN', os.environ)
                             scans.append(command)
-                    with patch.object(module.controller, 'trusted_context'), patch.object(module, 'approved', side_effect=authority), \
+                    with self.dispatch(identity), patch.object(module, 'approved', side_effect=authority), \
                             patch.object(module.controller, 'api', side_effect=github), \
                             patch.object(module.decision_packets, 'command', side_effect=registry), \
                             patch.object(module.subprocess, 'run', side_effect=run), \
@@ -515,21 +515,51 @@ class ExecutionTests(unittest.TestCase):
         finally:
             self.archive_check.start()
 
-    def test_automatic_push_resolves_one_canonical_new_release_and_rejects_ambiguous_diff(self):
+    def dispatch(self, identity, **inputs):
+        event_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(event_dir.cleanup)
+        event = Path(event_dir.name) / 'event.json'
+        event.write_text(json.dumps({'inputs': {'target': 'finite-vintage-pair', 'proposal_hash': identity, **inputs}}))
+        return patch.dict(os.environ, GITHUB_ACTIONS='true', GITHUB_REPOSITORY='closure-labs/finite',
+                          GITHUB_REF='refs/heads/main', GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_EVENT_PATH=str(event))
+
+    def test_executor_rejects_all_non_dispatch_phases_before_authority_or_signing(self):
         identity = module.canonical_hash(self.proposal)
-        path = 'automation/decisions/releases/' + identity + '.json'
-        (self.root / path).parent.mkdir(parents=True)
-        (self.root / path).write_text(json.dumps(self.proposal))
-        comparison = {'status': 'ahead', 'files': [{'filename': path, 'status': 'added'}]}
-        with patch.object(module, 'ROOT', self.root), patch.dict(os.environ, GITHUB_EVENT_NAME='push', GITHUB_SHA='b' * 40):
-            self.assertEqual(module.proposal_from_push(github=lambda _: comparison, event={'before': 'a' * 40}), identity)
-            comparison['files'].append({'filename': path, 'status': 'added'})
-            with self.assertRaisesRegex(ValueError, 'exactly one'):
-                module.proposal_from_push(github=lambda _: comparison, event={'before': 'a' * 40})
-            comparison['files'].pop()
-            comparison['files'][0]['status'] = 'modified'
-            with self.assertRaises(ValueError):
-                module.proposal_from_push(github=lambda _: comparison, event={'before': 'a' * 40})
+        with (self.dispatch(identity), patch.object(module, 'approved') as approved,
+              patch.object(module, 'sign') as sign, patch.object(module.controller, 'api') as api):
+            for phase in ('identity', 'stage', 'prepare', 'signing-request', 'download', 'check', 'sign',
+                          'persist-signed', 'stage-publication', 'commit-publication', 'publish'):
+                for event in ('push', 'schedule', 'pull_request', 'merge_group'):
+                    with (self.subTest(phase=phase, event=event), patch.dict(os.environ, GITHUB_EVENT_NAME=event),
+                          patch.object(sys, 'argv', ['execute', phase, '--proposal-hash', identity]),
+                          self.assertRaisesRegex(ValueError, 'requires workflow_dispatch')):
+                        module.main()
+            approved.assert_not_called()
+            sign.assert_not_called()
+            api.assert_not_called()
+
+    def test_executor_requires_an_explicit_canonical_hash_for_the_dispatched_pair(self):
+        identity = module.canonical_hash(self.proposal)
+        with (self.dispatch(identity), patch.object(sys, 'argv', ['execute', 'identity']),
+              patch.object(sys, 'stderr', io.StringIO()), self.assertRaises(SystemExit) as error):
+            module.main()
+        self.assertEqual(error.exception.code, 2)
+        for invalid in ('', '../' + identity, identity.upper(), identity[:-1], identity + '\n'):
+            with (self.subTest(identity=invalid), self.dispatch(invalid),
+                  patch.object(sys, 'argv', ['execute', 'sign', '--proposal-hash', invalid]),
+                  self.assertRaisesRegex(ValueError, 'Invalid release proposal identity')):
+                module.main()
+        for inputs in ({'target': 'finite-vintage'}, {'target': 'checks-only'}, {'proposal_hash': 'f' * 64},
+                       {'proposal_hash': ''}, {'prepare_run': '42'}):
+            with (self.subTest(inputs=inputs), self.dispatch(identity, **inputs),
+                  patch.object(sys, 'argv', ['execute', 'sign', '--proposal-hash', identity]),
+                  self.assertRaisesRegex(ValueError, 'dispatch does not match')):
+                module.main()
+        for untrusted in ({'GITHUB_ACTIONS': 'false'}, {'GITHUB_REPOSITORY': 'fork/finite'},
+                          {'GITHUB_REF': 'refs/heads/other'}):
+            with (self.subTest(context=untrusted), self.dispatch(identity), patch.dict(os.environ, **untrusted),
+                  self.assertRaisesRegex(ValueError, 'protected default branch')):
+                module.require_dispatch(identity)
 
     def test_signed_checksums_cover_every_core_and_derived_byte_and_require_cosign(self):
         directory = self.root / 'release-finite'
@@ -642,7 +672,7 @@ class ExecutionTests(unittest.TestCase):
                             GITHUB_RUN_ID='5', GITHUB_RUN_ATTEMPT='1'), \
                     patch.object(sys, 'argv', ['execute', phase, '--proposal-hash', identity, '--directory', str(self.root)]):
                 module.main()
-        with patch.object(module.controller, 'trusted_context'), \
+        with self.dispatch(identity), \
                 patch.object(module, 'approved', side_effect=authority), \
                 patch.object(module, 'verify_scans') as scans, patch.object(module, 'validate_signed') as signed, \
                 patch.object(module, 'signed_inventory', return_value=(roots, derived)) as inventory, \

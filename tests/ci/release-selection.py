@@ -9,7 +9,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.dont_write_bytecode = True
@@ -240,7 +239,8 @@ class ReleaseSelection(unittest.TestCase):
     def test_recovery_selects_only_the_approved_release_stage(self):
         trusted = {'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_REF': 'refs/heads/main',
                    'RELEASE_TARGET': 'finite-vintage-pair'}
-        for options in ({'PROPOSAL_HASH': 'a' * 64}, {'PREPARE_RUN': '19'}, {'PREPARE_RUN': '19/2'}):
+        for options in ({'PROPOSAL_HASH': 'a' * 64}, {'PREPARE_RUN': '19'}, {'PREPARE_RUN': '19/2'},
+                        {'PROPOSAL_HASH': 'a' * 64, 'PACKET_REF': 'ghcr.io/closure-labs/finite-decisions@sha256:' + 'b' * 64}):
             with self.subTest(options=options):
                 result, output, _ = self.invoke(**trusted, **options)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -249,7 +249,15 @@ class ReleaseSelection(unittest.TestCase):
                 self.assertEqual(values['checks'], 'false')
                 self.assertEqual(values['profiles'], '[]')
                 self.assertEqual(values.get('proposal'), options.get('PROPOSAL_HASH'))
-        for extra in ({'PACKET_REF': 'only-a-packet'}, {'PROPOSAL_HASH': 'bad'},
+                needs = {job: {'result': 'skipped'} for job in ('checks', 'payload', 'images', 'publish', 'repository-secrets')}
+                needs.update(impact={'result': 'success', 'outputs': values}, docs={'result': 'success'})
+                self.assertEqual(gate.failures(needs, True, 'workflow_dispatch'), [])
+                needs['docs']['result'] = 'failure'
+                self.assertTrue(gate.failures(needs, True, 'workflow_dispatch'))
+        for extra in ({'PACKET_REF': 'only-a-packet'}, {'PROPOSAL_HASH': 'bad'}, {'PROPOSAL_HASH': 'A' * 64},
+                      {'PROPOSAL_HASH': 'a' * 64, 'RELEASE_TARGET': 'finite-vintage-dev'},
+                      {'PROPOSAL_HASH': 'a' * 64, 'GITHUB_REPOSITORY': 'fork/finite'},
+                      {'PROPOSAL_HASH': 'a' * 64, 'GITHUB_REF': 'refs/heads/other'},
                       {'PREPARE_RUN': '19/0'}, {'PREPARE_RUN': '19', 'PROPOSAL_HASH': 'a' * 64},
                       {'PREPARE_RUN': '19', 'RELEASE_TARGET': 'finite-vintage'}, {'PREPARE_RUN': '19', 'FORCE_QUALIFY': 'true'},
                       {'PREPARE_RUN': '19', 'GITHUB_REF': 'refs/heads/feature'}):
@@ -258,28 +266,28 @@ class ReleaseSelection(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(output, '')
 
-    def test_push_only_routes_a_new_release_manifest_at_its_exact_head(self):
+    def test_release_decision_push_always_runs_normal_source_selection(self):
         before, after, proposal = '1' * 40, '2' * 40, '3' * 64
-        path = f'automation/decisions/releases/{proposal}.json'.encode()
+        decision = f'automation/decisions/releases/{proposal}.json'
         with tempfile.TemporaryDirectory() as directory:
             event = Path(directory) / 'event.json'
-            event.write_text(json.dumps({'before': before, 'after': after}))
             env = {'GITHUB_EVENT_NAME': 'push', 'GITHUB_REF': 'refs/heads/main', 'GITHUB_SHA': after,
                    'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_EVENT_PATH': str(event)}
-            for diff, expected in ((b'A\0' + path + b'\0', (proposal, True)),
-                                   (b'A\0' + path + b'\0M\0recipes/finite.yml\0', (proposal, False)),
-                                   (b'M\0' + path + b'\0', ('', False)), (b'M\0docs/boot.md\0', ('', False))):
-                with self.subTest(diff=diff), patch.object(selection.subprocess, 'check_output', return_value=diff) as git:
-                    self.assertEqual(selection.release_route(env), expected)
-                    git.assert_called_once_with(['git', 'diff', '--name-status', '--no-renames', '-z', before, after, '--'])
-            with patch.object(selection.subprocess, 'check_output', return_value=b'A\0' + path + b'\0A\0' +
-                              path.replace(b'3', b'4') + b'\0'), self.assertRaises(ValueError):
-                selection.release_route(env)
-            with self.assertRaises(ValueError):
-                selection.release_route(env | {'GITHUB_SHA': before})
-            with patch.object(selection.subprocess, 'check_output') as git:
-                self.assertEqual(selection.release_route(env | {'GITHUB_REPOSITORY': 'fork/finite'}), ('', False))
-                git.assert_not_called()
+            for paths in ([decision], [decision, 'recipes/finite.yml']):
+                event.write_text(json.dumps({'before': before, 'after': after, 'commits': [{'added': paths}]}))
+                result, output, summary = self.invoke(**env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((output, summary), ('selected=false\n', ''))
+
+    def test_explicit_release_inputs_cannot_override_a_non_dispatch_event(self):
+        for event in ('push', 'schedule', 'pull_request', 'merge_group'):
+            for request in ({'PROPOSAL_HASH': 'a' * 64}, {'PREPARE_RUN': '19'}):
+                with self.subTest(event=event, request=request):
+                    result, output, summary = self.invoke(GITHUB_EVENT_NAME=event, GITHUB_REF='refs/heads/main',
+                                                          GITHUB_REPOSITORY='closure-labs/finite',
+                                                          RELEASE_TARGET='finite-vintage-pair', **request)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual((output, summary), ('', ''))
 
 
 if __name__ == '__main__':
