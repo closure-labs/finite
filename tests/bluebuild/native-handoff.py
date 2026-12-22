@@ -2,7 +2,6 @@
 """Protect raw-to-sealed provenance and reject disposable signing evidence."""
 import argparse
 import copy
-from contextlib import contextmanager
 import hashlib
 import importlib.util
 import json
@@ -126,7 +125,7 @@ class Handoff(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 validate(changed, self.args.receipt.read_bytes(), self.args.digest, self.args.revision, ROOT)
 
-    def test_native_promotion_stays_closed_until_encrypted_native_qualification(self):
+    def test_native_promotion_is_rejected_by_the_vintage_publisher(self):
         publication = runpy.run_path(str(ROOT / 'scripts/bluebuild/publication.py'))
         recipes = self.work / 'recipes'
         recipes.mkdir()
@@ -143,7 +142,7 @@ class Handoff(unittest.TestCase):
             run.assert_not_called()
 
 
-class NativePromotion(unittest.TestCase):
+class NativeEvidence(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -301,125 +300,77 @@ class NativePromotion(unittest.TestCase):
                 self.save('migration-acceptance', {**report, key: value})
                 validate(self.directory, self.proof, self.seal, self.acceptance)
 
-    def iso_intent(self):
-        return self.module['stable_iso_intent'](
-            {**self.record, 'publishedDigest': self.previous}, {**self.proof, 'profile': 'finite-native'},
-            {'isoSha256': '1' * 64}, self.directory,
-            {'GITHUB_RUN_ATTEMPT': '3', 'NATIVE_ISO_ARTIFACT_ID': '25', 'NATIVE_ISO_ARTIFACT_DIGEST': '2' * 64,
-             'FINITE_NATIVE_ISO_AGE_RECIPIENT': 'age1' + 'q' * 58})
+    def verification_env(self, profile):
+        return {'GITHUB_ACTIONS': 'true', 'GITHUB_WORKFLOW_REF': self.module['WORKFLOW'],
+                'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_REF': 'refs/heads/main',
+                'GITHUB_SHA': self.revision, 'GITHUB_RUN_ID': '10', 'VM_ATTEMPT': '2',
+                'SEALED_EVIDENCE': f'image-{profile}-10-1'}
 
-    def iso_metadata(self, intent, name=None):
-        repo = self.module['transport'].REPOSITORY_ID
-        return {'id': 25, 'name': name or intent['artifactName'],
-                'digest': 'sha256:' + '2' * 64, 'size_in_bytes': 9 * 1024**3,
-                'expired': False, 'created_at': '2026-12-08T08:36:00Z',
-                'workflow_run': {'id': 10, 'head_sha': self.revision, 'head_branch': 'main',
-                                 'repository_id': repo, 'head_repository_id': repo}}
-
-    def test_stable_iso_receipt_binds_exact_public_media_and_qualification_attempt(self):
-        intent = self.iso_intent()
-        artifact = self.iso_metadata(intent)
-        self.assertEqual(self.module['stable_iso_publication'](intent, artifact), {
-            'schema': 1, 'profile': 'finite-native', 'image': self.image, 'sourceRevision': self.revision,
-            'producerRun': 10, 'qualificationAttempt': 2, 'promotionAttempt': 3, 'isoSha256': '1' * 64,
-            'artifactId': 25, 'artifactName': artifact['name'], 'artifactDigest': artifact['digest'],
-        })
-
-    def test_stable_iso_rejects_ciphertext_copied_to_wrong_attempt(self):
-        intent = self.iso_intent()
-        transport = self.module['transport']
-        artifact = self.iso_metadata(intent, transport.ciphertext_name(10, 2))
-        for updated, original_job in [(artifact, True), (artifact, False),
-                                      ({**artifact, 'name': transport.ciphertext_name(10, 3)}, True)]:
-            with self.subTest(updated=updated, original_job=original_job), \
-                    patch.object(transport, 'artifact_metadata', return_value=updated), \
-                    patch.object(transport, 'step_uploaded', return_value=original_job):
-                if original_job and updated == artifact:
-                    self.assertEqual(transport.stage_artifact(intent), artifact)
-                else:
-                    with self.assertRaisesRegex(ValueError, 'exact qualification upload'):
-                        transport.stage_artifact(intent)
-
-    @contextmanager
-    def promotion(self, *, record, observed, profile='finite-native', operation='promote',
-                  durable=None, recovery=None):
+    def test_retired_native_operations_are_rejected_before_evidence_or_registry_access(self):
         main = self.module['main']
-        digest = self.image.split('@')[1]
-        publication = self.module['publication']
-        transport = self.module['transport']
-        intent = self.iso_intent()
-        prepared = (record, self.image, digest, self.proof, self.acceptance)
-        env = {'GITHUB_ACTIONS': 'true', 'GITHUB_WORKFLOW_REF': self.module['WORKFLOW'],
-               'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_REF': 'refs/heads/main',
-               'GITHUB_SHA': self.revision, 'GITHUB_RUN_ID': '10', 'VM_ATTEMPT': '2',
-               'GITHUB_RUN_ATTEMPT': '3', 'SEALED_EVIDENCE': self.proof['artifact'],
-               'NATIVE_ISO_INTENT_ID': '37', 'NATIVE_ISO_INTENT_DIGEST': 'b' * 64,
-               'RUNNER_TEMP': str(self.directory), 'GITHUB_OUTPUT': str(self.directory / 'outputs')}
-        args = ['native-publication.py', operation, '--profile', profile,
-                '--vm', str(self.directory), '--evidence', str(self.directory)]
-        (self.directory / transport.INTENT_FILE).write_text(json.dumps(intent))
-        payload = recovery if recovery is not None else {'status': 'absent', 'prior_intent': False}
-        (self.directory / 'native-iso-recovery.json').write_text(json.dumps(payload))
-        with patch.dict(main.__globals__, prepare=Mock(return_value=prepared), stable_iso_intent=Mock(return_value=intent)), \
-                patch.dict('os.environ', env), patch('sys.argv', args), \
-                patch('subprocess.run') as command, patch.object(publication, 'promotion_state') as state, \
-                patch.object(publication.upstream, 'inspect', side_effect=observed) as inspect, \
-                patch.object(transport, 'verify_durable_intent', side_effect=durable) as verified, \
-                patch.object(transport, 'verify_plaintext'), patch('builtins.print'):
-            yield main, command, state, inspect, verified
-
-    def test_stable_tag_write_and_retry_require_the_durable_verified_intent(self):
-        with self.promotion(record=self.record, observed=[None], durable=ValueError('ISO intent changed')) as (main, command, state, _, verified):
-            with self.assertRaisesRegex(ValueError, 'ISO intent changed'):
-                main()
-            verified.assert_called_once()
-            self.assertEqual([item.args[0][0] for item in command.call_args_list], ['cosign'])
-            state.assert_not_called()
-            self.assertFalse((self.directory / 'finite-native-promoted.json').exists())
-
-    def test_stable_promotion_rechecks_predecessor_and_retry_avoids_duplicate_write(self):
-        digest = self.image.split('@')[1]
-        record = {**self.record, 'publishedDigest': self.previous}
-        for current in (self.previous, digest):
-            with self.subTest(current=current), self.promotion(record=record,
-                    observed=[{'Digest': current}, {'Digest': digest}]) as (main, command, state, _, verified):
-                main()
-                verified.assert_called_once()
-                state.assert_called_once_with({**record, 'publishedDigest': current}, recheck_main=True)
-                writes = [call.args[0] for call in command.call_args_list if call.args[0][0] == 'skopeo']
-                self.assertEqual(len(writes), int(current != digest))
-                if writes:
-                    self.assertEqual(writes[0][-2:], ['docker://' + self.image,
-                                                      'docker://ghcr.io/closure-labs/finite:finite-native'])
-                self.assertFalse((self.directory / 'native-iso-publication.json').exists())
-
-    def test_stable_promotion_never_retags_after_an_earlier_intent(self):
-        digest = self.image.split('@')[1]
-        record = {**self.record, 'publishedDigest': self.previous}
-        with self.promotion(record=record, observed=[{'Digest': self.previous}, {'Digest': digest}],
-                recovery={'status': 'absent', 'prior_intent': True}) as (main, command, state, _, _):
-            with self.assertRaisesRegex(ValueError, 'previously recorded intent'):
-                main()
-            self.assertEqual([item.args[0][0] for item in command.call_args_list], ['cosign'])
-            state.assert_not_called()
-
-    def test_native_developer_can_only_verify_existing_evidence(self):
-        for operation in ('prepare-iso', 'promote', 'record-iso', 'verify'):
-            with self.subTest(operation=operation), self.promotion(
-                    record=self.record, profile='finite-native-dev', operation=operation,
-                    observed=[]) as (main, command, state, inspect, verified):
-                if operation == 'verify':
+        for profile in ('finite-native', 'finite-native-dev'):
+            for operation in ('prepare-iso', 'promote', 'record-iso'):
+                args = ['native-publication.py', operation, '--profile', profile, '--vm', str(self.directory)]
+                verify = Mock()
+                with (self.subTest(profile=profile, operation=operation),
+                      patch.dict('os.environ', self.verification_env(profile), clear=True),
+                      patch.object(sys, 'argv', args), patch.object(sys, 'stderr'),
+                      patch.dict(main.__globals__, verify=verify),
+                      patch('subprocess.run') as command, self.assertRaises(SystemExit) as rejected):
                     main()
-                    main.__globals__['prepare'].assert_called_once()
-                else:
-                    with patch('sys.stderr'), self.assertRaises(SystemExit) as rejected:
-                        main()
-                    self.assertEqual(rejected.exception.code, 2)
-                    main.__globals__['prepare'].assert_not_called()
+                self.assertEqual(rejected.exception.code, 2)
+                verify.assert_not_called()
                 command.assert_not_called()
-                inspect.assert_not_called()
-                state.assert_not_called()
-                verified.assert_not_called()
+
+    def test_both_native_profiles_keep_protected_verification_only(self):
+        main = self.module['main']
+        for profile in ('finite-native', 'finite-native-dev'):
+            env = self.verification_env(profile)
+            args = ['native-publication.py', 'verify', '--profile', profile,
+                    '--vm', str(self.directory), '--evidence', str(self.directory)]
+            with (self.subTest(profile=profile), patch.object(sys, 'argv', args),
+                  patch.dict('os.environ', env, clear=True),
+                  patch.dict(main.__globals__, verify=Mock(return_value=self.image)) as scope,
+                  patch('subprocess.run') as command, patch('builtins.print') as output):
+                with (patch.dict('os.environ', GITHUB_REF='refs/heads/other'), patch.object(sys, 'stderr'),
+                      self.assertRaises(SystemExit)):
+                    main()
+                scope['verify'].assert_not_called()
+                main()
+                scope['verify'].assert_called_once_with(self.directory, self.directory, self.revision,
+                                                        '10', '2', env['SEALED_EVIDENCE'], ROOT, profile)
+                output.assert_called_once_with(self.image)
+                command.assert_not_called()
+
+    def test_verification_binds_seal_vm_and_security_evidence_to_the_same_digest(self):
+        verify = self.module['verify']
+        publication = self.module['publication']
+        profile = self.proof['profile']
+        record = {**self.record, 'previousDigest': '', 'qualify': True}
+        self.save(profile + '-publication', record)
+        self.save(profile + '-native-seal', self.seal)
+        (self.directory / (profile + '-image-ref.txt')).write_text(self.image)
+        info = {'Labels': {'io.finite.boot-architecture': 'native-composefs'}}
+        digest = self.image.split('@')[1]
+        with (patch.object(publication.upstream, 'inspect', return_value=info) as inspect,
+              patch.object(publication.upstream, 'image_identity', return_value='reviewed') as identity,
+              patch.object(publication, 'validate_candidate') as candidate,
+              patch.object(publication, 'validate_boot_seal') as seal,
+              patch.object(publication.security, 'verify') as security,
+              patch('subprocess.run') as command):
+            args = (self.directory, self.directory, self.revision, '10', '2', self.proof['artifact'], ROOT, profile)
+            self.assertEqual(verify(*args), self.image)
+            inspect.assert_called_once_with(self.image)
+            identity.assert_called_once_with(profile, ROOT)
+            candidate.assert_called_once_with(profile, digest, self.revision, record, self.image, info,
+                                              publication.upstream.recipe(profile, ROOT), 'reviewed')
+            seal.assert_called_once_with(record, json.dumps(self.seal).encode(), digest, self.revision, ROOT)
+            security.assert_called_once_with(self.directory / ('security-' + profile), self.image)
+            self.save('production-input', {**self.proof, 'producerAttempt': '3'})
+            with self.assertRaisesRegex(ValueError, 'exact production encrypted Secure Boot receipt'):
+                verify(*args)
+            security.assert_called_once()
+            command.assert_not_called()
 
     def test_stable_main_must_remain_current_through_tag_preflight(self):
         promotion = self.module['publication'].promotion_state
