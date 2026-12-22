@@ -411,21 +411,29 @@ on the exact candidate in qualification.
 
 GNOME uses keyless signing. [Verify the workflow identity, issuer, qualification and vendor digest](dakota-physical-pilot.md#update-a-native-pilot).
 
-The `cosign.pub` trust key and container policy below belong to Vintage and
-Native. For retained Vintage candidates, keep `COSIGN_PRIVATE_KEY` in the
-main-only `image-signing` environment. The separate main-only `release`
-environment holds the key for Vintage release assets. If the key is encrypted,
-configure `COSIGN_PASSWORD` in each signing environment too. A repository
-copy is unnecessary.
+Vintage and Native use the `cosign.pub` trust key and container policy below.
+For retained Vintage work, keep the private key in the two protected,
+main-only environments. A repository-wide copy of the key is unnecessary.
 
-[Build Finite](../.github/workflows/build.yml) must still
-[pass the secrets by name](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-inputs-and-secrets-in-a-reusable-workflow)
-to the [reusable workflow](../.github/workflows/publication.yml). Without
-that mapping GitHub supplies an empty value, even for an environment secret.
-The signer receives the environment value only at its signing step.
-Declaring the key required checks the mapping. The signer also rejects a
-missing key or a public key that differs from `cosign.pub` before signing.
-Check secret names and scopes without printing values.
+| Credential | Where the signing jobs get it |
+| --- | --- |
+| `COSIGN_PRIVATE_KEY` | The image signer uses `image-signing`. The release asset signer uses `release`. |
+| `COSIGN_PASSWORD` | Both signers can use one repository secret or an organization secret available to Finite. Encrypted keys require the matching password. |
+
+[Build Finite](../.github/workflows/build.yml) must
+[pass both names explicitly](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-inputs-and-secrets-in-a-reusable-workflow)
+to the [reusable image workflow](../.github/workflows/publication.yml),
+even when the key exists only in the environment. The release signer
+reads both names directly in Build Finite. Each job maps them to its
+signing step. Keep the shared password available to both jobs. Creating
+an environment secret with the same name overrides the shared value
+for that job.
+
+If signing fails, check secret names, repository access and environment
+scopes without printing values. A required mapping can still supply an
+empty value. Before registry access the image signer checks for a key,
+derives its public key and compares it with `cosign.pub`. If derivation
+fails, check for a missing, stale or shadowed password before rotating keys.
 
 Verify a published digest from a trusted checkout.
 
@@ -452,9 +460,9 @@ before rebooting.
 Generate replacement key pairs in a private directory outside the source
 checkout. Upload the private half with
 `gh secret set COSIGN_PRIVATE_KEY --repo closure-labs/finite --env image-signing < cosign.key`
-and repeat with `--env release`
-and commit the public half. Validate the resulting image and host policy as
-part of key rotation.
+and repeat with `--env release`. Coordinate any shared password change
+with both signing jobs. Commit only the public half. Validate the resulting
+image and host policy as part of key rotation.
 
 ## Publish a release
 
