@@ -418,22 +418,27 @@ main-only environments. A repository-wide copy of the key is unnecessary.
 | Credential | Where the signing jobs get it |
 | --- | --- |
 | `COSIGN_PRIVATE_KEY` | The image signer uses `image-signing`. The release asset signer uses `release`. |
-| `COSIGN_PASSWORD` | Both signers can use one repository secret or an organization secret available to Finite. Encrypted keys require the matching password. |
+| `COSIGN_PASSWORD` | Optional. Both [SecretSpec profiles](../secretspec.toml) default to an empty passphrase. Leave this secret unset when the key uses an empty passphrase. |
 
 [Build Finite](../.github/workflows/build.yml) must
 [pass both names explicitly](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-inputs-and-secrets-in-a-reusable-workflow)
 to the [reusable image workflow](../.github/workflows/publication.yml),
 even when the key exists only in the environment. The release signer
 reads both names directly in Build Finite. Each job maps them to its
-signing step. Keep the shared password available to both jobs. Creating
-an environment secret with the same name overrides the shared value
-for that job.
+signing step. A password reference in YAML does not mean that a password
+secret exists.
+
+Only a key with a nonempty passphrase needs a matching password secret.
+Use the protected signing environments for that secret. An existing
+repository or organization secret can also supply it to both jobs.
+An environment secret with the same name takes precedence for that job.
 
 If signing fails, check secret names, repository access and environment
 scopes without printing values. A required mapping can still supply an
 empty value. Before registry access the image signer checks for a key,
 derives its public key and compares it with `cosign.pub`. If derivation
-fails, check for a missing, stale or shadowed password before rotating keys.
+fails, verify the intended passphrase settings before rotating keys.
+An absent optional password alone is no reason to change a working key.
 
 Verify a published digest from a trusted checkout.
 
