@@ -208,9 +208,21 @@ source scripts/dakota/qualify-iso-home.sh
     esac
     calls+=("$step")
     printf 'private test output\n'
+    if [[ $step == homebrew-install ]]; then return "$brew_status"; fi
     [[ $failure != "$step" ]]
   }
-  for failure in success flatpak-launch homebrew-install; do
+  for failure in success flatpak-launch homebrew-install homebrew-sandbox homebrew-seed \
+    homebrew-catalog homebrew-tap homebrew-formula homebrew-receipt; do
+    case $failure in
+      homebrew-install) brew_status=99 ;;
+      homebrew-sandbox) brew_status=41 ;;
+      homebrew-seed) brew_status=42 ;;
+      homebrew-catalog) brew_status=43 ;;
+      homebrew-tap) brew_status=44 ;;
+      homebrew-formula) brew_status=45 ;;
+      homebrew-receipt) brew_status=46 ;;
+      *) brew_status=0 ;;
+    esac
     calls=()
     destination=$scratch/$failure
     result=success

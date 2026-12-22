@@ -330,7 +330,17 @@ check_desktop_probes() {
   step='flatpak-launch'
   run_app_probe "$dir/gnome-flatpak.sh" --wayland || return 1
   step=homebrew-install
-  run_app_probe "$dir/gnome-homebrew.sh" || return 1
+  run_app_probe "$dir/gnome-homebrew.sh" || {
+    case $? in
+      41) step=homebrew-sandbox ;;
+      42) step=homebrew-seed ;;
+      43) step=homebrew-catalog ;;
+      44) step=homebrew-tap ;;
+      45) step=homebrew-formula ;;
+      46) step=homebrew-receipt ;;
+    esac
+    return 1
+  }
 }
 
 # The default desktop-tools capability installs Xinux. Require a visible

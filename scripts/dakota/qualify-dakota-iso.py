@@ -74,7 +74,8 @@ FOUNDATION_FAILURE = re.compile(
     rb"(?:seed|activation)(?:-(?:query|apply|configure|command|busy|invalid|io|exit|unit|not-started|inactive))?|"
     rb"activation-(?:pending|missing-pending)|resolver-(?:sandbox|mount)|"
     rb"shell-environment|manager-environment|login-shell|profile-launcher|home-closure|"
-    rb"apparmor-(?:enforcement|audit)|brew-setup|desktop-tools|desktop-probes|flatpak-launch|homebrew-install|"
+    rb"apparmor-(?:enforcement|audit)|brew-setup|desktop-tools|desktop-probes|flatpak-launch|"
+    rb"homebrew-(?:install|sandbox|seed|catalog|tap|formula|receipt)|"
     rb"session|login-service|session-target|ownership|shell-store) at line ([1-9][0-9]{0,3})\r?\n"
 )
 BOOT_SCREEN_TEXT = (

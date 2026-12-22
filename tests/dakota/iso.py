@@ -849,7 +849,8 @@ check_desktop_probes() { [[ $phase == desktop && $checks == 1 && $failure != pro
         console = b"".join(f"FINITE_DAKOTA_BOOT_STAGE {stage}\r\n".encode() for stage in stages)
         self.assertEqual(inspect(console, "begin"), (stages, None))
         self.assertEqual(inspect(console, "desktop"), (stages, None))
-        for stage in ("desktop-probes", "flatpak-launch", "homebrew-install"):
+        for stage in ("desktop-probes", "flatpak-launch", "homebrew-install", "homebrew-sandbox", "homebrew-seed",
+                      "homebrew-catalog", "homebrew-tap", "homebrew-formula", "homebrew-receipt"):
             marker = f"Dakota Foundation desktop failed during {stage} at line 117\n".encode()
             self.assertEqual(inspect(marker, "desktop"), ((), f"Foundation failed during {stage} at line 117"))
             self.assertEqual(inspect(marker.replace(b"117", b"117 private details"), "desktop"), ((), None))
