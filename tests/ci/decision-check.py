@@ -141,8 +141,23 @@ class Checks(unittest.TestCase):
                 with self.assertRaises(mod.authority.AuthorityError):
                     mod.check_pr(REPO, 7, BOT, github=api)
 
+    def test_all_gnome_qualification_inputs_can_supply_human_approval_evidence(self):
+        # A successful ungoverned check cannot authorize GNOME publication.
+        # Exercise both existing paths and future additions under tracked roots.
+        import dakota_release_candidate as candidate
+        for path in sorted(candidate.INPUTS):
+            self.assertTrue(mod.governed(path), path)
+        for prefix in candidate.INPUT_ROOTS:
+            self.assertTrue(mod.governed(prefix + 'nested/new-input'), prefix)
+        for path in ('docs/README.md', 'sources.md', 'patches/other/fix.patch',
+                     'tests/nix/other.py', 'files/system/usr/share/finite/README.md'):
+            self.assertFalse(mod.governed(path), path)
+
     def test_dakota_update_inputs_require_review_of_the_same_content_in_the_merge_queue(self):
         for path in ('sources/dakota.json', 'sources/dakota-uki-verifier.json',
+                     'sources/dakota-community-nix.json', 'lib/home-catalog.nix', 'devenv.lock',
+                     'files/system/usr/share/finite/secure-boot/finite-boot.pem',
+                     'patches/nix/community-required-userns.patch', 'tests/nix/community-resume-416.py',
                      'experiments/dakota-foundation/native/Containerfile',
                      'experiments/dakota-foundation/uki/apparmor.nix',
                      'files/dakota/apparmor/foundation-dakota-apparmor-verify',
