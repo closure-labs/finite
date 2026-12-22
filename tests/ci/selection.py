@@ -18,7 +18,6 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / 'scripts/ci'))
 import impact
 import gate
-import payloads
 import image_identity
 
 
@@ -409,26 +408,16 @@ class HostControllerSelection(unittest.TestCase):
                       'scripts/bluebuild/audit-published.sh',
                       'scripts/bluebuild/publication-current.py'}
 
-    def selected(self, paths):
-        plan = impact.classify(paths)
-        output = run_script('payloads.py', {}, GITHUB_EVENT_NAME='merge_group', GITHUB_SHA='a' * 40,
-                            IMPACT=json.dumps({key: json.dumps(plan[key]) for key in ('nix', 'profiles')}),
-                            VM_VALIDATION=str(self.vm.required(paths)).lower())
-        return plan, output
-
-    def test_exact_exclusions_keep_contracts_and_empty_image_matrix(self):
+    def test_exact_exclusions_keep_source_checks_without_image_or_vm_inputs(self):
         self.assertEqual(self.vm.HOST_CONTROLLER_ONLY, self.paths)
         for path in self.paths:
             self.assertTrue((ROOT / path).is_file())
             self.assertIn(path, image_identity.QUALIFICATION_ONLY)
-        for paths in ([path] for path in sorted(self.paths)):
-            plan, output = self.selected(paths)
-            self.assertEqual(plan, {'checks': True, 'nix': False, 'profiles': []})
-            self.assertEqual(output['images'], 'false')
-            self.assertEqual(json.loads(output['matrix']), {'include': []})
-        plan, output = self.selected(sorted(self.paths) + ['docs/example.md', 'tests/ci/selection.py'])
-        self.assertTrue(plan['checks'])
-        self.assertEqual(output['images'], 'false')
+        mixed = sorted(self.paths) + ['docs/example.md', 'tests/ci/selection.py']
+        for paths in [[path] for path in sorted(self.paths)] + [mixed]:
+            with self.subTest(paths=paths):
+                self.assertEqual(impact.classify(paths), {'checks': True, 'nix': False, 'profiles': []})
+                self.assertFalse(self.vm.required(paths))
 
     def test_rename_diff_retains_both_old_and_new_paths(self):
         from unittest.mock import patch
@@ -460,70 +449,54 @@ class HostControllerSelection(unittest.TestCase):
         self.assertTrue(gate.failures(bad, False, 'merge_group'))
 
 
-class Payloads(unittest.TestCase):
-
-    def test_shared_payload_selects_both_active_variants(self):
-        before = {'generic': 'generic-a'}
-        self.assertEqual(payloads.select([], before, before), [])
-        self.assertEqual(payloads.select([], before, {'generic': 'generic-b'}), sorted(image_identity.PRODUCTS))
-        self.assertEqual(payloads.select(['finite'], before, before), ['finite'])
-        for retired in ('bluefin-next', 'bluefin-dx-next'):
-            with self.assertRaises(ValueError):
-                payloads.select([retired], before, before)
-
-    def test_uses_actual_merge_checkout_and_keeps_explicit_profiles(self):
-        base, branch, merge = 'a' * 40, 'b' * 40, 'c' * 40
-        seen = []
-        def evaluate(revision):
-            seen.append(revision)
-            return {'generic': 'same'}
-        event = {'pull_request': {'base': {'sha': base}, 'head': {'sha': branch}}}
-        selected, evidence = payloads.refine({'nix': True, 'profiles': ['finite']}, 'pull_request', event, merge, evaluate)
-        self.assertEqual(seen, [base, merge])
-        self.assertEqual(selected, ['finite'])
-        self.assertEqual(evidence['head'], merge)
-
-    def test_no_evaluation_for_explicit_full_builds(self):
-        def unexpected(_):
-            self.fail('Explicit full build must not evaluate payloads')
-        all_profiles = sorted(image_identity.PRODUCTS)
-        self.assertEqual(payloads.refine({'nix': True, 'profiles': all_profiles}, 'push', {}, '', unexpected)[0], all_profiles)
-
-    def test_missing_comparison_selects_all_images(self):
-        output = run_script('payloads.py', {}, GITHUB_EVENT_NAME='push', GITHUB_SHA='a' * 40,
-                            IMPACT=json.dumps({'nix': 'true', 'profiles': '[]'}))
-        self.assertEqual(output['images'], 'true')
-        self.assertEqual({row['profile'] for row in json.loads(output['matrix'])['include']}, set(impact.PROFILES))
-
-    def test_native_payloads_are_rejected_even_with_a_valid_dispatch_event(self):
-        for profile in image_identity.NATIVE_PRODUCTS:
-            for field in ('native_profiles', 'profiles'):
-                values = {'nix': 'false', 'profiles': '[]', field: json.dumps([profile])}
-                with self.subTest(profile=profile, field=field), self.assertRaises(subprocess.CalledProcessError):
-                    run_script('payloads.py', {}, GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_SHA='a' * 40,
-                               IMPACT=json.dumps(values))
-
-    def test_check_only_outputs_an_empty_matrix(self):
-        for event in ('push', 'workflow_dispatch'):
-            output = run_script('payloads.py', {}, GITHUB_EVENT_NAME=event, GITHUB_SHA='a' * 40,
-                                IMPACT=json.dumps({'nix': 'false', 'profiles': '[]'}))
-            self.assertEqual(output['images'], 'false')
-            self.assertEqual(json.loads(output['matrix']), {'include': []})
-
-    def test_malformed_manual_plan_never_expands_to_all_images(self):
+class ManualImageMatrix(unittest.TestCase):
+    def invoke(self, event='workflow_dispatch', **overrides):
+        plan = {'checks': 'true', 'nix': 'false', 'profiles': '[]', 'proposal': '', **overrides}
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / 'output'
-            for impact in ('{}', '{"profiles":"invalid","nix":"false"}',
-                           '{"profiles":"[]","native_profiles":"[","nix":"false"}',
-                           '{"profiles":"[]","nix":"false"}'):
-                env = dict(os.environ, GITHUB_EVENT_NAME='workflow_dispatch', IMPACT=impact,
-                           GITHUB_EVENT_PATH=str(Path(directory) / 'missing'), GITHUB_OUTPUT=str(output),
-                           GITHUB_STEP_SUMMARY=str(Path(directory) / 'summary'), GITHUB_SHA='a' * 40)
-                result = subprocess.run([sys.executable, str(ROOT / 'scripts/ci/payloads.py')],
-                                        env=env, capture_output=True, text=True)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn('Refusing to expand', result.stderr)
-                self.assertFalse(output.exists())
+            env = dict(os.environ, GITHUB_EVENT_NAME=event, IMPACT=json.dumps(plan),
+                       GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(Path(directory) / 'summary'))
+            # Manual dispatch has no comparison revision. Selection needs only the validated plan.
+            env.pop('GITHUB_EVENT_PATH', None)
+            env.pop('GITHUB_SHA', None)
+            result = subprocess.run([sys.executable, '-B', str(ROOT / 'scripts/ci/payloads.py')],
+                                    env=env, capture_output=True, text=True)
+            return result, output.read_text() if output.exists() else ''
+
+    def test_checks_only_or_one_exact_vintage_profile(self):
+        for profiles in ([], ['finite'], ['finite-dev']):
+            with self.subTest(profiles=profiles):
+                result, output = self.invoke(profiles=json.dumps(profiles))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                values = dict(line.split('=', 1) for line in output.splitlines())
+                self.assertEqual(values['images'], str(bool(profiles)).lower())
+                rows = [{'profile': profile, 'channel': profile} for profile in profiles]
+                self.assertEqual(json.loads(values['matrix']), {'include': rows})
+
+    def assert_rejected(self, **options):
+        result, output = self.invoke(**options)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Refusing to expand', result.stderr)
+        self.assertEqual(output, '')
+
+    def test_automatic_events_cannot_emit_an_image_matrix(self):
+        for event in ('push', 'pull_request', 'merge_group', 'schedule'):
+            with self.subTest(event=event):
+                self.assert_rejected(event=event, profiles='["finite"]')
+                self.assert_rejected(event=event, nix='true')
+
+    def test_reject_invalid_or_ambiguous_manual_plans_before_writing_outputs(self):
+        for changes in ({'checks': 'false'}, {'proposal': 'a' * 64}, {'nix': 'true'}, {'nix': '0'},
+                        {'checks': None}, {'nix': None}, {'profiles': None},
+                        {'profiles': 'invalid'}, {'profiles': '"finite"'}, {'profiles': '[{}]'},
+                        {'profiles': '["finite","finite-dev"]'}, {'profiles': '["finite","finite"]'},
+                        {'profiles': '["bluefin-next"]'}, {'native_profiles': '['}):
+            with self.subTest(changes=changes):
+                self.assert_rejected(**changes)
+        for profile in image_identity.NATIVE_PRODUCTS:
+            for field in ('native_profiles', 'profiles'):
+                with self.subTest(profile=profile, field=field):
+                    self.assert_rejected(**{field: json.dumps([profile])})
 
 
 class Gate(unittest.TestCase):
