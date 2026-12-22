@@ -222,7 +222,8 @@ def product_plan(paths, pins=frozenset()):
     checks, nix = not paths, False
     profiles = set(PRODUCTS) if not paths else set()
     for path in paths:
-        if path in {'README.md', 'CHANGELOG.md', 'LICENSE', 'LICENSE.md', '.great_cto/tasks.md'} or path.startswith('docs/'):
+        if (path in {'README.md', 'CHANGELOG.md', 'SECURITY.md', 'LICENSE', 'LICENSE.md', '.great_cto/tasks.md'}
+                or path.startswith('docs/')):
             continue
         checks = True
         if path == NATIVE_BUILD:

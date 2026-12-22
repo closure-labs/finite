@@ -400,6 +400,11 @@ usernames and keys from any report.
 
 ## Update a native pilot
 
+This procedure applies only to compatible **Finite GNOME** pilots. Check
+the booted image with `sudo bootc status` first. For `finite-native`,
+`finite-native-dev`, Vintage or an older installer that lacks the required
+payload, follow the [clean installation guide](gnome-transition.md).
+
 The installed bootc origin pins an immutable manifest. Ordinary
 `bootc upgrade` will stay on that digest. To move to another compatible
 native pilot, back up your data, verify the **new** release's attested

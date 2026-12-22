@@ -250,6 +250,15 @@ class Selection(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(impact.classify(['README.md', path]), {'checks': True, 'nix': False, 'profiles': sorted(impact.PROFILES)})
 
+    def test_root_security_guide_is_documentation_but_cannot_hide_policy_changes(self):
+        self.assertEqual(impact.product_plan(['SECURITY.md']), {'checks': False, 'nix': False, 'profiles': []})
+        for path in ('automation/security/image-policy.json', 'scripts/ci/decision-authority.py',
+                     'recipes/finite-dev.yml', 'flake.lock', 'files/system/SECURITY.md', 'SECURITY.md.old'):
+            with self.subTest(path=path):
+                ordinary = impact.product_plan([path])
+                self.assertTrue(ordinary['checks'])
+                self.assertEqual(impact.product_plan(['SECURITY.md', path]), ordinary)
+
     def test_decision_controls_keep_contracts_without_rebuilding_os_images(self):
         paths = ['.github/workflows/codeql.yml', '.github/workflows/decision-proposals.yml', 'scripts/ci/decision-controller.py',
                  'scripts/ci/decision-check.py', 'scripts/ci/decision-health.py',

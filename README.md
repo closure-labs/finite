@@ -24,12 +24,16 @@ Run `finite-configure` to change roles and optional packages. Edit
 `~/.config/home-manager/customize.nix` for personal settings. Run
 `foundation home check` before `foundation home apply`.
 
-## Existing Native installations
+## Existing Vintage and Native installations
 
-Native Stable and Native Dev no longer receive new image builds. Their
-published tags still receive daily security audits. Keep your recovery
-media and follow the [clean installation guide](docs/gnome-transition.md)
-before moving to Finite GNOME.
+Fresh production builds have ended for Vintage and Native, including both
+Dev channels. Daily security audits continue, but they do not deliver fixes.
+Native tags are frozen. Vintage tags can advance only through recovery of
+a retained candidate.
+
+Run `sudo bootc status` to [identify the booted image](SECURITY.md#identify-your-image).
+Keep your working deployment and recovery media. Moving to Finite GNOME
+requires a [backup and clean ISO installation](docs/gnome-transition.md).
 
 ## Help and development
 
