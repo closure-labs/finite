@@ -141,12 +141,15 @@ responses = {
         "secret_scanning": {"status": "enabled"}, "secret_scanning_push_protection": {"status": "enabled"}}},
     "/automated-security-fixes": {"enabled": True},
     "/vulnerability-alerts": None,
-    "/environments?per_page=100&page=1": {"total_count": len(snapshot["environments"]), "environments": [{"name": n} for n in snapshot["environments"]]},
+    "/environments?per_page=100&page=1": {"total_count": len(snapshot["environments"]), "environments": []},
     "/rules/branches/main?per_page=100&page=1": [dict(r, ruleset_id=20912451) for r in snapshot["main"]["effective_rules"]],
     "/rulesets/20912451": snapshot["main"]["rulesets"][0],
 }
-for name, env in snapshot["environments"].items():
+for env_id, (name, env) in enumerate(snapshot["environments"].items(), start=1):
+    summary = {"id": env_id, "name": name}
+    responses["/environments?per_page=100&page=1"]["environments"].append(summary)
     raw = copy.deepcopy(env)
+    raw.update(summary)
     for rule in raw["protection_rules"]:
         if rule["type"] == "required_reviewers":
             rule["reviewers"] = [{"type": r["type"], "reviewer": {"id": r["id"]}} for r in rule["reviewers"]]
@@ -210,9 +213,31 @@ with patch.object(audit.subprocess, "run", side_effect=fake_run):
         assert report["coverage"] == "partial" and report["unavailable"] == []
         assert any("repos/closure-labs/finite/rulesets/20912451.bypass_actors" in item
                    and "administrator CLI audit" in item for item in report["excluded"])
+        # Only a complete inventory can establish absence. Missing totals,
+        # bools equal to 0/1 and changed identities must not yield a pass.
+        listing_path = "/environments?per_page=100&page=1"
+        listing = responses[listing_path]
+        native = "/environments/native-iso-publication"
+        branch_path = native + "/deployment-branch-policies?per_page=100&page=1"
+        custom_path = native + "/deployment_protection_rules?per_page=100&page=1"
+        for endpoint, payload in (
+            (listing_path, {"environments": listing["environments"]}),
+            (branch_path, dict(responses[branch_path], total_count=True)),
+            (custom_path, dict(responses[custom_path], total_count=False)),
+            (native, dict(responses[native], name="release")),
+            (native, dict(responses[native], id=123456)),
+        ):
+            with patch.dict(responses, {endpoint: payload}):
+                code, report = read_only_report()
+                assert code == 2 and report["coverage"] == "incomplete" and not report["drift"], endpoint
+                assert report["unavailable"] == ["repos/closure-labs/finite" + endpoint]
+        first, second = listing["environments"][:2]
+        for bad_id in (True, 0, first["id"]):
+            with patch.dict(second, id=bad_id):
+                code, report = read_only_report()
+                assert code == 2 and report["unavailable"] == ["repos/closure-labs/finite/environments"]
         # A missing environment in a complete listing is drift, even if the
         # read-only App cannot inspect ruleset bypass actors.
-        listing = responses["/environments?per_page=100&page=1"]
         remaining = [e for e in listing["environments"] if e["name"] != "native-iso-publication"]
         with patch.dict(listing, environments=remaining):
             code, report = read_only_report()
@@ -278,12 +303,17 @@ with patch.object(audit.subprocess, "run", side_effect=subprocess.TimeoutExpired
 api = audit.API("closure-labs/finite")
 with patch.object(api, "get", side_effect=[{"total_count": 101, "items": list(range(100))}, {"total_count": 101, "items": [100]}]):
     assert api.pages("/example", "items") == list(range(101))
-with patch.object(api, "get", return_value={"total_count": 2, "items": []}):
-    try:
-        api.pages("/example", "items")
-    except audit.Invalid:
-        pass
-    else:
-        raise AssertionError("Accepted incomplete pagination")
+for pages in (
+    [{"total_count": 2, "items": []}],
+    [{"total_count": 102, "items": list(range(100))}, {"total_count": 101, "items": [100]}],
+    [{"total_count": 101, "items": list(range(101))}],
+):
+    with patch.object(api, "get", side_effect=pages):
+        try:
+            api.pages("/example", "items")
+        except audit.Invalid:
+            pass
+        else:
+            raise AssertionError("Accepted incomplete pagination")
 print("Repository security negative, API and pagination tests passed")
 PY

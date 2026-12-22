@@ -98,17 +98,33 @@ class API:
             self.unavailable.append(endpoint)
             raise Invalid(f"Invalid JSON from {endpoint}") from error
 
+    def incomplete(self, path, reason):
+        self.unavailable.append(self.prefix + path)
+        raise Invalid(f"{reason}: {self.prefix}{path}")
+
     def pages(self, path, key=None):
         values = []
+        total = None
         page = 1
         while True:
-            payload = self.get(f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}")
-            items = payload[key] if key else payload
-            require(isinstance(items, list), f"Invalid list from {path}")
+            endpoint = f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}"
+            payload = self.get(endpoint)
+            # Environment inventories report a total on every page. Effective
+            # branch rules instead return a bare array.
+            if key:
+                count = payload.get("total_count") if isinstance(payload, dict) else None
+                if type(count) is not int or count < 0 or (total is not None and total != count):
+                    self.incomplete(endpoint, "Missing, invalid or changing total_count")
+                total = count
+                items = payload.get(key)
+            else:
+                items = payload
+            if not isinstance(items, list) or len(items) > 100:
+                self.incomplete(endpoint, "Invalid list")
             values.extend(items)
+            if total is not None and (len(values) > total or (len(items) < 100 and len(values) != total)):
+                self.incomplete(endpoint, "Incomplete pagination")
             if len(items) < 100:
-                if key and "total_count" in payload:
-                    require(len(values) == payload["total_count"], f"Incomplete pagination for {path}")
                 return values
             page += 1
 
@@ -122,11 +138,20 @@ def live(api, read_only_app=False):
     dependabot = api.get("/automated-security-fixes")
     alerts = api.get("/vulnerability-alerts", empty=True)
     environments = {}
+    environment_ids = set()
     for summary in api.pages("/environments", "environments"):
-        name = summary["name"]
-        require(name not in environments, "Duplicate environment")
+        if not isinstance(summary, dict):
+            api.incomplete("/environments", "Invalid environment summary")
+        name, env_id = summary.get("name"), summary.get("id")
+        if (not isinstance(name, str) or not name or name in environments
+                or type(env_id) is not int or env_id < 1 or env_id in environment_ids):
+            api.incomplete("/environments", "Invalid or duplicate environment identity")
+        environment_ids.add(env_id)
         endpoint = "/environments/" + quote(name, safe="")
         env = api.get(endpoint)
+        if (not isinstance(env, dict) or env.get("name") != name
+                or type(env.get("id")) is not int or env["id"] != env_id):
+            api.incomplete(endpoint, "Environment changed during audit")
         protection = []
         for entry in env["protection_rules"]:
             item = {k: v for k, v in entry.items() if k not in ("id", "node_id")}
