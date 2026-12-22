@@ -10,22 +10,14 @@ import subprocess
 import decision_controller as controller
 import decision_packets
 from security_admission import producer_scope
-from release_set import GitHubClient
 from security_decisions import canonical_hash, load_json
 
 
 COLLECTION_ERRORS = (ValueError, OSError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError)
-AUDIT_WORKFLOW_REF = f'{controller.REPOSITORY}/.github/workflows/decision-proposals.yml@refs/heads/main'
 
 
 class AuditCollectionFailed(ValueError):
     pass
-
-
-def audit_journal():
-    if os.environ.get('GITHUB_WORKFLOW_REF') != AUDIT_WORKFLOW_REF:
-        raise ValueError('Published audit journal requires the protected decision workflow')
-    return GitHubClient(controller.REPOSITORY, 'automation/decision-journal')
 
 
 def propose_findings(args, origin, findings, directory):
@@ -143,7 +135,7 @@ def main():
         if (os.environ.get('GITHUB_EVENT_NAME') != 'schedule' or args.native_build_scan or args.disposition != 'accepted'
                 or any(value is not None for value in (args.run, args.kind, args.proposal, args.rationale, args.decision_hash))):
             raise ValueError('Published audit replay requires a scheduled reconciliation without explicit decision inputs')
-        replay_audits(args, audit_journal())
+        replay_audits(args, controller.audit_journal())
         return
     if args.command == 'revoke':
         import decision_revocation
@@ -159,7 +151,7 @@ def main():
         if source['workflow'] == controller.PUBLISHED_AUDIT and not args.native_build_scan:
             automatic = (os.environ.get('GITHUB_EVENT_NAME') == 'workflow_run'
                          and args.disposition == 'accepted' and args.audit_scope == 'automatic' and not args.rationale)
-            collect_published(args, source, journal=audit_journal() if automatic else None)
+            collect_published(args, source, journal=controller.audit_journal() if automatic else None)
             return
         if args.audit_scope != 'automatic':
             raise ValueError('Explicit audit scope requires a published audit producer')
