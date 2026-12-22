@@ -61,6 +61,15 @@ JSON alone cannot grant authority. Loss of team membership, a push, dismissed re
 changes-requested review prevents admission. Merge queue content must match the
 approved governed content even though its synthetic SHA differs.
 
+The GNOME installer, Dakota boot and desktop checks, image files and
+Foundation UKI definitions also require an exact-head review. This covers
+`scripts/dakota/`, `scripts/native-installer/`, `files/dakota/`,
+`tests/dakota/`, `experiments/dakota-foundation/` and the three GNOME
+Flatpak and Homebrew probe files in `tests/integration/`. Renames check both
+paths. A guest-only fix can therefore supply the same reviewed merge evidence
+as a workflow change. [Publication](dakota-physical-pilot.md#qualify-and-publish-an-image)
+still requires a successful qualification on that exact revision.
+
 Accepted risk has no renewal timer. Same CVE/component/profile risk may carry
 across package versions and image digests when severity, CVSS, exploitation and
 exposure stay the same or improve. New/worsened risk requires another decision;

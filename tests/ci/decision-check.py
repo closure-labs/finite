@@ -120,7 +120,13 @@ class Checks(unittest.TestCase):
 
     def test_dakota_update_inputs_require_review_of_the_same_content_in_the_merge_queue(self):
         for path in ('sources/dakota.json', 'sources/dakota-uki-verifier.json',
-                     'experiments/dakota-foundation/native/Containerfile'):
+                     'experiments/dakota-foundation/native/Containerfile',
+                     'experiments/dakota-foundation/uki/apparmor.nix',
+                     'files/dakota/apparmor/foundation-dakota-apparmor-verify',
+                     'files/dakota/iso/home-first-login', 'scripts/dakota/qualify-iso-home.sh',
+                     'scripts/native-installer/qualify-iso.py', 'tests/dakota/iso.py',
+                     'tests/integration/gnome-flatpak.sh', 'tests/integration/gnome-flatpak-frame.py',
+                     'tests/integration/gnome-homebrew.sh'):
             with self.subTest(path=path):
                 api = GitHub()
                 api.files = [{'filename': path, 'status': 'modified'}]
