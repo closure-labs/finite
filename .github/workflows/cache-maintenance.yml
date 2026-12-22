@@ -1,7 +1,11 @@
 name: Maintain trusted CI caches
 on:
-  # Only same-repository successful main runs are admitted below. No originating
-  # artifacts or PR checkout are executed; the writer token appears only at push.
+  # Check-cache keys track dependencies across main pushes. Sweep periodically
+  # so cache producers outside Build Finite are also covered on quiet days.
+  schedule:
+    - cron: '19 */6 * * *'
+  # No originating artifacts or PR checkout are executed. Only successful
+  # same-repository main builds can request the optional Cachix writer.
   workflow_run: # zizmor: ignore[dangerous-triggers]
     workflows: [Build Finite]
     types: [completed]
@@ -13,9 +17,8 @@ env:
 
 permissions:
   contents: read
-concurrency:
-  group: finite-cache-maintenance
-  cancel-in-progress: false
+# Lock each eligible job independently. A skipped callback must not displace
+# pending cleanup or a writer waiting for a previous publication to finish.
 jobs:
   publish:
     if: >-
@@ -25,6 +28,9 @@ jobs:
       github.event.workflow_run.head_repository.full_name == 'closure-labs/finite' &&
       github.event.workflow_run.head_branch == 'main' &&
       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch')
+    concurrency:
+      group: finite-cache-publish
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -61,12 +67,19 @@ jobs:
           retention-days: 14
 
   prune:
+    # A dispatched or historical scheduled build can save caches even if
+    # downstream publication fails. Keep immediate cleanup for those builds.
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
-      (github.event_name == 'workflow_dispatch' ||
-       (github.event.workflow_run.head_repository.full_name == 'closure-labs/finite' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.path == '.github/workflows/build.yml' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
         github.event.workflow_run.head_branch == 'main' &&
-        (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch')))
+        (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch')))
+    concurrency:
+      group: finite-cache-maintenance
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -97,6 +110,9 @@ jobs:
         github.event.workflow_run.display_title != 'Build Finite [target:finite-native]' &&
         github.event.workflow_run.display_title != 'Build Finite [target:finite-native-dev]' &&
         github.event.workflow_run.display_title != 'Build Finite [target:checks-only]'))
+    concurrency:
+      group: finite-qualified-iso-retention
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

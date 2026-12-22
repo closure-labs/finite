@@ -87,6 +87,34 @@ class Savings(unittest.TestCase):
         self.assertNotIn("github.event_name == 'pull_request'", cache['save'])
         self.assertIn('nix-store-v2-', cache['restore-prefixes-first-match'])
 
+    def test_main_pushes_leave_actions_cache_cleanup_to_the_schedule(self):
+        data = workflow('cache-maintenance')
+        triggers = data.get('on', data.get(True))
+        self.assertEqual(set(triggers), {'schedule', 'workflow_dispatch', 'workflow_run'})
+        self.assertEqual(triggers['schedule'], [{'cron': '19 */6 * * *'}])
+        prune = data['jobs']['prune']
+        self.assertEqual(' '.join(prune['if'].split()), (
+            "github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && "
+            "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || "
+            "(github.event_name == 'workflow_run' && "
+            "github.event.workflow_run.path == '.github/workflows/build.yml' && "
+            "github.event.workflow_run.head_repository.full_name == github.repository && "
+            "github.event.workflow_run.head_branch == 'main' && "
+            "(github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch')))"))
+        self.assertEqual(prune['permissions'], {'contents': 'read', 'actions': 'write'})
+        self.assertEqual(prune['steps'][-1]['run'], 'python3 scripts/ci/prune-ci-caches.py --apply')
+        self.assertIn("github.event_name == 'workflow_run' &&", data['jobs']['publish']['if'])
+
+    def test_only_eligible_jobs_compete_for_their_own_maintenance_lock(self):
+        data = workflow('cache-maintenance')
+        self.assertNotIn('concurrency', data)
+        groups = {'prune': 'finite-cache-maintenance', 'publish': 'finite-cache-publish',
+                  'iso-prune': 'finite-qualified-iso-retention'}
+        self.assertEqual(set(data['jobs']), set(groups))
+        for job, group in groups.items():
+            with self.subTest(job=job):
+                self.assertEqual(data['jobs'][job]['concurrency'], {'group': group, 'cancel-in-progress': False})
+
     def test_iso_cleanup_only_follows_successful_build_dispatches_or_manual_maintenance(self):
         data = workflow('cache-maintenance')
         triggers = data.get('on', data.get(True))
