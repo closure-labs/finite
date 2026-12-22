@@ -3,40 +3,29 @@ import re
 
 SHA = re.compile(r'[0-9a-f]{40}')
 
-GOVERNED_PREFIXES = ('scripts/ci/', 'scripts/bluebuild/', '.github/workflows/', '.github/actions/', 'automation/security/',
-                     'automation/github/', 'automation/decisions/', 'lib/ci-applications/', '.tack/',
-                     'scripts/dakota/', 'scripts/native-installer/', 'files/dakota/', 'tests/dakota/',
-                     'experiments/dakota-foundation/')
-GOVERNED_FILES = {'flake.nix', 'flake.lock', 'cosign.pub', '.github/CODEOWNERS',
-                  'lib/vm-tools.nix', 'lib/mk-pkgs.nix', 'lib/project-policy.nix', 'lib/secretspec.nix',
-                  'sources/bluefin.pub', 'sources/bluefin-trust.json', 'sources/cosign-runtime.json',
-                  'sources/foundation.json', 'sources/foundation-release-line',
-                  'sources/dakota.json', 'sources/dakota-uki-verifier.json',
-                  'tests/integration/gnome-flatpak.sh', 'tests/integration/gnome-flatpak-frame.py',
-                  'tests/integration/gnome-homebrew.sh',
-                  'scripts/ci/verify-security-admission.py',
-                  'scripts/ci/verify-attestation-subject.py', 'scripts/ci/inventory-evidence.py',
-                  'secretspec.toml', 'sources/secretspec.json', 'lib/ci-tools.nix',
-                  'scripts/ci/security_decisions.py', 'scripts/ci/security_admission.py',
-                  'scripts/ci/security-admission.py', 'scripts/ci/decision_packets.py',
-                  'scripts/ci/decision_controller.py', 'lib/bluebuild-checks.nix',
-                  '.github/zizmor.yml', 'zizmor.yml', '.zizmor.yml', 'scripts/ci/decision-authority.py',
-                  'scripts/ci/decision-check.py', 'scripts/ci/decision-controller.py',
-                  'scripts/ci/approved-baseline.py', 'scripts/ci/reuse-candidate-security.py',
-                  'scripts/ci/repository-security-audit.py'}
+# Cover the qualification input roots even when a PR changes only one
+# source pin or Nix patch. The publication verifier needs a human review
+# check on the merged tree, including for such single-file fixes.
+GOVERNED_PREFIXES = (
+    '.github/workflows/', '.github/actions/', '.tack/',
+    'automation/security/', 'automation/github/', 'automation/decisions/',
+    'scripts/ci/', 'scripts/bluebuild/', 'scripts/dakota/', 'scripts/native-installer/',
+    'experiments/dakota-foundation/', 'files/dakota/', 'tests/dakota/',
+    'lib/', 'sources/', 'patches/nix/',
+)
+GOVERNED_FILES = {
+    'flake.nix', 'flake.lock', 'devenv.lock', 'secretspec.toml', 'cosign.pub',
+    '.github/CODEOWNERS', '.github/zizmor.yml', 'zizmor.yml', '.zizmor.yml',
+    'files/system/usr/share/finite/secure-boot/finite-boot.pem',
+    'files/system/usr/share/finite/finite-logo.png',
+    'tests/nix/completed-resume-416.py', 'tests/nix/community-resume-416.py',
+    'tests/integration/gnome-flatpak.sh', 'tests/integration/gnome-flatpak-frame.py',
+    'tests/integration/gnome-homebrew.sh',
+}
 
 
 def governed(path):
-    return (path in GOVERNED_FILES or path.startswith(GOVERNED_PREFIXES)
-            or path.startswith('scripts/bluebuild/security')
-            or path.startswith('scripts/bluebuild/publication')
-            or path.startswith('scripts/bluebuild/release')
-            or path.startswith('scripts/ci/release')
-            or path.startswith('scripts/ci/prepare-release')
-            or path.startswith('scripts/ci/decision-')
-            or path.startswith('scripts/ci/decision_')
-            or path.startswith('scripts/ci/execute-release')
-            or path.startswith('lib/ci-'))
+    return path in GOVERNED_FILES or path.startswith(GOVERNED_PREFIXES)
 
 
 def valid_path(path):
