@@ -226,34 +226,41 @@ class Watch(unittest.TestCase):
         with self.assertRaises(ValueError):
             upstream.run()
 
-    def test_workflow_waits_for_a_proven_release_before_resolving_the_installer(self):
-        with tempfile.TemporaryDirectory() as directory:
-            output = Path(directory) / 'output'
-            config = Path(directory) / 'pin.json'
-            config.write_text(json.dumps(PIN))
-            report = Upstream().run()
-            argv = ['watch', '--pin', str(config), '--github-output', str(output)]
-            summary = Path(directory) / 'summary'
-            with (patch.object(sys, 'argv', argv), patch.object(watch, 'watch', return_value=report),
-                  patch.dict(watch.os.environ, GITHUB_STEP_SUMMARY=str(summary)), patch('builtins.print')):
-                self.assertEqual(watch.main(), 0)
-            self.assertEqual(output.read_text(), 'status=not-released\nreleased=false\nversion=\n')
-            self.assertEqual(summary.read_text(), report['summary'] + '\n')
+    def test_report_outputs_remain_usable_before_and_after_retirement(self):
+        for pin, status in ((PIN, 'not-released'), ({'nativeBackport': None}, 'retired')):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / 'output'
+                config = Path(directory) / 'pin.json'
+                config.write_text(json.dumps(pin))
+                report = Upstream().run(pin)
+                argv = ['watch', '--pin', str(config), '--github-output', str(output)]
+                summary = Path(directory) / 'summary'
+                with (patch.object(sys, 'argv', argv), patch.object(watch, 'watch', return_value=report),
+                      patch.dict(watch.os.environ, GITHUB_STEP_SUMMARY=str(summary)), patch('builtins.print')):
+                    self.assertEqual(watch.main(), 0)
+                self.assertEqual(output.read_text(), f'status={status}\nreleased=false\nversion=\n')
+                self.assertEqual(summary.read_text(), report['summary'] + '\n')
 
-    def test_weekly_watch_is_read_only_and_manual_update_still_needs_proof(self):
+    def test_weekly_and_manual_checks_only_run_the_backport_watcher(self):
         workflow = yaml.safe_load((ROOT / '.github/workflows/update-determinate-nix.yml').read_text())
         self.assertEqual(set(workflow[True]), {'schedule', 'workflow_dispatch'})
-        steps = workflow['jobs']['update']['steps']
-        indexed = {step['id']: step for step in steps if 'id' in step}
-        self.assertNotIn('if', indexed['backport'])
-        self.assertLess(steps.index(indexed['backport']), steps.index(indexed['resolve']))
-        self.assertEqual(indexed['resolve']['if'], "github.event_name == 'workflow_dispatch' && "
-                         "(steps.backport.outputs.status == 'released' || steps.backport.outputs.status == 'retired')")
-        self.assertEqual(indexed['queue-credentials']['if'], "steps.resolve.outputs.changed == 'true'")
-        proposals = [step for step in steps if 'create-pull-request@' in step.get('uses', '')]
-        self.assertEqual(len(proposals), 2)
-        for step in proposals:
-            self.assertTrue(step['if'].startswith("steps.resolve.outputs.changed == 'true' && "))
+        self.assertEqual(workflow['permissions'], {'contents': 'read'})
+        self.assertEqual(list(workflow['jobs']), ['update'])
+        checkout, setup, prepare, check = workflow['jobs']['update']['steps']
+        self.assertTrue(checkout['uses'].startswith('actions/checkout@'))
+        self.assertFalse(checkout['with']['persist-credentials'])
+        self.assertEqual(setup['uses'], '$/.github/actions/setup-nix')
+        self.assertEqual(setup['with'], {'job-profile': 'controller'})
+        self.assertEqual(prepare['id'], 'updater-tools')
+        self.assertIn('ci-source-update', prepare['run'])
+        self.assertEqual(prepare['run'].count('nix build'), 1)
+        self.assertNotIn('if', check)
+        self.assertEqual(check['env'], {'GH_TOKEN': '${{ github.token }}',
+                                        'UPDATE_TOOL': '${{ steps.updater-tools.outputs.update }}'})
+        self.assertEqual(check['run'], '"${UPDATE_TOOL}/bin/finite-source-update" native-backport-watch')
+        for forbidden in ('secrets.', 'MERGE_QUEUE', 'create-pull-request', 'ci-trusted-update',
+                          'ci-github-actions-secrets', 'FINITE_RETIRE_NATIVE_BACKPORT'):
+            self.assertNotIn(forbidden, json.dumps(workflow))
 
 
 class Reproducer(unittest.TestCase):
@@ -334,7 +341,7 @@ class Selection(unittest.TestCase):
         self.assertTrue(native.required([path]))
 
     def test_switch_file_still_takes_the_full_path(self):
-        # The retiring pull request changes exactly this file.
+        # A locally prepared switch still needs full qualification.
         path = 'sources/determinate-nix.json'
         self.assertEqual(impact.classify([path]), {'checks': True, 'nix': True, 'profiles': []})
         self.assertTrue(vm.required([path]))

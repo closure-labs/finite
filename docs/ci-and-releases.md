@@ -721,7 +721,7 @@ The lock updater disables SecretSpec in an isolated temporary configuration and
 clears write credentials while refreshing public inputs. The developer
 configuration keeps its keyring requirement.
 
-The flake, Determinate Nix and Dependabot queue workflows run only from this
+The flake and Dependabot queue workflows run only from this
 repository's `main`, including manual dispatches. Their public setup receives no
 updater credential. They realize and validate immutable helper paths before any
 candidate source changes, and never reevaluate candidate Nix inputs in a
@@ -773,9 +773,11 @@ Source lookups use at most four GET attempts, with a 30-second attempt timeout,
 at 2, 4 and 8 seconds; a larger `Retry-After` is honored only if it fits within
 the budget. Authentication, permission and malformed-release errors fail without
 retrying. Missing future branches or HTTP 404 mirrors report no change; outages
-fail the update. The weekly Determinate job checks backport status. Request
-a manual run for a legacy pin update. Pins change only after complete,
-nonempty asset downloads and metadata validation.
+fail the update. The legacy Determinate workflow checks backport status on
+main weekly and on manual request. Both triggers are read-only. Prepare
+[legacy pin changes locally](native-nix-resume-backport.md#prepare-a-legacy-pin-change)
+and submit them for review. Pins change only after complete, nonempty asset
+downloads and metadata validation.
 
 Lock generation preserves file content and appends a missing final newline
 before computing change outputs. Generated updates pass text checks before a

@@ -137,7 +137,7 @@ class Manifest(unittest.TestCase):
         for path in (ROOT / '.github/workflows').glob('*.yml'):
             with self.subTest(workflow=path.name):
                 self.assertNotIn('secrets.MERGE_QUEUE_TOKEN', path.read_text())
-        for name in ('update-flake-lock', 'update-determinate-nix', 'queue-dependabot'):
+        for name in ('update-flake-lock', 'queue-dependabot'):
             data = yaml.safe_load((ROOT / '.github/workflows' / (name + '.yml')).read_text())
             steps = [step for job in data['jobs'].values() for step in job['steps']]
             setups = [step for step in steps if step.get('uses') == '$/.github/actions/setup-nix'
@@ -497,7 +497,8 @@ class LocalCache(unittest.TestCase):
 
 
 class UpdaterBoundaries(unittest.TestCase):
-    WORKFLOWS = ('update-flake-lock', 'update-determinate-nix', 'queue-dependabot')
+    QUEUE_WORKFLOWS = ('update-flake-lock', 'queue-dependabot')
+    WORKFLOWS = (*QUEUE_WORKFLOWS, 'update-determinate-nix')
     GUARD = "github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main'"
     TOOL_NAMES = {
         'ci-update-locks': 'finite-update-locks', 'ci-lock-validate': 'finite-ci-validate-locks',
@@ -551,7 +552,7 @@ class UpdaterBoundaries(unittest.TestCase):
                 self.assertIn('/' + str(path.parent.relative_to(ROOT)), directories)
 
     def test_public_work_finishes_before_credentials_and_never_reevaluates_candidate_tools(self):
-        for name in self.WORKFLOWS:
+        for name in self.QUEUE_WORKFLOWS:
             _, job = self.workflow(name)
             steps = job['steps']
             prepare = next(step for step in steps if step.get('id') == 'updater-tools')
@@ -564,8 +565,8 @@ class UpdaterBoundaries(unittest.TestCase):
                 first_credential = min(index for index, step in enumerate(steps) if 'secrets.' in json.dumps(step))
                 for step in steps[first_credential:]:
                     self.assertNotRegex(step.get('run', ''), r'\bnix (?:shell|build|develop|eval|run)\b')
-                if name != 'queue-dependabot':
-                    source = next(step for step in steps if step.get('id') in ('source', 'resolve'))
+                if name == 'update-flake-lock':
+                    source = next(step for step in steps if step.get('id') == 'source')
                     validate = next(step for step in steps if step.get('name') == 'Validate generated text')
                     changed = "steps." + source['id'] + ".outputs.changed == 'true'"
                     self.assertLess(steps.index(prepare), steps.index(source))
@@ -573,15 +574,12 @@ class UpdaterBoundaries(unittest.TestCase):
                     self.assertLess(steps.index(validate), first_credential)
                     self.assertEqual(validate['if'], changed)
                     self.assertIn('steps.updater-tools.outputs.public', validate['env']['PUBLIC_TOOLS'])
-                    if name == 'update-flake-lock':
-                        lock_validation = next(step for step in steps if step.get('name') == 'Validate synchronized locks')
-                        self.assertEqual(lock_validation['if'], changed)
-                        self.assertIn('steps.updater-tools.outputs.validate', lock_validation['env']['VALIDATE_TOOL'])
-                        self.assertLess(steps.index(lock_validation), first_credential)
-                        self.assertIn("steps.update.outputs.pull-request-number != ''", mapping['if'])
-                        self.assertIn("steps.update.outputs.pull-request-operation != 'closed'", mapping['if'])
-                    else:
-                        self.assertEqual(mapping['if'], changed)
+                    lock_validation = next(step for step in steps if step.get('name') == 'Validate synchronized locks')
+                    self.assertEqual(lock_validation['if'], changed)
+                    self.assertIn('steps.updater-tools.outputs.validate', lock_validation['env']['VALIDATE_TOOL'])
+                    self.assertLess(steps.index(lock_validation), first_credential)
+                    self.assertIn("steps.update.outputs.pull-request-number != ''", mapping['if'])
+                    self.assertIn("steps.update.outputs.pull-request-operation != 'closed'", mapping['if'])
                 # No always()/failure() escape: public validation failure skips mapping.
                 self.assertNotIn('always(', mapping.get('if', ''))
                 self.assertNotIn('failure(', mapping.get('if', ''))
@@ -621,9 +619,11 @@ class UpdaterBoundaries(unittest.TestCase):
                     if mode == 'valid':
                         self.assertEqual(result.returncode, 0, result.stderr)
                         values = dict(line.split('=', 1) for line in output.splitlines())
-                        expected = {'queue', 'mapper'} if name == 'queue-dependabot' else {'update', 'public', 'queue', 'mapper'}
-                        if name == 'update-flake-lock':
-                            expected.add('validate')
+                        expected = {
+                            'queue-dependabot': {'queue', 'mapper'},
+                            'update-flake-lock': {'update', 'public', 'queue', 'mapper', 'validate'},
+                            'update-determinate-nix': {'update'},
+                        }[name]
                         self.assertEqual(set(values), expected)
                         self.assertTrue(all(value.startswith('/nix/store/') for value in values.values()))
                     else:
@@ -631,7 +631,7 @@ class UpdaterBoundaries(unittest.TestCase):
                         self.assertEqual(output, '')
 
     def test_late_mapping_requires_a_credential_and_cleanup_covers_failure(self):
-        for name in self.WORKFLOWS:
+        for name in self.QUEUE_WORKFLOWS:
             _, job = self.workflow(name)
             mapping = next(step for step in job['steps'] if step.get('id') == 'queue-credentials')
             cleanup = next(step for step in job['steps'] if step.get('name') == 'Clear queue credential')
