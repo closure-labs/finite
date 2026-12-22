@@ -1,6 +1,8 @@
 # Troubleshooting
 
-Include the running image digest and relevant logs when reporting an issue.
+For Finite GNOME, start with [the installed system and desktop checks](#finite-gnome-nix-recovery).
+Include the booted image digest and the failing step when reporting an
+issue. Keep recovery keys, unredacted logs and account data private.
 
 ## Kernel panic before LUKS unlock
 
@@ -33,20 +35,21 @@ ESP and check the original firmware boot path before restarting.
 
 ```bash
 sudo bootc status
-rpm-ostree status
-cat /usr/share/finite/profile.json
 journalctl -b -p warning
 ```
 
-`bootc status` shows the booted, staged and rollback deployments. Use
-`rpm-ostree status` on OSTree. [Install and update](installation.md#update-your-system)
+Use the **booted** deployment in `bootc status` to identify the running
+image. A staged update may have a different digest. For GNOME, check the
+[verified pilot origin](dakota-physical-pilot.md#check-the-published-gnome-origin).
+For [legacy installations](installation.md), check `/usr/share/finite/profile.json`
+and, on OSTree only, `rpm-ostree status`.
 
 ## First-login setup or app activation fails
 
 For Finite GNOME on Dakota, start with [the Dakota checks](#finite-gnome-nix-recovery).
 
-Reopen the selector with `finite-configure`. Check the user service and build
-your current configuration to see the error.
+On legacy images, reopen the selector with `finite-configure`. Check
+the user service and build your current configuration to see the error.
 
 ```bash
 systemctl --user status finite-home-first-login.service
@@ -65,7 +68,7 @@ journal records the error. Check profile support with
 
 ## Nix does not start
 
-The following mount and SELinux checks apply to the standard Finite images.
+The following mount and SELinux checks apply to the legacy BlueBuild images.
 For the Dakota installer, see [Finite GNOME Nix recovery](#finite-gnome-nix-recovery).
 
 Inspect persistent-state initialization, its mount, and the daemon sockets:
@@ -86,10 +89,9 @@ for diagnosis. Restore or repair it before retrying.
 
 ## Finite GNOME Nix recovery
 
-If you installed `finite-gnome-pilot-49546074274-1` from PR #698, that
-release installed stock Dakota. Follow its
-[Nix kit instructions](https://github.com/closure-labs/finite/blob/04835fb65ba161ab40e0dd5a05c3e4fdd6f78bfc/docs/dakota-physical-pilot.md).
-It has no automatic Foundation setup.
+These checks assume a pilot ISO with embedded Nix and Foundation.
+Earlier installers require a [clean installation](gnome-transition.md)
+to use the current setup.
 
 ### Check the installed system
 
@@ -154,15 +156,9 @@ The initializer will not overwrite an existing flake. For an existing
 configuration you trust, review your changes with `foundation home check`
 and run `foundation home apply` yourself.
 
-On older Finite GNOME media, a network change can leave the running Nix
-daemon with a stale copy of the resolver. If a build fails binding
-`/etc/resolv.conf` into a `.drv.chroot` with “No such file or directory”,
-connect to the network and wait for other Nix jobs to finish. Run
-`sudo systemctl restart finite-nix-daemon.service`. The restart only lasts
-until another resolver replacement. New installations follow the live
-systemd-resolved stub through the daemon's read-only `/run` mount.
-A rejected cache signature is a separate warning. Keep signature verification
-and sandboxing enabled.
+Check DNS and network access before retrying failed downloads. A rejected
+cache signature is a separate warning. Keep signature verification and
+sandboxing enabled.
 
 ### Missing apps after a failed build
 
@@ -175,18 +171,9 @@ For a missing 1Password browser helper, follow the
 [interactive setup instructions](password-manager-host.md#finite-gnome-on-dakota).
 You can decline browser integration and still activate the selected apps.
 
-If a Dakota installation with a `release-0.6` receipt still checks `main`,
-run the corrected updater directly as your desktop user. Confirm that the
-first command reports `release-0.6` before proceeding with the second.
-
-```bash
-nix run github:closure-labs/foundation/release-0.6#home-update -- --check
-nix run github:closure-labs/foundation/release-0.6#home-update
-hash -r
-```
-
-An explicit update repairs older generated branch references even if the
-revision is current. A custom input or divergent history needs manual review.
+If the updater reports an unexpected branch, check `foundation home status`,
+`flake.nix` and `flake.lock` in your [personal configuration](configuration.md#update-foundation).
+Verify the intended branch before applying any changes.
 
 After a successful activation, check the commands and launchers in the
 active profile. The default desktop includes Nix Software Center.
@@ -213,22 +200,18 @@ blocks socket activation. Only a
 Determinate installation has `finite-nix-companion.socket`. If rollback
 restored a deployment that predates Nix setup, boot the provisioned
 deployment in systemd-boot to recover its units and build accounts.
-For an older release that supplied a separate kit, follow its
-[versioned instructions](https://github.com/closure-labs/finite/blob/04835fb65ba161ab40e0dd5a05c3e4fdd6f78bfc/docs/dakota-physical-pilot.md#existing-installations).
 
-If a [storage migration](dakota-physical-pilot.md#existing-installations)
-stops, keep users logged out. Stop both legacy sockets and the daemon.
-Preserve both trees and any `/var/home/.nix-migration.*` staging directory.
-Use rescue media to recover the original deployment from your offline backup.
-If the migration reached the backup step, `/var/lib/finite-nix/legacy-storage`
-contains the original `data` and `control` directories and three unit files.
-Restore those directories under `/var/lib/finite-nix` and the unit files
-under `/etc/systemd/system` on the matching previous deployment, preserving
-ownership, xattrs and links. Set the new tree aside first. Never merge two
-databases or edit the provider marker. Verify the daemon and profiles after
-booting the previous deployment before resuming work.
+For a previously interrupted storage migration, keep users logged out.
+Stop both legacy sockets and the daemon. Preserve both trees and any
+`/var/home/.nix-migration.*` staging directory. Use trusted rescue media
+and the original offline backup. Follow the [original recovery procedure](https://github.com/closure-labs/finite/blob/1936faa30428743fff45892dbc0826e826b4e5ce/docs/troubleshooting.md#other-deployments-and-recovery)
+on the matching deployment. Never combine store databases or edit the
+provider marker.
 
 ## Login screen is slow after unlocking LUKS
+
+On Finite GNOME, check [first boot and the Nix mount](#check-the-installed-system).
+The SELinux procedure below applies to legacy installations.
 
 Run `systemd-analyze critical-chain gdm.service` to identify the delay. GDM
 waits for the Nix store because it needs the Nix GPU setup.
@@ -249,6 +232,9 @@ and `matchpathcon -V "$(realpath -e "$HOME/.config/systemd/user")"`.
 
 ## Nix apps need GPU setup
 
+Dakota supplies Ghostty. The following commands apply to legacy images
+with `finite-nix-gpu.service`.
+
 If Ghostty reports `Failed to create EGL display` and `/run/opengl-driver` is
 missing, check the service that restores the link after mounting `/nix`.
 
@@ -268,12 +254,6 @@ readlink /etc/tmpfiles.d/non-nixos-gpu.conf
 readlink /nix/var/nix/gcroots/non-nixos-gpu.conf
 ```
 
-Run the helper from the current Home Manager profile when activation requests it.
-
-```bash
-sudo "$(command -v non-nixos-gpu-setup)"
-```
-
 See [GPU configuration](configuration.md#enable-gpu-access-for-nix-apps) for the
 supported graphics path.
 
@@ -286,27 +266,24 @@ names an input used by `customize.nix`, verify its declaration in
 Restore a missing flake or lock from the timestamped
 `~/.config/home-manager.previous.*` backups before retrying. A failed staged
 build leaves the existing configuration in place. For a newly added input,
-run `nix flake lock ~/.config/home-manager`, then `nh home build` and
-`nh home switch`. See [custom flake inputs](configuration.md#add-custom-flake-inputs).
+[check the new lock](configuration.md#add-custom-flake-inputs) and run
+`foundation home check` before `foundation home apply`.
 
 ## An update reports a 1980 timestamp
 
-If an image dated `Tue 01 Jan 1980` is rejected as older than the installed
-deployment, check whether Docker Buildx inherited `SOURCE_DATE_EPOCH=315532800`
-from a Nix shell. Rebuild the affected channel with Finite's wrapper, which
-clears the variable before invoking BlueBuild.
-
-For a verified OSTree image, bypass the timestamp check once.
-
-```bash
-sudo rpm-ostree upgrade --allow-downgrade
-```
-
-Reboot after the upgrade succeeds. This flag applies only to `rpm-ostree`.
+Stop before applying an unexpectedly old image. Verify its digest,
+source and signature against the intended release. For GNOME, follow
+[the signed origin checks](dakota-physical-pilot.md#update-a-native-pilot).
+For an unpublished Vintage build, check whether Docker Buildx inherited
+`SOURCE_DATE_EPOCH=315532800` from a Nix shell. Finite's wrapper clears
+the variable before invoking BlueBuild. Do not bypass downgrade protection
+to install a candidate.
 
 ## An update fails signature verification
 
-Compare the image reference and public key with the successful build's evidence.
+For GNOME, stop and [verify the signed pilot](dakota-physical-pilot.md#check-the-published-gnome-origin).
+For Vintage or Native, compare the image reference and public key with the
+successful build's evidence.
 Check the Finite entry in `/etc/containers/policy.json`, its public-key file,
 and the registry's `use-sigstore-attachments` setting. The
 [signing reference](ci-and-releases.md#image-signing) lists the expected files.
@@ -324,8 +301,13 @@ Use hosted runners for full Nix, image and VM checks. For local fixtures, see
 
 ## An image or ISO build fails
 
-Open the profile job in [Finite Actions](https://github.com/closure-labs/finite/actions).
-For image builds, inspect the generated Containerfile, base digest, labels and
+For GNOME, inspect the failed job in [Qualify Finite GNOME](../.github/workflows/dakota-pilot.yml)
+on the exact revision and attempt. Identify the provider and boot path
+before comparing evidence. A successful UKI trial cannot replace a failed
+installed ISO test. Keep the PR out of the merge queue until the entire
+[qualification](dakota-physical-pilot.md#qualify-and-publish-an-image) succeeds.
+
+For Vintage builds, inspect the generated Containerfile, base digest, labels and
 final-image verification log. For ISOs, inspect `installation.json`,
 `signature.json`, `SHA256SUMS` and the installer log.
 

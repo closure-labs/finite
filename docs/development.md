@@ -1,162 +1,96 @@
 # Develop Finite
 
-Use a Finite checkout with Nix and BlueBuild CLI v0.9.42. Keep full image builds,
-ISO generation, aggregate Nix evaluation and VM tests on GitHub-hosted runners.
-Use already available tools for small local fixture tests and source review.
+Finite GNOME uses Bluefin Dakota. The installer includes both Nix providers
+and the pinned Foundation tools. Start with the [GNOME release path](ci-and-releases.md#finite-gnome-release-path).
+BlueBuild recipes apply to [legacy images](#unpublished-vintage-validation).
 
 ## Choose where to make a change
 
-This is a Jujutsu (`jj`) repository with colocated Git metadata. Use `jj` for
-local changes, bookmarks and rebasing; GitHub Actions still uses Git checkouts.
-Start with `jj status` and `jj log`, preserve any existing work, then fetch with
-`jj git fetch --remote origin`. Create a separate change on `main@origin` with
-`jj new main@origin` when starting independent work. Describe each focused
-change with `jj describe`, review it with `jj diff`, and run the checks below.
-Use a named bookmark for a pull request and push that bookmark explicitly with
-`jj git push --bookmark NAME`. Use GitHub CLI for PR review and CI inspection.
-Do not reset the colocated Git working tree or overwrite unrelated jj changes.
-
-| Change | Files |
+| Change | Start here |
 | --- | --- |
-| Image foundation, tags or profile identity | `recipes/*.yml` |
-| Shared image packages and modules | `recipes/shared/` |
-| System configuration and vendor units | `files/system/` |
-| RPM repository definitions | `files/dnf/` |
-| Nix lifecycle and upstream kernel preservation | `files/scripts/` |
-| Home Manager apps, roles, settings and dependency pins | [Foundation](https://github.com/closure-labs/foundation) |
-| Home Manager choices / OS compatibility | Foundation catalog / `lib/domain-catalog.nix` |
-| Determinate, upstream image trust and installer pins | `sources/` |
-| Build, ISO and VM integration | `scripts/bluebuild/` and `.github/workflows/` |
-| CI change selection and required gate | `scripts/ci/` and `tests/ci/` |
+| Dakota stable image and boot pins | [Upstream resolution](ci-and-releases.md#finite-gnome-qualification), [source pin](../sources/dakota.json) and [boot files](../sources/dakota-uki-verifier.json) |
+| Finite branding and the signed origin | [Branding](../scripts/dakota/branding.py), [image layer](../scripts/dakota/native_layer.py) and [promotion](../.github/workflows/dakota-native-origin.yml) |
+| Installer and provider selection | [ISO builder](../scripts/dakota/build-dakota-iso.sh), [installer](../scripts/dakota/iso-installer.py) and [installed files](../files/dakota/iso/) |
+| Home Manager tools and first login | [Home tools](../scripts/dakota/home-tools.nix), [first boot](../files/dakota/iso/first-boot.py) and [account setup](../files/dakota/iso/home-first-login) |
+| Installed desktop checks | [Guest checks](../scripts/dakota/qualify-iso-home.sh), [provider evidence](../scripts/ci/dakota_provider_evidence.py) and [fixtures](../tests/dakota/) |
+| Release eligibility and asset checks | [Candidate verifier](../scripts/ci/dakota_release_candidate.py) and [download verifier](../scripts/ci/dakota_verify_download.py) |
+| PR and merge queue checks | [Build Finite](../.github/workflows/build.yml), [source selection](../scripts/ci/impact.py) and [fixtures](../tests/ci/) |
 
-The OSTree and native recipes share packages, assets and services through
-`from-file` modules. Both consume the same Nix payload for the Home Manager
-template, catalog and offline installation files. Rebasing a Jujutsu change can
-change its Git revision while leaving the payload derivation identical. Build
-Finite can reuse that payload and records the new consuming run alongside its
-original producer. Qualification and signing still bind the selected image
-digest to its own source and evidence.
+For a Jujutsu checkout with colocated Git metadata, start with `jj status`
+and `jj log`. Preserve existing work, then fetch with
+`jj git fetch --remote origin`. Create an independent change with
+`jj new main@origin`. Use `jj describe`, review `jj diff` and run the
+focused checks below. Push the named PR bookmark explicitly with
+`jj git push --bookmark NAME`. Never reset the colocated working tree
+over unrelated changes.
 
 ## Run checks
 
-The hosted Build Finite workflow runs the pinned aggregate Nix checks and formats
-the source. Nix evaluation itself has exhausted workstation memory, including
-before a build started. Do not run aggregate evaluation, `nix develop`, devenv
-aggregate tests or VM/image operations on this workstation. Job/core limits
-alone do not bound evaluator memory.
-
-The checks cover Home Manager configurations, Nix lifecycle, kernel and installer
-contracts, UEFI ISO layout, dependency updates, formatting, workflow linting and
-repository policy. For a focused local fixture, use an already installed Python
-with the test's dependencies, without realizing another shell:
+Run the relevant fixtures from the repository root with Python 3.12,
+PyYAML, Bash and jq. These commands use local test data.
 
 ```bash
-PYTHONDONTWRITEBYTECODE=1 python3 tests/ci/release-request.py
+python3 -B tests/ci/dakota-update.py
+python3 -B tests/ci/dakota-release-candidate.py
+python3 -B tests/ci/dakota-verify-closures.py
+bash tests/dakota/home-first-login.sh
 ```
 
-On a suitably provisioned development host, validate a recipe and inspect its
-generated Containerfile with an already installed BlueBuild CLI:
+For documentation changes, run the same checks as **Build Finite** with
+`file` and `ripgrep` installed.
 
 ```bash
-bluebuild validate recipes/finite.yml
-bluebuild generate --registry ghcr.io --registry-namespace closure-labs \
-  recipes/finite.yml
+bash tests/repository/text-style.sh
+bash tests/repository/markdown-links.sh
 ```
 
-Before an image build, run `bash scripts/bluebuild/stage.sh PROFILE`. This stages
-`files/payload` for the selected active recipe. Both variants preserve the
-approved upstream kernel and modules. The hosted build workflow performs staging
-automatically.
-
-## Run Kiri on the developer images
-
-Finite Dev and Finite Native Dev ship Kiri Lite as an optional container
-engine. Rootless Podman is the default development choice across Finite.
-Kiri's system service is disabled by default. It uses its own socket under
-`/run/kiri` and stores state under `/var/lib/kiri*`. NetworkManager leaves the
-Kiri bridge and virtual Ethernet interface patterns unmanaged so Kiri can
-configure them.
-
-On a developer image, an administrator can start the engine and grant a trusted
-developer access. Membership in the `kiri` group is equivalent to root access.
-Replace `developer` with the intended account, then sign out and back in.
-
-```bash
-sudo usermod -aG kiri developer
-sudo systemctl start kiri.service
-```
-
-From the developer account, inspect the current Docker context and use the
-`kiri` context explicitly for commands that should go to the Kiri engine.
-
-```bash
-docker context show
-docker context create kiri --docker host=unix:///run/kiri/docker.sock
-docker --context kiri info
-```
-
-Stop the optional engine with `sudo systemctl stop kiri.service`. The signed
-RPM is updated through the Finite image. [Kiri on Linux](https://docs.runkiri.com/linux/)
+Keep aggregate Nix evaluation, full image builds, ISO generation and VM
+qualification on GitHub-hosted runners. Local evaluation has exhausted
+workstation memory before any builds started. Fixtures check the code
+paths. Installed desktop evidence comes from the hosted qualification.
 
 ## Work on Home Manager
 
-The Home Manager implementation lives in `closure-labs/foundation`. Finite
-consumes its constructor, catalog, template and helpers through the immutable
-Foundation pin in `.tack/pins.lock.json`. Change Home Manager behavior in
-Foundation and qualify it on the relevant maintenance branch. The Foundation
-updater can propose its exact CI-qualified commit, Tack lock and source
-provenance before the next release tag. Foundation owns its dependency pins.
-[Foundation delivery](foundation-delivery.md)
+Change the catalog, roles, Nixpkgs inputs and shared modules in
+[Foundation](https://github.com/closure-labs/foundation). Finite selects
+a [CI-qualified source](foundation-delivery.md) for the ISO. Both Nix
+providers use the `bluefin-gnomeos` preset. The first boot installs the
+tools offline. The first desktop activation needs network access.
 
-Finite retains image profiles, host compatibility, Nix provisioning and cloud-init
-adapters. Image payloads include an offline-ready consumer flake and the exact
-Foundation source used for first login. Existing configurations remain user-owned;
-Foundation updates run only through explicit user commands.
-
-Run `python3 tests/home/foundation-integration.py` for the small OS adapter fixtures.
-Foundation owns Home Manager module/build/migration tests. Hosted Finite checks
-also validate the image's consumer template and evaluate supported profiles against
-the pinned Foundation API.
+To test personal changes on an installed pilot, follow the
+[configuration guide](configuration.md) and check the selected
+[application providers](application-sources.md). The Developer role adds
+`podman-compose` and `uv` to Dakota's Podman installation. You can
+change roles with `finite-configure` on the same GNOME installation.
 
 ## Validate an ISO
 
-For Finite GNOME, use the [GNOME qualification and publication checks](ci-and-releases.md#finite-gnome-release-path).
-For unpublished Vintage changes, dispatch **Build Finite** against the exact
-validation branch with one channel and `qualify=true`.
+For a publishable GNOME change, push `fix/dakota-qualification/<topic>`
+and open a draft against `main`. Confirm the PR includes a
+[governed change](../scripts/ci/governed_tree.py). Keep it out of the
+queue until **Qualify Finite GNOME** passes on the exact head. A manual
+run on main can validate changes but cannot authorize publication.
+Follow the [qualification and publication procedure](dakota-physical-pilot.md#qualify-and-publish-an-image)
+for review, merge and the two publication steps.
+
+Compare the [installed Home Manager evidence](gnome-closure-verification.md)
+from both providers with the [signed origin inventory](gnome-inventory.md).
+Check [physical hardware](dakota-physical-pilot.md#record-the-result)
+separately after a [clean installation](gnome-transition.md).
+
+### Unpublished Vintage validation
+
+Use **Build Finite** on a validation branch with one Vintage target and
+`qualify=true`. For example, if your branch is `qualification/foundation`,
+run the following command.
 
 ```bash
 gh workflow run build.yml --ref qualification/foundation -f target=finite-vintage-dev -f qualify=true
 ```
 
-The hosted runner builds the selected branch image, installs it in a disposable
-Secure Boot VM, and retains the boot and Home Manager receipts in the `image-*`
-artifact for that run. Finite Dev exercises the Developer shell setup. Check
-`vm-local-fresh/initialized-home.json` for the Foundation revision and content
-hash actually installed in the guest. These branch receipts cover fresh
-installation and the configured headless checks. They carry validation-only
-provenance and leave public image tags and release evidence untouched.
-
-Protected main can only recover an eligible retained Vintage candidate
-by exact run and digest. A branch build cannot become that candidate.
-Its [qualification workflow](../.github/workflows/qualification.yml) verifies the
-signed image, builds the installer and boots a copy in a disposable UEFI VM.
-It checks Home Manager activation and, when a predecessor exists, wrong-key
-rejection, upgrade and rollback. Inspect the `qualification-phase-*` artifacts
-for each VM and the aggregate `qualification-*` receipt for the same attempt.
-If the build reused qualification, follow the recorded origin for VM logs.
-
-The Actions log streams the guest console. The installer has a 45-minute limit;
-Nix initialization has a three-minute readiness window after SSH starts.
-Artifacts retain service logs, kernel reports, mount layouts and bootc status.
-
-Run standard and developer acceptance tests for image or installer changes. Validate
-graphics, PipeWire camera, Espanso, suspend/resume and authentication separately
-on the target workstation, retaining its previous deployment.
-
-## Go deeper
-
-Use [CI and releases](ci-and-releases.md) for change selection, signing and
-publication, [security review](security-review.md) for human findings decisions,
-and [workstation qualification](workstation-qualification.md) for exact-image
-acceptance and release evidence. The [reports index](reports.md) retains dated
-measurements and the early BlueBuild integration baseline.
+The hosted runner builds the selected image, installs it in a disposable
+Secure Boot VM and retains receipts in the `image-*` artifact. Check
+`vm-local-fresh/initialized-home.json` for the installed Foundation
+revision and content hash. These results cover branch validation only.
+Protected main can [recover a retained Vintage candidate](ci-and-releases.md#build-and-validate)
+by exact run and digest. Native builds have ended.

@@ -1,16 +1,17 @@
 # Foundation delivery
 
-Finite tracks the Foundation maintenance branch in
-[`sources/foundation-release-line`](../sources/foundation-release-line), starting
-with `release-0.6`. It builds the exact source revision and content
+Finite selects the Foundation maintenance branch in
+[`sources/foundation-release-line`](../sources/foundation-release-line), currently
+`release-0.6`. It builds the exact source revision and content
 hash in [its Tack lock](../.tack/pins.lock.json). The resolver evaluates Foundation
 with its own pinned Home Manager dependencies. Finite's `flake.lock` covers
 Finite's remaining Nix tools.
 
 ## Finite's acceptance policy
 
-The scheduled updater selects the exact tip of the configured maintenance
-branch, including commits ahead of its latest tag. It requires a successful
+The [scheduled updater](../.github/workflows/update-foundation.yml) selects the
+exact tip of the configured maintenance branch, including commits ahead
+of its latest tag. It requires a successful
 `CI gate` in the latest attempt of Foundation's canonical
 `.github/workflows/check.yml` push run for that branch and commit. The declared
 source version must belong to the configured series. It keeps the existing pin
@@ -38,11 +39,12 @@ includes the lock for its Home Manager dependencies.
 The workflow opens or refreshes a proposal with the scoped Decider identity
 after upstream validation. Scheduled release-line proposals and explicit version
 proposals have separate automation branches. Finite requires maintainer approval
-and its own image, bootstrap, security and merge queue checks before adoption.
+and the protected merge queue. This workflow stops at PR creation.
 
 ## Check and propose an update
 
-Use the same launcher as CI to preview the configured selection.
+On a provisioned build host, use the same launcher as CI to preview
+the configured selection.
 
 ```bash
 nix shell --file lib/ci-tools.nix ci-foundation-update -c finite-update-foundation --check
@@ -68,49 +70,36 @@ general flake lock updater covers the remaining Finite inputs.
 
 For a public-source proposal without GitHub CLI credentials, explicitly set
 `FINITE_FOUNDATION_PUBLIC_API=1`. This selects unauthenticated, read-only requests
-to the official GitHub API without redirects; it does not change qualification,
+to the official GitHub API without redirects. It preserves qualification,
 ancestry or source validation. The default remains the
 GitHub CLI transport used by the scheduled workflow. Neither mode falls back to
 the other after an authorization failure. Public rate limits fail closed within
 the same bounded retry budget.
 
+## Qualify a GNOME ISO
+
+A successful Foundation CI run covers the source. The updater branches
+use the `automation/` prefix. Only a push to `fix/dakota-qualification/<topic>`
+runs [Qualify Finite GNOME](../.github/workflows/dakota-pilot.yml) with
+a revision eligible for publication. When preparing an ISO, include the
+reviewed pin in a [governed qualification change](dakota-physical-pilot.md#qualify-and-publish-an-image).
+Keep the PR in draft until both providers and final packaging pass.
+Merging any new pin changes the qualification inputs. Finish publication
+of an earlier candidate before merging if you still intend to ship it.
+
+The [exporter](../scripts/dakota/export-foundation.sh) compares the Home
+Manager template with the selected Foundation revision and exports the
+Nix store paths needed for setup. The [first boot service](../files/dakota/iso/first-boot.py)
+verifies the embedded archive and installed paths before enabling the
+desktop services. Review the [installed Home Manager evidence](gnome-closure-verification.md)
+from both providers. The signed bootc origin inventory covers a different
+set of files.
+
 ## Installed Home Manager configurations
 
-The image includes the exact locked Foundation source. Boot and first login do
-not resolve a moving branch, and an OS update does not rewrite an existing
-personal configuration. Personal updates are explicit, staged operations owned
-by Foundation. Its generated consumer and status, update and rollback commands
-use the personal `flake.lock`. Finite's maintenance-branch setting controls
-the source shipped in the OS. Foundation's manual `finite-home-update` keeps
-its own source-selection and ancestry checks. A future personal Tack migration
-needs support across those commands and compatibility with existing user
-configurations.
-
-For a selected release, the image and the exported initializer and scaffold pass
-the release tag and qualification receipt to Foundation. With a release-aware
-Foundation, a new personal configuration declares that tag and locks its exact
-commit and content hash. Older published versions, including `v0.5.1`, already
-contain their original initializer and update behavior. Finite can still select
-those versions for its image, and first-login tag pinning requires a Foundation
-release with support for release metadata.
-
-The Tack migration preserved Finite's reviewed Foundation revision
-`53f279bc4d6d62515035718a657e91b67ca92f09`, hash and existing upstream CI evidence.
-[Foundation qualification](https://github.com/closure-labs/foundation/actions/runs/47199914416)
-
-## Rollout boundary
-
-The initial implementation preserved the reviewed Foundation 0.5.1 lock at
-`b72d5abfb1199baca777fdb34c16d30ec0b4747a` while changing its declaration to main.
-The first qualified proposal advances to
-`5c0cd8d0fcb96613780ce7ac77e3fa4630558cea`, still milestone 0.5.1, using canonical
-main-push [run 40622556987, attempt 1](https://github.com/closure-labs/foundation/actions/runs/40622556987).
-The original flake-based updater used live public API reads, exact source and
-closure validation, and main/CI revalidation around the lock update.
-
-Every newer source proposal must supply full live qualification evidence through
-the updater. Offline fixtures exercise the qualification and rollback contract;
-they are not a substitute for that end-to-end run. Both supported API transports
-check canonical workflow metadata, the current run attempt and gate. No manual
-source adoption bypasses those guards. Finite's hosted image, bootstrap and
-security checks must still pass before review and any explicit merge decision.
+First login seeds an editable personal flake from the installed tools.
+Activation can download packages. Updating the OS leaves existing personal
+configurations in place. The [personal updater](configuration.md#update-foundation)
+uses the account's own channel and lock. Its revision can differ from the
+one shipped on the ISO. Compare the exact commit and content hash when
+investigating a package issue, even if both report the same version.
