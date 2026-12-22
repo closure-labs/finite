@@ -230,8 +230,23 @@ class LocalCandidate(unittest.TestCase):
         scan.assert_not_called()
         self.assertIn('approved baseline', json.loads((output / 'security-result.json').read_text())['error'])
 
-    def test_native_developer_root_digest_and_stage_are_bound_to_the_observed_image(self):
-        profile = 'finite-native-dev'
+    def test_native_profiles_rejected_before_creating_diagnostic_evidence(self):
+        for profile in ('finite-native', 'finite-native-dev'):
+            with self.subTest(profile=profile):
+                self.config['config']['Labels']['io.finite.profile'] = profile
+                self.rebuild()
+                with self.assertRaisesRegex(ValueError, 'candidate profile'):
+                    mod.validate_candidate(self.layout, profile, IDENTITY, REVISION)
+                output = self.root / profile
+                with patch.dict(mod.os.environ, self.environment(), clear=True), \
+                        patch.object(mod, 'scan_candidate') as scan, self.assertRaises(SystemExit) as error:
+                    mod.main([str(self.layout), str(output), '--profile', profile, '--identity', IDENTITY])
+                self.assertEqual(error.exception.code, 2)
+                scan.assert_not_called()
+                self.assertFalse(output.exists())
+
+    def test_vintage_developer_digest_and_stage_are_bound_to_the_observed_image(self):
+        profile = 'finite-dev'
         context, result = self.context(), self.result('complete')
         labels = self.config['config']['Labels']
         labels['io.finite.profile'] = profile
@@ -243,18 +258,18 @@ class LocalCandidate(unittest.TestCase):
         mod.write_json(path, context)
         self.policy['mode'] = 'maintainer-decision'
         result.update(mode='maintainer-decision', image=image, approvedBaseline=context, scannerHealth='healthy')
-        output = self.root / 'native-dev'
+        output = self.root / 'vintage-dev'
         with patch.dict(mod.os.environ, self.environment(), clear=True), patch.object(mod, 'scan_candidate', return_value=result):
             self.assertEqual(mod.main([str(self.layout), str(output), '--profile', profile, '--identity', IDENTITY,
                                        '--approved-baseline', str(path)]), 0)
         for name in ('source-provenance.json', 'security-result.json', 'security-summary.json'):
             record = json.loads((output / name).read_text())
             self.assertEqual(record['image'], image)
-            self.assertEqual(record['imageStage'], 'native-root-before-sealing')
+            self.assertEqual(record['imageStage'], 'assembled-ostree-image')
             self.assertFalse(record['releaseEligible'])
             self.assertFalse(record['signatureVerified'])
         with self.assertRaises(ValueError):
-            mod.validate_candidate(self.layout, 'finite-dev', IDENTITY, REVISION)
+            mod.validate_candidate(self.layout, 'finite', IDENTITY, REVISION)
 
     def test_maintainer_native_health_is_diagnostic_only_and_never_calls_approval_api(self):
         self.policy['mode'] = 'maintainer-decision'
@@ -410,7 +425,10 @@ class LocalCandidate(unittest.TestCase):
                     self.assertEqual(mod.main([str(self.layout), str(output), '--profile', PROFILE, '--identity', IDENTITY]), expected)
                 result = json.loads((output / 'security-result.json').read_text())
                 provenance = json.loads((output / 'source-provenance.json').read_text())
-                for document in (result, provenance):
+                summary = json.loads((output / 'security-summary.json').read_text())
+                for document in (result, provenance, summary):
+                    self.assertEqual(document['image'], 'ghcr.io/closure-labs/finite@' + self.manifest['digest'])
+                    self.assertEqual(document['imageStage'], 'assembled-ostree-image')
                     self.assertFalse(document['releaseEligible'])
                     self.assertFalse(document['signatureVerified'])
                     self.assertEqual(document['sourceType'], 'locally-built-unpublished')
