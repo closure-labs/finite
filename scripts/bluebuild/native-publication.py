@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publish only the exact signed native digest accepted by production qualification."""
+"""Check retained Native qualification evidence without publishing images or media."""
 
 import argparse
 import hashlib
@@ -12,8 +12,6 @@ import subprocess
 import sys
 
 import publication
-import native_iso_recovery
-import native_iso_transport as transport
 
 ROOT = publication.upstream.ROOT
 HISTORICAL_DEV = 'finite-native-dev'
@@ -117,33 +115,7 @@ def validate_stable_migration(directory, proof, seal, acceptance):
     verify(report, proof)
 
 
-def stable_iso_intent(record, proof, acceptance, vm, env):
-    values = (proof.get('producerRun'), proof.get('producerAttempt'), env.get('GITHUB_RUN_ATTEMPT'),
-              env.get('NATIVE_ISO_ARTIFACT_ID'))
-    if any(not isinstance(value, str) or not re.fullmatch(r'[1-9][0-9]{0,19}', value) for value in values):
-        raise ValueError('Stable Native ISO requires an exact run, attempt and encrypted artifact ID')
-    run, qualification, promotion, artifact_id = map(int, values)
-    ciphertext_digest = 'sha256:' + env.get('NATIVE_ISO_ARTIFACT_DIGEST', '').removeprefix('sha256:')
-    return transport.validate_intent({
-        'schema': 1, 'kind': 'native-stable-iso-intent', 'profile': STABLE, 'image': proof['image'],
-        'sourceRevision': proof['sourceRevision'], 'producerRun': run, 'qualificationAttempt': qualification,
-        'promotionAttempt': promotion, 'isoSha256': acceptance['isoSha256'],
-        'installationSha256': transport.file_hash(vm / 'installation.json', 1024**2),
-        'artifactName': transport.official_name(run, qualification), 'ciphertextArtifactId': artifact_id,
-        'ciphertextArtifactDigest': ciphertext_digest, 'previousDigest': record['publishedDigest'],
-        'recipient': env.get('FINITE_NATIVE_ISO_AGE_RECIPIENT'),
-    })
-
-
-def stable_iso_publication(intent, artifact):
-    if not transport.origin(artifact, intent, name=intent['artifactName']):
-        raise ValueError('Official Native stable ISO upload differs from the protected publication intent')
-    fields = ('schema', 'profile', 'image', 'sourceRevision', 'producerRun', 'qualificationAttempt',
-              'promotionAttempt', 'isoSha256', 'artifactName')
-    return {key: intent[key] for key in fields} | {'artifactId': artifact['id'], 'artifactDigest': artifact['digest']}
-
-
-def prepare(evidence, vm, revision, run, attempt, sealed_artifact, root, profile):
+def verify(evidence, vm, revision, run, attempt, sealed_artifact, root, profile):
     record = read(evidence / f'{profile}-publication.json')
     reference = evidence / f'{profile}-image-ref.txt'
     if reference.is_symlink() or not reference.is_file() or reference.stat().st_size > 256:
@@ -162,104 +134,30 @@ def prepare(evidence, vm, revision, run, attempt, sealed_artifact, root, profile
         raise ValueError('Native publication does not match its captured public predecessor')
     receipt = read(evidence / f'{profile}-native-seal.json', binary=True)
     publication.validate_boot_seal(record, receipt, digest, revision, root)
-    proof, acceptance, _ = validate_vm(vm, record, image, run, attempt, json.loads(receipt), sealed_artifact,
-                                       profile=profile, root=root)
+    validate_vm(vm, record, image, run, attempt, json.loads(receipt), sealed_artifact,
+                profile=profile, root=root)
     publication.security.verify(evidence / f'security-{profile}', image)
-    return record, image, digest, proof, acceptance
+    return image
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=('verify', 'prepare-iso', 'promote', 'record-iso'))
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('operation', choices=('verify',))
     parser.add_argument('--profile', choices=(STABLE, HISTORICAL_DEV), required=True)
     parser.add_argument('--evidence', type=Path, default=ROOT / '.bluebuild')
     parser.add_argument('--vm', type=Path, required=True)
     args = parser.parse_args()
-    if args.profile != STABLE and args.operation != 'verify':
-        parser.error('Native Dev is available only for historical evidence verification')
     env = os.environ
     if (env.get('GITHUB_ACTIONS') != 'true' or env.get('GITHUB_WORKFLOW_REF') != WORKFLOW
             or env.get('GITHUB_REPOSITORY') != publication.REPOSITORY or env.get('GITHUB_REF') != 'refs/heads/main'):
-        parser.error('Native publication requires the protected workflow on Finite main')
-    record, image, digest, proof, acceptance = prepare(
-        args.evidence, args.vm, env['GITHUB_SHA'], env['GITHUB_RUN_ID'], env['VM_ATTEMPT'],
-        env['SEALED_EVIDENCE'], ROOT, args.profile)
-    if args.operation != 'verify':
-        subprocess.run(['cosign', 'verify', '--new-bundle-format=false', '--key', str(ROOT / 'cosign.pub'), image],
-                       check=True, stdout=subprocess.DEVNULL, timeout=150)
-        promote(args, record, image, digest, proof, acceptance, env)
+        parser.error('Native evidence verification requires the protected workflow on Finite main')
+    image = verify(args.evidence, args.vm, env['GITHUB_SHA'], env['GITHUB_RUN_ID'], env['VM_ATTEMPT'],
+                   env['SEALED_EVIDENCE'], ROOT, args.profile)
     print(image)
-
-
-def promote(args, record, image, digest, proof, acceptance, env):
-    if args.profile != STABLE:
-        raise ValueError('Only Native stable can publish')
-    target = REPOSITORY + ':' + STABLE
-    observed = publication.upstream.inspect(target, allow_missing=True)
-    already_promoted = observed is not None and observed['Digest'] == digest
-    state = {**record, 'publishedDigest': digest} if already_promoted else record
-    intent_path = args.evidence / transport.INTENT_FILE
-    recovery_path = args.evidence / 'native-iso-recovery.json'
-    intent = stable_iso_intent(record, proof, acceptance, args.vm, env)
-    if args.operation == 'prepare-iso':
-        transport.require_main_only_environment()
-        publication.promotion_state(state, recheck_main=True)
-        recovery = native_iso_recovery.find_official(intent, current_attempt=int(env['GITHUB_RUN_ATTEMPT']))
-        if recovery['status'] == 'unavailable':
-            raise ValueError('The previously published Native stable ISO is no longer available')
-        if (recovery['status'] != 'absent' or recovery.get('prior_intent')) and not already_promoted:
-            raise ValueError('An earlier Native stable ISO intent exists but the tag no longer points to its candidate')
-        if recovery['status'] == 'absent':
-            transport.stage_artifact(intent)
-        intent_path.write_text(json.dumps(intent, indent=2) + '\n')
-        recovery_path.write_text(json.dumps(recovery, indent=2) + '\n')
-        with open(env['GITHUB_OUTPUT'], 'a') as output:
-            print('status=' + recovery['status'], 'name=' + intent['artifactName'], sep='\n', file=output)
-        return
-    if transport.read_intent(intent_path) != intent:
-        raise ValueError('Native stable ISO intent differs from the qualification')
-    recovery = read(recovery_path)
-    if recovery['status'] == 'recorded':
-        if not already_promoted:
-            raise ValueError('The Native stable tag advanced after the recorded publication')
-        return
-    transport.verify_durable_intent(intent, int(env['NATIVE_ISO_INTENT_ID']),
-                                    'sha256:' + env['NATIVE_ISO_INTENT_DIGEST'].removeprefix('sha256:'))
-    if args.operation == 'record-iso':
-        if not already_promoted:
-            raise ValueError('Promoted native tag does not match the tested digest')
-        if recovery['status'] == 'uploaded':
-            artifact = recovery['artifact']
-            intent = {**intent, 'promotionAttempt': recovery['artifactAttempt']}
-        else:
-            artifact_id = int(env['NATIVE_ISO_PUBLIC_ID'])
-            artifact = transport.artifact_metadata(artifact_id)
-            if (artifact['id'] != artifact_id or artifact['digest'] !=
-                    'sha256:' + env['NATIVE_ISO_PUBLIC_DIGEST'].removeprefix('sha256:')):
-                raise ValueError('Official Native stable ISO differs from its completed upload')
-        final = stable_iso_publication(intent, artifact)
-        (args.evidence / 'native-iso-publication.json').write_text(json.dumps(final, indent=2) + '\n')
-        return
-    if recovery['status'] == 'absent':
-        transport.verify_plaintext(Path(env['RUNNER_TEMP']) / 'native-stable-public-iso',
-                                   intent['isoSha256'], intent['installationSha256'])
-    elif not already_promoted:
-        raise ValueError('Recovered official ISO requires its original promoted digest')
-    if recovery.get('prior_intent') and not already_promoted:
-        raise ValueError('Native stable tag changed after the previously recorded intent')
-
-    publication.promotion_state(state, recheck_main=True)
-    if not already_promoted:
-        subprocess.run(['skopeo', '--command-timeout', '90s', 'copy', '--retry-times', '3', '--all',
-                        '--preserve-digests', 'docker://' + image, 'docker://' + target], check=True, timeout=150)
-    if publication.upstream.inspect(target)['Digest'] != digest:
-        raise ValueError('Promoted native tag does not match the tested digest')
-    verification = {**record, 'image': image, 'accepted': True}
-    (args.evidence / f'{args.profile}-promoted.json').write_text(json.dumps(verification, indent=2) + '\n')
 
 
 if __name__ == '__main__':
     try:
         main()
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
-        sys.exit(f'Native publication stopped: {error}')
+        sys.exit(f'Native verification stopped: {error}')

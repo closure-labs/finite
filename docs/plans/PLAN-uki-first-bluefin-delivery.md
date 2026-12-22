@@ -1,9 +1,11 @@
 # Secure delivery plan for UKI-first Finite
 
-This plan covers the legacy `finite-native` image on digest-pinned Bluefin
+This historical plan covers the legacy `finite-native` image on digest-pinned Bluefin
 Classic with Secure Boot, strict composefs integrity, LUKS2, enforcing
-SELinux and the pinned Determinate Nix runtime. Finite has retired the
-workstation conversion procedure. For Finite GNOME, follow the
+SELinux and the pinned Determinate Nix runtime. Finite has retired Native
+production and workstation conversion. For earlier releases, use the
+[media verification and withdrawal guide](../native-stable-promotion.md).
+For Finite GNOME, follow the
 [clean ISO installation guide](../gnome-transition.md).
 
 ## 1. Land the staging readback

@@ -87,6 +87,32 @@ class NativeIsoRecovery(unittest.TestCase):
     def find(self, *, qualified=INTENT, current_attempt=2):
         return worker.find_official(qualified, current_attempt=current_attempt)
 
+    def test_retained_receipt_binds_media_to_the_original_qualification(self):
+        receipt = {**PUBLICATION, 'promotionAttempt': 2}
+        self.assertEqual(worker.reconciliation.validate_publication(receipt), receipt)
+        for change in ({'qualificationAttempt': 2}, {'artifactName': 'native-production-iso-finite-native-42-2'},
+                       {'artifactId': 0}, {'artifactDigest': ''}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'Invalid exact Native stable ISO'):
+                worker.reconciliation.validate_publication({**receipt, **change})
+
+    def test_retained_ciphertext_requires_the_original_qualification_upload(self):
+        transport = worker.transport
+        name = transport.ciphertext_name(PRODUCER, INTENT['qualificationAttempt'])
+        artifact = {**ARTIFACT, 'name': name, 'id': INTENT['ciphertextArtifactId'],
+                    'digest': INTENT['ciphertextArtifactDigest']}
+        with (patch.object(transport, 'artifact_metadata', return_value=artifact) as metadata,
+              patch.object(transport, 'step_uploaded', return_value=True) as uploaded):
+            self.assertEqual(transport.stage_artifact(INTENT), artifact)
+            uploaded.assert_called_once_with(artifact, INTENT, INTENT['qualificationAttempt'],
+                                             transport.VM_JOB, transport.STAGING_STEP)
+            uploaded.return_value = False
+            with self.assertRaisesRegex(ValueError, 'exact qualification upload'):
+                transport.stage_artifact(INTENT)
+            uploaded.return_value = True
+            metadata.return_value = {**artifact, 'name': transport.ciphertext_name(PRODUCER, INTENT['promotionAttempt'])}
+            with self.assertRaisesRegex(ValueError, 'exact qualification upload'):
+                transport.stage_artifact(INTENT)
+
     def test_initial_attempt_has_no_outcome_and_no_archive_read(self):
         self.assertEqual(self.find(qualified={**INTENT, 'promotionAttempt': 1}, current_attempt=1),
                          {'status': 'absent', 'prior_intent': False})

@@ -8,6 +8,13 @@ follow the [clean ISO installation guide](gnome-transition.md).
 
 ## Earlier publication records
 
+The [Native evidence checker](../scripts/bluebuild/native-publication.py) accepts
+only `verify` for both profiles. It retains the protected workflow checks for
+the candidate, boot seal, VM receipts and security evidence. Recomputing a
+historical build identity requires the matching producer checkout. Current
+main lacks the retired producer jobs. Use the original signed digest and ISO
+receipts below to verify published media.
+
 The [former publication procedure](https://github.com/closure-labs/finite/blob/0f97b09c5dc0ba010f96e96187815b5935583686/docs/native-stable-promotion.md)
 describes the encrypted transfer between qualification and publication.
 Qualification checked the signed UKI, independently imported composefs root,
