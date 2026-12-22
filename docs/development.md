@@ -125,7 +125,7 @@ For unpublished Vintage changes, dispatch **Build Finite** against the exact
 validation branch with one channel and `qualify=true`.
 
 ```bash
-gh workflow run build.yml --ref qualification/foundation -f target=finite-dev -f qualify=true
+gh workflow run build.yml --ref qualification/foundation -f target=finite-vintage-dev -f qualify=true
 ```
 
 The hosted runner builds the selected branch image, installs it in a disposable

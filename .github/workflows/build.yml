@@ -1,8 +1,6 @@
 name: Build Finite
 run-name: >-
-  Build Finite${{
-    inputs.target && inputs.target != 'finite-vintage-pair' && format(' [target:{0}]', inputs.target) || ''
-  }}
+  Build Finite${{ inputs.target && format(' [target:{0}]', inputs.target) || '' }}
 
 on:
   pull_request:
@@ -18,7 +16,7 @@ on:
         description: Run source checks or explicitly select legacy images to build and qualify
         type: choice
         default: checks-only
-        options: [checks-only, finite-vintage-pair, finite-vintage, finite-vintage-dev, finite, finite-dev, finite-native]
+        options: [checks-only, finite-vintage-pair, finite-vintage, finite-vintage-dev, finite-native]
       resume_run:
         description: Original trusted main build run for an existing candidate (requires target and resume_digest)
         type: string
@@ -310,7 +308,7 @@ jobs:
       publish: false
       vm_validation: >-
         ${{ github.repository == 'closure-labs/finite' && startsWith(github.ref, 'refs/heads/') && inputs.qualify &&
-            (inputs.target == matrix.channel || (inputs.target == 'finite-vintage' && matrix.channel == 'finite') ||
+            ((inputs.target == 'finite-vintage' && matrix.channel == 'finite') ||
              (inputs.target == 'finite-vintage-dev' && matrix.channel == 'finite-dev')) }}
       force_qualification: ${{ inputs.qualify || false }}
       diagnostic_security: ${{ inputs.diagnostic_security || false }}

@@ -8,14 +8,13 @@ import sys
 from pathlib import Path
 
 from image_identity import VINTAGE_TAGS
-from impact import PROFILES
 
 ACTIVE_PROFILES = {'finite', 'finite-dev'}
 CHECKS_ONLY = 'checks-only'
 VINTAGE_PAIR = 'finite-vintage-pair'
 
-CHANNELS = {channel: profile for profile, channel in PROFILES.items() if profile in ACTIVE_PROFILES}
-CHANNELS.update({tag: profile for profile, tag in VINTAGE_TAGS.items()})
+# Dispatch names also key workflow concurrency. Give each profile one target.
+CHANNELS = {VINTAGE_TAGS[profile]: profile for profile in ACTIVE_PROFILES}
 
 
 def validate_diagnostic(enabled, event_name, target, reconcile, run, digest, repository, ref):

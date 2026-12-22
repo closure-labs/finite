@@ -153,7 +153,9 @@ class Premerge(unittest.TestCase):
         self.assertIn('inputs.qualify', images['with']['vm_validation'])
         self.assertIn("github.repository == 'closure-labs/finite'", images['with']['vm_validation'])
         self.assertIn("startsWith(github.ref, 'refs/heads/')", images['with']['vm_validation'])
-        self.assertIn('inputs.target == matrix.channel', images['with']['vm_validation'])
+        self.assertNotIn('inputs.target == matrix.channel', images['with']['vm_validation'])
+        for target, channel in (('finite-vintage', 'finite'), ('finite-vintage-dev', 'finite-dev')):
+            self.assertIn(f"(inputs.target == '{target}' && matrix.channel == '{channel}')", images['with']['vm_validation'])
         self.assertFalse(images['with']['publish'])
         self.assertNotIn('secrets', images)
         self.assertEqual(images['permissions'], {'contents': 'read', 'pull-requests': 'read', 'packages': 'read', 'actions': 'read'})

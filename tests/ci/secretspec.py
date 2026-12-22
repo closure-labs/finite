@@ -44,7 +44,7 @@ class Manifest(unittest.TestCase):
                         self.assertIn("inputs.target || 'checks-only'", steps['target']['env']['RELEASE_TARGET'])
                         self.assertIn("inputs.target == 'finite-vintage-pair'", steps['release']['if'])
                         self.assertIn('!inputs.reconcile', steps['release']['if'])
-                        self.assertEqual(set(choices), channels | vintage_tags | {
+                        self.assertEqual(set(choices), vintage_tags | {
                             'checks-only', 'finite-vintage-pair', 'finite-native',
                         })
                     elif set(choices) & channels:
