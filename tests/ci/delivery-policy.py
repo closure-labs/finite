@@ -188,13 +188,14 @@ class DeliveryPolicy(unittest.TestCase):
         self.assertNotIn('schedule', events)
         jobs = build['jobs']
         steps = jobs['impact']['steps']
-        reconcile = next(step for step in steps if step.get('id') == 'reconcile')
-        self.assertEqual(reconcile['if'], "github.event_name == 'workflow_dispatch' && inputs.reconcile")
-        setup = next(step for step in steps if step.get('uses', '').endswith('/setup-nix'))
-        self.assertEqual(setup['if'], reconcile['if'])
-        self.assertEqual(reconcile['env']['IMPACT'], '${{ toJSON(steps.impact.outputs) }}')
+        self.assertNotIn('reconcile', events['workflow_dispatch']['inputs'])
+        self.assertNotIn('reconcile', json.dumps(jobs['impact']))
         impact = next(step for step in steps if step.get('id') == 'impact')
-        self.assertEqual(impact['if'], "${{ !inputs.reconcile && steps.target.outputs.selected != 'true' }}")
+        self.assertEqual(impact['if'], "steps.target.outputs.selected != 'true'")
+        for key in ('checks', 'nix', 'profiles'):
+            self.assertEqual(jobs['impact']['outputs'][key],
+                             "${{ steps.release.outputs.%s || steps.target.outputs.%s || steps.impact.outputs.%s }}" %
+                             (key, key, key))
 
         release = next(step for step in steps if step.get('id') == 'release')
         self.assertTrue(release['if'].startswith("github.event_name == 'workflow_dispatch' && "))

@@ -29,10 +29,6 @@ on:
         description: Scan the selected unpublished validation image on this branch; no release clearance
         type: boolean
         default: false
-      reconcile:
-        description: With finite-vintage-pair, rebuild only channels that differ from approved inputs
-        type: boolean
-        default: false
       qualify:
         description: Force fresh Secure Boot tests on main, or boot one unpublished channel in a branch VM
         type: boolean
@@ -87,9 +83,9 @@ jobs:
       native_profiles: ${{ steps.target.outputs.native_profiles || steps.impact.outputs.native_profiles || '[]' }}
       proposal: ${{ steps.target.outputs.proposal }}
       release: ${{ steps.release.outputs.ready }}
-      checks: ${{ steps.release.outputs.checks || steps.target.outputs.checks || steps.reconcile.outputs.checks || steps.impact.outputs.checks }}
-      nix: ${{ steps.release.outputs.nix || steps.target.outputs.nix || steps.reconcile.outputs.nix || steps.impact.outputs.nix }}
-      profiles: ${{ steps.release.outputs.profiles || steps.target.outputs.profiles || steps.reconcile.outputs.profiles || steps.impact.outputs.profiles }}
+      checks: ${{ steps.release.outputs.checks || steps.target.outputs.checks || steps.impact.outputs.checks }}
+      nix: ${{ steps.release.outputs.nix || steps.target.outputs.nix || steps.impact.outputs.nix }}
+      profiles: ${{ steps.release.outputs.profiles || steps.target.outputs.profiles || steps.impact.outputs.profiles }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -115,27 +111,17 @@ jobs:
           PREPARE_RUN: ${{ inputs.prepare_run }}
           PACKET_REF: ${{ inputs.packet_ref }}
           FORCE_QUALIFY: ${{ inputs.qualify || false }}
-          RECONCILE: ${{ inputs.reconcile || false }}
           RESUME_RUN: ${{ inputs.resume_run || '' }}
           RESUME_DIGEST: ${{ inputs.resume_digest || '' }}
           DIAGNOSTIC_SECURITY: ${{ inputs.diagnostic_security || false }}
         run: python3 scripts/ci/release-selection.py
       - id: impact
-        if: ${{ !inputs.reconcile && steps.target.outputs.selected != 'true' }}
+        if: steps.target.outputs.selected != 'true'
         run: python3 scripts/ci/impact.py
-      - uses: $/.github/actions/setup-nix
-        with:
-          job-profile: controller
-        if: github.event_name == 'workflow_dispatch' && inputs.reconcile
-      - id: reconcile
-        if: github.event_name == 'workflow_dispatch' && inputs.reconcile
-        env:
-          IMPACT: ${{ toJSON(steps.impact.outputs) }}
-        run: nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py reconcile
 
       - name: Select both images for an unpublished release version
         id: release
-        if: github.event_name == 'workflow_dispatch' && github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && steps.target.outputs.publication_only != 'true' && steps.target.outputs.proposal == '' && !inputs.reconcile && inputs.target == 'finite-vintage-pair'
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && steps.target.outputs.publication_only != 'true' && steps.target.outputs.proposal == '' && inputs.target == 'finite-vintage-pair'
         env:
           GH_TOKEN: ${{ github.token }}
           FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}

@@ -17,23 +17,23 @@ VINTAGE_PAIR = 'finite-vintage-pair'
 CHANNELS = {VINTAGE_TAGS[profile]: profile for profile in ACTIVE_PROFILES}
 
 
-def validate_diagnostic(enabled, event_name, target, reconcile, run, digest, repository, ref):
+def validate_diagnostic(enabled, event_name, target, run, digest, repository, ref):
     if type(enabled) is not bool:
         raise ValueError('Diagnostic security must be a boolean')
     if not enabled:
         return
-    if (event_name != 'workflow_dispatch' or target not in CHANNELS or reconcile or run or digest
+    if (event_name != 'workflow_dispatch' or target not in CHANNELS or run or digest
             or repository != 'closure-labs/finite' or not ref.startswith('refs/heads/')
             or ref == 'refs/heads/main'):
         raise ValueError('Diagnostic security requires one explicit unpublished validation branch channel')
 
 
-def validate_resume(event_name, target, reconcile, run, digest, repository, ref):
+def validate_resume(event_name, target, run, digest, repository, ref):
     if not run and not digest:
         return
     if (not isinstance(run, str) or not re.fullmatch(r'[1-9][0-9]*', run)
             or not isinstance(digest, str) or not re.fullmatch(r'sha256:[0-9a-f]{64}', digest)
-            or event_name != 'workflow_dispatch' or target not in CHANNELS or reconcile
+            or event_name != 'workflow_dispatch' or target not in CHANNELS
             or repository != 'closure-labs/finite' or ref != 'refs/heads/main'):
         raise ValueError('Resume requires a trusted main manual channel, origin run and immutable digest')
 
@@ -50,19 +50,13 @@ def validate_branch_qualification(env, target):
             raise ValueError('Branch VM qualification requires one explicit Vintage channel on a repository branch')
 
 
-def select(event_name, target, reconcile):
+def select(event_name, target):
     if not isinstance(target, str) or target not in {CHECKS_ONLY, VINTAGE_PAIR, *CHANNELS}:
         raise ValueError('Unknown release target')
-    if type(reconcile) is not bool:
-        raise ValueError('Reconcile must be a boolean')
     if event_name != 'workflow_dispatch':
-        if target == CHECKS_ONLY and not reconcile:
+        if target == CHECKS_ONLY:
             return None  # Keep event-based impact selection for pushes and reviews.
         raise ValueError('Explicit release targets require workflow_dispatch')
-    if reconcile:
-        if target != VINTAGE_PAIR:
-            raise ValueError('Reconciliation requires finite-vintage-pair')
-        return None  # The drift check supplies the profiles.
     if target == CHECKS_ONLY:
         return {'checks': True, 'nix': False, 'profiles': [], 'native_profiles': []}
     if target == VINTAGE_PAIR:
@@ -90,8 +84,7 @@ def release_route(env):
         if env.get('RELEASE_TARGET') != VINTAGE_PAIR:
             raise ValueError('Release recovery requires finite-vintage-pair')
         if (any(env.get(key) for key in ('RESUME_RUN', 'RESUME_DIGEST'))
-                or any(env.get(key) == 'true' for key in
-                       ('RECONCILE', 'DIAGNOSTIC_SECURITY', 'FORCE_QUALIFY'))):
+                or any(env.get(key) == 'true' for key in ('DIAGNOSTIC_SECURITY', 'FORCE_QUALIFY'))):
             raise ValueError('Release recovery cannot be combined with image qualification options')
         return proposal, True
     if event != 'push' or not protected:
@@ -114,9 +107,14 @@ def release_route(env):
 
 
 def main():
-    reconcile = os.environ.get('RECONCILE', 'false')
-    if reconcile not in {'true', 'false'}:
-        raise ValueError('Reconcile must be true or false')
+    # A stale drift request must never become a full Vintage pair build.
+    if os.environ.get('RECONCILE', 'false') != 'false':
+        raise ValueError('Hosted reconciliation is retired. Select an explicit build target.')
+    if os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch' and (event := os.environ.get('GITHUB_EVENT_PATH')):
+        payload = json.loads(Path(event).read_text())
+        inputs = payload.get('inputs', {}) if isinstance(payload, dict) else None
+        if not isinstance(inputs, dict) or 'reconcile' in inputs:
+            raise ValueError('Invalid dispatch inputs. Omit the retired reconcile option.')
     target = os.environ.get('RELEASE_TARGET', CHECKS_ONLY)
     if target == VINTAGE_PAIR and (os.environ.get('GITHUB_REPOSITORY') != 'closure-labs/finite'
                                    or os.environ.get('GITHUB_REF') != 'refs/heads/main'):
@@ -128,21 +126,20 @@ def main():
         raise ValueError('Diagnostic security must be true or false')
     validate_branch_qualification(os.environ, target)
     validate_diagnostic(diagnostic == 'true', os.environ['GITHUB_EVENT_NAME'], target,
-                        reconcile == 'true', os.environ.get('RESUME_RUN', ''),
-                        os.environ.get('RESUME_DIGEST', ''), os.environ.get('GITHUB_REPOSITORY', ''),
-                        os.environ.get('GITHUB_REF', ''))
+                        os.environ.get('RESUME_RUN', ''), os.environ.get('RESUME_DIGEST', ''),
+                        os.environ.get('GITHUB_REPOSITORY', ''), os.environ.get('GITHUB_REF', ''))
     proposal, publication_only = release_route(os.environ)
     if publication_only:
         plan = {'checks': False, 'nix': False, 'profiles': [], 'native_profiles': []}
     elif target == 'finite-native':
-        if (os.environ['GITHUB_EVENT_NAME'] != 'workflow_dispatch' or reconcile == 'true'
+        if (os.environ['GITHUB_EVENT_NAME'] != 'workflow_dispatch'
                 or os.environ.get('GITHUB_REPOSITORY') != 'closure-labs/finite'
                 or os.environ.get('GITHUB_REF') != 'refs/heads/main'):
             raise ValueError('Native qualification requires an explicit protected main dispatch')
         plan = {'checks': True, 'nix': False, 'profiles': [], 'native_profiles': [target]}
     else:
-        plan = select(os.environ['GITHUB_EVENT_NAME'], target, reconcile == 'true')
-    validate_resume(os.environ['GITHUB_EVENT_NAME'], target, reconcile == 'true',
+        plan = select(os.environ['GITHUB_EVENT_NAME'], target)
+    validate_resume(os.environ['GITHUB_EVENT_NAME'], target,
                     os.environ.get('RESUME_RUN', ''), os.environ.get('RESUME_DIGEST', ''),
                     os.environ.get('GITHUB_REPOSITORY', ''), os.environ.get('GITHUB_REF', ''))
     with open(os.environ['GITHUB_OUTPUT'], 'a') as output:

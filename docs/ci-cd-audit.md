@@ -313,8 +313,9 @@ The retained daily public audit checks 28 channel digests per seven runs.
   main. No cache crosses an invocation or replaces live publication checks.
 - **Other reductions.** The bootc updater originally ran daily and was already
   manual when retired. A first-parent replay from November 19 found #679 and #681
-  no longer forced legacy selection from Dakota-only paths. Payload or
-  independent drift checks may still select work.
+  no longer forced legacy selection from Dakota-only paths. Operators now
+  [check Vintage drift locally](ci-and-releases.md#manual-classic-and-dx-pins)
+  before selecting an explicit build target.
 - **Measure after rollout.** Compare the next seven full days by actor, event,
   SHA, image, proposal scope and source attempt. Track signed delivery age,
   scanner health, approval-to-publication time, rate-limit failures, duplicate

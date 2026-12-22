@@ -246,7 +246,7 @@ def matching_publications(root, *, include_native=False):
                 labels.get('org.opencontainers.image.source') == 'https://github.com/' + PROJECT,
                 labels.get('io.finite.boot-architecture') == ('native-composefs' if profile in NATIVE_PROFILES else None),
             ))
-        # Also recover interrupted promotion of the generic/latest aliases.
+        # Detect interrupted promotion of the generic/latest aliases.
         digests = {digest(info['Digest']) for info in images if info}
         matched[profile] = digests.pop() if valid and len(digests) == 1 else None
     return matched
@@ -258,19 +258,6 @@ def drifted_profiles(root):
 
 def reconcile(root=ROOT):
     return {'checks': True, 'nix': False, 'profiles': drifted_profiles(root)}
-
-
-def merge_impact(reconciled, impact):
-    """Preserve diff-selected validation while recovering unpublished inputs."""
-    if (set(impact) != {'checks', 'nix', 'profiles'}
-            or not isinstance(impact['checks'], bool)
-            or not isinstance(impact['nix'], bool)
-            or not isinstance(impact['profiles'], list)
-            or any(profile not in PROFILES for profile in impact['profiles'])):
-        raise ValueError('Invalid impact selection')
-    profiles = sorted(set(reconciled['profiles']) | set(impact['profiles']))
-    return {'checks': impact['checks'] or bool(profiles),
-            'nix': impact['nix'], 'profiles': profiles}
 
 
 def github(path):
@@ -319,12 +306,9 @@ def main():
         result = stable_pilot()
     else:
         result = globals()[args.command]()
-    if args.command == 'reconcile' and (impact := json.loads(os.environ.get('IMPACT', '{}'))):
-        # Native impact is consumed by the native qualifier. This reconciler
-        # repairs the independently promoted OSTree channels.
-        impact.pop('native_profiles', None)
-        result = merge_impact(result, {key: json.loads(value) for key, value in impact.items()})
     print(json.dumps(result, indent=2))
+    if args.command == 'reconcile':
+        return  # Local drift inspection never supplies a workflow selection.
     if path := os.environ.get('GITHUB_OUTPUT'):
         with open(path, 'a') as output:
             for key, value in result.items():

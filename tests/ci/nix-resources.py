@@ -93,11 +93,8 @@ class Resources(unittest.TestCase):
                     if re.search(r'\bnix\s+(shell|develop|build|eval|run)\b', command) or 'scripts/ci/nix-checks.py' in command:
                         with self.subTest(workflow=path.name, job=name):
                             self.assertTrue(installed)
-                # The setup condition must cover the conditional reconcile step.
                 if path.name == 'build.yml' and name == 'impact':
-                    setup = next(s for s in job['steps'] if s.get('uses') == '$/.github/actions/setup-nix')
-                    self.assertIn('inputs.reconcile', setup['if'])
-                    self.assertIn("github.event_name == 'workflow_dispatch'", setup['if'])
+                    self.assertFalse(installed, 'Build selection must not require a Nix installation')
 
     def test_shared_setup_budget_order(self):
         action = yaml.safe_load((ROOT / '.github/actions/setup-nix/action.yml').read_text())['runs']['steps']

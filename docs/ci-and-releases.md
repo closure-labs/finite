@@ -87,9 +87,10 @@ One dispatch name per channel keeps equivalent builds in the same concurrency
 group. Registry aliases and the `finite` and `finite-dev` profile names in
 job logs and evidence remain unchanged.
 
-For Vintage drift recovery, select `finite-vintage-pair` with `reconcile=true`.
-This limits the build to drifted Vintage channels and skips paired release
-preparation. The previous `automatic` target is retired. Use the dedicated
+For Vintage drift, [inspect the published aliases locally](#manual-classic-and-dx-pins)
+and choose each intended target explicitly. Build Finite rejects the retired
+`reconcile` input. A normal `finite-vintage-pair` dispatch builds both profiles
+and can prepare a release proposal. Use the dedicated
 [Qualify Finite GNOME](../.github/workflows/dakota-pilot.yml) workflow for GNOME.
 
 For example, run `gh workflow run build.yml --ref main -f target=finite-vintage-dev`
@@ -353,6 +354,11 @@ read-only check.
 ```bash
 nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py reconcile
 ```
+
+The local report lists drifted profiles in `profiles`. An empty list means
+all Vintage tags match the expected inputs. To rebuild one profile, use
+`finite-vintage` for `finite` or `finite-vintage-dev` for `finite-dev`.
+The check only reads the registry and prints the report.
 
 Registry reads use four attempts at most, each bounded to 30 seconds, with 2, 4
 and 8-second retry delays for transient errors. Authentication failures, invalid

@@ -43,7 +43,7 @@ class Manifest(unittest.TestCase):
                         steps = {step.get('id'): step for step in workflow['jobs']['impact']['steps']}
                         self.assertIn("inputs.target || 'checks-only'", steps['target']['env']['RELEASE_TARGET'])
                         self.assertIn("inputs.target == 'finite-vintage-pair'", steps['release']['if'])
-                        self.assertIn('!inputs.reconcile', steps['release']['if'])
+                        self.assertNotIn('reconcile', inputs)
                         self.assertEqual(set(choices), vintage_tags | {
                             'checks-only', 'finite-vintage-pair', 'finite-native',
                         })
