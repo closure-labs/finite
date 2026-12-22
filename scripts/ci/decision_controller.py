@@ -24,6 +24,7 @@ PUBLISHED_AUDIT = 'image-security.yml'
 AUDIT_PROFILES = PROFILES + NATIVE_PROFILES
 AUDIT_REVIEW_SCOPES = (PROFILES, *((profile,) for profile in NATIVE_PROFILES))
 AUDIT_REPLAY_LIMIT = 10
+AUDIT_WORKFLOW_REF = f'{REPOSITORY}/.github/workflows/decision-proposals.yml@refs/heads/main'
 SCAN_PRODUCERS = {'build.yml': {'push', 'schedule', 'workflow_dispatch'},
                   PUBLISHED_AUDIT: {'schedule', 'workflow_dispatch'},
                   NATIVE_PRODUCTION: {'schedule', 'workflow_dispatch'}}
@@ -64,9 +65,18 @@ def audit_jobs(origin, jobs, *, include_previous=False):
     return selected
 
 
-def exact_audit_jobs(origin):
+def exact_audit_jobs(origin, *, require_complete=False):
     endpoint = f'repos/{REPOSITORY}/actions/runs/{origin["runId"]}/attempts/{origin["runAttempt"]}/jobs'
-    return {profile: jobs[0] for profile, jobs in audit_jobs(origin, collection(endpoint, 'jobs')).items()}
+    if require_complete:
+        page = api(endpoint + '?per_page=100&page=1')
+        jobs = page['jobs']
+        if (not isinstance(jobs, list) or len(jobs) != len(AUDIT_PROFILES)
+                or type(page['total_count']) is not int or page['total_count'] != len(jobs)
+                or len({job['id'] for job in jobs}) != len(jobs)):
+            raise ValueError('Incomplete published audit jobs')
+    else:
+        jobs = collection(endpoint, 'jobs')
+    return {profile: entries[0] for profile, entries in audit_jobs(origin, jobs).items()}
 
 
 def module(name, path):
@@ -109,12 +119,18 @@ def collection(path, key=None):
 
 
 def callback_work(event_name, event):
-    """Skip empty failed builds and proven checks-only dispatches.
+    """Skip empty builds and fully collected scheduled replays.
 
     This is a workload hint, never evidence of security health or approval.
     Unknown metadata retains the existing controller and its strict validation.
     """
     needed = {'schema': 1, 'needed': True, 'reason': 'controller-required'}
+    if event_name == 'schedule':
+        try:
+            return collected_replay() or needed
+        except (ValueError, KeyError, TypeError, AttributeError, RuntimeError, OSError,
+                OverflowError, subprocess.SubprocessError):
+            return needed
     if event_name != 'workflow_run':
         return needed
     try:
@@ -210,7 +226,7 @@ def producer_record(run_id, run, allowed):
             'runAttempt': run['run_attempt'], 'headSha': run['head_sha'], 'artifacts': []}
 
 
-def recent_published_audits(now=None):
+def recent_published_audits(now=None, *, require_complete=False):
     """Use a short discovery window; reauthenticate each producer before replay."""
     now = now or datetime.now(timezone.utc)
     hours = load_json(ROOT / 'automation/security/image-policy.json')['maxEvidenceAgeHours']
@@ -224,6 +240,8 @@ def recent_published_audits(now=None):
     records = response.get('workflow_runs') if isinstance(response, dict) else None
     if not isinstance(records, list) or len(records) > AUDIT_REPLAY_LIMIT:
         raise ValueError('Invalid bounded published audit run inventory')
+    if require_complete and (type(response.get('total_count')) is not int or response['total_count'] != len(records)):
+        raise ValueError('Incomplete published audit run inventory')
     candidates = {}
     for run in records:
         if not isinstance(run, dict):
@@ -243,6 +261,8 @@ def recent_published_audits(now=None):
             raise ValueError('Untrusted published audit run creation time')
         if created >= cutoff:
             candidates[run_id] = (created, origin)
+    if require_complete and len(candidates) != len(records):
+        raise ValueError('Unexpected published audit source or time')
     return [origin for _, origin in sorted(candidates.values(), key=lambda item: (item[0], item[1]['runId']), reverse=True)]
 
 
@@ -478,8 +498,8 @@ def collect_scope(origin, artifacts, directory, profiles, window):
     return origin, findings
 
 
-def published_audit_scopes(origin):
-    jobs = exact_audit_jobs(origin)
+def published_audit_scopes(origin, *, require_complete=False):
+    jobs = exact_audit_jobs(origin, require_complete=require_complete)
     states = {profile: jobs.get(profile, {}).get('conclusion', 'unavailable') for profile in AUDIT_PROFILES}
     # Keep the established two-profile legacy decision. Native decisions are
     # independently scoped, so an unhealthy channel cannot supply findings or
@@ -493,6 +513,48 @@ def audit_collection_receipt(origin, profiles):
                 'repository': origin['repository'], 'workflow': origin['workflow'], 'runId': origin['runId'],
                 'runAttempt': origin['runAttempt'], 'headSha': origin['headSha'], 'profiles': list(profiles)}
     return canonical_hash(document), document
+
+
+def audit_journal():
+    from release_set import GitHubClient
+    if os.environ.get('GITHUB_WORKFLOW_REF') != AUDIT_WORKFLOW_REF:
+        raise ValueError('Published audit journal requires the protected decision workflow')
+    return GitHubClient(REPOSITORY, 'automation/decision-journal')
+
+
+def collected_replay():
+    """Prove the ordinary fully collected case. Let replay handle partial audits."""
+    trusted_context()
+    if os.environ.get('GITHUB_EVENT_NAME') != 'schedule':
+        return None
+    journal = audit_journal()
+    recent = recent_published_audits(require_complete=True)
+    if not recent:
+        return None
+    # Full replay selects the newest successful producer per scope. Only a
+    # complete first run can settle every scope without checking older runs.
+    latest = recent[0]
+    def unchanged():
+        run = api(f'repos/{REPOSITORY}/actions/runs/{latest["runId"]}')
+        return (run.get('conclusion') == 'success' and run.get('path') == '.github/workflows/' + PUBLISHED_AUDIT
+                and producer_record(latest['runId'], run, {PUBLISHED_AUDIT}) == latest)
+
+    if not unchanged():
+        return None
+    scopes, _ = published_audit_scopes(latest, require_complete=True)
+    if tuple(scopes) != AUDIT_REVIEW_SCOPES:
+        return None
+    for profiles in scopes:
+        key, _ = audit_collection_receipt(latest, profiles)
+        recorded, version = journal.read_journal(key)
+        if canonical_hash(recorded) != key or not re.fullmatch('[0-9a-f]{40}', version or ''):
+            return None
+    if not unchanged():
+        return None
+    return {'schema': 1, 'needed': False, 'reason': 'audit-already-collected',
+            'status': 'published-audit-replay-complete', 'unavailableScopes': [],
+            'sourceRun': latest['runId'], 'sourceAttempt': latest['runAttempt'],
+            'authorizesPublication': False}
 
 
 def has_reused_evidence(directory):

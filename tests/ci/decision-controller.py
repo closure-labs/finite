@@ -87,10 +87,10 @@ class Controller(unittest.TestCase):
             self.assertEqual(len(api.call_args_list), 3)
             self.assertTrue(all(len(call.args) == 1 and not call.kwargs for call in api.call_args_list))
 
-    def test_success_manual_schedule_and_audit_callbacks_keep_work_without_reads(self):
+    def test_success_manual_untrusted_schedule_and_audit_callbacks_keep_work_without_reads(self):
         event = self.callback_event()
         for name in ('workflow_dispatch', 'schedule', 'push'):
-            with self.subTest(name=name), mock.patch.object(mod, 'api') as api:
+            with self.subTest(name=name), mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(mod, 'api') as api:
                 self.assertTrue(mod.callback_work(name, event)['needed'])
                 api.assert_not_called()
         for field, value in (('conclusion', 'success'), ('conclusion', 'unknown'),
@@ -210,6 +210,8 @@ class Controller(unittest.TestCase):
         probe = next(step for step in steps if step.get('id') == 'callback')
         setup = next(step for step in steps if step.get('uses') == '$/.github/actions/setup-nix')
         self.assertLess(steps.index(probe), steps.index(setup))
+        self.assertEqual(probe['env'], {'GH_TOKEN': '${{ github.token }}'})
+        self.assertIn('callback_work(', probe['run'])
         for step in steps:
             if step.get('uses') == '$/.github/actions/setup-nix' or step.get('id') == 'review-token' \
                     or step.get('name') in ('Resolve declared review App credentials', 'Propose findings or reconcile approved decisions'):
@@ -1019,6 +1021,69 @@ class AuditReplay(unittest.TestCase):
         self.assertNotIn(key, self.records)
         self.records[key] = (document, 'a' * 40)
 
+    def completed_audit(self):
+        for scope in mod.AUDIT_REVIEW_SCOPES:
+            key, document = mod.audit_collection_receipt(AUDIT_ORIGIN, scope)
+            self.records[key] = (document, HEAD)
+        run = {**RUN, 'path': '.github/workflows/image-security.yml', 'event': 'schedule',
+               'created_at': datetime.now(timezone.utc).isoformat(), 'conclusion': 'success'}
+        return [{'total_count': 1, 'workflow_runs': [run]}, run,
+                {'total_count': 4, 'jobs': audit_jobs()}, run]
+
+    def probe(self, reads, **changes):
+        env = {'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': mod.REPOSITORY, 'GITHUB_REF': 'refs/heads/main',
+               'GITHUB_WORKFLOW_REF': mod.AUDIT_WORKFLOW_REF, 'GITHUB_EVENT_NAME': 'schedule', **changes}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(mod, 'api', side_effect=reads) as api, \
+                mock.patch('release_set.GitHubClient', return_value=self.journal):
+            result = mod.callback_work(env['GITHUB_EVENT_NAME'], {})
+        self.assertTrue(all(len(call.args) == 1 and not call.kwargs for call in api.call_args_list))
+        self.journal.write_journal.assert_not_called()
+        return result, [call.args[0] for call in api.call_args_list]
+
+    def test_scheduled_probe_skips_only_after_all_exact_receipts_and_live_recheck(self):
+        result, reads = self.probe(self.completed_audit())
+        self.assertFalse(result['needed'])
+        self.assertFalse(result['authorizesPublication'])
+        self.assertEqual((result['status'], result['unavailableScopes']), ('published-audit-replay-complete', []))
+        self.assertIn('/workflows/image-security.yml/runs?', reads[0])
+        self.assertIn('/runs/7/attempts/2/jobs?', reads[2])
+        self.assertEqual(reads[1], reads[-1])
+        self.assertEqual(self.journal.read_journal.call_args_list, [mock.call(key) for key in self.records])
+
+    def test_scheduled_probe_defers_incomplete_failed_or_changed_audits_to_full_replay(self):
+        runs, run, jobs, _ = self.completed_audit()
+        items = jobs['jobs']
+        for bad_jobs in ({**jobs, 'total_count': 5}, {'total_count': 3, 'jobs': items[:-1]},
+                         {**jobs, 'jobs': items[:-1] + [items[0]]}, {**jobs, 'jobs': None},
+                         *({**jobs, 'jobs': [{**items[0], **bad}, *items[1:]]}
+                           for bad in ({'conclusion': 'failure'}, {'run_attempt': 1}, {'head_sha': 'b' * 40},
+                                       {'id': 2}, {'name': 'another job'}))):
+            with self.subTest(jobs=bad_jobs):
+                self.assertTrue(self.probe([runs, run, bad_jobs])[0]['needed'])
+        for bad in ({'total_count': 0, 'workflow_runs': []}, {**runs, 'total_count': 2},
+                    mod.GitHubReadError('read failed'), {'workflow_runs': [run]}):
+            self.assertTrue(self.probe([bad])[0]['needed'])
+        for change in ({'run_attempt': 3}, {'head_sha': 'b' * 40}, {'status': 'in_progress'},
+                       {'conclusion': 'failure'}, {'path': 'image-security.yml'}):
+            self.assertTrue(self.probe([runs, run, jobs, {**run, **change}])[0]['needed'])
+            self.assertTrue(self.probe([runs, {**run, **change}])[0]['needed'])
+
+    def test_missing_stale_or_unreadable_receipts_always_run_controller(self):
+        reads = self.completed_audit()
+        for key, (document, version) in list(self.records.items()):
+            for invalid in ((None, None), ({**document, 'runAttempt': 1}, version), (document, 'invalid'),
+                            ({**document, 'authorizesPublication': True}, version)):
+                self.records[key] = invalid
+                self.assertTrue(self.probe(reads)[0]['needed'])
+            self.records[key] = (document, version)
+        self.journal.read_journal.side_effect = mod.GitHubReadError('unavailable')
+        self.assertTrue(self.probe(reads)[0]['needed'])
+        for change in ({'GITHUB_WORKFLOW_REF': 'another workflow'}, {'GITHUB_REF': 'refs/heads/feature'},
+                       {'GITHUB_EVENT_NAME': 'workflow_dispatch'}):
+            result, calls = self.probe([], **change)
+            self.assertTrue(result['needed'])
+            self.assertEqual(calls, [])
+
     def test_successful_scope_is_journaled_and_failed_scope_retries_independently(self):
         scopes = [(profile,) for profile in mod.NATIVE_PROFILES]
         stable, dev = [mod.audit_collection_receipt(AUDIT_ORIGIN, scope)[0] for scope in scopes]
@@ -1082,10 +1147,10 @@ class AuditReplay(unittest.TestCase):
         self.assertIsNone(collect.call_args.kwargs['journal'])
 
     def test_automatic_audit_callback_and_scheduled_replay_use_the_same_journal(self):
-        environments = {'GITHUB_WORKFLOW_REF': self.cli.AUDIT_WORKFLOW_REF, 'GITHUB_EVENT_NAME': 'workflow_run'}
+        environments = {'GITHUB_WORKFLOW_REF': mod.AUDIT_WORKFLOW_REF, 'GITHUB_EVENT_NAME': 'workflow_run'}
         with mock.patch.dict(os.environ, environments), mock.patch.object(mod, 'trusted_context'), \
                 mock.patch.object(mod, 'producer', return_value=AUDIT_ORIGIN), \
-                mock.patch.object(self.cli, 'GitHubClient', return_value=self.journal) as client, \
+                mock.patch('release_set.GitHubClient', return_value=self.journal) as client, \
                 mock.patch.object(self.cli, 'collect_published') as collect, \
                 mock.patch.object(self.cli, 'replay_audits') as replay:
             with mock.patch.object(sys, 'argv', ['decision-controller.py', 'collect', '--run', '7']):

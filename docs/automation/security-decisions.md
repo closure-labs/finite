@@ -114,6 +114,17 @@ Upload evidence as an OCI artifact in `ghcr.io/closure-labs/finite-decisions` an
 
 PR and merge-group required checks must execute trusted default-branch verification code and compare the proposal content of the synthetic queued tree with the exact approved PR head. Rebasing the queue may change commit IDs but must not change the canonical proposal hash. Prevent unreviewed changes to governed policy and decision-controller files through a separate required authority check. No approval receipt commit is needed.
 
+## Scheduled public audit replay
+
+Every six hours, **Reconcile maintainer decisions** checks for missed
+public scans. If all four jobs in the newest eligible audit succeeded and
+the journal contains exact receipts for the Vintage pair and both Native
+scopes, the workflow rechecks the run attempt and reports
+`audit-already-collected`. This skips Nix setup, the review App token
+and registry login. Partial results, missing receipts and API errors
+keep the full replay path. Manual decisions and completion callbacks
+keep their existing checks. Collection receipts grant no approval.
+
 ## Builds without image work
 
 A trusted main build may pass its checks while change selection skips both

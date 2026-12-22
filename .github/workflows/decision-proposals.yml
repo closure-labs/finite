@@ -61,12 +61,12 @@ jobs:
         with:
           ref: main
           persist-credentials: false
-      - name: Check whether the producer has scan work before controller setup
+      - name: Check for pending scan collection before controller setup
         id: callback
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 - <<'PYTHON'
+          python3 -S - <<'PYTHON'
           import json, os, sys
           sys.path.insert(0, 'scripts/ci')
           from decision_controller import callback_work
