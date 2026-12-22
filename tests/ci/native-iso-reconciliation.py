@@ -81,6 +81,27 @@ class NativeIsoReconciliation(unittest.TestCase):
         self.assertIn("github.event_name == 'push'", revoke)
         self.assertIn("github.event_name == 'workflow_dispatch' && inputs.operation == 'revoke'", revoke)
 
+    def test_both_withdrawal_jobs_prepare_secretspec_before_requesting_app_tokens(self):
+        import yaml
+
+        workflow = yaml.safe_load((Path(__file__).resolve().parents[2] / worker.WORKFLOW).read_text())
+        for operation in ('propose', 'revoke'):
+            with self.subTest(operation=operation):
+                steps = workflow['jobs'][operation]['steps']
+                setup, = [step for step in steps if step.get('uses') == '$/.github/actions/setup-nix']
+                token, = [step for step in steps if step.get('uses') == '$/.github/actions/review-app-token']
+                checkout = next(step for step in steps if step.get('uses', '').startswith('actions/checkout@'))
+                self.assertLess(steps.index(checkout), steps.index(setup))
+                self.assertLess(steps.index(setup), steps.index(token))
+                self.assertEqual(setup['with'], {'job-profile': 'controller'})
+                self.assertEqual(setup.get('if'), token.get('if'))
+                if operation == 'propose':
+                    publication = next(step for step in steps if step.get('id') == 'publication')
+                    self.assertLess(steps.index(publication), steps.index(setup))
+                    self.assertEqual(setup['if'], "steps.publication.outputs.published == 'true'")
+                else:
+                    self.assertNotIn('if', setup)
+
     def test_expected_exact_payload_only(self):
         self.assertEqual(worker.validate_publication(PAYLOAD), PAYLOAD)
         for changed in ({'artifactId': True}, {'sourceRevision': 'main'}, {'promotionAttempt': 0},
