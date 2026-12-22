@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that qualified Native stable media stays encrypted before publication."""
+"""Preserve Native stable media verification after retiring hosted publication."""
 from contextlib import nullcontext
 import hashlib
 from io import BytesIO
@@ -23,44 +23,21 @@ import native_iso_transport as transport
 
 
 class NativeIsoTransport(unittest.TestCase):
-    def test_readiness_precedes_native_stable_build_work(self):
-        jobs = yaml.safe_load((ROOT / '.github/workflows/build.yml').read_text())['jobs']
-        steps = jobs['checks']['steps']
-        readiness = next(step for step in steps if step.get('name') == 'Check Native stable ISO publication readiness')
-        self.assertEqual(readiness['if'], "github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && "
-                         "github.event_name == 'workflow_dispatch' && inputs.target == 'finite-native'")
-        self.assertEqual(readiness['env'], {'FINITE_NATIVE_ISO_AGE_RECIPIENT': '${{ vars.FINITE_NATIVE_ISO_AGE_RECIPIENT }}'})
-        self.assertIn('nix shell --file lib/native-iso-age.nix', readiness['run'])
-        self.assertTrue(readiness['run'].endswith(' check-readiness'))
-        self.assertLess(steps.index(readiness), next(index for index, step in enumerate(steps)
-                                                   if step.get('run') == 'python3 scripts/ci/nix-checks.py'))
-        for name in ('payload', 'native-tools', 'native-root', 'native-seal', 'native-exact-media'):
-            with self.subTest(job=name):
-                needs = jobs[name]['needs']
-                self.assertIn('checks', needs if isinstance(needs, list) else [needs])
-
-    def test_stable_publication_is_the_first_stable_plaintext_upload(self):
-        jobs = yaml.safe_load((ROOT / '.github/workflows/build.yml').read_text())['jobs']
-        media = jobs['native-exact-media']
-        encrypted = next(step for step in media['steps'] if step.get('id') == 'encrypted-native-iso')
-        self.assertTrue(encrypted['with']['path'].endswith(transport.CIPHERTEXT))
-        uploads = [step['with']['path'] for step in media['steps']
-                   if step.get('uses', '').startswith('actions/upload-artifact@')]
-        self.assertEqual(uploads, ['.bluebuild/native-production-evidence/', encrypted['with']['path']])
-        self.assertNotIn('native-promote', jobs)
-        stable = jobs['native-stable-promote']
-        self.assertEqual(stable['environment'], transport.ENVIRONMENT)
-        steps = [step.get('name') for step in stable['steps']]
-        order = ('Prepare authorized Native stable ISO publication', 'Realize the pinned media transport',
-                 'Decrypt and verify the authorized exact ISO locally', 'Retain Native stable ISO intent',
-                 'Recheck evidence and update the public tag', 'Upload the official Native stable ISO',
-                 'Record the exact official Native stable ISO')
-        self.assertEqual([name for name in steps if name in order], list(order))
-        [secret_step] = [step for step in stable['steps'] if 'FINITE_NATIVE_ISO_AGE_IDENTITY' in step.get('env', {})]
-        self.assertNotIn('nix', secret_step['run'])
-        output = next(step for step in stable['steps'] if step.get('id') == 'stable-public-iso')
-        self.assertEqual(output['with']['retention-days'], 30)
-        self.assertNotIn('overwrite', output['with'])
+    def test_hosted_jobs_cannot_decrypt_or_upload_native_media(self):
+        for path in (ROOT / '.github/workflows').glob('*.yml'):
+            with self.subTest(workflow=path.name):
+                source = path.read_text()
+                self.assertNotIn('FINITE_NATIVE_ISO_AGE_IDENTITY', source)
+                self.assertNotIn('scripts/ci/native_iso_transport.py', source)
+                self.assertNotIn('scripts/bluebuild/native-publication.py', source)
+                for job in yaml.safe_load(source)['jobs'].values():
+                    self.assertNotEqual(job.get('environment'), transport.ENVIRONMENT)
+                    for step in job.get('steps', []):
+                        if step.get('uses', '').startswith('actions/upload-artifact@'):
+                            upload = step['with']
+                            self.assertNotIn('native-production-iso-', upload.get('name', ''))
+                            self.assertNotIn('native-stable-public-iso', upload['path'])
+                            self.assertNotIn('.bluebuild/native-iso', upload['path'])
 
     def test_environment_must_be_bound_to_main_without_bypass(self):
         environment = {'name': transport.ENVIRONMENT, 'can_admins_bypass': False,

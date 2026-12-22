@@ -25,38 +25,38 @@ spec.loader.exec_module(selection)
 
 class ReleaseSelection(unittest.TestCase):
     def test_diagnostic_is_explicit_single_channel_and_cannot_publish_or_resume(self):
-        arguments = [True, 'workflow_dispatch', 'finite-vintage', False, '', '',
+        arguments = [True, 'workflow_dispatch', 'finite-vintage', '', '',
                      'closure-labs/finite', 'refs/heads/security/release-eligibility']
         selection.validate_diagnostic(*arguments)
         for index, value in ((0, 'true'), (1, 'pull_request'), (2, 'automatic'),
-                             (2, 'finite-next'), (2, 'finite-dev-next'), (3, True),
-                             (4, '123'), (5, 'sha256:' + 'a' * 64), (6, 'fork/finite'),
-                             (7, 'refs/heads/main'), (7, 'refs/tags/v1')):
+                             (2, 'finite-next'), (2, 'finite-dev-next'),
+                             (3, '123'), (4, 'sha256:' + 'a' * 64), (5, 'fork/finite'),
+                             (6, 'refs/heads/main'), (6, 'refs/tags/v1')):
             changed = arguments.copy()
             changed[index] = value
             with self.subTest(index=index, value=value), self.assertRaises(ValueError):
                 selection.validate_diagnostic(*changed)
-        selection.validate_diagnostic(False, 'push', 'automatic', False, '', '', '', '')
+        selection.validate_diagnostic(False, 'push', 'automatic', '', '', '', '')
 
     def test_resume_requires_explicit_main_channel_and_both_origin_identifiers(self):
-        arguments = ['workflow_dispatch', 'finite-vintage', False, '123', 'sha256:' + 'a' * 64,
+        arguments = ['workflow_dispatch', 'finite-vintage', '123', 'sha256:' + 'a' * 64,
                      'closure-labs/finite', 'refs/heads/main']
         selection.validate_resume(*arguments)
         for index, value in ((0, 'push'), (1, 'automatic'), (1, 'finite-next'), (1, 'finite-dev-next'),
-                             (2, True), (3, ''), (3, '../123'),
-                             (4, ''), (4, 'latest'), (5, 'other/repo'), (6, 'refs/heads/feature')):
+                             (2, ''), (2, '../123'), (3, ''), (3, 'latest'), (4, 'other/repo'),
+                             (5, 'refs/heads/feature')):
             changed = arguments.copy()
             changed[index] = value
             with self.subTest(index=index, value=value), self.assertRaises(ValueError):
                 selection.validate_resume(*changed)
-        selection.validate_resume('push', 'automatic', False, '', '', '', '')
+        selection.validate_resume('push', 'automatic', '', '', '', '')
 
     def test_each_channel_selects_only_its_profile_and_requires_checks(self):
         expected = {'finite-vintage': 'finite', 'finite-vintage-dev': 'finite-dev'}
         self.assertEqual(selection.CHANNELS, expected)
         for channel, profile in expected.items():
             with self.subTest(channel=channel):
-                plan = selection.select('workflow_dispatch', channel, False)
+                plan = selection.select('workflow_dispatch', channel)
                 self.assertEqual(plan, {'checks': True, 'nix': False, 'profiles': [profile]})
                 def unexpected_evaluation(_revision):
                     self.fail('Explicit manual scope must not require a nonexistent base revision')
@@ -68,7 +68,7 @@ class ReleaseSelection(unittest.TestCase):
     def test_profile_names_cannot_dispatch_builds_or_recovery(self):
         main = {'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_REF': 'refs/heads/main'}
         branch = {**main, 'GITHUB_REF': 'refs/heads/qualification/foundation'}
-        for alias in ('finite', 'finite-dev'):
+        for alias in ('finite', 'finite-dev', 'finite-native', 'finite-native-dev'):
             for options in (main, {**main, 'RESUME_RUN': '42', 'RESUME_DIGEST': 'sha256:' + 'a' * 64},
                             {**branch, 'FORCE_QUALIFY': 'true'}, {**branch, 'DIAGNOSTIC_SECURITY': 'true'}):
                 with self.subTest(target=alias, options=options):
@@ -96,13 +96,13 @@ class ReleaseSelection(unittest.TestCase):
 
     def test_default_keeps_nonmanual_impact_and_dispatches_only_source_checks(self):
         for event in ('push', 'pull_request', 'merge_group', 'schedule', 'pull_request_review'):
-            self.assertIsNone(selection.select(event, 'checks-only', False))
+            self.assertIsNone(selection.select(event, 'checks-only'))
         for options in ({}, {'RELEASE_TARGET': 'checks-only'}):
             result, output, summary = self.invoke(**options)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('No images selected', summary)
             self.assertEqual(dict(line.split('=', 1) for line in output.splitlines()), {
-                'selected': 'true', 'checks': 'true', 'nix': 'false', 'profiles': '[]', 'native_profiles': '[]',
+                'selected': 'true', 'checks': 'true', 'nix': 'false', 'profiles': '[]',
             })
         for change in ({'RELEASE_TARGET': 'automatic'}, {'RECONCILE': 'true'}, {'FORCE_QUALIFY': 'true'},
                        {'DIAGNOSTIC_SECURITY': 'true'},
@@ -114,16 +114,13 @@ class ReleaseSelection(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(output, '')
 
-    def test_explicit_vintage_pair_and_reconciliation_require_main(self):
+    def test_explicit_vintage_pair_requires_main(self):
         trusted = {'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_REF': 'refs/heads/main',
                    'RELEASE_TARGET': 'finite-vintage-pair'}
         result, output, _ = self.invoke(**trusted)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('profiles=["finite","finite-dev"]', output)
         self.assertNotIn('native_profiles', output)
-        result, output, _ = self.invoke(**trusted, RECONCILE='true')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(output, 'selected=false\n')
         for change in ({'GITHUB_REF': 'refs/heads/feature'}, {'GITHUB_REPOSITORY': 'fork/finite'},
                        {'GITHUB_EVENT_NAME': 'push'}):
             result, output, _ = self.invoke(**(trusted | change))
@@ -134,21 +131,37 @@ class ReleaseSelection(unittest.TestCase):
         for event in ('push', 'pull_request', 'merge_group', 'schedule', 'unknown'):
             for channel in selection.CHANNELS:
                 with self.subTest(event=event, channel=channel), self.assertRaises(ValueError):
-                    selection.select(event, channel, False)
+                    selection.select(event, channel)
 
-    def test_invalid_scope_and_conflicting_reconciliation_fail_closed(self):
+    def test_invalid_scope_fails_closed(self):
         for target in ('finite-next', 'finite-dev-next', '', 'all', 'latest', 'bluefin-generic', '../finite', 'finite\nchecks=false', None, []):
             with self.subTest(target=target), self.assertRaises(ValueError):
-                selection.select('workflow_dispatch', target, False)
-        for channel in selection.CHANNELS:
-            with self.subTest(channel=channel), self.assertRaises(ValueError):
-                selection.select('workflow_dispatch', channel, True)
-        for value in ('false', 0, None):
-            with self.subTest(reconcile=value), self.assertRaises(ValueError):
-                selection.select('workflow_dispatch', 'finite-vintage', value)
+                selection.select('workflow_dispatch', target)
+
+    def test_retired_drift_input_cannot_turn_into_a_pair_build_or_release(self):
+        target = 'finite-vintage-pair'
+        trusted = {'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_REF': 'refs/heads/main',
+                   'RELEASE_TARGET': target}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'event.json'
+            path.write_text(json.dumps({'inputs': {'target': target}}))
+            result, output, _ = self.invoke(**trusted, GITHUB_EVENT_PATH=str(path))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('profiles=["finite","finite-dev"]', output)
+            for value in ('true', True, 'false', None):
+                path.write_text(json.dumps({'inputs': {'target': target, 'reconcile': value}}))
+                for options in ({}, {'PREPARE_RUN': '19'}, {'PROPOSAL_HASH': 'a' * 64}):
+                    with self.subTest(value=value, options=options):
+                        result, output, summary = self.invoke(**trusted, GITHUB_EVENT_PATH=str(path), **options)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn('retired reconcile', result.stderr)
+                        self.assertEqual((output, summary), ('', ''))
+        result, output, summary = self.invoke(**trusted, RECONCILE='true')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((output, summary), ('', ''))
 
     def needs(self, channel, publish):
-        plan = selection.select('workflow_dispatch', channel, False)
+        plan = selection.select('workflow_dispatch', channel)
         profile = plan['profiles'][0]
         return {
             'impact': {'result': 'success', 'outputs': {key: json.dumps(value) for key, value in plan.items()}},
@@ -182,7 +195,7 @@ class ReleaseSelection(unittest.TestCase):
             summary = Path(directory) / 'summary'
             result = subprocess.run([sys.executable, '-B', str(ROOT / 'scripts/ci/release-selection.py')],
                                     env={**os.environ, 'GITHUB_EVENT_NAME': 'workflow_dispatch',
-                                         'RECONCILE': 'false',
+                                         'GITHUB_EVENT_PATH': '',
                                          'GITHUB_OUTPUT': str(output), 'GITHUB_STEP_SUMMARY': str(summary),
                                          **environment}, capture_output=True, text=True)
             return result, output.read_text() if output.exists() else '', summary.read_text() if summary.exists() else ''
@@ -242,22 +255,6 @@ class ReleaseSelection(unittest.TestCase):
                       {'PREPARE_RUN': '19', 'GITHUB_REF': 'refs/heads/feature'}):
             with self.subTest(extra=extra):
                 result, output, _ = self.invoke(**(trusted | extra))
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(output, '')
-
-    def test_only_native_stable_can_be_selected_on_protected_main(self):
-        trusted = {'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_REF': 'refs/heads/main',
-                   'RELEASE_TARGET': 'finite-native'}
-        result, output, _ = self.invoke(**trusted)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        values = dict(line.split('=', 1) for line in output.splitlines())
-        self.assertEqual(json.loads(values['native_profiles']), ['finite-native'])
-        self.assertEqual(json.loads(values['profiles']), [])
-        self.assertEqual(values['checks'], 'true')
-        for changes in ({'RELEASE_TARGET': 'finite-native-dev'}, {'GITHUB_REPOSITORY': 'fork/finite'},
-                        {'GITHUB_REF': 'refs/heads/wip'}, {'RECONCILE': 'true'}, {'GITHUB_EVENT_NAME': 'schedule'}):
-            with self.subTest(changes=changes):
-                result, output, _ = self.invoke(**(trusted | changes))
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(output, '')
 

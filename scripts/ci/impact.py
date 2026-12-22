@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 from image_identity import (NATIVE_BUILD, NATIVE_ONLY, NATIVE_PRODUCTS, PRODUCTS,
-                            QUALIFICATION_ONLY as IMAGE_QUALIFICATION_ONLY, native_producers)
+                            QUALIFICATION_ONLY as IMAGE_QUALIFICATION_ONLY)
 
 PROFILES = {profile: profile for profile in PRODUCTS if profile not in NATIVE_PRODUCTS}
 # These files qualify an existing immutable image; they are not filesystem
@@ -118,8 +118,8 @@ HOST_SCANNER_ONLY = frozenset({
 })
 QUALIFICATION_ONLY |= HOST_SCANNER_ONLY
 QUALIFICATION_ONLY |= IMAGE_QUALIFICATION_ONLY
-# The native installer and its test observers are separate from both OSTree
-# images. Changes exercise the native media workflow on the protected checkout.
+# Continue tracking affected Native components for source checks.
+# They are separate from the Vintage image matrix.
 NATIVE_MEDIA = 'scripts/native-installer/'
 
 # These inputs stage a Dakota pilot with built-in Nix. None is
@@ -217,7 +217,7 @@ def pin_only(before, after):
     return before != after and normalized(before) == normalized(after)
 
 
-def product_plan(paths, pins=frozenset(), *, native_jobs_changed=True):
+def product_plan(paths, pins=frozenset()):
     """Select work from paths; `pins` names Actions files whose diff is pin-only."""
     checks, nix = not paths, False
     profiles = set(PRODUCTS) if not paths else set()
@@ -226,8 +226,7 @@ def product_plan(paths, pins=frozenset(), *, native_jobs_changed=True):
             continue
         checks = True
         if path == NATIVE_BUILD:
-            if native_jobs_changed:
-                profiles.update(NATIVE_PRODUCTS)
+            # The hosted workflow no longer assembles or seals Native roots.
             continue
         if path.startswith(NATIVE_MEDIA) or path in NATIVE_ONLY:
             if path not in pins or not actions_file(path):
@@ -335,36 +334,16 @@ def event_pins(event_name, event, paths):
     return pin_only_paths(paths, comparison[0], head)
 
 
-def native_workflow_changed(event_name, event, paths):
-    if NATIVE_BUILD not in (paths or ()):
-        return False
-    comparison = revisions(event_name, event)
-    head = os.environ.get('GITHUB_SHA', '')
-    if comparison is None or not re.fullmatch(r'[0-9a-f]{40,64}', head):
-        return True
-
-    def producers(revision):
-        source = subprocess.check_output(['git', 'show', revision + ':' + NATIVE_BUILD], timeout=30)
-        return native_producers(source)
-
-    try:
-        return producers(comparison[0]) != producers(head)
-    except (ImportError, ValueError, OSError, subprocess.SubprocessError):
-        return True  # Older layouts and incomplete comparisons qualify conservatively.
-
-
 def main():
     try:
         event_name, event = os.environ['GITHUB_EVENT_NAME'], json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
         paths = changed_paths(event_name, event)
-        plan = product_plan(paths or [], event_pins(event_name, event, paths),
-                            native_jobs_changed=native_workflow_changed(event_name, event, paths))
+        plan = product_plan(paths or [], event_pins(event_name, event, paths))
     except (KeyError, ValueError, OSError, subprocess.CalledProcessError) as error:
         print(f'::warning::Change detection unavailable; running full validation ({type(error).__name__}).')
         plan = product_plan([])
     selected = plan['profiles']
     plan['profiles'] = [profile for profile in selected if profile in PROFILES]
-    plan['native_profiles'] = [profile for profile in selected if profile in NATIVE_PRODUCTS]
     with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
         for name, value in plan.items():
             print(f'{name}={json.dumps(value, separators=(",", ":"))}', file=output)
@@ -372,7 +351,7 @@ def main():
         summary.write('### Selected checks\n\nDocumentation checks run for every change.\n\n')
         summary.write(f'- Nix/runtime checks: {"run" if plan["checks"] else "skip"}\n')
         summary.write(f'- Compare Nix payloads: {"yes" if plan["nix"] else "no"}\n')
-        summary.write(f'- Products selected by paths: {", ".join(selected) or "none"}\n')
+        summary.write(f'- Profiles affected by source changes: {", ".join(selected) or "none"}\n')
 
 
 if __name__ == '__main__':

@@ -1,10 +1,11 @@
 # CI and publication implementation
 
-Vintage and Native builds now require [manual dispatch](ci-and-releases.md).
+Vintage builds require [manual dispatch](ci-and-releases.md).
 Operators must request rebuilds to pick up floating DNF and BlueBuild inputs.
 Publication still requires healthy scans, signed Bluefin provenance, Cosign
 signatures, and fresh-install and upgrade/rollback qualification. Scheduled
-audits continue for published images. GNOME uses its own
+audits continue for published images, including Native Stable and Native Dev
+after the end of Native production. GNOME uses its own
 [qualification workflow](dakota-physical-pilot.md).
 
 Full native SPDX SBOMs are retained as immutable OCI referrers. A signed

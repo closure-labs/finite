@@ -1,10 +1,10 @@
 # Shared Nix image payload
 
-The four Finite profiles use the same x86_64 Linux Nix payload. The release
+The Vintage profiles share an x86_64 Linux Nix payload. The release
 workflow evaluates `payload.drvPath` from `lib/ci-payload.nix`, then stages one
-archive for all selected native and OSTree images. Native-only qualifications
-use the same job. PR and merge-queue validation do
-source checks before the protected main build.
+archive for the selected OSTree images. Earlier Native builds used the same
+payload. PR and merge-queue validation check the source before a protected
+main build.
 
 By default the materializer looks for an immutable GitHub
 Actions artifact named for the evaluated Nix derivation. On a miss it builds

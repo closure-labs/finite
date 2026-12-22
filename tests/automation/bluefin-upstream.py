@@ -260,12 +260,8 @@ class BluefinTests(unittest.TestCase):
                     upstream.update(self.root, write=False)
             self.assertEqual(self.snapshot(), before)
 
-    def test_retired_profiles_are_rejected_before_reconciliation(self):
+    def test_local_drift_inspection_only_checks_vintage_profiles(self):
         self.assertEqual(set(upstream.PROFILES), {'finite', 'finite-dev'})
-        empty = {'checks': False, 'nix': False, 'profiles': []}
-        for profile in ('bluefin-next', 'bluefin-dx-next'):
-            with self.subTest(profile=profile), self.assertRaises(ValueError):
-                upstream.merge_impact(empty, {**empty, 'profiles': [profile]})
 
     def test_single_manifest_is_hashed_then_inspected_by_digest(self):
         raw = b'{"schemaVersion":2,"config":{}}'
@@ -370,26 +366,28 @@ class BluefinTests(unittest.TestCase):
                 upstream.reconcile(self.root)
             evaluate.assert_not_called()
 
-    def test_docs_push_recovers_replaced_pending_publication(self):
-        docs = {'checks': False, 'nix': False, 'profiles': []}
-        with patch.object(upstream, 'inspect', side_effect=self.published):
-            self.assertEqual(upstream.merge_impact(upstream.reconcile(self.root), docs), docs)
+    def test_local_drift_inspection_ignores_diff_selection_and_writes_no_actions_outputs(self):
         def unpublished(reference, **kwargs):
             image = self.published(reference, **kwargs)
             if reference.endswith(':finite-dev'):
                 image['Labels']['io.finite.build-inputs'] = 'v1:' + 'd' * 64
             return image
-        with patch.object(upstream, 'inspect', side_effect=unpublished):
-            self.assertEqual(upstream.merge_impact(upstream.reconcile(self.root), docs),
-                             {'checks': True, 'nix': False, 'profiles': ['finite-dev']})
 
-    def test_reconciliation_preserves_diff_selection_and_payload_comparison(self):
-        pending = {'checks': True, 'nix': False, 'profiles': ['finite-dev']}
-        impact = {'checks': True, 'nix': True, 'profiles': ['finite']}
-        self.assertEqual(upstream.merge_impact(pending, impact),
-                         {'checks': True, 'nix': True, 'profiles': ['finite', 'finite-dev']})
-        with self.assertRaises(ValueError):
-            upstream.merge_impact(pending, {**impact, 'profiles': ['untrusted-profile']})
+        before = self.snapshot()
+        impact = {'checks': 'true', 'nix': 'true', 'profiles': '["finite"]'}
+        output, summary = self.root / 'output', self.root / 'summary'
+        reconcile = upstream.reconcile
+        with (patch.object(upstream, 'inspect', side_effect=unpublished),
+              patch.object(upstream, 'reconcile', lambda: reconcile(self.root)),
+              patch('sys.argv', ['bluefin-upstream.py', 'reconcile']),
+              patch.dict(os.environ, IMPACT=json.dumps(impact), GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary)),
+              patch('builtins.print') as printed):
+            upstream.main()
+        printed.assert_called_once()
+        self.assertEqual(json.loads(printed.call_args.args[0])['profiles'], ['finite-dev'])
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse(output.exists())
+        self.assertFalse(summary.exists())
 
     def test_missing_channel_requires_recovery_but_outage_fails(self):
         with patch.object(upstream, 'inspect', return_value=None):

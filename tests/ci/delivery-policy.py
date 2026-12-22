@@ -142,14 +142,28 @@ class DeliveryPolicy(unittest.TestCase):
         checkout = next(step for step in steps if step.get('uses', '').startswith('actions/checkout@'))
         self.assertLess(steps.index(guard), steps.index(checkout))
         self.assertNotIn('if', guard)
-        active = ('finite', 'finite-dev', 'finite-native')
-        profiles = (*active, 'finite-native-dev', '', '*')
+        active = ('finite', 'finite-dev')
+        profiles = (*active, 'finite-native', 'finite-native-dev', '', '*')
         for profile in profiles:
             for channel in profiles:
                 with self.subTest(profile=profile, channel=channel):
                     result = subprocess.run(['bash', '-eu', '-c', guard['run']], capture_output=True,
                                             env={'PATH': os.environ['PATH'], 'PROFILE': profile, 'CHANNEL': channel})
                     self.assertEqual(result.returncode == 0, profile in active and profile == channel)
+
+    def test_reusable_attestation_rejects_native_before_checkout(self):
+        steps = workflow('attest-image')['jobs']['attest']['steps']
+        guard = next(step for step in steps if step.get('name') == 'Validate immutable subject and producer artifact')
+        checkout = next(step for step in steps if step.get('uses', '').startswith('actions/checkout@'))
+        self.assertLess(steps.index(guard), steps.index(checkout))
+        self.assertNotIn('if', guard)
+        for profile in ('finite', 'finite-dev', 'finite-native', 'finite-native-dev'):
+            with self.subTest(profile=profile):
+                env = {'PATH': os.environ['PATH'], 'PROFILE': profile, 'DIGEST': 'sha256:' + 'a' * 64,
+                       'EVIDENCE': f'security-{profile}-7-1', 'GITHUB_RUN_ID': '7',
+                       'GITHUB_RUN_ATTEMPT': '1', 'EVIDENCE_ATTEMPT': '1'}
+                result = subprocess.run(['bash', '-eu', '-c', guard['run']], capture_output=True, env=env)
+                self.assertEqual(result.returncode == 0, profile in ('finite', 'finite-dev'))
 
     def test_profile_deadlines_preserve_approved_caps(self):
         limit = workflow('image')['jobs']['build']['timeout-minutes']
@@ -188,13 +202,14 @@ class DeliveryPolicy(unittest.TestCase):
         self.assertNotIn('schedule', events)
         jobs = build['jobs']
         steps = jobs['impact']['steps']
-        reconcile = next(step for step in steps if step.get('id') == 'reconcile')
-        self.assertEqual(reconcile['if'], "github.event_name == 'workflow_dispatch' && inputs.reconcile")
-        setup = next(step for step in steps if step.get('uses', '').endswith('/setup-nix'))
-        self.assertEqual(setup['if'], reconcile['if'])
-        self.assertEqual(reconcile['env']['IMPACT'], '${{ toJSON(steps.impact.outputs) }}')
+        self.assertNotIn('reconcile', events['workflow_dispatch']['inputs'])
+        self.assertNotIn('reconcile', json.dumps(jobs['impact']))
         impact = next(step for step in steps if step.get('id') == 'impact')
-        self.assertEqual(impact['if'], "${{ !inputs.reconcile && steps.target.outputs.selected != 'true' }}")
+        self.assertEqual(impact['if'], "steps.target.outputs.selected != 'true'")
+        for key in ('checks', 'nix', 'profiles'):
+            self.assertEqual(jobs['impact']['outputs'][key],
+                             "${{ steps.release.outputs.%s || steps.target.outputs.%s || steps.impact.outputs.%s }}" %
+                             (key, key, key))
 
         release = next(step for step in steps if step.get('id') == 'release')
         self.assertTrue(release['if'].startswith("github.event_name == 'workflow_dispatch' && "))
@@ -202,10 +217,9 @@ class DeliveryPolicy(unittest.TestCase):
         self.assertIn("needs.impact.outputs.proposal != ''", jobs['release-prepare']['if'])
         checks = {step.get('id'): step for step in jobs['checks']['steps']}
         self.assertEqual(checks['selection']['if'], "github.event_name == 'workflow_dispatch'")
-        self.assertEqual(checks['native']['if'],
-                         "github.event_name == 'workflow_dispatch' && github.repository == 'closure-labs/finite' && "
-                         "github.ref == 'refs/heads/main' && inputs.target == 'finite-native'")
-        self.assertIn("channel=finite-native'", checks['native']['run'])
+        self.assertNotIn('native', checks)
+        self.assertNotIn('native_channel', jobs['checks']['outputs'])
+        self.assertNotIn('native_profiles', jobs['impact']['outputs'])
         self.assertEqual(jobs['gate']['env']['TRUSTED_PUBLICATION'],
                          "${{ github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && "
                          "github.event_name == 'workflow_dispatch' }}")

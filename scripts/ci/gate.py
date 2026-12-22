@@ -12,11 +12,10 @@ def failures(needs, publish, event, resume=False):
         return [f'Unsupported validation event: {event!r}']
     manual = event == 'workflow_dispatch'
     selection = needs.get('checks', {}).get('outputs', {})
-    if not manual and (publish or any(selection.get(name) for name in ('images', 'matrix', 'native_channel'))):
+    if not manual and (publish or any(selection.get(name) for name in ('images', 'matrix'))):
         return ['Only a manual dispatch can select or publish images']
-    native_channel = selection.get('native_channel', '')
-    if native_channel and (native_channel != 'finite-native' or not publish):
-        return ['Unsupported native channel or untrusted publication event']
+    if selection.get('native_channel'):
+        return ['Native production is retired']
     if type(resume) is not bool or (resume and (not publish or event != 'workflow_dispatch')):
         return ['Candidate resume requires the trusted manual publication path']
     # Native needs binds this real job to the same workflow execution/head.
@@ -43,6 +42,8 @@ def failures(needs, publish, event, resume=False):
         explicit = json.loads(outputs['profiles'])
         if not isinstance(explicit, list) or not set(explicit) <= set(PROFILES):
             raise ValueError('Invalid explicit profiles')
+        if manual and json.loads(outputs.get('native_profiles', '[]')) != []:
+            raise ValueError('Native production is retired')
         if checks and manual:
             rows = json.loads(selection['matrix'])['include']
             selected = [row['profile'] for row in rows]
@@ -61,7 +62,7 @@ def failures(needs, publish, event, resume=False):
         errors.append('Candidate resume requires a selected image')
     expected = {
         'checks': checks,
-        'payload': (images or bool(native_channel)) and not resume,
+        'payload': images and not resume,
         'images': images and not publish,
         'publish': images and publish,
     }
