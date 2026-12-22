@@ -17,8 +17,9 @@ prerelease tags. GitHub's **Latest** badge can select an older Vintage product.
 Follow the [publication and retry procedure](dakota-physical-pilot.md#qualify-and-publish-an-image).
 Keep [qualification inputs](../scripts/ci/dakota_release_candidate.py) unchanged
 through both publication steps. An unrelated documentation merge can proceed.
-The seven-day qualification artifact window limits retries. Read
-[installed closure measurements](gnome-closure-verification.md) alongside
+The VM retry window is shorter than the publication window. Check
+[which artifacts must still be available](#failed-job-qualification-retries).
+Read [installed closure measurements](gnome-closure-verification.md) alongside
 [origin package evidence](gnome-inventory.md). A scan can succeed with findings.
 
 ## Vintage and Native scope
@@ -1064,9 +1065,25 @@ bad download is still rejected by the unchanged upstream verification.
 
 ### Failed-job qualification retries
 
-Qualification aggregation authenticates each successful phase's actual producing
-attempt. GitHub can copy a completed job into a retry with a new check-run ID;
-the corresponding artifact retains its original attempt suffix. The collector
+For GNOME, check each artifact's `expires_at` on the original run. The
+[qualification workflow](../.github/workflows/dakota-pilot.yml) retains
+`finite-gnome-validation-inputs-<run>-<attempt>` for **three days**.
+The stock guests, UKI trials and packaging all need that exact upload.
+Use **Re-run failed jobs** while the inputs remain available. After they
+expire, start a full qualification before merging. A retry after merge
+cannot make that merge eligible for publication.
+
+The ISO, physical pilot kit and evidence uploads have **seven days** each
+from their own uploads. A later packaging attempt cannot extend an earlier
+provider receipt. Complete both publication steps before the first required
+artifact expires. A [Home Manager comparison](gnome-closure-verification.md)
+needs a single complete attempt even when the publisher can authenticate
+separate successful attempts.
+
+For retained Vintage candidates, qualification aggregation authenticates
+each successful phase's original attempt. GitHub can copy a completed job
+into a retry with a new check-run ID. The corresponding artifact retains
+its original attempt suffix. The collector
 requires one exact successful execution and its original immutable archive,
 then stages all required phase files before aggregation. A newly failed phase
 cannot use an older successful result. Original phase and pristine-ISO producer
