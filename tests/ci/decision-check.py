@@ -55,6 +55,7 @@ class GitHub(fixtures.GitHub):
     def __init__(self):
         super().__init__()
         self.pr.update(merged=False, state='open', merge_commit_sha=None)
+        self.pr['base']['sha'] = fixtures.MAIN
         self.pr['head']['ref'] = 'feature'
         self.queue_refs = []
         self.collector = {'path': mod.COLLECTOR, 'repository': {'full_name': REPO},
@@ -107,6 +108,28 @@ class Checks(unittest.TestCase):
         api.files = [{'filename': 'recipes/finite.yml', 'status': 'modified'}]
         api.reviews = []
         self.assertEqual(mod.check_pr(REPO, 7, BOT, github=api)['status'], 'not-required')
+
+    def test_incomplete_file_list_cannot_claim_no_review_is_required(self):
+        row = {'filename': 'docs/one.md', 'status': 'modified'}
+        for files in ([row, row], [{**row, 'status': 'renamed'}], [{'filename': 'docs/one.md'}]):
+            api = GitHub()
+            api.files = files
+            api.pr['changed_files'] = len(files)
+            api.reviews = []
+            with self.subTest(files=files), self.assertRaises(mod.authority.AuthorityError):
+                mod.check_pr(REPO, 7, BOT, github=api)
+
+    def test_regular_pr_rechecks_base_and_inventory_before_returning(self):
+        api = GitHub()
+        api.files = [{'filename': 'docs/one.md', 'status': 'modified'}]
+        api.reviews = []
+        for field, change in (('ref', 'other'), ('repo', {'full_name': 'other/finite'}),
+                              ('sha', MERGE), ('changed_files', 2), ('changed_files', True)):
+            latest = deepcopy(api.pr)
+            (latest if field == 'changed_files' else latest['base'])[field] = change
+            with self.subTest(field=field, change=change), self.assertRaisesRegex(
+                    mod.authority.AuthorityError, 'PR changed'):
+                mod.check_pr(REPO, 7, BOT, github=mock.Mock(side_effect=[api.pr, api.files, latest]))
 
     def test_governance_requires_current_exact_human_review(self):
         for path in ('.github/workflows/build.yml', 'lib/vm-tools.nix'):
@@ -481,6 +504,20 @@ class Checks(unittest.TestCase):
             else:
                 api.pr['head']['sha'] = 'e' * 40
             with self.subTest(during=during):
+                result = mod.run_checks(REPO, 1, BOT, 123, api,
+                    lambda *_: self.fail('Obsolete worker must not post'), expected=(7, HEAD, HEAD))
+                self.assertEqual(result['checks'][0]['status'], 'obsolete')
+
+    def test_worker_rechecks_base_and_file_count_before_posting_success(self):
+        for field, value in (('sha', MERGE), ('repo', {'full_name': 'fork/finite'}), ('changed_files', 2)):
+            api = GitHub()
+
+            def move_base(*args):
+                target = api.pr if field == 'changed_files' else api.pr['base']
+                target[field] = value
+                return {'status': 'not-required'}
+
+            with self.subTest(field=field), mock.patch.object(mod, 'check_pr', side_effect=move_base):
                 result = mod.run_checks(REPO, 1, BOT, 123, api,
                     lambda *_: self.fail('Obsolete worker must not post'), expected=(7, HEAD, HEAD))
                 self.assertEqual(result['checks'][0]['status'], 'obsolete')

@@ -18,8 +18,8 @@ REPO = 'closure-labs/finite'
 
 class Preflight(unittest.TestCase):
     def setUp(self):
-        self.pull = {'state': 'open', 'head': {'sha': HEAD},
-                     'base': {'ref': 'main', 'repo': {'full_name': REPO}}, 'changed_files': 1}
+        self.pull = {'number': 7, 'state': 'open', 'head': {'sha': HEAD},
+                     'base': {'ref': 'main', 'repo': {'full_name': REPO}, 'sha': 'e' * 40}, 'changed_files': 1}
         self.files = [{'filename': 'scripts/ci/example.py', 'status': 'modified'}]
         self.reviewed = [{'path': self.files[0]['filename'], 'type': 'blob', 'mode': '100644', 'sha': 'c' * 40}]
         self.target = deepcopy(self.reviewed)
@@ -50,6 +50,78 @@ class Preflight(unittest.TestCase):
 
     def test_equal_tree_passes_without_granting_authority(self):
         self.assertFalse(self.check()['authorizesPublication'])
+
+    def test_pr_file_inventory_reads_exact_pages_up_to_github_limit(self):
+        for count in (1, 99, 100, 101, 1000, 3000):
+            calls = []
+
+            def page(endpoint):
+                calls.append(endpoint)
+                self.assertEqual(endpoint, f'pr/files?per_page=100&page={len(calls)}')
+                start = 100 * (len(calls) - 1)
+                return [dict(filename=f'docs/{i}', status='added') for i in range(start, min(start + 100, count))]
+
+            with self.subTest(count=count):
+                files, paths = tree.file_inventory(page, 'pr', count)
+                self.assertEqual(len(calls), (count + 99) // 100)
+                self.assertEqual(len(files), count)
+                self.assertEqual(len(paths), count)
+
+    def test_incomplete_pages_and_unprovable_counts_stop_before_comparison(self):
+        for count in (0, 3001, True, None):
+            with self.subTest(count=count), self.assertRaises(ValueError):
+                tree.file_inventory(lambda _: self.fail('unexpected API request'), 'pr', count)
+        for page in (None, [], {}, self.files, self.files * 101):
+            with self.subTest(page=type(page)), self.assertRaisesRegex(ValueError, 'Incomplete PR'):
+                tree.file_inventory(lambda _: page, 'pr', 101)
+
+    def test_duplicate_filename_across_pages_cannot_fill_an_inventory_gap(self):
+        page = [{'filename': f'docs/{i}.md', 'status': 'modified'} for i in range(100)]
+        self.pull['changed_files'] = 101
+
+        def api(endpoint):
+            if '/files?' in endpoint:
+                return page if endpoint.endswith('page=1') else [page[0]]
+            return self.api(endpoint)
+
+        with self.assertRaises(ValueError):
+            preflight.inspect(self.event, self.env, api)
+        self.assertEqual(self.tree_reads, 0)
+
+    def test_changed_paths_rejects_invalid_entries_and_rename_sources(self):
+        moved = {'filename': 'docs/moved.md', 'status': 'renamed'}
+        for path in ('', '/file', 'a//b', 'a/', '../file', 'a/./b', 'a/../b', 'a\0b', None, 1):
+            for row in ({'filename': path, 'status': 'added'}, {**moved, 'previous_filename': path}):
+                with self.subTest(row=row), self.assertRaises(ValueError):
+                    tree.changed_paths([row], 1)
+        for row in (None, {}, moved, {**moved, 'previous_filename': moved['filename']},
+                    {**moved, 'status': 'unknown'}, {**moved, 'status': []}):
+            with self.subTest(row=row), self.assertRaises(ValueError):
+                tree.changed_paths([row], 1)
+
+    def test_rename_swap_keeps_both_sides_of_each_move(self):
+        a, b = 'scripts/dakota/qualify.sh', 'docs/moved.md'
+        files = [{'filename': new, 'status': 'renamed', 'previous_filename': old}
+                 for old, new in ((a, b), (b, a))]
+        self.assertEqual(tree.changed_paths(files, 2), {a, b})
+        duplicate = dict(files[0], filename='docs/another.md')
+        with self.assertRaises(ValueError):
+            tree.changed_paths([*files, duplicate], 3)
+        duplicate['status'] = 'copied'
+        self.assertEqual(tree.changed_paths([*files, duplicate], 3), {a, b, 'docs/another.md'})
+
+    def test_changed_file_count_is_rechecked_after_comparison(self):
+        for count in (None, True, 2):
+            self.reads = 0
+
+            def api(endpoint):
+                result = self.api(endpoint)
+                if endpoint.endswith('/pulls/7') and self.reads > 1:
+                    result['changed_files'] = count
+                return result
+
+            with self.subTest(count=count), self.assertRaisesRegex(ValueError, 'changed during'):
+                preflight.inspect(self.event, self.env, api)
 
     def test_unsupported_bot_governed_update_stops_before_tree_or_image_work(self):
         for author in ('dependabot[bot]', 'other[bot]'):

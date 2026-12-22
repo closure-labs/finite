@@ -23,7 +23,7 @@ CONTROLLER = '.github/workflows/decision-authority.yml'
 REVIEW_STAMP = 'finite-authority-v1:'
 QUEUE = re.compile(r'gh-readonly-queue/main/pr-([1-9][0-9]*)-[0-9a-f]{7,40}')
 PROPOSAL = re.compile(r'automation/decisions/(security|releases|native-iso|dakota-iso)/([0-9a-f]{64})\.json')
-from governed_tree import changed_paths, compare, governed, tree
+from governed_tree import compare, file_inventory, governed, inventory_snapshot, tree
 import dependency_update as dependency
 
 
@@ -148,16 +148,16 @@ def check_pr(repository, number, expected_bot, target_sha=None, github=None):
     api = github or authority.github_api
     endpoint = f'repos/{repository}/pulls/{number}'
     pull = api(endpoint)
-    if (not isinstance(pull, dict) or pull.get('number') != number or pull.get('state') != 'open'
-            or pull.get('base', {}).get('ref') != 'main'
-            or pull.get('base', {}).get('repo', {}).get('full_name') != repository
-            or not authority.SHA.fullmatch(pull.get('head', {}).get('sha', ''))):
+    snapshot = inventory_snapshot(pull, repository, number)
+    if snapshot is None:
         raise authority.AuthorityError('PR is not an open main-targeting repository PR')
-    head = pull['head']['sha']
+    head, _, count = snapshot
     target_sha = target_sha or head
-    files = authority.collection(api, endpoint + '/files')
     try:
-        paths = changed_paths(files, pull.get('changed_files'))
+        files, paths = file_inventory(api, endpoint, count)
+    except authority.AuthorityError:
+        # Preserve the GitHub read cause so recovery can retry a transient failure.
+        raise
     except ValueError as error:
         raise authority.AuthorityError(str(error)) from error
     sensitive = sorted(path for path in paths if governed(path))
@@ -201,8 +201,7 @@ def check_pr(repository, number, expected_bot, target_sha=None, github=None):
         if security:
             check_security_supersession(api, repository, target_sha, queued, security)
     latest = api(endpoint)
-    if (latest.get('head', {}).get('sha') != head or latest.get('state') != 'open'
-            or latest.get('user') != pull.get('user')):
+    if inventory_snapshot(latest, repository, number) != snapshot or latest.get('user') != pull.get('user'):
         raise authority.AuthorityError('PR changed while authority was being evaluated')
     if dependency_context is not None:
         dependency.revalidate(api, repository, dependency_context)
@@ -520,8 +519,8 @@ def run_checks(repository, run_id, expected_bot, app_id, github=None, api_post=N
     for number, target in targets:
         pull = api(f'repos/{repository}/pulls/{number}')
         sha = target or pull.get('head', {}).get('sha', '')
-        if expected is not None and (pull.get('state') != 'open'
-                or pull.get('base', {}).get('ref') != 'main' or pull.get('head', {}).get('sha') != expected[1]
+        snapshot = inventory_snapshot(pull, repository, number)
+        if expected is not None and (snapshot is None or snapshot[0] != expected[1]
                 or (source and not current_build_pull(source, pull))):
             outcomes.append({'pullRequest': number, 'target': expected[2], 'status': 'obsolete'})
             continue
@@ -553,8 +552,7 @@ def run_checks(repository, run_id, expected_bot, app_id, github=None, api_post=N
                     outcomes.append({'pullRequest': number, 'target': sha, 'status': 'obsolete'})
                     continue
             latest = api(f'repos/{repository}/pulls/{number}')
-            if (latest.get('state') != 'open' or latest.get('base', {}).get('ref') != 'main'
-                    or latest.get('head', {}).get('sha') != expected[1]
+            if (inventory_snapshot(latest, repository, number) != snapshot
                     or (source and not current_build_pull(source, latest))):
                 outcomes.append({'pullRequest': number, 'target': expected[2], 'status': 'obsolete'})
                 continue

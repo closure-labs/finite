@@ -850,34 +850,19 @@ python3 - "$number" "$first" <<'PY'
 import os, subprocess, sys
 sys.path.insert(0, 'scripts/ci')
 from github_api import get_json
-from governed_tree import SHA, changed_paths, governed
+from governed_tree import file_inventory, governed, inventory_snapshot
 
-repo = 'closure-labs/finite'
-endpoint = f'repos/{repo}/pulls/{int(sys.argv[1])}'
-
-def snapshot():
-    pr = get_json(endpoint)
-    head, base, count = pr['head']['sha'], pr['base'], pr['changed_files']
-    if (pr['state'] != 'open' or base['repo']['full_name'] != repo or base['ref'] != 'main'
-            or not SHA.fullmatch(head) or not SHA.fullmatch(base['sha'])
-            or type(count) is not int or not 1 <= count <= 3000):
-        raise SystemExit('Cannot verify this PR against main')
-    return head, base['sha'], count
-
-head, base, count = snapshot()
-files = []
-for page in range(1, (count + 99) // 100 + 1):
-    items = get_json(f'{endpoint}/files?per_page=100&page={page}')
-    if not isinstance(items, list) or len(items) != min(100, count - len(files)):
-        raise SystemExit('Incomplete file list')
-    files.extend(items)
-paths = changed_paths(files, count)
-if len({item['filename'] for item in files}) != count:
-    raise SystemExit('Duplicate PR file')
+repo, number = 'closure-labs/finite', int(sys.argv[1])
+endpoint = f'repos/{repo}/pulls/{number}'
+snapshot = inventory_snapshot(get_json(endpoint), repo, number)
+if snapshot is None:
+    raise SystemExit('Cannot verify this PR against main')
+head, _, count = snapshot
+_, paths = file_inventory(get_json, endpoint, count)
 tree = subprocess.check_output(['git', 'merge-tree', '--write-tree', sys.argv[2], head], text=True).strip()
 diff = subprocess.check_output(['git', 'diff', '--no-renames', '--name-only', '-z', head, tree, '--'])
 overlap = sorted(p for p in paths & {os.fsdecode(x) for x in diff.split(b'\0')} if governed(p))
-if snapshot() != (head, base, count):
+if inventory_snapshot(get_json(endpoint), repo, number) != snapshot:
     raise SystemExit('The PR changed during inspection. Fetch and repeat.')
 if overlap:
     raise SystemExit('Reconcile before review: ' + ', '.join(overlap))
