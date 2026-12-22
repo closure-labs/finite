@@ -13,6 +13,7 @@ from release_versions import prerelease
 from security_decisions import canonical_hash
 
 IDENTITY_LIMIT = 64 * 1024
+PUBLICATION_JOBS = ('Publish release / prepare', 'Publish release / sign', 'Publish release / publish')
 
 
 def publisher_inventory(response, field):
@@ -238,14 +239,17 @@ def inspect_publisher(proposal, api, identity_reader=read_identity, *, routed_ru
     if not candidates:
         if unknown:
             return {'state': 'unknown', **unknown[0], 'uncorrelatedRuns': unknown}
+        if public == 'partial':
+            return {'state': 'partial', 'reason': 'One channel is public without a correlated publisher. Inspect recovery.'}
+        if public == 'published':
+            return {'state': 'unknown', 'reason': 'Public products lack an authenticated publisher identity.'}
         return {'state': 'not_started', 'reason': 'No correlated publisher run; inspect the merged release decision.'}
     run, link, identity_attempt = max(candidates, key=lambda value: (value[0]['id'], value[0]['run_attempt']))
     jobs = api(PREFIX + f'/actions/runs/{run["id"]}/attempts/{run["run_attempt"]}/jobs?per_page=100')
     phases = publisher_inventory(jobs, 'jobs')
     if run['path'] == '.github/workflows/build.yml':
-        names = ('Publish release / prepare', 'Publish release / sign', 'Publish release / publish')
-        phases = [job for job in phases if job.get('name') in names]
-        if historical and (run.get('status') != 'completed' or sorted(job['name'] for job in phases) != sorted(names)
+        phases = [job for job in phases if job.get('name') in PUBLICATION_JOBS]
+        if historical and (run.get('status') != 'completed' or sorted(job['name'] for job in phases) != sorted(PUBLICATION_JOBS)
                            or any(job.get('run_id') != run['id'] or job.get('run_attempt') != run['run_attempt']
                                   or job.get('head_sha') != run['head_sha'] or job.get('status') != 'completed'
                                   or job.get('conclusion') != 'success' for job in phases)):

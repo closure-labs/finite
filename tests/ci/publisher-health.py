@@ -16,6 +16,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/ci'))
 import publisher_health as health
+import release_readiness
 from security_decisions import canonical_hash
 spec = importlib.util.spec_from_file_location('delivery_health', ROOT / 'scripts/ci/delivery-health.py')
 delivery = importlib.util.module_from_spec(spec)
@@ -234,9 +235,9 @@ class PublisherHealth(unittest.TestCase):
 
     def test_discovery_requires_a_complete_pair_and_no_observed_routed_publisher(self):
         self.historical_pair()
-        self.assertEqual(self.inspect()['state'], 'not_started')
+        self.assertEqual(self.inspect()['state'], 'unknown')
         self.public.pop()
-        self.assertNotEqual(self.inspect_history()['state'], 'published')
+        self.assertEqual(self.inspect_history()['state'], 'partial')
         self.public = list(health.CHANNELS)
         self.assertEqual(self.inspect_history(routed_runs=[dict(self.run, id=123)])['state'], 'unknown')
         self.assertFalse(any('state=closed' in endpoint for endpoint in self.requests))
@@ -333,6 +334,52 @@ class PublisherHealth(unittest.TestCase):
         self.artifact = dict(self.artifact, id=11, name='release-execution-identity-99-3')
         self.artifacts.append(self.artifact)
         self.assertEqual(self.inspect()['state'], 'unknown')
+
+    def test_dispatch_wait_requires_a_matching_skipped_merge_and_no_products(self):
+        self.historical_pair()
+        self.public = []
+        for job in self.jobs:
+            job['conclusion'] = 'skipped'
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            decisions = root / 'automation/decisions/releases'
+            decisions.mkdir(parents=True)
+            (decisions / (canonical_hash(self.proposal) + '.json')).write_text(json.dumps(self.proposal))
+
+            def api(endpoint, **kwargs):
+                if '/pulls?state=closed' in endpoint:
+                    return self.decisions
+                if '/workflows/build.yml/' in endpoint:
+                    if 'event=push' in endpoint:
+                        return self.pushes
+                    return {'workflow_runs': [self.run]}
+                if '/git/ref/tags/' in endpoint:
+                    return None
+                return self.api(endpoint, **kwargs)
+
+            with patch.object(delivery, '__file__', str(root / 'scripts/ci/delivery-health.py')), \
+                    patch.object(release_readiness, '__file__', str(root / 'scripts/ci/release_readiness.py')):
+                def report():
+                    return delivery.inspect('a' * 40, '1.2.3', None, api, datetime.now(timezone.utc))
+
+                waiting = report()
+                self.assertTrue(waiting['healthy'])
+                self.assertEqual(waiting['release']['state'], 'awaiting_dispatch')
+                self.assertIn('manual publication', waiting['blockers'][-1])
+                for key, value in (('run_id', 2), ('run_attempt', 1), ('head_sha', 'd' * 40), ('status', 'queued')):
+                    with self.subTest(key=key), patch.dict(self.jobs[0], {key: value}):
+                        self.assertFalse(report()['healthy'])
+                with patch.object(self, 'jobs', self.jobs[:2]):
+                    self.assertFalse(report()['healthy'])
+                with patch.object(self, 'jobs', self.jobs + [self.jobs[1]]):
+                    self.assertFalse(report()['healthy'])
+                with patch.object(self, 'pushes', {**self.pushes, 'workflow_runs': [dict(self.run, id=17)]}):
+                    self.assertFalse(report()['healthy'])
+                with patch.object(delivery, 'release_status', return_value={'state': 'recovery'}):
+                    self.assertFalse(report()['healthy'])
+                self.artifacts = []
+                self.jobs[0]['conclusion'] = 'failure'
+                self.assertFalse(report()['healthy'])
 
     def test_healthy_builds_do_not_hide_failed_publisher_and_wait_is_informational(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -10,7 +10,7 @@ import sys
 import time
 from threading import BoundedSemaphore, Lock
 
-from publisher_health import inspect_publisher
+from publisher_health import PUBLICATION_JOBS, decision_merge_run, inspect_publisher
 from security_decisions import canonical_hash, load_json
 from github_api import get_json
 from release_readiness import CHANNELS, PREFIX, REPOSITORY, eligible_build, release_status, root_version
@@ -286,16 +286,23 @@ def inspect_history(revision, version, bot, api, now, observe):
     channels.update({channel: {'qualified': None, 'promoted': None, 'latestAttempt': None} for channel in NATIVE_PHASES})
     latest_failed_build, selected, completed_index = None, None, 0
     routed_publishers = []
+    skipped_publications = set()
     for run, jobs in job_inventories(runs, observe):
-        if any(job.get('name') == 'Publish release / prepare' and job.get('conclusion') != 'skipped'
-               for job in jobs['jobs']):
-            routed_publishers.append(run)
         status = run.get('status')
         if status != 'completed' and status not in ACTIVE_BUILD_STATES:
             raise ValueError('Unknown active build status')
         run_id, attempt = run.get('id'), run.get('run_attempt')
         if type(run_id) is not int or type(attempt) is not int or not re.fullmatch('[0-9a-f]{40}', run.get('head_sha', '')):
             raise ValueError('Invalid trusted build identity' if status == 'completed' else 'Invalid active build identity')
+        phases = [job for job in jobs['jobs'] if job['name'] in PUBLICATION_JOBS]
+        if any(job.get('conclusion') != 'skipped' for job in phases):
+            routed_publishers.append(run)
+        elif (run['event'] == 'push' and status == 'completed' and run.get('conclusion') == 'success'
+              and sorted(job['name'] for job in phases) == sorted(PUBLICATION_JOBS)
+              and all(job.get('status') == 'completed' and job.get('run_id') == run_id
+                      and job.get('run_attempt') == attempt and job.get('head_sha') == run['head_sha']
+                      for job in phases)):
+            skipped_publications.add((run_id, attempt, run['head_sha']))
         observation = native_observation(run, jobs['jobs'], now)
         if observation:
             channel, native_attempt, receipts = observation
@@ -377,11 +384,20 @@ def inspect_history(revision, version, bot, api, now, observe):
         raise ValueError('Multiple release decisions claim this version; inspect reservations')
     blockers = active_blockers
     if proposals:
+        # A decision may be waiting for manual dispatch. Never infer that from
+        # absent artifacts alone, or for a draft, existing tag or public product.
+        proposal_hash = canonical_hash(proposals[0])
+        recorded = release.get('state') == 'recorded' and release.get('proposalHash') == proposal_hash
         release = inspect_publisher(proposals[0], api, routed_runs=routed_publishers,
                                     history_limited=history['state'] == 'limited')
+        if recorded and release['state'] == 'not_started' and skipped_publications:
+            merge = decision_merge_run(proposal_hash, api)
+            if (merge['id'], merge['run_attempt'], merge['head_sha']) in skipped_publications:
+                release = {'state': 'awaiting_dispatch',
+                           'reason': 'The merged Vintage pair requires manual publication with its proposal hash.'}
         if release['state'] in ('failed', 'partial', 'not_started', 'unknown'):
             problems.append('Release ' + version + ': ' + release['reason'])
-        if release['state'] == 'waiting_approval':
+        if release['state'] in ('awaiting_dispatch', 'waiting_approval'):
             blockers.append(release['reason'])
     elif release['state'] == 'published':
         release = {'state': 'unknown', 'reason': 'Public release lacks a merged decision for publisher correlation; inspect manually.'}
