@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -64,15 +65,40 @@ class HandoffTests(unittest.TestCase):
                 patch.object(execution, 'payload_digest', return_value='approved'), \
                 patch.object(execution.subprocess, 'run') as cosign:
             def sign(command, **kwargs):
+                if command[1] == 'public-key':
+                    return subprocess.CompletedProcess(command, 0, stdout=(ROOT / 'cosign.pub').read_bytes())
                 if command[1] == 'sign-blob':
                     Path(command[command.index('--bundle') + 1]).write_text('{}')
             cosign.side_effect = sign
             execution.sign(self.request, self.document, metadata_only=True)
+        self.assertEqual([call.args[0][1] for call in cosign.call_args_list],
+                         ['public-key', 'sign-blob', 'sign-blob', 'verify-blob', 'verify-blob'])
         for channel in handoff.CHANNELS:
             directory = self.request / 'signed' / channel
             self.assertIn(hashlib.sha256(channel.encode()).hexdigest() + '  product.iso',
                           (directory / 'SHA256SUMS').read_text())
             self.assertFalse((directory / 'product.iso').exists())
+
+    def test_signer_rejects_unusable_or_mismatched_keys_before_writing_manifests(self):
+        command = ['cosign', 'public-key', '--key', 'env://COSIGN_PRIVATE_KEY']
+        for result, reason in (
+                (subprocess.CalledProcessError(1, command, stderr=b'private diagnostic'), 'could not derive'),
+                (subprocess.TimeoutExpired(command, 30), 'could not derive'),
+                (subprocess.CompletedProcess(command, 0, stdout=b''), 'does not match'),
+                (subprocess.CompletedProcess(command, 0, stdout=b'other key'), 'does not match')):
+            with self.subTest(result=type(result).__name__), \
+                    patch.dict(os.environ, COSIGN_PRIVATE_KEY='fixture'), \
+                    patch.object(execution.subprocess, 'run', side_effect=[result]) as cosign:
+                with self.assertRaisesRegex(ValueError, reason) as raised:
+                    execution.sign(self.request, self.document, metadata_only=True)
+                self.assertNotIn('private diagnostic', str(raised.exception))
+                cosign.assert_called_once_with(command, check=True, timeout=30, stdin=subprocess.DEVNULL,
+                                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                self.assertFalse(list(self.request.rglob('SHA256SUMS*')))
+        with patch.dict(os.environ, COSIGN_PRIVATE_KEY=''), patch.object(execution.subprocess, 'run') as cosign:
+            with self.assertRaisesRegex(ValueError, 'unavailable'):
+                execution.sign(self.request, self.document, metadata_only=True)
+            cosign.assert_not_called()
 
     def test_preparation_requires_exact_native_success_and_repository(self):
         handoff.native_preparation(self.identity, lambda _: self.run, lambda *_: [self.job])

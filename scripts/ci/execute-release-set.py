@@ -316,9 +316,23 @@ def compact_handoff(output, document):
         shutil.rmtree(recovered)
 
 
-def sign(output, document, *, metadata_only=False):
+def check_signing_key():
+    """Reject a misconfigured release environment before signing either channel."""
     if not os.environ.get('COSIGN_PRIVATE_KEY'):
         raise ValueError('Scoped signing credentials are unavailable')
+    try:
+        result = subprocess.run(['cosign', 'public-key', '--key', 'env://COSIGN_PRIVATE_KEY'],
+                                check=True, timeout=30, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError('Release signer could not derive a public key') from None
+    derived = result.stdout.rstrip(b'\n')
+    if not derived or derived != (ROOT / 'cosign.pub').read_bytes().rstrip(b'\n'):
+        raise ValueError('Release signing key does not match cosign.pub')
+
+
+def sign(output, document, *, metadata_only=False):
+    check_signing_key()
     for channel in CHANNELS:
         directory = output / 'signed' / channel
         entries = {}
