@@ -125,6 +125,16 @@ on 21 December reproduced all eight critical matches. The
 [advisory review](gnome-critical-triage.md) traces four of them to one
 HTTP/2 advisory in Gum and Git LFS.
 
+On 22 December 2026, [#832](https://github.com/closure-labs/finite/pull/832)
+shipped [pilot 50965123044, attempt 1](https://github.com/closure-labs/finite/releases/tag/finite-gnome-pilot-50965123044-1).
+It shares the preceding pilot's bootc digest. Its [qualification](https://github.com/closure-labs/finite/actions/runs/50965123044)
+records [schema 5 desktop checks](application-sources.md#what-the-iso-tests-cover)
+under enforcing AppArmor for both providers. The [manual installer check](https://github.com/closure-labs/finite/actions/runs/50992857681)
+verified all four public parts, the combined ISO and both provider receipts.
+That run did not refresh the scheduled inventory. The [hardware check](https://github.com/closure-labs/finite/pull/848)
+is specific to this ISO. If the hardware tests pass, record the results
+and close the PR. Merging it withdraws the release.
+
 ## Why the reviews repeat
 
 This section describes the original incident at `7ecbd919`. For current

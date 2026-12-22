@@ -88,10 +88,13 @@ installation](gnome-transition.md). Do not use `bootc switch` to convert the sys
 
 ## Update your system
 
-These commands apply only to Vintage. Use them if a retained candidate
-has been published on your current channel. Native tags are frozen.
-For Finite GNOME, first [check the booted digest](../SECURITY.md#identify-your-image)
-and follow the [pilot guidance](dakota-physical-pilot.md#update-a-native-pilot).
+For Finite GNOME, [check the booted digest](../SECURITY.md#identify-your-image)
+and keep the pilot tag with it. Moving to another pilot requires a
+[clean installation from the verified ISO](gnome-transition.md).
+Native tags are frozen.
+
+The following commands apply **only to Vintage**. Use them if a retained
+candidate has been published on your current channel.
 
 ```bash
 sudo bootc upgrade

@@ -412,7 +412,7 @@ on the exact candidate in qualification.
 
 ## Image signing
 
-GNOME uses keyless signing. [Verify the workflow identity, issuer, qualification and vendor digest](dakota-physical-pilot.md#update-a-native-pilot).
+GNOME uses keyless signing. [Verify the workflow identity, issuer, qualification and vendor digest](dakota-physical-pilot.md#verify-the-gnome-origin).
 
 Vintage and Native use the `cosign.pub` trust key and container policy below.
 For retained Vintage work, keep the private key in the two protected,
@@ -981,11 +981,12 @@ formats and provenance.
 
 ## Delivery resilience and release readiness
 
-For GNOME, check the authenticated receipt for both Nix providers. The
-[published pilot](https://github.com/closure-labs/finite/releases/tag/finite-gnome-pilot-50771938360-1)
-records AppArmor enforcement and zero relevant denials on six stock boot
-tests and the desktop for each provider. Its schema 4 checks include Home
-Manager and Neovim, Flatpak inventory and Homebrew discovery. See
+For GNOME, [authenticate the pilot receipts](dakota-physical-pilot.md#download-verify-and-install-dakota).
+Check both community and Determinate Nix. Stock receipt schema 5 requires
+AppArmor enforcement and zero relevant denials on six offline boots and a
+separate GNOME desktop boot per provider. The desktop tests run Neovim
+from the active Home Manager generation, draw a Wayland frame in a sandboxed
+Flatpak and install, link and run a local Homebrew formula. See
 [desktop test coverage](application-sources.md#what-the-iso-tests-cover)
 and [AppArmor after installation](dakota-physical-pilot.md#check-apparmor-after-installation)
 before relying on a particular app or formula.

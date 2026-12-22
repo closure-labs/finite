@@ -12,7 +12,7 @@ can move after installation.
 
 | Booted image | Security updates and recovery |
 | --- | --- |
-| Finite GNOME pilot, `ghcr.io/closure-labs/finite-gnome@sha256:…` | The origin pins a digest. Ordinary `bootc upgrade` stays on that digest. Follow the [verified pilot update procedure](docs/dakota-physical-pilot.md#update-a-native-pilot) only for a compatible GNOME release. |
+| Finite GNOME pilot, `ghcr.io/closure-labs/finite-gnome@sha256:…` | The [signed origin](docs/dakota-physical-pilot.md#verify-the-gnome-origin) pins a digest. Ordinary `bootc upgrade` stays on that digest. A new pilot requires a [clean ISO installation](docs/gnome-transition.md). Include the pilot tag in reports. |
 | Vintage, `finite-vintage` or `finite-vintage-dev` in `ghcr.io/closure-labs/finite` | Fresh production builds have ended. Only a retained candidate can advance these tags. See [Vintage recovery](docs/installation.md#update-your-system). |
 | Native, `finite-native` or `finite-native-dev` in `ghcr.io/closure-labs/finite` | These tags receive no new image fixes. Keep [recovery media](docs/installation.md#existing-native-installations) available. |
 

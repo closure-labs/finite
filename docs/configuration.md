@@ -65,8 +65,8 @@ activate it. The [installed wrapper](../scripts/dakota/home-tools.nix)
 runs Foundation's home updater. On a maintenance branch, the updater
 checks the exact upstream revision and CI result. An explicit release
 pin stays fixed until you select a release. The personal `flake.lock`
-records the exact source. An [OS update](dakota-physical-pilot.md#update-a-native-pilot)
-leaves this configuration in place.
+records the exact source. Before [installing another GNOME pilot](gnome-transition.md),
+back up your personal modules. Restore them selectively into the new flake.
 
 If the build fails, check the user journal before changing resource
 limits. The [pilot's Foundation revision](https://github.com/closure-labs/foundation/blob/7350db496c229ecc82cf4bdb2fc2b09824180da2/docs/ACTIVATION.md#recover-from-a-failure)
