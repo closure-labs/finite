@@ -2,7 +2,6 @@
 """The native installer's disk choice, layout and command contract, without touching disks."""
 from contextlib import nullcontext, redirect_stdout
 from errno import EIO
-import hashlib
 from importlib.machinery import SourceFileLoader
 import importlib.util
 from io import BytesIO, StringIO
@@ -314,6 +313,19 @@ class Placement(unittest.TestCase):
                     call.sync(['sync', '-f', target], check=True, timeout=300), call.cache.write_text('3\n')
                 ])
 
+    def test_staged_object_readback_rejects_a_midstream_error(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary)
+            obj = target / 'composefs/objects/ab/uki'
+            obj.parent.mkdir(parents=True)
+            obj.touch()
+            read = Mock(side_effect=[b'a' * (1024 * 1024), OSError(EIO, 'Input/output error')])
+            with (patch.object(installer, 'DROP_CACHES', Mock()), patch.object(installer.subprocess, 'run'),
+                  patch.object(Path, 'open', return_value=nullcontext(SimpleNamespace(read=read))),
+                  self.assertRaisesRegex(ValueError, 'composefs/objects/ab/uki: Input/output error')):
+                installer.verify_staged_objects(target)
+            self.assertEqual(read.call_count, 2)
+
     def test_ukis_and_entries_must_be_on_xbootldr_only(self):
         with tempfile.TemporaryDirectory() as temporary:
             target = Path(temporary)
@@ -412,6 +424,8 @@ class Media(unittest.TestCase):
     def test_containerfile_builds_live_media_from_the_exact_payload(self):
         content = (self.directory / 'Containerfile').read_text()
         self.assertIn('FROM ${PAYLOAD}', content)
+        for rehearsal_only in ('migration-guest', '--no-recovery-key', '/etc/ostree/prepare-root.conf'):
+            self.assertNotIn(rehearsal_only, content)
         self.assertIn('--add dmsquash-live', content)
         self.assertIn('find /kernel', content)
         self.assertIn('install -m644 "/kernel/$kver/vmlinuz"', content)
@@ -459,80 +473,6 @@ class Media(unittest.TestCase):
                                         capture_output=True, timeout=5)
                 self.assertEqual(result.returncode, 1)
                 self.assertEqual(result.stderr, b'')
-
-    def test_migration_supplies_the_ostree_default_only_in_the_live_overlay(self):
-        container = (self.directory / 'Containerfile').read_text()
-        self.assertNotIn('migration-guest', container)
-        self.assertNotIn('--no-recovery-key', container)
-        setup = '/etc/ostree/prepare-root.conf'
-        self.assertNotIn(setup, container)
-        self.assertIn(setup, (self.directory / 'qualify-migration.py').read_text())
-        guest = (self.directory / 'migration-guest.py').read_text()
-        self.assertIn("(TARGET / 'ostree/repo/config').is_file()", guest)
-        self.assertIn("'--composefs-backend', '--bootloader', 'systemd'", guest)
-
-    def test_migration_stops_on_staged_object_eio_before_mount_or_activation(self):
-        native = runpy.run_path(str(self.directory / 'migration-guest.py'))['native']
-        with tempfile.TemporaryDirectory() as temporary:
-            top = Path(temporary)
-            target, deployment = top / 'target', top / 'deployment'
-            shim = target / 'efi/EFI/fedora/shimx64.efi'
-            shim.parent.mkdir(parents=True)
-            shim.write_bytes(b'legacy shim')
-            obj = target / 'composefs/objects/ab/uki'
-            obj.parent.mkdir(parents=True)
-            obj.touch()
-            failed_read = Mock(side_effect=[b'a' * (1024 * 1024), OSError(EIO, 'Input/output error')])
-            placement = Mock(side_effect=AssertionError('Placement ran before integrity was checked'))
-            rescue = {'load_pins': Mock(return_value=PINS), 'check_environment': Mock(),
-                      'verify_payload': Mock(), 'verify_placement': placement,
-                      'verify_staged_objects': installer.verify_staged_objects}
-            open_path = Path.open
-
-            def read(path, *args, **kwargs):
-                if path == obj:
-                    return nullcontext(SimpleNamespace(read=failed_read))
-                return open_path(path, *args, **kwargs)
-
-            with patch.dict(native.__globals__, TOP=top, TARGET=target, DEPLOYMENT=deployment,
-                            mount=Mock(), process=Mock(), boot_firmware=Mock(return_value=([], '0003'))), \
-                    patch('runpy.run_path', return_value=rescue), patch.object(Path, 'open', read), \
-                    patch.object(installer, 'DROP_CACHES', top / 'drop-caches'), \
-                    patch.object(installer.subprocess, 'run'):
-                with self.assertRaisesRegex(ValueError, 'composefs/objects/ab/uki: Input/output error'):
-                    native('/dev/vdb', 'native')
-            placement.assert_not_called()
-            self.assertEqual(failed_read.call_count, 2)
-            self.assertFalse(deployment.exists())
-
-    def test_migration_rescue_arms_the_iso_gpt_entry_without_reordering(self):
-        module = runpy.run_path(str(self.directory / 'observe-migration.py'))
-        arm_rescue = module['arm_rescue']
-        disk = Path('/dev/vdb')
-        uuid = '764a2f75-84eb-4586-a4e3-ad5375069711'
-        esp_type = 'c12a7328-f81f-11d2-ba4b-00a0c93ec93b'
-        dump = {'partitiontable': {'label': 'gpt', 'partitions': [
-            {'node': '/dev/vdb2', 'type': esp_type.upper(), 'uuid': uuid.upper()}]}}
-        order = '0003,0000,0001,0002,0004'
-        initial = f'BootOrder: {order}\nBoot0002* UEFI Misc Device PciRoot(0x0)/Pci(0x2,0x0)'
-        loader = r'\EFI\BOOT\BOOTX64.EFI'
-        new = f'Boot0005* Finite migration rescue HD(2,GPT,{uuid},0x100,0x200)/File({loader})'
-        for valid in (True, False):
-            with self.subTest(valid=valid):
-                discovered = new if valid else new.replace(uuid, 'deadbeef')
-                command = Mock(side_effect=['1', json.dumps(dump), '2', '1', initial, '',
-                                            initial + '\n' + discovered, '',
-                                            f'BootNext: 0005\nBootOrder: {order}'])
-                media = SimpleNamespace(resolve=lambda **kwargs: disk)
-                with patch.dict(arm_rescue.__globals__, Path=lambda _: media, run=command):
-                    if valid:
-                        self.assertEqual(arm_rescue(order, '0003'), ('0005', uuid))
-                    else:
-                        with self.assertRaises(ValueError):
-                            arm_rescue(order, '0003')
-                command.assert_any_call('efibootmgr', '--create-only', '--disk', disk, '--part', '2',
-                                        '--label', 'Finite migration rescue', '--loader', loader)
-                self.assertEqual(('efibootmgr', '--bootnext', '0005') in [call.args for call in command.call_args_list], valid)
 
     def test_capped_guest_keeps_the_complete_failure_line_in_its_serial_log(self):
         spec = importlib.util.spec_from_file_location('qualify_iso', self.directory / 'qualify-iso.py')
@@ -881,112 +821,9 @@ class Media(unittest.TestCase):
         for name in ('native-iso', 'native-iso-validation', 'native-lifecycle-validation',
                      'native-migration-rehearsal', 'native-production-validation'):
             self.assertFalse((workflows / f'{name}.yml').exists(), name)
-        self.assertFalse((self.directory / 'hosted-validation.sh').exists())
-
-
-class ProductionQualificationContext(unittest.TestCase):
-    def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.evidence = Path(temporary.name)
-        self.context = runpy.run_path(str(ROOT / 'scripts/native-installer/production-context.py'))
-        self.repository = 'ghcr.io/closure-labs/finite'
-        self.profile = 'finite-native-dev'
-        self.previous = 'sha256:' + 'a' * 64
-        self.image = self.repository + '@sha256:' + 'b' * 64
-        self.source = 'c' * 40
-        self.iso = 'd' * 64
-        self.write_fixture()
-
-    def write(self, name, content):
-        path = self.evidence / name
-        path.write_text(json.dumps(content))
-        return path
-
-    def write_fixture(self):
-        self.publication = self.write('publication.json', {'profile': self.profile, 'publishedDigest': self.previous,
-                                                           'sourceRevision': self.source})
-        self.write('production-input.json', {'schema': 1, 'profile': self.profile, 'image': self.image,
-                                            'sourceRevision': self.source, 'bootCertificateDerSha256': 'e' * 64,
-                                            'producerRun': '42', 'producerAttempt': '1', 'artifact': 'image-42-1'})
-        self.write('production-acceptance.json', {'schema': 1, 'profile': self.profile, 'image': self.image,
-                    'sourceRevision': self.source, 'validationOnly': False, 'freshAccepted': True,
-                    'recoveryKeyUnlock': True, 'graphicalUnlockBoots': {'graphical': {}, 'details': {}},
-                    'isoSha256': self.iso})
-        installation = self.write('installation.json', {'schema': 1, 'payload': self.image,
-            'payloadTag': self.repository + ':' + self.profile, 'finiteRevision': self.source,
-            'validationOnly': False, 'installerImageId': 'f' * 64,
-            'imageBuilder': 'ghcr.io/osbuild/image-builder-cli@sha256:' + '0' * 64})
-        self.manifest = hashlib.sha256(installation.read_bytes()).hexdigest()
-        (self.evidence / 'SHA256SUMS').write_text(f'{self.iso}  finite-native-installer-{self.profile}.iso\n'
-                                                f'{self.manifest}  installation.json\n')
-        self.write('production-lifecycle.json', {'image': self.image, 'switchAccepted': True,
-            'rollbackAccepted': True, 'predecessor': {'image': self.repository + '@' + self.previous}})
-
-    def capture(self, predecessor=None):
-        capture = self.context['capture']
-        with patch.dict(capture.__globals__, {'source_inputs': lambda _: {'installer': 'reviewed'},
-                                              'runtime_inputs': lambda: {'firmware': 'verified'}}):
-            return capture(self.evidence, self.publication, self.previous if predecessor is None else predecessor)
-
-    def test_receipt_commits_to_installer_bytes_predecessor_and_runtime(self):
-        receipt = self.capture()
-        self.assertEqual(receipt['schema'], 2)
-        self.assertFalse(receipt['authorizesReuse'])
-        self.assertEqual(receipt['image'], self.image)
-        self.assertEqual(receipt['publishedPredecessor'], self.previous)
-        self.assertEqual(receipt['qualifiedPredecessor'], self.previous)
-        self.assertEqual(receipt['installer']['isoSha256'], self.iso)
-        self.assertEqual(receipt['producer'], {'run': '42', 'attempt': '1', 'artifact': 'image-42-1'})
-        self.assertEqual(receipt['installer']['installationSha256'], self.manifest)
-        self.assertEqual(receipt['receipts']['installation.json'], self.manifest)
-        self.assertEqual(receipt['runtimeInputs'], {'firmware': 'verified'})
-        self.assertEqual(receipt['sourceInputs'], {'installer': 'reviewed'})
-        with self.assertRaisesRegex(ValueError, 'exact qualified predecessor'):
-            self.capture('sha256:' + '8' * 64)
-        (self.evidence / 'installation.json').write_text((self.evidence / 'installation.json').read_text() + '\n')
-        with self.assertRaisesRegex(ValueError, 'differ from qualified checksums'):
-            self.capture()
-
-    def test_runtime_uses_sudo_paths_for_privileged_tools_and_records_the_media_formatter(self):
-        root = self.evidence
-        globals_ = self.context['runtime_inputs'].__globals__
-        executable = root / 'tool'
-        executable.write_bytes(b'runner tool')
-        executable.chmod(0o755)
-        podman = root / 'root-podman'
-        podman.write_bytes(b'privileged podman')
-        podman.chmod(0o755)
-        for name in globals_['FIRMWARE']:
-            (root / name).write_bytes(b'firmware')
-        with (patch.dict(os.environ, {'FINITE_VM_FIRMWARE_DIR': str(root)}),
-              patch.object(globals_['vm_tools'], 'identity', return_value={'provider': 'nix'}),
-              patch.object(globals_['shutil'], 'which', return_value=str(executable)) as unprivileged,
-              patch.dict(globals_, {'host_context': lambda: {'kvm': {'usable': True}}}),
-              patch.object(subprocess, 'check_output', return_value=str(podman) + '\n') as sudo):
-            receipt = self.context['runtime_inputs']()
-        self.assertIn('mkfs.ext4', receipt['hostExecutables'])
-        self.assertTrue(receipt['host']['kvm']['usable'])
-        self.assertNotIn('podman', [call.args[0] for call in unprivileged.call_args_list])
-        self.assertEqual([call.args[0][-1] for call in sudo.call_args_list], ['podman', 'skopeo'])
-        self.assertEqual(receipt['privilegedExecutables']['podman'],
-                         {'path': str(podman), 'sha256': hashlib.sha256(podman.read_bytes()).hexdigest()})
-
-    def test_executable_identity_rejects_paths_that_cannot_identify_a_single_executable(self):
-        for path in (None, 'relative', '/usr/bin/skopeo\n/usr/bin/other'):
-            with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'ambiguous'):
-                self.context['executable_identity']('skopeo', path)
-
-    def test_stable_context_binds_migration_to_the_same_installation(self):
-        self.profile = 'finite-native'
-        self.write_fixture()
-        migration = {'image': self.image, 'rescueIsoSha256': self.iso,
-                     'installationManifestSha256': self.manifest}
-        self.write('migration-acceptance.json', migration)
-        self.assertIn('migration-acceptance.json', self.capture()['receipts'])
-        self.write('migration-acceptance.json', {**migration, 'rescueIsoSha256': '9' * 64})
-        with self.assertRaisesRegex(ValueError, 'migration with the same qualified ISO'):
-            self.capture()
+        for script in ('hosted-validation.sh', 'hosted-production.sh', 'hosted-production-migration.sh',
+                       'qualify-migration.py'):
+            self.assertFalse((self.directory / script).exists(), script)
 
 
 if __name__ == '__main__':

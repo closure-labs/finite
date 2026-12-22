@@ -43,22 +43,13 @@ acceptance and rejection, and the completed-download HTTP 416 regression.
 
 ## 3. Qualify the exact signed candidate and its ISO
 
-Use [Build Finite](../../.github/workflows/build.yml) on protected main to
-build the root, seal the UKI, independently verify the final OCI root and
-produce the ISO. Keep signing keys in protected environments. Reuse the
-reviewed exact-production migration harness from the historical rehearsal.
-The [production rehearsal](../../scripts/native-installer/hosted-production-migration.sh)
-now uses the same ISO and receipts as the fresh-install job. The disposable
-migration workflow has been retired.
+The [former Build Finite job](https://github.com/closure-labs/finite/blob/0f97b09c5dc0ba010f96e96187815b5935583686/.github/workflows/build.yml)
+built the Native root, sealed the UKI, independently verified the final
+OCI root and produced the ISO. The [production rehearsal](https://github.com/closure-labs/finite/blob/0f97b09c5dc0ba010f96e96187815b5935583686/scripts/native-installer/hosted-production-migration.sh)
+used the same ISO and receipts as the fresh-install job. Both hosted
+rehearsals have ended. The [Native evidence checker](../../scripts/bluebuild/native-publication.py)
+still requires the matching Btrfs receipt for Native Stable.
 [Boot signing boundary](../boot-signing.md)
-
-In the same source revision, extend Build Finite's scan, attestation, signing,
-and promotion jobs to accept `finite-native` under the receipt requirements
-used for `finite-native-dev`. Reserve the public tag write for step 4. When
-creating a channel with no published predecessor, bind lifecycle testing to
-an explicitly reviewed signed stable native baseline with a distinct root.
-Once the tag exists, qualify against its actual published digest.
-[Native publication validator](../../scripts/bluebuild/native-publication.py)
 
 | Check | Required evidence |
 | --- | --- |
@@ -77,13 +68,10 @@ remediation. A clean rescan cannot clear a failed staging attempt.
 
 The original acceptance plan covered the signed candidate, the real graphical
 unlock prompt, a Native update and rollback, and the existing legacy fallback.
-Workstation-layout Btrfs checks remain in the production VM. For the current
-promotion gates, digest and signature checks, and optional XPS checks on an
-existing Native system, see [Native stable promotion](../native-stable-promotion.md).
-
-Record elapsed time from merge to qualification and from approval to public
-tag verification on the first protected-main release. Keep artifact transfer,
-VM time, and retry time visible when evaluating Streamline's savings.
+The [Native Stable media guide](../native-stable-promotion.md) records
+the first production timings, published digest and historical evidence.
+For retained media, verify the existing receipts and signatures. Never
+rerun a retired publisher to recreate missing evidence.
 
 ## 5. Pilot Fedora-packaged upstream Nix
 
