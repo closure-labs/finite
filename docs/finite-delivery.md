@@ -10,8 +10,18 @@ The existing GNOME publication stays available during preparation.
    security check, both stock VM providers and both Foundation UKI jobs.
    Check the exact SHA, boot trust, input changes and qualification receipts.
 2. An eligible Super Admin submits a GitHub **Comment** review on the head
-   with `/decider approve <40-character SHA>`. Enqueue the approved candidate.
-   The queue checks the exact push and the assembled input tree again.
+   with `/decider approve <40-character SHA>`. For a routine bot proposal
+   under `fix/dakota-qualification/inputs-…`, the
+   [readiness workflow](../.github/workflows/dakota-ready.yml) requests
+   protected auto-merge only after qualification and queue preflight pass
+   for the exact head. The maintainer decision and CI gate remain mandatory.
+   The Decider token cannot change checks or rules. It must have no admin
+   merge rights. GitHub hides the full bypass list from read-only Apps, so
+   keep checking it in the administrator security audit.
+   Check the PR after approval. If auto-merge was unavailable or the review
+   arrived first, manually enqueue the same approved head unless it is
+   already queued. Requalify a changed head before review. The queue checks
+   the exact push and assembled input tree again.
 3. Once the canonical image pin is on main, [Deliver reviewed Finite](../.github/workflows/finite-delivery.yml)
    recognizes the merge. The signer reconstructs the verified digest,
    signs it with the qualification identity and checks anonymous access.
