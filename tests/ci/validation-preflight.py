@@ -248,7 +248,7 @@ class Preflight(unittest.TestCase):
             self.event = {'merge_group': {'head_sha': TARGET, 'base_ref': 'refs/heads/main', 'base_sha': base,
                           'head_ref': 'refs/heads/gh-readonly-queue/main/pr-7-' + base}}
             selection = preflight.inspect(self.event, self.env, self.api, route_only=True)
-            self.assertTrue(selection['qualification']['required'])
+            self.assertEqual(selection['qualification'], dict(required=True, head=HEAD, branch=self.pull['head']['ref']))
             verify.assert_not_called()
             with self.assertRaisesRegex(ValueError, 'Pending qualification'):
                 self.check()
@@ -313,6 +313,29 @@ class Qualification(unittest.TestCase):
 
     def verify(self):
         return qualification.verify(self.client, self.pull, TARGET, self.base)
+
+    def test_early_queue_check_reads_only_exact_push_metadata(self):
+        source = dict(required=True, head=HEAD, branch=self.branch)
+        env = dict(GITHUB_REPOSITORY=REPO, GITHUB_EVENT_NAME='merge_group', QUALIFICATION_SOURCE=json.dumps(source))
+        api = Mock(return_value=self.listing)
+        self.assertEqual(preflight.check_producer(env, api), (123, 2))
+        api.assert_called_once_with(f'repos/{REPO}/actions/workflows/447967996/runs?event=push&head_sha={HEAD}'
+                                    '&branch=fix%2Fdakota-qualification%2Fstable-example&per_page=100')
+        for changes in (dict(status='in_progress', conclusion=None), dict(conclusion='cancelled'),
+                        dict(head_sha=TARGET), dict(event='workflow_dispatch'), dict(run_attempt=0)):
+            with self.subTest(changes=changes), patch.dict(self.run, changes), self.assertRaises(ValueError):
+                preflight.check_producer(env, api)
+        for runs in ([], [self.run, self.run]):
+            api.return_value = dict(total_count=len(runs), workflow_runs=runs)
+            with self.assertRaisesRegex(ValueError, 'one qualification push'):
+                preflight.check_producer(env, api)
+        api.reset_mock()
+        for changes in (dict(GITHUB_EVENT_NAME='pull_request'), dict(GITHUB_REPOSITORY='other/finite'),
+                        dict(QUALIFICATION_SOURCE='null'), dict(QUALIFICATION_SOURCE=json.dumps(dict(source, head=''))),
+                        dict(QUALIFICATION_SOURCE=json.dumps(dict(source, branch='main')))):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                preflight.check_producer({**env, **changes}, api)
+        api.assert_not_called()
 
     def test_only_current_exact_successful_push_and_attempt_qualify(self):
         for changed in (dict(event='workflow_dispatch'), dict(path='.github/workflows/build.yml'),
@@ -610,6 +633,7 @@ class Qualification(unittest.TestCase):
         build = yaml.safe_load((folder / 'build.yml').read_text())['jobs']
         self.assertNotIn('actions', build['impact']['permissions'])
         self.assertEqual(build['impact']['outputs']['qualification'], '${{ steps.preflight.outputs.qualification }}')
+        self.assertEqual(build['impact']['outputs']['qualification-source'], '${{ steps.preflight.outputs.source }}')
         select = next(s for s in build['impact']['steps'] if s.get('id') == 'preflight')
         self.assertEqual(select['run'], 'python3 scripts/ci/validation-preflight.py --route-only')
         self.assertEqual(build['gate']['permissions']['actions'], 'read')
