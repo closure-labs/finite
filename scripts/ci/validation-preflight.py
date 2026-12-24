@@ -75,13 +75,34 @@ def require_qualification(result, needs):
         raise ValueError('Required qualification, routing or Nix and runtime contracts are missing')
 
 
+def check_producer(env, api=get_json):
+    """Reject an early queue entry without fetching receipts or granting admission."""
+    import dakota_release_candidate as candidate
+    from dakota_preflight import Reader, push
+
+    source = json.loads(env['QUALIFICATION_SOURCE'])
+    if (env['GITHUB_EVENT_NAME'] != 'merge_group' or env['GITHUB_REPOSITORY'] != candidate.REPOSITORY
+            or not isinstance(source, dict) or source.get('required') is not True
+            or not candidate.matches(candidate.COMMIT, source.get('head'))
+            or not candidate.matches(candidate.BRANCH, source.get('branch'))):
+        raise ValueError('Expected a routed Finite qualification in the merge queue')
+    return push(Reader(api), source['head'], source['branch'])
+
+
 def main():
     try:
+        if sys.argv[1:] == ['--check-producer']:
+            print('Wait for the complete qualification push to succeed before queueing the approved head.')
+            run, attempt = check_producer(os.environ)
+            print(f'Qualification {run}, attempt {attempt} succeeded. The final gate will verify its evidence.')
+            return 0
         route_only = sys.argv[1:] == ['--route-only']
         result = inspect(json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text()), os.environ, route_only=route_only)
         if route_only:
             with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
                 print('qualification=' + json.dumps(result['qualification'] is not None), file=output)
+                if result['qualification']:
+                    print('source=' + json.dumps(result['qualification']), file=output)
         elif sys.argv[1:] == ['--verify-qualification']:
             require_qualification(result, json.loads(os.environ['NEEDS']))
         elif sys.argv[1:]:
