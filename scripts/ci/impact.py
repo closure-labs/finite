@@ -47,6 +47,7 @@ QUALIFICATION_ONLY = {
     'scripts/ci/cache-sqlite.py', 'scripts/ci/runtime-cache.py', '.github/workflows/runtime-cache.yml',
     'scripts/ci/xinux-cache.py', '.github/workflows/xinux-cache.yml',
     'scripts/ci/bootc-cache.py', '.github/workflows/bootc-cache.yml',
+    'scripts/ci/libcamera-cache.py', '.github/workflows/libcamera-cache.yml',
     'scripts/ci/ci-options.py', 'sources/secretspec.json',
     'secretspec.toml', 'devenv.nix', 'devenv.yaml', 'devenv-tasks.nix',
     'scripts/ci/prune-ci-caches.py', '.github/workflows/cache-maintenance.yml',

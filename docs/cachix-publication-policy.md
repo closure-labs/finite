@@ -1,7 +1,7 @@
 # Finite binary cache policy
 
 The public substituter is `https://finite-os.cachix.org`. The shared setup
-action applies its pinned public key to every Nix CI job. Four workflows use the
+action applies its pinned public key to every Nix CI job. Five workflows use the
 same upload credential with separate sets of allowed outputs.
 
 ## Build signatures
@@ -88,6 +88,36 @@ realization and substitution times separately.
 
 Qualification can still build locally on a miss. Every candidate checks
 the importer against the publication lock and performs both OCI imports.
+
+## Patched camera library
+
+[Cache the Finite camera library](../.github/workflows/libcamera-cache.yml)
+runs on protected `main` when the weekly lock, camera recipe, patch or
+cache implementation changes. To retry or recover an eviction, run the
+workflow on `main` without inputs. Qualification already requests the
+[same Nix output](../scripts/dakota/xps9350-webcam/ci-libcamera.nix)
+and can build it locally if the cache is empty.
+
+The [earlier](https://github.com/closure-labs/finite/actions/runs/50684052416/job/156395957853)
+and [cutover](https://github.com/closure-labs/finite/actions/runs/51543938176/job/159299550815)
+builds used different nixpkgs revisions and derivations, but produced
+identical patched library bytes at the same Nix output path. The workflow
+looks up that path from the current lock. A hit must have a Finite
+signature. A miss builds from source using upstream Nix dependencies.
+
+Only a single regular `libcamera.so.0.8` with the reviewed SHA-256 and a
+reference-free NAR of at most 64 MiB can be uploaded. The upload step
+rechecks the current commit, derivation, output, file and NAR against
+the preparation receipt. A fresh runner must obtain the same signed
+output with builds disabled. The kernel module, keys and assembled
+camera kit stay outside the cache. Each qualification still runs the
+[ABI checks](../scripts/dakota/xps9350-webcam/ci-libcamera-check.sh)
+against the authenticated Dakota base and signs its own module.
+
+If a toolchain update changes the library bytes, the cache job stops
+before upload. Compare fresh qualified builds and review the new
+patched hash in [the writer](../scripts/ci/libcamera-cache.py) before
+resuming uploads. The stock Dakota library has a different hash.
 
 ## Foundation Software Center
 
