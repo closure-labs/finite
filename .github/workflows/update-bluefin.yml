@@ -55,8 +55,16 @@ jobs:
       - uses: $/.github/actions/setup-nix
         with:
           job-profile: controller
+      - name: Read the public Dakota release and tag on the job's API budget
+        id: metadata
+        env:
+          FINITE_DAKOTA_METADATA_TOKEN: ${{ github.token }}
+        run: python3 -E -s -B scripts/ci/dakota_upstream.py
       - name: Compare the signed Dakota stable image with Finite GNOME
         id: resolve
+        env:
+          FINITE_DAKOTA_RELEASE: ${{ steps.metadata.outputs.release }}
+          FINITE_DAKOTA_REVISION: ${{ steps.metadata.outputs.revision }}
         run: nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py dakota
       - name: Save verified Dakota release and image metadata
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -133,10 +141,18 @@ jobs:
             [[ $validate =~ ^/nix/store/[a-z0-9]{32}-finite-ci-validate-locks$ ]]
             echo "validate=$validate" >>"$GITHUB_OUTPUT"
           fi
+      - name: Resolve the Dakota release and tag again before revalidation
+        id: metadata
+        if: steps.plan.outputs.dakota == 'true'
+        env:
+          FINITE_DAKOTA_METADATA_TOKEN: ${{ github.token }}
+        run: python3 -E -s -B scripts/ci/dakota_upstream.py
       - name: Reverify Dakota and derive the native image, UKI and driver pins
         id: refresh
         if: steps.plan.outputs.dakota == 'true'
         env:
+          FINITE_DAKOTA_RELEASE: ${{ steps.metadata.outputs.release }}
+          FINITE_DAKOTA_REVISION: ${{ steps.metadata.outputs.revision }}
           DAKOTA_REVIEWED_IMAGE: ${{ inputs.reviewed_image_digest }}
           DAKOTA_REVIEWED_BOOTC: ${{ inputs.reviewed_bootc_sha256 }}
           DAKOTA_REVIEWED_VERSION: ${{ inputs.reviewed_bootc_version }}

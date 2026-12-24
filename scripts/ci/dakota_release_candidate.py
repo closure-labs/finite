@@ -640,6 +640,12 @@ def qualified_boots(publication, raw, revision):
 
 
 def verify_stable_update(reader, publication, previous):
+    """Publishers must re-read the exact originating Actions evidence."""
+    stable_transition(reader, publication, previous, current_proof)
+    return True
+
+
+def stable_transition(reader, publication, previous, read_current):
     """Require a direct hop from the authenticated live stable, or an installer-only refresh.
 
     The caller verifies both registry signatures and the live predecessor.
@@ -677,7 +683,7 @@ def verify_stable_update(reader, publication, previous):
         foundation = audit.qualified_source(reader, item, 'sources/foundation.json')
         return qualified_boots(item, raw, foundation['rev'])
 
-    tested = boots(publication, current_proof(reader, publication))
+    tested = boots(publication, read_current(reader, publication))
     installed = boots(previous, previous_proof(previous))
     for provider in providers.PROVIDERS:
         prior = installed[provider]['begin']
@@ -688,7 +694,7 @@ def verify_stable_update(reader, publication, previous):
                 observed['bootFiles'][key] == prior['bootFiles'][key] for key in
                 ('kernelSha256', 'initrdSha256', 'loaderSha256', 'shimSha256', 'certificateDerSha256')),
                 'Measured deployment differs from the previous stable for ' + provider)
-    return True
+    return (old, installed), (new, tested)
 
 
 def stage(client, run_id, attempt, pull_request, main_sha, output: Path) -> dict:

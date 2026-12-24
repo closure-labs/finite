@@ -8,6 +8,7 @@ on:
 
 permissions: {}
 env:
+  FINITE_CI_VARS: ${{ toJSON(vars) }}
   FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
 
 jobs:
@@ -27,6 +28,7 @@ jobs:
     outputs:
       number: ${{ steps.check.outputs.number }}
       target: ${{ steps.check.outputs.target }}
+      eligible: ${{ steps.check.outputs.eligible }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,6 +43,8 @@ jobs:
   ready:
     needs: verify
     if: needs.verify.outputs.number != ''
+    outputs:
+      requested: ${{ steps.review.outputs.requested }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -53,8 +57,52 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Recheck the current automated draft and request human review
+        id: review
         env:
           GH_TOKEN: ${{ github.token }}
           VERIFIED_PR: ${{ needs.verify.outputs.number }}
           VERIFIED_TARGET: ${{ needs.verify.outputs.target }}
         run: python3 scripts/ci/dakota_ready.py ready
+
+  queue:
+    needs: [verify, ready]
+    if: >-
+      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.ref_protected &&
+      needs.verify.outputs.eligible == 'true' && needs.ready.outputs.requested == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: controller
+          cache-mode: none
+      # Use an installation token so GitHub can deliver queue and push events.
+      # No Checks or administration grant. Refuse admin merge rights.
+      - name: Mint the repository-scoped queue token
+        id: queue-token
+        uses: $/.github/actions/review-app-token
+        with:
+          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
+          private-key: ${{ secrets.DECIDER_KEY }}
+          reason: Opt an exact verified Finite proposal into protected auto-merge
+          permissions: |
+            actions: read
+            contents: write
+            pull-requests: write
+      - name: Require live approval policy and request auto-merge for the verified head
+        env:
+          GH_TOKEN: ${{ steps.queue-token.outputs.token }}
+          APP_SLUG: ${{ steps.queue-token.outputs.app-slug }}
+          FINITE_REVIEW_APP_ID: ${{ vars.FINITE_REVIEW_APP_ID }}
+          VERIFIED_PR: ${{ needs.verify.outputs.number }}
+          VERIFIED_TARGET: ${{ needs.verify.outputs.target }}
+        run: python3 scripts/ci/dakota_ready.py queue

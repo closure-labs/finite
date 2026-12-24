@@ -506,6 +506,10 @@ before writing installation media.
 
 ## Existing installations
 
+After the first two compatible Finite stable releases, follow the
+[stable OS update and recovery guide](finite-stable-updates.md) for a
+verified one-release update. Earlier pilots still need a clean installation.
+
 The live selector applies to fresh installations only. Changing the provider
 of an existing installation is blocked. Switching is tested only on disposable
 VM disk snapshots. An unsuccessful upstream trial, including the

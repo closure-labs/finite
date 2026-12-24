@@ -295,7 +295,7 @@ class Qualification(unittest.TestCase):
     def read(self, path):
         if path.startswith('actions/workflows/'):
             self.assertEqual(path, 'actions/workflows/447967996/runs?event=push&head_sha=' + HEAD +
-                             '&branch=fix%2Fdakota-qualification%2Fstable-example&per_page=100')
+                             '&branch=fix%2Fdakota-qualification%2F' + self.branch.split('/')[-1] + '&per_page=100')
             return self.listing
         if path.startswith('pulls?'):
             return [self.pull]
@@ -380,7 +380,7 @@ class Qualification(unittest.TestCase):
 
     def test_only_the_current_bot_draft_can_be_marked_ready(self):
         with patch.object(qualification, 'verify') as verify:
-            self.assertEqual(drafts.inspect(self.client, self.run, self.bot), (7, TARGET))
+            self.assertEqual(drafts.inspect(self.client, self.run, self.bot), (7, TARGET, False))
             verify.assert_called_once_with(self.client, self.pull, TARGET, self.base, (123, 2))
         with patch.object(drafts.subprocess, 'run') as write:
             for change in (dict(draft=False), dict(state='closed'), dict(head=dict(self.pull['head'], sha=TARGET)),
@@ -404,6 +404,144 @@ class Qualification(unittest.TestCase):
             write.return_value.stdout = write.return_value.stdout.replace(HEAD, TARGET)
             with self.assertRaisesRegex(ValueError, 'PR state changed'):
                 drafts.ready(self.client, self.run, self.bot, 7, TARGET)
+
+    def setup_inputs(self):
+        entries = self.api['git/trees/' + '1' * 40 + '?recursive=1']['tree']
+        entries.clear()
+        inventory = []
+        for path in sorted(drafts.proposal.ALLOWED):
+            raw = json.dumps({'nativeImage': candidate.FINITE_IMAGE, 'name': path}).encode()
+            sha = hashlib.sha1(f'blob {len(raw)}\0'.encode() + raw, usedforsecurity=False).hexdigest()
+            self.api['git/blobs/' + sha] = dict(sha=sha, encoding='base64', content=b64encode(raw).decode(), size=len(raw))
+            entries.append(dict(path=path, sha=sha, mode='100644', type='blob'))
+            inventory.append(f'100644 {sha} 0\t{path}')
+        key = hashlib.sha256('\n'.join(inventory).encode()).hexdigest()
+        self.branch = 'fix/dakota-qualification/inputs-' + key
+        self.pull['head']['ref'] = self.branch
+        self.pull['user']['id'] = 90
+        self.pull.update(changed_files=1, commits=1)
+        self.run.update(head_branch=self.branch, actor=self.pull['user'])
+        self.commit = dict(sha=HEAD, parents=[{'sha': self.base}], author=self.pull['user'], committer=self.pull['user'],
+                           commit=dict(tree=dict(sha='1' * 40), message='inputs: qualify Finite ' + key[:12]),
+                           files=[dict(status='modified', filename='flake.lock',
+                                       sha=next(e['sha'] for e in entries if e['path'] == 'flake.lock'))])
+        self.api['commits/' + HEAD] = self.commit
+        self.env = dict(APP_SLUG='cl-decider', GITHUB_SHA=self.base, FINITE_REVIEW_APP_ID='5384448',
+                        GITHUB_WORKFLOW_REF=REPO + '/.github/workflows/dakota-ready.yml@refs/heads/main')
+        self.api['branches/main'] = dict(name='main', protected=True, commit=dict(sha=self.base))
+        rule = json.loads((ROOT / 'automation/github/policies/main-merge-queue.json').read_text())
+        self.api['rulesets/10'] = {**rule, 'id': 10}
+        self.api['rules/branches/main'] = [{**r, 'ruleset_id': 10} for r in rule['rules']]
+        self.graph = dict(id='PR_7', number=7, state='OPEN', isDraft=False, headRefOid=HEAD,
+                          baseRefName='main', baseRefOid=self.base, isMergeQueueEnabled=True, isInMergeQueue=False,
+                          viewerCanEnableAutoMerge=True, viewerCanMergeAsAdmin=False, autoMergeRequest=None,
+                          repository={'autoMergeAllowed': True})
+        self.enterContext(patch.object(drafts.subprocess, 'check_output', return_value=self.base + '\n'))
+
+    def opt_in(self):
+        drafts.opt_in(self.client, self.run, self.bot, 7, TARGET, self.env)
+
+    def test_auto_merge_uses_only_the_exact_qualified_bot_inventory(self):
+        self.setup_inputs()
+        with patch.object(qualification, 'verify') as verify:
+            self.assertEqual(drafts.inspect(self.client, self.run, self.bot), (7, TARGET, True))
+            verify.assert_called_once_with(self.client, self.pull, TARGET, self.base, (123, 2))
+            verify.side_effect = ValueError('stale evidence')
+            with self.assertRaisesRegex(ValueError, 'stale evidence'):
+                drafts.inspect(self.client, self.run, self.bot)
+        self.pull['draft'] = False
+        # The installation token cannot inspect the privileged bypass inventory.
+        del self.api['rulesets/10']['bypass_actors']
+        accepted = dict(self.graph, autoMergeRequest=dict(enabledBy=dict(login=self.bot)))
+        with patch.object(drafts.subprocess, 'run') as gh:
+            gh.side_effect = [Mock(returncode=0, stdout=json.dumps({'data': {'node': self.graph}})),
+                              Mock(returncode=0, stdout=json.dumps({'data': {'enablePullRequestAutoMerge':
+                                                                          {'pullRequest': accepted}}}))]
+            self.opt_in()
+            self.assertEqual(gh.call_count, 2)
+            read, write = [call.args[0] for call in gh.call_args_list]
+            self.assertIn('query=query(', read[4])
+            self.assertIn('enablePullRequestAutoMerge', write[4])
+            self.assertIn('expectedHeadOid:$head', write[4])
+            self.assertEqual(write[5:], ['-f', 'id=PR_7', '-f', 'head=' + HEAD])
+            self.assertNotRegex(write[4], r'enqueuePullRequest|\bmergePullRequest|addPullRequestReview|bypass')
+
+    def test_auto_merge_rejects_forged_actor_files_inventory_or_callback(self):
+        self.setup_inputs()
+        self.pull['draft'] = False
+        entries = self.api['git/trees/' + '1' * 40 + '?recursive=1']['tree']
+        with patch.object(drafts, 'graphql') as graphql:
+            for record, fields in [(self.pull, dict(commits=2)), (self.pull, dict(changed_files=2)),
+                                   (self.pull, dict(merge_commit_sha=HEAD)), (self.pull, dict(draft=True)),
+                                   (self.run, dict(actor=dict(self.pull['user'], id=11))),
+                                   (self.commit, dict(committer=dict(type='User', login='human', id=11))),
+                                   (self.commit['commit'], dict(message='manually edited')),
+                                   (self.commit['files'][0], dict(filename='scripts/ci/dakota_ready.py')),
+                                   (self.commit['files'][0], dict(status='renamed', previous_filename='other')),
+                                   (entries[0], dict(sha='b' * 40)), (entries[0], dict(mode='100755')),
+                                   (self.env, dict(APP_SLUG='other')), (self.env, dict(GITHUB_WORKFLOW_REF='another'))]:
+                with self.subTest(fields=fields), patch.dict(record, fields), self.assertRaises(ValueError):
+                    self.opt_in()
+            with patch.object(qualification, 'push', return_value=(123, 3)), self.assertRaisesRegex(ValueError, 'changed'):
+                self.opt_in()
+            graphql.assert_not_called()
+
+    def test_effective_queue_and_both_integration_checks_must_remain_bound(self):
+        self.setup_inputs()
+        self.pull['draft'] = False
+        rules = {r['type']: r for r in self.api['rules/branches/main']}
+        queue = rules['merge_queue']['parameters']
+        checks = rules['required_status_checks']['parameters']['required_status_checks']
+        with patch.object(drafts, 'graphql') as graphql:
+            for record, fields in [(self.api['branches/main'], dict(protected=False)),
+                                   (self.api['branches/main'], dict(commit={'sha': HEAD})),
+                                   (self.api['rulesets/10'], dict(bypass_actors=[{}])),
+                                   (self.api['rulesets/10'], dict(enforcement='evaluate')),
+                                   (queue, dict(grouping_strategy='HEADGREEN')), (queue, dict(max_entries_to_merge=2)),
+                                   (queue, dict(merge_method='SQUASH')), (queue, dict(max_entries_to_build=4)),
+                                   (rules['required_status_checks'], dict(ruleset_id=12)),
+                                   (self.env, dict(FINITE_REVIEW_APP_ID='43')),
+                                   *[(c, dict(integration_id=12)) for c in checks]]:
+                with self.subTest(fields=fields), patch.dict(record, fields), self.assertRaises(ValueError):
+                    self.opt_in()
+            graphql.assert_not_called()
+
+    def test_reviewer_and_disabled_auto_merge_never_trigger_unconditional_writes(self):
+        self.setup_inputs()
+        self.pull['draft'] = False
+        for change in (dict(isInMergeQueue=True), dict(autoMergeRequest={'enabledBy': {}}),
+                       dict(viewerCanEnableAutoMerge=False), dict(repository=dict(autoMergeAllowed=False))):
+            with patch.object(drafts, 'graphql', return_value={'node': {**self.graph, **change}}) as graphql:
+                self.opt_in()
+                graphql.assert_called_once_with(drafts.READ, 'PR_7')
+        with patch.object(drafts, 'graphql') as graphql, patch.dict(self.pull, merged=True, state='closed'):
+            self.opt_in()
+            graphql.assert_not_called()
+        for rights in (True, None):
+            with patch.object(drafts, 'graphql', return_value={'node': dict(self.graph, viewerCanMergeAsAdmin=rights)}) as graphql:
+                with self.assertRaisesRegex(ValueError, 'admin'):
+                    self.opt_in()
+                graphql.assert_called_once_with(drafts.READ, 'PR_7')
+        for field in ('headRefOid', 'baseRefOid', 'baseRefName', 'id'):
+            with patch.object(drafts, 'graphql', return_value={'node': {**self.graph, field: 'other'}}) as graphql:
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    self.opt_in()
+                graphql.assert_called_once_with(drafts.READ, 'PR_7')
+
+    def test_uncertain_mutation_only_reconciles_and_never_retries_or_approves(self):
+        self.setup_inputs()
+        self.pull['draft'] = False
+        for queued in (True, False):
+            replies = [{'node': self.graph}, None, {'node': dict(self.graph, isInMergeQueue=queued)}]
+            with patch.object(drafts, 'graphql', side_effect=replies) as graphql:
+                self.opt_in()
+                self.assertEqual([call.args[0] for call in graphql.call_args_list],
+                                 [drafts.READ, drafts.ENABLE, drafts.READ])
+        replies = [{'node': self.graph}, {'enablePullRequestAutoMerge': {'pullRequest': dict(self.graph, headRefOid=TARGET)}}]
+        with patch.object(drafts, 'graphql', side_effect=replies) as graphql:
+            with self.assertRaisesRegex(ValueError, 'changed'):
+                self.opt_in()
+            self.assertEqual(graphql.call_count, 2)
 
     def test_queue_requires_positive_routing_and_completed_runtime_contracts(self):
         needs = {'impact': {'outputs': {'qualification': 'true'}}, 'checks': {'result': 'success'}}
@@ -434,13 +572,31 @@ class Qualification(unittest.TestCase):
         self.assertEqual(policy[True], {'workflow_run': dict(workflows=[producer['name']],
                                                            branches=['fix/dakota-qualification/**'], types=['completed'])})
         self.assertEqual(policy['permissions'], {})
-        self.assertNotIn('secrets.', json.dumps(policy))
-        for key, job in policy['jobs'].items():
+        self.assertEqual(set(policy['jobs']), {'verify', 'ready', 'queue'})
+        for key in ('verify', 'ready'):
+            job = policy['jobs'][key]
+            self.assertNotIn('secrets.', json.dumps(job))
             self.assertEqual(job['permissions'], {'actions': 'read', 'contents': 'read',
                                                  'pull-requests': 'write' if key == 'ready' else 'read'})
             checkout, operation = job['steps']
             self.assertEqual(checkout['with'], {'ref': '${{ github.sha }}', 'persist-credentials': False})
             self.assertEqual(operation['run'], 'python3 scripts/ci/dakota_ready.py ' + key)
+        queue = policy['jobs']['queue']
+        self.assertEqual(queue['needs'], ['verify', 'ready'])
+        self.assertIn("needs.verify.outputs.eligible == 'true'", queue['if'])
+        self.assertIn("needs.ready.outputs.requested == 'true'", queue['if'])
+        self.assertIn("github.ref == 'refs/heads/main' && github.ref_protected", queue['if'])
+        self.assertEqual(queue['permissions'], {'contents': 'read'})
+        _, checkout, setup, token, operation = queue['steps']
+        self.assertEqual(checkout['with'], {'ref': '${{ github.sha }}', 'persist-credentials': False})
+        self.assertEqual(setup['with'], {'job-profile': 'controller', 'cache-mode': 'none'})
+        self.assertEqual(token['uses'], '$/.github/actions/review-app-token')
+        self.assertEqual(yaml.safe_load(token['with']['permissions']),
+                         {'actions': 'read', 'contents': 'write', 'pull-requests': 'write'})
+        self.assertEqual(operation['run'], 'python3 scripts/ci/dakota_ready.py queue')
+        self.assertEqual(operation['env']['GH_TOKEN'], '${{ steps.queue-token.outputs.token }}')
+        self.assertEqual(operation['env']['VERIFIED_TARGET'], '${{ needs.verify.outputs.target }}')
+        self.assertNotIn('download-artifact', str(queue))
 
 
 if __name__ == '__main__':

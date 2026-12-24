@@ -57,6 +57,105 @@ class StableImageTests(unittest.TestCase):
                                             'target_commitish': 'testing'},
                 f'{REPO}/commits/{self.tag}': {'sha': self.revision}}[endpoint]
 
+    def hosted(self, **changes):
+        return patch.dict(os.environ, dict({
+            'GITHUB_WORKFLOW_REF': 'closure-labs/finite/.github/workflows/update-bluefin.yml@refs/heads/main',
+            'GITHUB_REF': 'refs/heads/main', 'GITHUB_REF_PROTECTED': 'true', 'GITHUB_ACTIONS': 'true',
+            'GITHUB_REPOSITORY': 'closure-labs/finite', 'GITHUB_REPOSITORY_ID': '1293375784',
+            'GITHUB_EVENT_NAME': 'schedule', 'GITHUB_OUTPUT': str(self.root / 'output'),
+            'FINITE_DAKOTA_METADATA_TOKEN': 'fixture-read-only',
+        }, **changes), clear=True)
+
+    def test_discovery_and_reverification_isolate_the_github_token(self):
+        workflow = yaml.safe_load((ROOT / '.github/workflows/update-bluefin.yml').read_text())
+        for name, consumer in [('dakota', 'resolve'), ('dakota-proposal', 'refresh')]:
+            job = workflow['jobs'][name]
+            self.assertIn('github.ref_protected', job['if'])
+            self.assertEqual(set(job.get('permissions', workflow['permissions']).values()), {'read'})
+            steps = job['steps']
+            lookup, = [step for step in steps if 'FINITE_DAKOTA_METADATA_TOKEN' in str(step)]
+            self.assertEqual(lookup['id'], 'metadata')
+            self.assertEqual(lookup['env'], {'FINITE_DAKOTA_METADATA_TOKEN': '${{ github.token }}'})
+            self.assertEqual(lookup['run'], 'python3 -E -s -B scripts/ci/dakota_upstream.py')
+            check = steps[steps.index(lookup) + 1]
+            self.assertEqual(check['id'], consumer)
+            self.assertEqual(check.get('if'), lookup.get('if'))
+            self.assertNotIn('github.token', str(check))
+            for field in ('release', 'revision'):
+                self.assertEqual(check['env']['FINITE_DAKOTA_' + field.upper()],
+                                 '${{ steps.metadata.outputs.' + field + ' }}')
+
+        def gh(argv, *, env, timeout, **kwargs):
+            self.assertNotIn('FINITE_DAKOTA_METADATA_TOKEN', os.environ)
+            self.assertNotIn('fixture-read-only', str(argv))
+            self.assertEqual(argv[:5], ['gh', 'api', '--method', 'GET', '--include'])
+            self.assertLessEqual(timeout, 30)
+            self.assertEqual(env['GH_TOKEN'], 'fixture-read-only')
+            self.assertEqual(env['GH_HOST'], 'github.com')
+            self.assertEqual(env['GH_CONFIG_DIR'], env['HOME'])
+            self.assertNotIn('GH_DEBUG', env)
+            self.assertNotIn('GITHUB_TOKEN', env)
+            value = self.read(argv[-1])
+            return subprocess.CompletedProcess(argv, 0, 'HTTP/2 200 OK\n\n' + json.dumps(value))
+
+        for event in ('schedule', 'workflow_dispatch'):
+            out = self.root / 'output'
+            out.unlink(missing_ok=True)
+            with (self.hosted(GITHUB_EVENT_NAME=event, GH_HOST='other', GH_DEBUG='api', GITHUB_TOKEN='other'),
+                  patch.object(subprocess, 'run', side_effect=gh) as command):
+                upstream.workflow_metadata()
+                self.assertEqual(command.call_count, 2)
+                self.assertNotIn('FINITE_DAKOTA_METADATA_TOKEN', os.environ)
+                self.assertEqual(out.read_text(), f'release={self.tag}\nrevision={self.revision}\n')
+                os.environ.update(FINITE_DAKOTA_RELEASE=self.tag, FINITE_DAKOTA_REVISION=self.revision)
+                with patch.object(subprocess, 'check_output', return_value=json.dumps(self.proof)) as verify:
+                    upstream.observe(self.root, self.inspect)
+                self.assertEqual(command.call_count, 2)
+                self.assertEqual(verify.call_args.args[0][-1], self.revision)
+
+    def test_credential_is_never_used_for_another_ref_workflow_event_or_endpoint(self):
+        for change in (dict(GITHUB_WORKFLOW_REF='other'), dict(GITHUB_ACTIONS='false'), dict(GITHUB_EVENT_NAME='push'),
+                       dict(GITHUB_REF='refs/heads/topic'), dict(GITHUB_REF_PROTECTED='false'),
+                       dict(GITHUB_REPOSITORY='other/finite'), dict(GITHUB_REPOSITORY_ID='1'),
+                       dict(FINITE_DAKOTA_METADATA_TOKEN='')):
+            with self.hosted(**change), patch.object(subprocess, 'run') as command:
+                with self.assertRaises(ValueError):
+                    upstream.workflow_metadata()
+                command.assert_not_called()
+                self.assertNotIn('FINITE_DAKOTA_METADATA_TOKEN', os.environ)
+        for endpoint in ('repos/other/dakota/releases/latest', f'{REPO}/actions/runs',
+                         f'{REPO}/commits/main', f'{REPO}/commits/{self.tag}?extra'):
+            with (self.hosted(), patch.object(subprocess, 'run') as command,
+                  patch.object(upstream, 'stable_release', side_effect=lambda read: read(endpoint)),
+                  self.assertRaisesRegex(ValueError, 'endpoint')):
+                upstream.workflow_metadata()
+            command.assert_not_called()
+
+    def test_errors_do_not_fall_back_or_authorize_unverified_step_outputs(self):
+        api = upstream.github_api
+        with self.hosted(), patch.object(api, 'get_json', side_effect=api.GitHubReadError('limited')) as get:
+            with self.assertRaises(api.GitHubReadError):
+                upstream.workflow_metadata()
+            get.assert_called_once()
+            self.assertFalse((self.root / 'output').exists())
+        for changes in ({}, {'FINITE_DAKOTA_RELEASE': self.tag},
+                        {'FINITE_DAKOTA_RELEASE': 'testing', 'FINITE_DAKOTA_REVISION': self.revision},
+                        {'FINITE_DAKOTA_RELEASE': self.tag, 'FINITE_DAKOTA_REVISION': 'main'}):
+            with self.hosted(**changes), patch.object(api, 'get_json') as get:
+                del os.environ['FINITE_DAKOTA_METADATA_TOKEN']
+                with self.assertRaises(ValueError):
+                    upstream.observe(self.root, self.inspect)
+                self.inspect.assert_not_called()
+                get.assert_not_called()
+
+    def test_local_metadata_uses_the_public_reader_even_if_gh_is_configured(self):
+        with (patch.dict(os.environ, {'GH_TOKEN': 'fixture'}, clear=True),
+              patch.object(upstream.github_api, 'get_json',
+                           side_effect=lambda endpoint, **options: self.read(endpoint)) as get):
+            self.assertEqual(upstream.release_for_observation(), (self.tag, self.revision))
+            self.assertEqual(get.call_args_list, [call(f'{REPO}/releases/latest', public=True),
+                                                  call(f'{REPO}/commits/{self.tag}', public=True)])
+
     def test_hotfix_emits_warning_and_leaves_pins_unchanged(self):
         digest = 'sha256:' + hashlib.sha256(b'hotfix').hexdigest()
         with patch.object(subprocess, 'check_output', return_value=json.dumps(self.proof)) as verify, \
