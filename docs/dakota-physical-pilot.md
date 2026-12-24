@@ -42,12 +42,13 @@ authority** reports `Eligible human approval verified for governed changes.`
 before queueing. A successful check that says no review was required cannot
 authorize publication. Manual runs on `main` provide validation only.
 
-The [queue check](../scripts/ci/dakota_preflight.py) requires one successful
-push run on the exact branch and head. It checks the current attempt, the
-provider and packaging jobs, five small receipt archives, the live pilot
-and ISO upload metadata, and every qualification input in the assembled
-merge. It fails immediately if the VMs are still running. Requeue after
-success. If inputs changed, evidence expired or the push is ambiguous,
+Before setting up Nix, the [queue check](../scripts/ci/dakota_preflight.py)
+requires one successful qualification push on the exact branch and head.
+If the VMs are still running, wait for packaging to finish and requeue the
+same approved head. After the source checks, the final gate checks the
+current attempt again, verifies the provider, security and packaging
+receipts, and compares the ISO upload and assembled qualification inputs.
+If inputs changed, evidence expired or the push is ambiguous,
 push a fresh commit based on current `main` and repeat qualification and
 review. The publisher independently verifies the full ISO bytes.
 

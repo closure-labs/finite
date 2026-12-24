@@ -107,5 +107,5 @@ def route(api, pull, paths, group, *, route_only=False):
             f"refs/heads/gh-readonly-queue/main/pr-{pull['number']}-{parent}",
             'Expected the exact single-PR candidate queue branch')
     if route_only:
-        return {'required': True}
+        return {'required': True, 'head': pull['head']['sha'], 'branch': branch}
     return verify(Reader(api), pull, group['head_sha'], parent)

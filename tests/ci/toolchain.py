@@ -144,7 +144,7 @@ class Toolchain(unittest.TestCase):
         self.assertFalse((ROOT / '.github/workflows/update-kernel.yml').exists())
         self.assertFalse((ROOT / 'sources/kernel-next.json').exists())
 
-    def test_source_proof_lookup_gets_a_step_scoped_read_only_native_token(self):
+    def test_source_proof_and_queue_metadata_use_separate_step_scoped_read_tokens(self):
         workflow = yaml.safe_load((ROOT / '.github/workflows/build.yml').read_text())
         checks = workflow['jobs']['checks']
         self.assertEqual(checks['permissions'], {'contents': 'read', 'actions': 'read'})
@@ -152,8 +152,14 @@ class Toolchain(unittest.TestCase):
         self.assertEqual(command['env']['GH_TOKEN'], "${{ github.repository == 'closure-labs/finite' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.token || '' }}")
         self.assertNotIn('GH_TOKEN', workflow.get('env', {}))
         self.assertNotIn('GH_TOKEN', checks.get('env', {}))
+        early = next(s for s in checks['steps'] if s.get('run') == 'python3 scripts/ci/validation-preflight.py --check-producer')
+        self.assertEqual(early['if'], "github.event_name == 'merge_group' && needs.impact.outputs.qualification == 'true'")
+        self.assertEqual(early['env'], {'GH_TOKEN': '${{ github.token }}',
+                                        'QUALIFICATION_SOURCE': '${{ needs.impact.outputs.qualification-source }}'})
+        setup = next(s for s in checks['steps'] if s.get('uses') == '$/.github/actions/setup-nix')
+        self.assertLess(checks['steps'].index(early), checks['steps'].index(setup))
         for step in checks['steps']:
-            if step is not command:
+            if step is not command and step is not early:
                 self.assertNotIn('GH_TOKEN', step.get('env', {}))
 
 

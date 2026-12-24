@@ -54,6 +54,7 @@ jobs:
       pull-requests: read
     outputs:
       qualification: ${{ steps.preflight.outputs.qualification }}
+      qualification-source: ${{ steps.preflight.outputs.source }}
       checks: ${{ steps.impact.outputs.checks }}
       nix: ${{ steps.impact.outputs.nix }}
       profiles: ${{ steps.impact.outputs.profiles }}
@@ -111,6 +112,12 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Require a successful qualification push before queue Nix setup
+        if: github.event_name == 'merge_group' && needs.impact.outputs.qualification == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QUALIFICATION_SOURCE: ${{ needs.impact.outputs.qualification-source }}
+        run: python3 scripts/ci/validation-preflight.py --check-producer
       - uses: $/.github/actions/setup-nix
         with:
           job-profile: checks
