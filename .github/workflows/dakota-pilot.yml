@@ -267,5 +267,5 @@ jobs:
             echo '1. Run **Promote the qualified Finite GNOME bootc origin** and wait for signed promotion to succeed.'
             echo '2. Run **Publish or withdraw Finite GNOME ISO** with operation=publish.'
             echo
-            echo 'Record a hardware pass on the resulting PR and close it. Merging that PR withdraws the ISO.'
+            echo 'Use the cutover issue for physical results. Merging a separate withdrawal PR withdraws the ISO.'
           } >>"$GITHUB_STEP_SUMMARY"

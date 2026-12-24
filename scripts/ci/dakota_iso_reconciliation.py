@@ -20,7 +20,7 @@ PREFIX = 'automation/decision-dakota-iso-'
 LEDGER = 'automation/decisions/dakota-iso/'
 PATH = re.compile(re.escape(LEDGER) + r'[0-9a-f]{64}\.json')
 HASH = re.compile(r'[0-9a-f]{64}')
-TAG = re.compile(r'finite-gnome-pilot-[1-9][0-9]*-[1-9][0-9]*')
+TAG = re.compile(r'finite-gnome-pilot-[1-9][0-9]*-[1-9][0-9]*|v[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]*(?:-rc\.1)?')
 SHA = decisions.authority.SHA
 
 
@@ -50,19 +50,13 @@ def inspect_pull(pull, bot, branch):
 def proposal_body(payload, head):
     tag = payload['tag']
     return '\n'.join([
-        'The protected pipeline published this hosted-qualified Finite GNOME physical pilot.',
+        '**Merging this PR withdraws the exact public ISO.**',
         '',
-        f'- [Exact pilot release](https://github.com/{REPOSITORY}/releases/tag/{tag})',
+        f'- [Exact release](https://github.com/{REPOSITORY}/releases/tag/{tag})',
         f'- ISO SHA-256 `{payload["isoSha256"]}`',
         f'- [Hosted qualification](https://github.com/{REPOSITORY}/actions/runs/{payload["producerRun"]})',
-        f'- [Hardware checks](https://github.com/{REPOSITORY}/blob/main/docs/dakota-physical-pilot.md#record-the-result)',
         '',
-        'On the authorized spare, verify the signed Type #1 boot, Secure Boot, TPM unlock and recovery unlock.',
-        'Verify that two ordinary users can access the shared Nix store across the update and rollback.',
-        'Keep the recovery key out of review evidence.',
-        'If the hardware check passes, record the result here and close the PR.',
-        '',
-        'If the hardware test fails and this installer must be withdrawn, submit a GitHub pull request review',
+        'To request withdrawal, submit a GitHub pull request review',
         'with **Comment** selected and only the exact command below.',
         'A current closure-labs/super-admins member with maintain or admin access must submit it.',
         '',
@@ -77,10 +71,10 @@ def propose(tag, bot, client):
     from dakota_release_transport import live_publication, validate_publication
 
     if not matches(TAG, tag):
-        raise ValueError('Expected an exact Finite GNOME pilot release tag')
+        raise ValueError('Expected an exact Finite ISO release tag')
     payload = read_attested_publication(client, tag)
     if payload is None:
-        raise ValueError('Expected an attested public Finite GNOME pilot release')
+        raise ValueError('Expected an attested public Finite ISO release')
     validate_publication(payload)
     if payload['tag'] != tag:
         raise ValueError('Attested Dakota publication is for another tag')
@@ -93,15 +87,19 @@ def propose(tag, bot, client):
     pulls = decisions.collection(f'repos/{REPOSITORY}/pulls?state=all&head=closure-labs:{branch}')
     if pulls:
         existing, = pulls
+        if not positive(existing.get('number')):
+            raise ValueError('Invalid withdrawal proposal number')
         pull = client.api(f'pulls/{existing["number"]}')
         head = inspect_pull(pull, bot, branch)
+        if pull['number'] != existing['number']:
+            raise ValueError('Unexpected Dakota withdrawal PR number')
     else:
         decisions.proposal_branch(proposal, path, branch)
         head = client.api('git/ref/heads/' + branch)['object']['sha']
         if not matches(SHA, head):
             raise ValueError('Dakota withdrawal branch lacks an immutable head')
         pull = client.api('pulls', 'POST', {
-            'title': 'Check hardware for ' + tag,
+            'title': 'Withdraw Finite ISO ' + tag,
             'head': branch, 'base': 'main', 'body': proposal_body(payload, head), 'draft': False,
         })
         if inspect_pull(pull, bot, branch) != head:
@@ -112,7 +110,23 @@ def propose(tag, bot, client):
             or files[0].get('previous_filename')
             or canonical_hash(decisions.authority.document_at(decisions.api, REPOSITORY, path, head)) != identity):
         raise ValueError('Dakota withdrawal must contain only the exact immutable decision')
-    if pull['state'] == 'open' and not pull.get('auto_merge'):
+    if pull['state'] == 'closed':
+        if pull.get('merged') is not False:
+            raise ValueError('Withdrawal already merged. Retry revoke with its exact PR number')
+        # A previously closed hardware PR is also the unique withdrawal record.
+        # Restore only this authenticated head. Never replace a changed branch.
+        reference = 'refs/heads/' + branch
+        ref = client.api('git/ref/heads/' + branch, missing=True)
+        if ref is None:
+            ref = client.api('git/refs', 'POST', {'ref': reference, 'sha': head})
+        if ref.get('ref') != reference or ref.get('object', {}).get('sha') != head:
+            raise ValueError('Closed withdrawal branch differs from the verified PR')
+        pull = client.api(f'pulls/{number}', 'PATCH', {
+            'state': 'open', 'title': 'Withdraw Finite ISO ' + tag, 'body': proposal_body(payload, head),
+        })
+        if (inspect_pull(pull, bot, branch) != head or pull['number'] != number or pull['state'] != 'open'):
+            raise ValueError('Withdrawal PR changed while reopening')
+    if not pull.get('auto_merge'):
         subprocess.run(['gh', 'pr', 'merge', str(number), '--auto', '--match-head-commit', head,
                         '--repo', REPOSITORY], check=True, timeout=60)
     return {'status': 'proposal-' + pull['state'], 'pullRequest': number, 'releaseId': payload['releaseId']}
@@ -136,7 +150,7 @@ def review_after_publication(authority, release):
         raise ValueError('Dakota withdrawal requires publication and review timestamps')
     time_format = '%Y-%m-%dT%H:%M:%SZ'
     if datetime.strptime(reviewed, time_format) < datetime.strptime(published, time_format):
-        raise ValueError('The Dakota hardware response predates publication')
+        raise ValueError('The Dakota withdrawal response predates publication')
 
 
 def revoke(number, bot, client, delete_client):
@@ -221,7 +235,7 @@ def main():
     decisions.authority.validate_context(REPOSITORY, bot)
     event = os.environ.get('GITHUB_EVENT_NAME')
     if args.operation == 'propose':
-        if event != 'workflow_dispatch':
+        if event != 'workflow_dispatch' or os.environ.get('GITHUB_REF_PROTECTED') != 'true':
             raise ValueError('Dakota proposal requires its protected main dispatch')
         result = propose(args.tag, bot, GitHubClient(REPOSITORY))
     else:
