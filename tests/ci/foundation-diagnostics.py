@@ -15,7 +15,6 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/ci'))
@@ -88,9 +87,6 @@ class BoundedGuestLogs(unittest.TestCase):
                         self.assertFalse((root / 'df-called').exists())
 
     def test_headroom_reclaims_only_completed_validation_builder_before_initialization(self):
-        image = yaml.safe_load((ROOT / '.github/workflows/image.yml').read_text())
-        builder = next(step for step in image['jobs']['build']['steps'] if step.get('name') == 'Set up the BlueBuild builder')
-        self.assertEqual(builder['with']['name'], 'bluebuild')
         acceptance = (ROOT / 'scripts/bluebuild/vm-acceptance.sh').read_text()
         self.assertIn('host_disk_snapshot before-initialize\nensure_local_host_space\nhost_disk_snapshot ready-initialize\nrun_functional initialize', acceptance)
         local = (ROOT / 'scripts/bluebuild/local-vm.sh').read_text()

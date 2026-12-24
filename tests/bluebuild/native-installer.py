@@ -789,11 +789,9 @@ class Media(unittest.TestCase):
         self.assertEqual(build['permissions'], {'contents': 'read'})
         triggers = build.get('on', build.get(True))
         self.assertNotIn('schedule', triggers)
-        inputs = triggers['workflow_dispatch']['inputs']
-        self.assertNotIn('graphical_unlock', inputs)
-        self.assertTrue({'finite-native', 'finite-native-dev'}.isdisjoint(inputs['target']['options']))
+        self.assertIsNone(triggers['workflow_dispatch'])
         self.assertFalse(any(name.startswith('native-') for name in build['jobs']))
-        self.assertNotIn('native_channel', build['jobs']['checks']['outputs'])
+        self.assertNotIn('outputs', build['jobs']['checks'])
 
         # GNOME still signs its UKI on protected main. No other workflow
         # should resolve the boot key or sign a Native image.

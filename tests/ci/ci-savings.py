@@ -89,24 +89,6 @@ class Savings(unittest.TestCase):
         self.assertTrue(audit['continue-on-error'])
         self.assertEqual(steps[-1]['if'], 'always()')
 
-    def test_signer_never_receives_full_products_and_keeps_environment_gate(self):
-        jobs = workflow('build')['jobs']
-        data = {role: jobs['release-' + role] for role in ('prepare', 'sign', 'publish')}
-        self.assertEqual(data['sign']['environment'], 'release')
-        request = [s for s in data['prepare']['steps'] if s.get('uses', '').startswith('actions/upload-artifact@')]
-        self.assertEqual(len(request), 3, 'Preparation retains identity, signing evidence and failure diagnostics')
-        self.assertEqual(request[1]['with']['path'], '.bluebuild/release-signing-request/')
-        self.assertEqual(request[2]['if'], 'failure()')
-        self.assertNotIn('/signed/', request[2]['with']['path'])
-        self.assertNotIn('/transport/', request[2]['with']['path'])
-        for phase in ('sign', 'publish'):
-            download = next(s for s in data[phase]['steps'] if ' download ' in s.get('run', ''))
-            self.assertIn('--metadata-only', download['run'])
-            self.assertEqual(download['env']['ARTIFACT_READ_TOKEN'], '${{ github.token }}')
-        signing = next(s for s in data['sign']['steps'] if 'release-signing --' in s.get('run', ''))
-        self.assertIn('--metadata-only', signing['run'])
-        self.assertTrue(any(' check --metadata-only ' in s.get('run', '') for s in data['sign']['steps']))
-
     def test_bounded_cache_does_not_repack_per_source_revision_or_allow_pr_writes(self):
         action = yaml.safe_load((ROOT / '.github/actions/setup-nix/action.yml').read_text())
         cache = next(s for s in action['runs']['steps'] if s.get('id') == 'store-cache')['with']
@@ -166,7 +148,7 @@ class Savings(unittest.TestCase):
             "github.event.workflow_run.display_title != 'Build Finite [target:finite-native]' && "
             "github.event.workflow_run.display_title != 'Build Finite [target:finite-native-dev]' && "
             "github.event.workflow_run.display_title != 'Build Finite [target:checks-only]'))"))
-        self.assertIn("format(' [target:{0}]', inputs.target)", workflow('build')['run-name'])
+        self.assertIn("Build Finite [target:checks-only]", workflow('build')['run-name'])
         self.assertEqual(cleanup['steps'][-1]['run'], 'python3 scripts/bluebuild/prune-qualified-isos.py --apply')
 
     def test_v2_fallback_is_retired_only_after_two_bounded_dependency_generations(self):

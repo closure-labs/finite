@@ -1,6 +1,6 @@
 name: Build Finite
-run-name: >-
-  Build Finite${{ inputs.target && format(' [target:{0}]', inputs.target) || '' }}
+# Preserve the exact no-scan title consumed by historical audit and withdrawal callbacks.
+run-name: ${{ github.event_name == 'workflow_dispatch' && 'Build Finite [target:checks-only]' || 'Build Finite' }}
 
 on:
   pull_request:
@@ -11,34 +11,6 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      target:
-        description: Run checks, validate one Vintage image off main, or recover an existing candidate or pair on main
-        type: choice
-        default: checks-only
-        options: [checks-only, finite-vintage-pair, finite-vintage, finite-vintage-dev]
-      resume_run:
-        description: Original trusted main build run for an existing candidate (requires target and resume_digest)
-        type: string
-        default: ""
-      resume_digest:
-        description: Exact sha256 candidate digest to requalify without rebuilding
-        type: string
-        default: ""
-      diagnostic_security:
-        description: Scan the selected unpublished validation image on this branch; no release clearance
-        type: boolean
-        default: false
-      qualify:
-        description: Force fresh Secure Boot tests on resume, or boot one unpublished channel in a branch VM
-        type: boolean
-        default: false
-      proposal_hash:
-        description: With finite-vintage-pair, publish or resume an approved release manifest on main
-        type: string
-      packet_ref:
-        description: Optional exact recovery packet for the selected release proposal
-        type: string
 
 # Bootstrap public options; setup-nix resolves them through SecretSpec.
 env:
@@ -48,7 +20,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.event_name == 'pull_request_review' && format('finite-review-{0}', github.run_id) || github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && format('finite-main-{0}-{1}-{2}', github.sha, github.event_name, inputs.proposal_hash || inputs.target || 'checks-only') || format('finite-validation-{0}-{1}', github.ref, github.event_name == 'workflow_dispatch' && (inputs.diagnostic_security || inputs.qualify) && inputs.target || 'all') }}
+  group: >-
+    ${{ github.event_name == 'pull_request_review' && format('finite-review-{0}', github.run_id) ||
+        github.ref == 'refs/heads/main' && github.event_name != 'pull_request' &&
+        format('finite-main-{0}-{1}', github.sha, github.event_name) ||
+        format('finite-validation-{0}-{1}', github.ref, github.event_name) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
 jobs:
@@ -78,10 +54,9 @@ jobs:
       pull-requests: read
     outputs:
       qualification: ${{ steps.preflight.outputs.qualification }}
-      proposal: ${{ steps.target.outputs.proposal }}
-      checks: ${{ steps.target.outputs.checks || steps.impact.outputs.checks }}
-      nix: ${{ steps.target.outputs.nix || steps.impact.outputs.nix }}
-      profiles: ${{ steps.target.outputs.profiles || steps.impact.outputs.profiles }}
+      checks: ${{ steps.impact.outputs.checks }}
+      nix: ${{ steps.impact.outputs.nix }}
+      profiles: ${{ steps.impact.outputs.profiles }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -100,19 +75,7 @@ jobs:
             echo 'Build Finite rejects workflow dispatches by bot accounts' >&2
             exit 2
           fi
-      - name: Validate manual channel selection
-        id: target
-        env:
-          RELEASE_TARGET: ${{ inputs.target || 'checks-only' }}
-          PROPOSAL_HASH: ${{ inputs.proposal_hash }}
-          PACKET_REF: ${{ inputs.packet_ref }}
-          FORCE_QUALIFY: ${{ inputs.qualify || false }}
-          RESUME_RUN: ${{ inputs.resume_run || '' }}
-          RESUME_DIGEST: ${{ inputs.resume_digest || '' }}
-          DIAGNOSTIC_SECURITY: ${{ inputs.diagnostic_security || false }}
-        run: python3 scripts/ci/release-selection.py
       - id: impact
-        if: steps.target.outputs.selected != 'true'
         run: python3 scripts/ci/impact.py
 
   docs:
@@ -143,9 +106,6 @@ jobs:
       # PR checks execute the merge checkout; native run/artifact identity names
       # the PR head. Retain both instead of misjoining their observations.
       FINITE_OBSERVATION_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
-    outputs:
-      images: ${{ steps.selection.outputs.images }}
-      matrix: ${{ steps.selection.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -160,14 +120,6 @@ jobs:
           # existing read-only capability on the consuming step.
           GH_TOKEN: ${{ github.repository == 'closure-labs/finite' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.token || '' }}
         run: python3 scripts/ci/nix-checks.py
-      # Only branch validation and exact candidate recovery select an image.
-      - name: Format the manual Vintage image matrix
-        if: github.event_name == 'workflow_dispatch'
-        id: selection
-        env:
-          IMPACT: ${{ toJSON(needs.impact.outputs) }}
-        run: python3 scripts/ci/payloads.py
-
       - name: Retain Nix setup and check observations including failures
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -181,128 +133,11 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  payload:
-    name: Stage shared image payload
-    needs: [impact, docs, checks]
-    if: >-
-      needs.checks.outputs.images == 'true' && github.event_name == 'workflow_dispatch' &&
-      startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main' &&
-      (inputs.target == 'finite-vintage' || inputs.target == 'finite-vintage-dev') &&
-      (inputs.resume_run || '') == '' && (inputs.resume_digest || '') == ''
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      actions: read
-    outputs:
-      artifact_id: ${{ steps.materialize.outputs.artifact-id }}
-      sha256: ${{ steps.materialize.outputs.sha256 }}
-      revision: ${{ steps.materialize.outputs.revision }}
-      run: ${{ steps.materialize.outputs.run }}
-      attempt: ${{ steps.materialize.outputs.attempt }}
-    steps:
-      - name: Monitor hosted runner (Community)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
-        with:
-          egress-policy: audit
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: $/.github/actions/setup-nix
-        with:
-          job-profile: image
-      - name: Materialize the shared image payload
-        id: materialize
-        uses: $/.github/actions/materialize-image-payload
-        with:
-          reuse: ${{ vars.FINITE_PAYLOAD_REUSE || 'on' }}
-      - name: Retain payload build and archive measurements
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: payload-observations-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            .bluebuild/ci-timings.jsonl
-            .bluebuild/nix-setup.json
-            .bluebuild/payload-archive.json
-            .bluebuild/payload-drv
-            .bluebuild/payload-path
-            .bluebuild/payload-cache.json
-          include-hidden-files: true
-          if-no-files-found: ignore
-          retention-days: 14
-
-  images:
-    name: Validate (${{ matrix.profile }})
-    needs: [impact, docs, checks, payload]
-    # An explicitly dispatched branch build can diagnose an unpublished image.
-    if: >-
-      github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/') &&
-      github.ref != 'refs/heads/main' && needs.checks.outputs.images == 'true' && needs.payload.result == 'success'
-    permissions:
-      contents: read
-      pull-requests: read
-      packages: read
-      actions: read
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.checks.outputs.matrix || '{"include":[]}') }}
-    uses: $/.github/workflows/image.yml
-    with:
-      profile: ${{ matrix.profile }}
-      channel: ${{ matrix.channel }}
-      publish: false
-      vm_validation: >-
-        ${{ github.repository == 'closure-labs/finite' && startsWith(github.ref, 'refs/heads/') && inputs.qualify &&
-            ((inputs.target == 'finite-vintage' && matrix.channel == 'finite') ||
-             (inputs.target == 'finite-vintage-dev' && matrix.channel == 'finite-dev')) }}
-      force_qualification: ${{ inputs.qualify || false }}
-      diagnostic_security: ${{ inputs.diagnostic_security || false }}
-      payload_artifact_id: ${{ needs.payload.outputs.artifact_id }}
-      payload_sha256: ${{ needs.payload.outputs.sha256 }}
-      payload_revision: ${{ needs.payload.outputs.revision }}
-      payload_run: ${{ needs.payload.outputs.run }}
-      payload_attempt: ${{ needs.payload.outputs.attempt }}
-
-  publish:
-    name: Publish (${{ matrix.profile }})
-    needs: [impact, docs, checks, payload]
-    # Explicit status handling permits a successful carried candidate resume
-    # without a new payload, while every real prerequisite remains required.
-    if: >-
-      ${{ !cancelled() && needs.impact.result == 'success' && needs.docs.result == 'success' &&
-          needs.checks.result == 'success' && needs.checks.outputs.images == 'true' &&
-          github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
-          github.event_name == 'workflow_dispatch' &&
-          (inputs.target == 'finite-vintage' || inputs.target == 'finite-vintage-dev') &&
-          needs.payload.result == 'skipped' && inputs.resume_run != '' && inputs.resume_digest != '' }}
-    permissions:
-      contents: read
-      packages: write
-      id-token: write
-      attestations: write
-      actions: read
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.checks.outputs.matrix || '{"include":[]}') }}
-    uses: $/.github/workflows/publication.yml
-    secrets:
-      DECIDER_KEY: ${{ secrets.DECIDER_KEY }}
-      DECIDER_CLIENT: ${{ secrets.DECIDER_CLIENT }}
-      COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
-      COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
-    with:
-      profile: ${{ matrix.profile }}
-      channel: ${{ matrix.channel }}
-      force_qualification: ${{ inputs.qualify || false }}
-      resume_run: ${{ inputs.resume_run || '' }}
-      resume_digest: ${{ inputs.resume_digest || '' }}
-
   gate:
     # A skipped review job must never satisfy the required CI gate context.
     name: ${{ github.event_name == 'pull_request_review' && 'Review event (no source gate)' || 'CI gate' }}
     if: always() && github.event_name != 'pull_request_review'
-    needs: [impact, docs, checks, payload, images, publish, repository-secrets]
+    needs: [impact, docs, checks, repository-secrets]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -311,8 +146,6 @@ jobs:
       actions: read
     env:
       NEEDS: ${{ toJSON(needs) }}
-      TRUSTED_PUBLICATION: ${{ github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}
-      RESUME_CANDIDATE: ${{ inputs.resume_run != '' && inputs.resume_digest != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -326,375 +159,3 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
         run: python3 scripts/ci/validation-preflight.py --verify-qualification
-
-  release-prepare:
-    name: Publish release / prepare
-    needs: [impact, gate]
-    outputs:
-      recovered_signed: ${{ steps.prepare.outputs.recovered_signed }}
-      proposal_hash: ${{ steps.prepare.outputs.proposal_hash }}
-    if: >-
-      ${{ !cancelled() && github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
-      github.event_name == 'workflow_dispatch' && inputs.target == 'finite-vintage-pair' &&
-      inputs.proposal_hash != '' &&
-      needs.impact.result == 'success' && needs.gate.result == 'success' &&
-      needs.impact.outputs.proposal == inputs.proposal_hash }}
-    concurrency:
-      group: finite-release-prepare-${{ needs.impact.outputs.proposal }}
-      cancel-in-progress: false
-    env:
-      FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 240
-    permissions:
-      contents: read
-      actions: read
-      packages: read
-    steps:
-      - name: Monitor hosted runner
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
-        with:
-          egress-policy: audit
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
-        with:
-          skip-if-available: "80G"
-      - uses: $/.github/actions/setup-nix
-        with:
-          job-profile: controller
-      - name: Realize pinned release tools before authority credentials
-        run: nix develop --file lib/ci-tools.nix release --command true
-      - name: Create repository-scoped authority token
-        id: initial-authority-token
-        uses: $/.github/actions/review-app-token
-        with:
-          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
-          private-key: ${{ secrets.DECIDER_KEY }}
-          reason: Finite release authority verification
-          permissions: |
-            administration: read
-            members: read
-            actions: read
-            contents: read
-            pull-requests: read
-      - name: Record publisher correlation before expensive preparation
-        env:
-          GH_TOKEN: ${{ steps.initial-authority-token.outputs.token }}
-          PROPOSAL_HASH: ${{ needs.impact.outputs.proposal }}
-        run: nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/execute-release-set.py identity --proposal-hash "$PROPOSAL_HASH"
-      - name: Retain native publisher identity
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-execution-identity-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .bluebuild/release-execution-identity.json
-          if-no-files-found: error
-          retention-days: 90
-      - name: Stage the approved release evidence
-        id: stage
-        env:
-          GH_TOKEN: ${{ steps.initial-authority-token.outputs.token }}
-          ARTIFACT_READ_TOKEN: ${{ github.token }}
-          REGISTRY_TOKEN: ${{ github.token }}
-          PROPOSAL_HASH: ${{ needs.impact.outputs.proposal }}
-          PACKET_REF: ${{ inputs.packet_ref }}
-        run: |
-          nix develop --file lib/ci-tools.nix release --command bash <<'PREPARE'
-          set -euo pipefail
-          printf '%s' "$REGISTRY_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          trap 'oras logout ghcr.io >/dev/null 2>&1 || true' EXIT
-          python3 scripts/ci/execute-release-set.py stage --proposal-hash "$PROPOSAL_HASH" --packet-ref "$PACKET_REF"
-          PREPARE
-      - name: Create fresh repository-scoped authority token
-        id: authority-token
-        uses: $/.github/actions/review-app-token
-        with:
-          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
-          private-key: ${{ secrets.DECIDER_KEY }}
-          reason: Finite release authority after product transfers
-          permissions: |
-            administration: read
-            members: read
-            actions: read
-            contents: read
-            pull-requests: read
-      - name: Verify product evidence and refresh outdated image scans
-        id: prepare
-        env:
-          GH_TOKEN: ${{ steps.authority-token.outputs.token }}
-          REGISTRY_TOKEN: ${{ github.token }}
-          PROPOSAL_HASH: ${{ needs.impact.outputs.proposal }}
-          PACKET_REF: ${{ inputs.packet_ref }}
-        run: |
-          nix develop --file lib/ci-tools.nix release --command bash <<'PREPARE'
-          set -euo pipefail
-          printf '%s' "$REGISTRY_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          trap 'oras logout ghcr.io >/dev/null 2>&1 || true' EXIT
-          python3 scripts/ci/execute-release-set.py prepare --staged --proposal-hash "$PROPOSAL_HASH" --packet-ref "$PACKET_REF"
-          PREPARE
-      - name: Renew the authority token after security scans
-        id: request-authority-token
-        uses: $/.github/actions/review-app-token
-        with:
-          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
-          private-key: ${{ secrets.DECIDER_KEY }}
-          reason: Finite release signing request authority after security scans
-          permissions: |
-            administration: read
-            members: read
-            actions: read
-            contents: read
-            pull-requests: read
-      - name: Create a bounded signing request without product bytes
-        env:
-          GH_TOKEN: ${{ steps.request-authority-token.outputs.token }}
-          PROPOSAL_HASH: ${{ steps.prepare.outputs.proposal_hash }}
-        run: >-
-          nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/execute-release-set.py
-          signing-request --proposal-hash "$PROPOSAL_HASH"
-      - name: Retain authenticated signing evidence
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-signing-request-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .bluebuild/release-signing-request/
-          compression-level: 6
-          if-no-files-found: error
-          retention-days: 90
-      - name: Retain preparation failure diagnostics without product payloads
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-preparation-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            .bluebuild/release-execution/release-set.json
-            .bluebuild/release-execution/release-authority.json
-            .bluebuild/release-execution/security-*/
-            .bluebuild/release-execution/packet/decision-packet.json
-          if-no-files-found: warn
-          retention-days: 90
-
-  release-sign:
-    name: Publish release / sign
-    needs: release-prepare
-    if: >-
-      ${{ !cancelled() && github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
-      github.event_name == 'workflow_dispatch' && inputs.target == 'finite-vintage-pair' &&
-      inputs.proposal_hash != '' &&
-      needs.release-prepare.result == 'success' &&
-      needs.release-prepare.outputs.proposal_hash == inputs.proposal_hash }}
-    concurrency:
-      group: finite-release-sign-${{ needs.release-prepare.outputs.proposal_hash }}
-      cancel-in-progress: false
-    env:
-      FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
-    runs-on: ubuntu-24.04
-    # The merged proposal is the manual approval; this environment scopes keys.
-    environment: release
-    timeout-minutes: 180
-    permissions:
-      contents: read
-      actions: read
-      packages: write
-    steps:
-      - name: Monitor hosted runner
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
-        with:
-          egress-policy: audit
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Free disk space without third-party code
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
-            /opt/hostedtoolcache/CodeQL /usr/local/share/boost
-          df -h
-      - uses: $/.github/actions/setup-nix
-        with:
-          job-profile: controller
-      - name: Realize pinned release tools before authority credentials
-        run: nix develop --file lib/ci-tools.nix release --command true
-      - name: Create repository-scoped authority token
-        id: initial-authority-token
-        uses: $/.github/actions/review-app-token
-        with:
-          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
-          private-key: ${{ secrets.DECIDER_KEY }}
-          reason: Finite release authority verification
-          permissions: |
-            administration: read
-            members: read
-            actions: read
-            contents: read
-            pull-requests: read
-      - name: Download authenticated exact producing attempt
-        env:
-          GH_TOKEN: ${{ steps.initial-authority-token.outputs.token }}
-          ARTIFACT_READ_TOKEN: ${{ github.token }}
-          PROPOSAL_HASH: ${{ needs.release-prepare.outputs.proposal_hash }}
-        run: nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/execute-release-set.py download --unsigned --metadata-only --proposal-hash "$PROPOSAL_HASH"
-      - name: Realize pinned signing tools before exposing credentials
-        run: | # zizmor: ignore[github-env]
-          resolver=$(nix build --file lib/ci-tools.nix ci-secrets-run --no-link --print-out-paths)
-          [[ $resolver =~ ^/nix/store/[a-z0-9]{32}-finite-ci-secrets-run$ ]]
-          echo "$resolver/bin" >>"$GITHUB_PATH"
-          # Expand the executable and output path inside the realized tool shell.
-          # shellcheck disable=SC2016
-          nix develop --file lib/ci-tools.nix release --command bash -c 'dirname "$(command -v cosign)" >>"$GITHUB_PATH"'
-      - name: Create fresh repository-scoped authority token
-        id: authority-token
-        uses: $/.github/actions/review-app-token
-        with:
-          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
-          private-key: ${{ secrets.DECIDER_KEY }}
-          reason: Finite release authority verification
-          permissions: |
-            administration: read
-            members: read
-            actions: read
-            contents: read
-            pull-requests: read
-      - name: Revalidate current human release and security authority before keys
-        env:
-          GH_TOKEN: ${{ steps.authority-token.outputs.token }}
-          PROPOSAL_HASH: ${{ needs.release-prepare.outputs.proposal_hash }}
-        run: nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/execute-release-set.py check --metadata-only --proposal-hash "$PROPOSAL_HASH"
-      - name: Sign both approved asset manifests with scoped credentials
-        if: needs.release-prepare.outputs.recovered_signed != 'true'
-        env:
-          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
-          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
-          PROPOSAL_HASH: ${{ needs.release-prepare.outputs.proposal_hash }}
-        run: >-
-          finite-ci-secrets-run release-signing -- python3 scripts/ci/execute-release-set.py sign --metadata-only --proposal-hash "$PROPOSAL_HASH"
-      - name: Retain signed execution packet for safe exact-byte retries
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: signed-release-execution-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .bluebuild/release-execution/
-          compression-level: 6
-          retention-days: 90
-      - name: Persist signed bytes as an immutable recovery packet
-        env:
-          GH_TOKEN: ${{ steps.authority-token.outputs.token }}
-          REGISTRY_TOKEN: ${{ github.token }}
-          PROPOSAL_HASH: ${{ needs.release-prepare.outputs.proposal_hash }}
-        run: |
-          nix develop --file lib/ci-tools.nix release --command bash <<'PERSIST'
-          set -euo pipefail
-          printf '%s' "$REGISTRY_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          trap 'oras logout ghcr.io >/dev/null 2>&1 || true' EXIT
-          python3 scripts/ci/execute-release-set.py persist-signed --metadata-only --proposal-hash "$PROPOSAL_HASH"
-          PERSIST
-  release-publish:
-    name: Publish release / publish
-    needs: [release-prepare, release-sign]
-    if: >-
-      ${{ !cancelled() && github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
-      github.event_name == 'workflow_dispatch' && inputs.target == 'finite-vintage-pair' &&
-      inputs.proposal_hash != '' &&
-      needs.release-prepare.result == 'success' && needs.release-sign.result == 'success' &&
-      needs.release-prepare.outputs.proposal_hash == inputs.proposal_hash }}
-    concurrency:
-      group: finite-release-publish-${{ needs.release-prepare.outputs.proposal_hash }}
-      cancel-in-progress: false
-    env:
-      FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 240
-    permissions:
-      contents: read
-      actions: read
-      packages: read
-    steps:
-      - name: Monitor hosted runner
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
-        with:
-          egress-policy: audit
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
-        with:
-          skip-if-available: "80G"
-      - uses: $/.github/actions/setup-nix
-        with:
-          job-profile: controller
-      - name: Realize pinned release tools before authority credentials
-        run: nix develop --file lib/ci-tools.nix release --command true
-      - name: Create repository-scoped authority token
-        id: initial-authority-token
-        uses: $/.github/actions/review-app-token
-        with:
-          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
-          private-key: ${{ secrets.DECIDER_KEY }}
-          reason: Finite release authority verification
-          permissions: |
-            administration: read
-            members: read
-            actions: read
-            contents: read
-            pull-requests: read
-      - name: Download authenticated signed producing attempt
-        env:
-          GH_TOKEN: ${{ steps.initial-authority-token.outputs.token }}
-          ARTIFACT_READ_TOKEN: ${{ github.token }}
-          REGISTRY_TOKEN: ${{ github.token }}
-          PROPOSAL_HASH: ${{ needs.release-prepare.outputs.proposal_hash }}
-        run: |
-          nix develop --file lib/ci-tools.nix release --command bash <<'DOWNLOAD'
-          set -euo pipefail
-          printf '%s' "$REGISTRY_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          trap 'oras logout ghcr.io >/dev/null 2>&1 || true' EXIT
-          python3 scripts/ci/execute-release-set.py download --metadata-only --proposal-hash "$PROPOSAL_HASH"
-          DOWNLOAD
-      - name: Realize publishing tools before exposing the release PAT
-        run: | # zizmor: ignore[github-env]
-          resolver=$(nix build --file lib/ci-tools.nix ci-secrets-run --no-link --print-out-paths)
-          [[ $resolver =~ ^/nix/store/[a-z0-9]{32}-finite-ci-secrets-run$ ]]
-          echo "$resolver/bin" >>"$GITHUB_PATH"
-          # Preserve the realized release tools without evaluating Nix with credentials.
-          # shellcheck disable=SC2016
-          nix develop --file lib/ci-tools.nix release --command bash -c 'tr ":" "\n" <<<"$PATH" >>"$GITHUB_PATH"'
-      - name: Create fresh repository-scoped authority token
-        id: authority-token
-        uses: $/.github/actions/review-app-token
-        with:
-          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
-          private-key: ${{ secrets.DECIDER_KEY }}
-          reason: Finite release authority verification
-          permissions: |
-            administration: read
-            members: read
-            actions: read
-            contents: read
-            pull-requests: read
-      - name: Revalidate authority and stage both signed releases
-        env:
-          GH_TOKEN: ${{ steps.authority-token.outputs.token }}
-          RELEASE_PUBLISH_TOKEN: ${{ secrets.MERGE_QUEUE_PAT }}
-          PROPOSAL_HASH: ${{ needs.release-prepare.outputs.proposal_hash }}
-        run: >-
-          finite-ci-secrets-run release-set-publishing --
-          python3 scripts/ci/execute-release-set.py stage-publication --proposal-hash "$PROPOSAL_HASH"
-      - name: Create fresh repository-scoped authority token
-        id: commit-authority-token
-        uses: $/.github/actions/review-app-token
-        with:
-          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
-          private-key: ${{ secrets.DECIDER_KEY }}
-          reason: Finite release authority verification
-          permissions: |
-            administration: read
-            members: read
-            actions: read
-            contents: read
-            pull-requests: read
-      - name: Revalidate current authority and commit both publications
-        env:
-          GH_TOKEN: ${{ steps.commit-authority-token.outputs.token }}
-          RELEASE_PUBLISH_TOKEN: ${{ secrets.MERGE_QUEUE_PAT }}
-          PROPOSAL_HASH: ${{ needs.release-prepare.outputs.proposal_hash }}
-        run: >-
-          finite-ci-secrets-run release-set-publishing --
-          python3 scripts/ci/execute-release-set.py commit-publication --proposal-hash "$PROPOSAL_HASH"

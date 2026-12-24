@@ -6,18 +6,14 @@ import os
 from impact import PROFILES
 
 
-def failures(needs, publish, event, resume=False):
+def failures(needs, event):
     errors = []
     if event not in ('pull_request', 'merge_group', 'push', 'workflow_dispatch'):
         return [f'Unsupported validation event: {event!r}']
-    manual = event == 'workflow_dispatch'
-    selection = needs.get('checks', {}).get('outputs', {})
-    if not manual and (publish or any(selection.get(name) for name in ('images', 'matrix'))):
-        return ['Only a manual dispatch can select or publish images']
-    if selection.get('native_channel'):
-        return ['Native production is retired']
-    if type(resume) is not bool or (resume and (not publish or event != 'workflow_dispatch')):
-        return ['Candidate resume requires the trusted manual publication path']
+    if set(needs) != {'impact', 'docs', 'checks', 'repository-secrets'}:
+        return ['Unexpected source gate dependencies']
+    if any(needs['checks'].get('outputs', {}).values()):
+        return ['Unexpected image selection in source checks']
     # Native needs binds this real job to the same workflow execution/head.
     # A separate run, old receipt or historical scan cannot satisfy it.
     scan = needs.get('repository-secrets', {}).get('result')
@@ -35,51 +31,25 @@ def failures(needs, publish, event, resume=False):
         if outputs.get(name) not in ('true', 'false'):
             errors.append(f'Missing or invalid selection: {name}')
     checks = outputs.get('checks') == 'true'
-    images = False
-    if checks and needs['checks']['result'] != 'success':
-        return [f"checks: expected success, got {needs['checks']['result']}"]
     try:
-        explicit = json.loads(outputs['profiles'])
-        if not isinstance(explicit, list) or not set(explicit) <= set(PROFILES):
-            raise ValueError('Invalid explicit profiles')
-        if manual and json.loads(outputs.get('native_profiles', '[]')) != []:
-            raise ValueError('Native production is retired')
-        if checks and manual:
-            rows = json.loads(selection['matrix'])['include']
-            selected = [row['profile'] for row in rows]
-            if len(selected) != len(set(selected)) or any(row != {'profile': row['profile'], 'channel': PROFILES[row['profile']]} for row in rows):
-                raise ValueError('Invalid image matrix')
-            if selected != explicit or len(selected) > 1:
-                raise ValueError('Manual image validation requires one matching explicit profile')
-            if selected and publish and not resume:
-                raise ValueError('Fresh Vintage production builds are retired')
-            images = bool(selected)
-            if selection['images'] != str(images).lower():
-                raise ValueError('Inconsistent image selection')
-        elif not checks and (explicit or outputs.get('nix') != 'false' or json.loads(outputs.get('native_profiles', '[]'))):
-            raise ValueError('Image inputs require Nix/runtime checks')
+        profiles = json.loads(outputs['profiles'])
+        if not isinstance(profiles, list) or not set(profiles) <= set(PROFILES):
+            raise ValueError('Invalid source impact profiles')
+        if not checks and (profiles or outputs.get('nix') != 'false'):
+            raise ValueError('Impacted inputs require Nix/runtime checks')
+        if event == 'workflow_dispatch' and (not checks or profiles or outputs.get('nix') != 'false'):
+            raise ValueError('Manual runs require source checks only')
     except (KeyError, TypeError, ValueError) as error:
-        errors.append(f'Missing or invalid image selection: {error}')
-    if resume and not images:
-        errors.append('Candidate resume requires a selected image')
-    expected = {
-        'checks': checks,
-        'payload': images and not resume,
-        'images': images and not publish,
-        'publish': images and publish,
-    }
-    for job, required in expected.items():
-        wanted = 'success' if required else 'skipped'
-        actual = needs.get(job, {}).get('result')
-        if actual != wanted:
-            errors.append(f'{job}: expected {wanted}, got {actual}')
+        errors.append(f'Missing or invalid source selection: {error}')
+    wanted = 'success' if checks else 'skipped'
+    actual = needs['checks']['result']
+    if actual != wanted:
+        errors.append(f'checks: expected {wanted}, got {actual}')
     return errors
 
 
 if __name__ == '__main__':
-    errors = failures(json.loads(os.environ['NEEDS']), os.environ['TRUSTED_PUBLICATION'] == 'true',
-                      os.environ.get('GITHUB_EVENT_NAME', ''),
-                      os.environ['RESUME_CANDIDATE'] == 'true')
+    errors = failures(json.loads(os.environ['NEEDS']), os.environ.get('GITHUB_EVENT_NAME', ''))
     for error in errors:
         print(f'::error::{error}')
     raise SystemExit(bool(errors))

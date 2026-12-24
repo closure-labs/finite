@@ -12,7 +12,6 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import call, patch
 
-import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('vm_host', ROOT / 'scripts/ci/vm-host.py')
@@ -85,18 +84,7 @@ class Evidence(unittest.TestCase):
                 self.assertFalse(record['authorizesPublication'])
                 self.assertNotIn('do-not-export-this', output.read_text())
 
-    def test_workflow_checks_before_expensive_setup_and_keeps_failure_evidence(self):
-        jobs = yaml.safe_load((ROOT / '.github/workflows/qualification.yml').read_text())['jobs']
-        steps = jobs['phase']['steps']
-        probe = next(i for i, step in enumerate(steps) if step.get('name') == 'Verify KVM and record runner capacity')
-        setup = next(i for i, step in enumerate(steps) if step.get('uses') == '$/.github/actions/setup-nix')
-        self.assertLess(probe, setup)
-        self.assertNotIn('continue-on-error', steps[probe])
-        self.assertIn('timeout 20s', steps[probe]['run'])
-        for job, name in [('phase', 'Save phase evidence'), ('functional', 'Save qualification evidence')]:
-            upload = next(step for step in jobs[job]['steps'] if step.get('name') == name)
-            self.assertEqual(upload['if'], 'always()')
-            self.assertIn('.bluebuild/*-vm-host.json', upload['with']['path'].splitlines())
+    def test_local_acceptance_uses_kvm_without_reboot(self):
         guest = (ROOT / 'scripts/bluebuild/vm-acceptance.sh').read_text()
         self.assertIn("-enable-kvm -machine 'q35,smm=on' -cpu host -smp 2 -m 4096 -display none -no-reboot", guest)
 

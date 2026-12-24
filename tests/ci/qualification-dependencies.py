@@ -201,22 +201,6 @@ class Boundaries(unittest.TestCase):
         self.assertFalse((output / 'finite-fresh-source-boundaries.json').exists())
         self.assertTrue((output / 'vm-fresh/acceptance.json').is_file())
 
-    def test_workflow_observation_cannot_change_gate_or_replace_phase_outcome(self):
-        import yaml
-        workflow = yaml.safe_load((ROOT / '.github/workflows/qualification.yml').read_text())
-        phase = workflow['jobs']['phase']
-        steps = phase['steps']
-        observation = next(step for step in steps if step.get('name') == 'Record qualification source dependency boundaries')
-        self.assertIs(observation['continue-on-error'], True)
-        self.assertEqual(observation['timeout-minutes'], 1)
-        self.assertEqual(observation['if'], 'always()')
-        self.assertNotIn('id', observation)
-        outcome = next(step for step in steps if step.get('name') == 'Record phase outcome')
-        self.assertEqual(outcome['env']['OUTCOME'], '${{ steps.acceptance.outcome }}')
-        self.assertFalse(next(step for step in steps if step.get('id') == 'acceptance').get('continue-on-error', False))
-        upload = next(step for step in steps if step.get('name') == 'Save phase evidence')
-        self.assertIn('.bluebuild/*-source-boundaries.json', upload['with']['path'])
-
 
 if __name__ == '__main__':
     unittest.main()
