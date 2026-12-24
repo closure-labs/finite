@@ -3,7 +3,7 @@
   "dispositions": [
     {
       "status": "not_affected",
-      "evidenceSha256": "17d8257a5a879a43ef124a8e14828c6e503d43d596776985791aff2914dd959a",
+      "evidenceSha256": "b91ef95c7bdbbc4d69fbfd18bb4f7ade58d24564607e5fb045bdb75c99ec66ce",
       "analysis": "FFmpeg n8.1.4 includes backport a4024c9. The pinned SDK selects the patched source and the codec configuration patch preserves it. All six library hashes match. Source attribution relies on the signed Dakota build, without an independent binary rebuild. See docs/finite-cutover-security.md and run 51487420855, attempt 1.",
       "expiresAt": "2027-01-07T00:00:00Z",
       "justification": "vulnerable_code_not_present"
@@ -24,7 +24,7 @@
     },
     {
       "status": "not_affected",
-      "evidenceSha256": "bfc372246227be748e7b67d45f7c78beebe14217d8e2a09647a008b8beab9b57",
+      "evidenceSha256": "59f614a459553c573b6ff1b024eaec846cec636ec7f6505919152f48c0db936b",
       "analysis": "Gum 2.0.2 omits all three HTTP packages affected by GO-2026-6612. The binary matches the reviewed build. See docs/finite-cutover-security.md and run 51487420855, attempt 1.",
       "expiresAt": "2027-01-07T00:00:00Z",
       "justification": "vulnerable_code_not_present"
@@ -38,14 +38,14 @@
     },
     {
       "status": "not_affected",
-      "evidenceSha256": "5b48f71d50ec27f74bcaa53eb874c17390f4d4917d7f45eec8b8e439c9d80a12",
+      "evidenceSha256": "bddc1852b6f31ab6a31adb9405ed43ecead03973042e71832e78069802e78b7b",
       "analysis": "FFmpeg n8.1.4 includes backport 572719f. The pinned SDK selects the patched source and the codec configuration patch preserves it. All six library hashes match. Source attribution relies on the signed Dakota build, without an independent binary rebuild. See docs/finite-cutover-security.md and run 51487420855, attempt 1.",
       "expiresAt": "2027-01-07T00:00:00Z",
       "justification": "vulnerable_code_not_present"
     },
     {
       "status": "not_affected",
-      "evidenceSha256": "6ab5771610724e238b21f7f098c177f102276d15a910f853c2569f4f53148306",
+      "evidenceSha256": "48627469daaf5cee533cf6e713916b615e8bc3473931841abf2798e25fb3b5b7",
       "analysis": "Gum 2.0.2 targets Linux amd64. The Windows-only code in GO-2026-6604 is absent. See docs/finite-cutover-security.md and run 51487420855, attempt 1.",
       "expiresAt": "2027-01-07T00:00:00Z",
       "justification": "vulnerable_code_not_present"

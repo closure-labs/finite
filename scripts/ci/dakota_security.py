@@ -1,7 +1,7 @@
 """Admission checks for the canonical Finite OCI. Never authorize a historical pilot."""
 import argparse
 from base64 import b64decode
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -85,6 +85,18 @@ def locations(artifact):
     return keys if all(keys) else []
 
 
+def fix_availability(item):
+    # Grype can revise when its feed first saw the same fix. Preserve the
+    # fix version, availability kind, release dates and all other evidence.
+    if not isinstance(item, dict) or item.get('kind') != 'first-observed':
+        return item
+    observed = item.get('date')
+    require(triage.text(item.get('version')) and matches(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', observed),
+            'Invalid first-observed fix metadata')
+    date.fromisoformat(observed)  # Reject impossible calendar dates before dropping this field.
+    return {k: v for k, v in item.items() if k != 'date'}
+
+
 def fingerprint(inputs, package, match, files):
     # Compare the two inventories as sets, preserving the original Syft order
     # in the fingerprint so valid evidence keeps its existing identity.
@@ -97,7 +109,11 @@ def fingerprint(inputs, package, match, files):
     # EPSS and aggregate risk are volatile rankings. A change in actual
     # advisory evidence (including aliases, severity or KEV) invalidates review.
     def advisory(entry):
-        return {k: v for k, v in entry.items() if k not in ('epss', 'risk')}
+        result = {k: v for k, v in entry.items() if k not in ('epss', 'risk')}
+        fix = entry.get('fix')
+        if isinstance(fix, dict) and isinstance(fix.get('available'), list):
+            result['fix'] = dict(fix, available=[fix_availability(item) for item in fix['available']])
+        return result
 
     identity = dict(match, vulnerability=advisory(match['vulnerability']),
                     relatedVulnerabilities=[advisory(item) for item in match.get('relatedVulnerabilities') or []])

@@ -90,6 +90,34 @@ class CandidateSecurity(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unresolved'):
             gate.check(gate.assess(self.sbom, self.scan, self.pin, '9' * 40, self.policy, WHEN))
 
+    def test_only_first_observed_dates_can_drift_in_fix_evidence(self):
+        seen = dict(kind='first-observed', date='2024-12-20', version='1.2')
+        advisory = dict(seen, kind='advisory')
+        release = dict(seen, kind='release')
+        fix = dict(state='fixed', versions=['1.2'], available=[seen, advisory, release])
+        alias = dict(seen)
+        self.match['vulnerability']['fix'] = fix
+        self.match['relatedVulnerabilities'] = [dict(id='alias', severity='High', fix=dict(available=[alias]))]
+        self.review()
+        seen['date'], alias['date'] = '2024-12-21', '2024-12-19'
+        raw = deepcopy(self.match)
+        gate.check(self.assess())
+        self.assertEqual(self.match, raw)
+        for item, change in [(seen, dict(version='1.3')), (seen, dict(kind='release')),
+                             (seen, dict(extra=True)), (release, dict(date='2024-12-21')),
+                             (advisory, dict(date='2024-12-19')), (alias, dict(version='1.3')),
+                             (fix, dict(state='unknown')), (fix, dict(versions=['1.3'])),
+                             (fix, dict(available=[advisory, release]))]:
+            with self.subTest(change=change), patch.dict(item, change), self.assertRaisesRegex(ValueError, 'Unresolved'):
+                gate.check(self.assess())
+        for invalid in (None, '2024-02-30', '20241220', '2024-12-20T20:00:00Z', {'other': True}):
+            with self.subTest(invalid=invalid), patch.dict(seen, date=invalid), self.assertRaises(ValueError):
+                self.assess()
+        for field in ('date', 'version'):
+            with patch.dict(seen), self.assertRaises(ValueError):
+                del seen[field]
+                self.assess()
+
     def test_missing_syft_version_rejects_even_an_empty_report(self):
         for version in (None, '', '  ', 1):
             with patch.dict(self.sbom['descriptor'], version=version), self.assertRaisesRegex(ValueError, 'Syft'):
