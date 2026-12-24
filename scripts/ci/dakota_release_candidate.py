@@ -9,6 +9,8 @@ import re
 import shutil
 import ssl
 import subprocess
+import tempfile
+from time import monotonic
 from urllib.parse import quote
 import zipfile
 
@@ -356,12 +358,13 @@ def object_json(raw):
 
 
 @contextmanager
-def archive(artifact, limit, seconds, expected):
+def archive(artifact, limit, seconds, expected, *, environment=None):
     try:
         # Both archives are required release evidence. The optional metadata
         # retry budget cannot accommodate the full physical pilot transfer.
-        with archive_read.single_archive_reader(artifact, REPOSITORY, max_bytes=limit,
-                                                timeout=seconds) as raw, zipfile.ZipFile(raw) as zipped:
+        with (archive_read.single_archive_reader(artifact, REPOSITORY, max_bytes=limit, timeout=seconds,
+                                                 environment=environment) as raw,
+              zipfile.ZipFile(raw) as zipped):
             files = dict(archive_read.members(zipped, max_files=len(expected), max_bytes=limit))
             require(files.keys() == expected and all(entry.file_size for entry in files.values()),
                     'Dakota Actions archive member list differs from its native contract')
@@ -393,6 +396,8 @@ def exact_checkpoint(evidence, pin, origin):
     files = checkpoint.pop('files', None)
     expected = {'pilot/' + name for name in PILOT_FILES - {'README.md', 'dakota-iso-qualification.json'}}
     expected |= {'update.oci.tar', 'iso-update-integrity.json', 'nix-provisioning.tar.gz'}
+    if pin['nativeImage'] == FINITE_IMAGE:
+        expected.add('base.oci.tar')
     require(inputs == want and checkpoint == facts and checkpoint['validationOnly'] is True
             and isinstance(files, dict) and files.keys() == expected
             and all(isinstance(item, dict) and item.keys() == {'bytes', 'sha256'}
@@ -434,13 +439,15 @@ def exact_type1(receipt, pin, importer, variant):
 
 
 def exact_boots(qualification, iso_sha, base, update, expected_file_hashes, provider, payload_sha, revision):
-    providers.validate_stock(qualification, provider, iso_sha, payload_sha, revision)
+    finite = base.get('image') == FINITE_IMAGE
+    schema = providers.FORWARD_SCHEMA if finite else providers.STOCK_SCHEMA
+    providers.validate_stock(qualification, provider, iso_sha, payload_sha, revision, schema=schema)
     tests = qualification['bootTests']
     disk = None
     witness = None
-    for phase in PHASES:
+    for phase in PHASES + (providers.FORWARD_PHASES if finite else ()):
         boot = tests[phase]
-        source = update if phase == 'updated' else base
+        source = update if phase in providers.PRIOR_PHASES else base
         identity = boot.get('espPartUUID'), boot.get('luksUUID')
         tpm = phase != 'recovery'
         nix = boot.get('nix')
@@ -459,7 +466,7 @@ def exact_boots(qualification, iso_sha, base, update, expected_file_hashes, prov
                 and boot['tpmPresent'] is tpm and boot['tpmTokenVerified'] is tpm and boot['tpmPCRs'] == [7]
                 and all(matches(r'[0-9]+', boot[field]) for field in ('tpmToken', 'tpmKeyslot', 'recoveryKeyslot'))
                 and boot['tpmKeyslot'] != boot['recoveryKeyslot'], 'Dakota boot integrity or disk identity differs: ' + phase)
-        want = expected_file_hashes[phase == 'updated']
+        want = expected_file_hashes[phase in providers.PRIOR_PHASES]
         require(isinstance(files, dict) and files.keys() == want.keys() | {'shimPath', 'loaderPath', 'shimSha256', 'entry'}
                 and all(files[key] == value for key, value in want.items()) and matches(SHA, files['shimSha256'])
                 and (files['shimPath'], files['loaderPath']) in
@@ -473,11 +480,7 @@ def exact_boots(qualification, iso_sha, base, update, expected_file_hashes, prov
                 and all(nix[key] is True for key in ('daemonActive', 'nativeNixMount', 'rootReadOnly', 'privateNixMount'))
                 and matches(r'/nix/store/[0-9a-z]{32}-witness', nix['witness'])
                 and (witness is None or nix['witness'] == witness), 'Dakota native Nix witness differs: ' + phase)
-        rollback = {'updated': base['bootableRootDigest'], 'rolled-back': update['bootableRootDigest']}.get(phase, '')
-        require(boot['stagedManifestDigest'] == (update['manifestDigest'] if phase == 'stage' else '')
-                and boot['stagedRootVerity'] == (update['bootableRootDigest'] if phase == 'stage' else '')
-                and boot['rollbackRootVerity'] == rollback and boot['rollbackQueued'] is (phase == 'updated'),
-                'Dakota staged update or rollback proof differs: ' + phase)
+        providers.validate_transition(boot, phase, base, update)
         disk, witness = identity, nix['witness']
 
 
@@ -498,6 +501,7 @@ def exact_media(metadata, evidence, checkpoint, pins):
     payload_sha = checkpoint['nix-provisioning.tar.gz']['sha256']
     require(base['manifestDigest'] != update['manifestDigest'] and base['bootableRootDigest'] != update['bootableRootDigest']
             and checkpoint['update.oci.tar']['sha256'] == update['archiveSha256']
+            and (pin['nativeImage'] != FINITE_IMAGE or checkpoint['base.oci.tar']['sha256'] == base['archiveSha256'])
             and descriptor(metadata['pilot.cer'])['sha256'] == pin['bootCertificateDerSha256']
             and ssl.PEM_cert_to_DER_cert(metadata['pilot.pem'].decode('ascii')) == metadata['pilot.cer'],
             'Dakota verified update or boot certificate differs')
@@ -580,6 +584,111 @@ def verify_evidence(client, origin, context, qualification, image, pin, foundati
     verify_qualifiers(client, origin, context, prep_attempt, combined,
                       security_inputs=(pin, foundation, policy) if canonical else None)
     return checkpoint, evidence
+
+
+def current_proof(reader, publication):
+    """Re-read the small Actions receipt bound by staging and recheck_draft."""
+    key = publication['evidenceArtifactId']
+    artifact = reader.api(f'actions/artifacts/{key}')
+    require(artifact.get('id') == key and artifact.get('expired') is False
+            and artifact.get('digest') == publication['evidenceArtifactDigest']
+            and artifact.get('name') == f"finite-gnome-qualification-{publication['producerRun']}-{publication['producerAttempt']}",
+            'Finite qualification artifact changed at promotion')
+    with archive(artifact, MAX_EVIDENCE, 120, EVIDENCE_FILES, environment=reader.env) as bundle:
+        return small(bundle, 'dakota-iso-qualification.json')
+
+
+def previous_proof(previous):
+    """Use the previous public receipt even after its Actions artifacts expire."""
+    import dakota_installer_audit as installer
+    import dakota_native_origin as origin
+
+    name = 'dakota-iso-qualification.json'
+    asset = selected(previous['assets'], lambda item: item['name'] == name, 'previous qualification')
+    require(0 < asset['size'] <= MAX_EVIDENCE and asset['sha256'] == previous['qualificationSha256'],
+            'Invalid prior Finite qualification asset')
+    with tempfile.TemporaryDirectory() as root:
+        directory = Path(root)
+        public = origin.isolated_environment(directory / 'public')
+        installer.download(asset, directory, public, monotonic() + 120)
+        return (directory / name).read_bytes()
+
+
+def qualified_boots(publication, raw, revision):
+    require(descriptor(raw)['sha256'] == publication['qualificationSha256'],
+            'Stable upgrade evidence differs from the attested qualification')
+    evidence = object_json(raw)
+    kit, iso = evidence.get('kitSha256'), publication['isoSha256']
+    require(matches(SHA, kit) and evidence.get('isoSha256') == iso and evidence.get('schema') == 2
+            and set(evidence['providers']) == set(providers.PROVIDERS), 'Missing Finite provider qualification')
+    results = {}
+    for provider, targets in evidence['providers'].items():
+        stock = targets['stock']
+        require(stock['sourceRevision'] == publication['sourceRevision']
+                and stock['runId'] == str(publication['producerRun'])
+                and matches(r'[1-9][0-9]{0,2}', stock['runAttempt'])
+                and int(stock['runAttempt']) <= publication['producerAttempt']
+                and stock['provider'] == provider and stock['kitSha256'] == kit,
+                'Different producer or installation kit in stable upgrade evidence')
+        providers.validate_stock(stock['result'], provider, iso, kit, revision, schema=providers.FORWARD_SCHEMA)
+        boots = stock['result']['bootTests']
+        require(boots['begin']['manifestDigest'] == publication['baseManifest']
+                and boots['updated']['manifestDigest'] == publication['updateManifest'],
+                'Forward trial used another deployment pair')
+        results[provider] = boots
+    return results
+
+
+def verify_stable_update(reader, publication, previous):
+    """Require a direct hop from the authenticated live stable, or an installer-only refresh.
+
+    The caller verifies both registry signatures and the live predecessor.
+    Read both immutable source trees and bind the measured prior deployment
+    in each provider's VM to what the previous release actually installed.
+    """
+    import dakota_published_audit as audit
+    import dakota_release_transport as transport
+
+    require(all(item['schema'] == 3 and item['nativeImage'] == FINITE_IMAGE
+                and item['channel'] == 'stable' and item['compatibility'] == transport.COMPATIBILITY
+                for item in (previous, publication)), 'Expected comparable Finite stable receipts')
+    require_ancestor(reader, previous['qualificationMerge'], publication['qualificationMerge'],
+                     'Stable predecessor is not an ancestor of this qualification')
+    old, new = (audit.qualified_pin(reader, item) for item in (previous, publication))
+    for path in ('sources/native-composefs-verifier.json', 'sources/dakota-uki-verifier.json'):
+        before, after = (audit.qualified_source(reader, item, path) for item in (previous, publication))
+        require(matches(SHA, before.get('bootcSha256')) and before.get('bootcVersion')
+                and all(before[k] == after.get(k) for k in ('bootcSha256', 'bootcVersion', 'architecture')),
+                'A change to bootc or its importer requires a new compatibility review')
+    require(old['bootCertificateDerSha256'] == new['bootCertificateDerSha256'],
+            'A change to boot trust requires a new compatibility review')
+    refresh = old['nativeDigest'] == new['nativeDigest']
+    if refresh:
+        require({**old, 'installerRevision': new['installerRevision']} == new,
+                'Installer-only refresh changed the qualified image identity')
+    else:
+        fields = ('release', 'digest', 'revision', 'workflowRevision', 'osVersion', 'nativeDigest',
+                  'vendorInitrdSha256', 'nativeInitrdSha256', 'kernelRelease')
+        require(new['update'] == {key: old[key] for key in fields if key in old}
+                and new['release'] > old['release'],
+                'Upgrade requires the previous stable deployment as its direct input')
+
+    def boots(item, raw):
+        foundation = audit.qualified_source(reader, item, 'sources/foundation.json')
+        return qualified_boots(item, raw, foundation['rev'])
+
+    tested = boots(publication, current_proof(reader, publication))
+    installed = boots(previous, previous_proof(previous))
+    for provider in providers.PROVIDERS:
+        prior = installed[provider]['begin']
+        phases = ('begin', 'forward-boot') if refresh else ('forward-stage', 'forward-rollback')
+        for phase in phases:
+            observed = tested[provider][phase]
+            require(observed['rootVerity'] == prior['rootVerity'] and all(
+                observed['bootFiles'][key] == prior['bootFiles'][key] for key in
+                ('kernelSha256', 'initrdSha256', 'loaderSha256', 'shimSha256', 'certificateDerSha256')),
+                'Measured deployment differs from the previous stable for ' + provider)
+    return True
 
 
 def stage(client, run_id, attempt, pull_request, main_sha, output: Path) -> dict:

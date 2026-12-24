@@ -49,10 +49,11 @@ def read_json(path):
     return value
 
 
-def inventory(root, verifying):
+def inventory(root, verifying, *, finite=False):
     if root.is_symlink() or not root.is_dir():
         raise ValueError("Expected a regular Dakota prepared input directory")
-    allowed = FILES | {RECEIPT} if verifying else FILES
+    required = FILES | {"base.oci.tar"} if finite else FILES
+    allowed = required | {RECEIPT} if verifying else required
     seen = set()
     files = {}
     for path in sorted(root.rglob("*")):
@@ -62,7 +63,7 @@ def inventory(root, verifying):
         if path.is_symlink() or name not in allowed or not path.is_file():
             raise ValueError("Unexpected member in Dakota prepared inputs")
         seen.add(name)
-        if name in FILES:
+        if name in required:
             with path.open("rb") as stream:
                 size = os.fstat(stream.fileno()).st_size
                 if not size:
@@ -75,14 +76,15 @@ def inventory(root, verifying):
 
 def describe(root, environment, verifying=False):
     context = producer(environment)
-    files = inventory(root, verifying)
+    pin = read_json(Path(__file__).resolve().parents[2] / "sources/dakota.json")
+    finite = pin["nativeImage"] == "ghcr.io/closure-labs/finite"
+    files = inventory(root, verifying, finite=finite)
     base = read_json(root / "pilot/integrity.json")
     update = read_json(root / "iso-update-integrity.json")
     iso = read_json(root / "pilot/iso/iso-integrity.json")
     validate_foundation_media(iso, foundation_revision())
     base_manifest = base.get("manifestDigest", "")
     update_manifest = update.get("manifestDigest", "")
-    pin = read_json(Path(__file__).resolve().parents[2] / "sources/dakota.json")
     if (base_manifest != pin["nativeDigest"] or update_manifest != pin["update"]["nativeDigest"]
             or base.get("vendorManifestDigest") != pin["digest"]
             or update.get("vendorManifestDigest") != pin["update"]["digest"]
@@ -100,6 +102,8 @@ def describe(root, environment, verifying=False):
             or iso.get("isoSha256") != iso_file["sha256"] or iso.get("isoBytes") != iso_file["bytes"]
             or iso.get("manifestDigest") != base_manifest or iso.get("validationOnly") is not True
             or iso.get("type1IntegritySha256") != files["pilot/integrity.json"]["sha256"]
+            or (finite and (base.get("archiveSha256") != files["base.oci.tar"]["sha256"]
+                            or files["base.oci.tar"]["bytes"] > 8 * 1024**3))
             or update.get("archiveSha256") != files["update.oci.tar"]["sha256"]
             or iso.get("nixPayloadSha256") != kit_hash):
         raise ValueError("Dakota prepared inputs differ from their ISO, update, or provisioning receipts")

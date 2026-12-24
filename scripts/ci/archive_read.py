@@ -50,12 +50,14 @@ def download_optional_archive(archive, artifact, repository, *, max_bytes, timeo
 
 
 @contextmanager
-def single_archive_reader(artifact, repository, *, max_bytes, timeout, optional=False):
+def single_archive_reader(artifact, repository, *, max_bytes, timeout, optional=False, environment=None):
     """Authenticate an uncached transfer with explicit caller-owned limits.
 
     Required evidence uses one transfer. Callers can opt into bounded retry
     and an unavailable result only for optional artifacts.
     """
+    if optional and environment is not None:
+        raise ValueError('An explicit read environment is supported only for required artifacts')
     if (not isinstance(artifact, dict)
             or type(max_bytes) is not int or not 0 < max_bytes <= MAXIMUM
             or type(timeout) is not int or not 0 < timeout <= 1800
@@ -71,6 +73,7 @@ def single_archive_reader(artifact, repository, *, max_bytes, timeout, optional=
         else:
             subprocess.run(['gh', 'api', f'repos/{repository}/actions/artifacts/{artifact["id"]}/zip'],
                            stdout=archive, stderr=subprocess.PIPE, check=True, timeout=timeout,
+                           env=environment,
                            preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (max_bytes, max_bytes)))
         authenticate(archive, artifact)
         yield archive

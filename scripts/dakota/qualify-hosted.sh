@@ -110,7 +110,13 @@ python3 -IB tests/dakota/webcam-signing.py "$work/nix-provisioning/xps9350-webca
 tar -C "$work" -czf "$bundle/nix-provisioning.tar.gz" nix-provisioning
 bash scripts/dakota/build-dakota-iso.sh --archive "$work/base.oci.tar" \
 	--integrity "$pilot/integrity.json" --nix-payload "$bundle/nix-provisioning.tar.gz" --output "$pilot/iso"
-rm -- "$work/base.oci.tar"
+# Only Finite qualification needs the exact verified base a second time,
+# to exercise a forward switch from the prior deployment in both guests.
+if [[ $(jq -er .nativeImage sources/dakota.json) == ghcr.io/closure-labs/finite ]]; then
+	mv -- "$work/base.oci.tar" "$bundle/base.oci.tar"
+else
+	rm -- "$work/base.oci.tar"
+fi
 
 jq -n --arg revision "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
 	--slurpfile base "$pilot/integrity.json" --slurpfile update "$evidence/iso-update-integrity.json" \

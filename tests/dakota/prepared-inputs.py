@@ -32,7 +32,11 @@ class PreparedInputs(unittest.TestCase):
         self.write_json("pilot/inputs.json", {"schema": 1, "sourceRevision": CONTEXT["GITHUB_SHA"],
                                              "runId": "42", "runAttempt": "2",
                                              "baseManifest": base, "updateManifest": update})
-        self.write_json("pilot/integrity.json", {"manifestDigest": base, "vendorManifestDigest": pin["digest"]})
+        self.finite = pin["nativeImage"] == "ghcr.io/closure-labs/finite"
+        if self.finite:
+            (self.root / "base.oci.tar").write_bytes(b"candidate")
+        self.write_json("pilot/integrity.json", {"manifestDigest": base, "vendorManifestDigest": pin["digest"],
+                                                 "archiveSha256": hashlib.sha256(b"candidate").hexdigest()})
         self.write_json("iso-update-integrity.json", {"manifestDigest": update, "vendorManifestDigest": pin["update"]["digest"],
                                                      "archiveSha256": sha256(self.root / "update.oci.tar")})
         iso = self.root / "pilot/iso/dakota-live.iso"
@@ -45,6 +49,20 @@ class PreparedInputs(unittest.TestCase):
             "validationOnly": True, "manifestDigest": base, "isoSha256": sha256(iso),
             "isoBytes": iso.stat().st_size, "type1IntegritySha256": sha256(self.root / "pilot/integrity.json"),
         })
+
+    def test_forward_archive_matches_input_and_only_appears_on_finite(self):
+        archive = self.root / "base.oci.tar"
+        archive.write_bytes(b"wrong")
+        with self.assertRaises(ValueError):
+            self.seal()
+        archive.write_bytes(b"candidate")
+        inventory = CHECKPOINT["inventory"](self.root, False, finite=True)
+        self.assertEqual(inventory[archive.name]["sha256"], sha256(archive))
+        with self.assertRaises(ValueError):
+            CHECKPOINT["inventory"](self.root, False, finite=False)
+        archive.unlink()
+        with self.assertRaises(ValueError):
+            CHECKPOINT["inventory"](self.root, False, finite=True)
 
     def test_requires_pinned_native_origin_and_installer_before_sealing(self):
         name = "pilot/iso/iso-integrity.json"
@@ -107,7 +125,8 @@ class PreparedInputs(unittest.TestCase):
         self.verify()
         receipt = json.loads((self.root / CHECKPOINT["RECEIPT"]).read_text())
         self.assertIs(receipt["validationOnly"], True)
-        self.assertEqual(set(receipt["files"]), CHECKPOINT["FILES"])
+        expected = CHECKPOINT["FILES"] | ({"base.oci.tar"} if self.finite else set())
+        self.assertEqual(set(receipt["files"]), expected)
         self.assertEqual(receipt["files"]["update.oci.tar"], {"sha256": sha256(self.root / "update.oci.tar"),
                                                             "bytes": (self.root / "update.oci.tar").stat().st_size})
         with self.assertRaisesRegex(ValueError, "Unexpected member"):

@@ -120,13 +120,13 @@ type1_boot_identity() {
 }
 
 check_native_origin() {
-  # Only the temporary offline update boots from an OCI archive. Base
-  # boots and rollback must retain the immutable Finite update origin.
-  jq -e '
+  # Base boots and the original rollback must retain the precise
+  # registry reference installed by the ISO, even after the offline trial.
+  jq -e --arg image "$2" '
     .status.booted.image
     | .image.transport == "registry"
       and (.imageDigest | strings | test("^sha256:[0-9a-f]{64}$"))
-      and .image.image == ("ghcr.io/closure-labs/finite-gnome@" + .imageDigest)
+      and .image.image == ($image + "@" + .imageDigest)
   ' <<< "$1" >/dev/null
 }
 
@@ -181,12 +181,13 @@ export LC_ALL=C
 umask 077
 
 phase=${1:?expected begin, tpm, recovery, or a lifecycle phase}
-[[ $# == 1 ]]
+image=${2:?expected installed image}
+[[ $# == 2 && $image =~ ^ghcr\.io/closure-labs/finite(-gnome)?$ ]]
 [[ $(systemd-detect-virt --vm) =~ ^(qemu|kvm)$ ]]
 [[ $(< /sys/class/dmi/id/product_name) == 'Finite Dakota Qualification' ]]
 serial=$(< /sys/class/dmi/id/product_serial)
 case "$phase" in
-  begin|tpm|recovery|stage|updated|rolled-back)
+  begin|tpm|recovery|stage|updated|rolled-back|forward-stage|forward-boot|forward-rollback)
     [[ $serial == "finite-dakota-iso-$phase" ]]
     ;;
   *) exit 2 ;;
@@ -225,7 +226,10 @@ fi
 
 status=$(bootc status --json)
 boot=$(type1_boot_identity "$status")
-if [[ $phase != updated ]]; then check_native_origin "$status"; fi
+case "$phase" in
+  updated|forward-stage|forward-boot|forward-rollback) ;;
+  *) check_native_origin "$status" "$image" ;;
+esac
 root_arg="composefs.digest=v1-sha512-12:$(jq -er .rootVerity <<< "$boot")"
 check_root_args "$root_arg" "$(< /proc/cmdline)"
 

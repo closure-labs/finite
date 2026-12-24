@@ -35,6 +35,11 @@ class GuestEvidence(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         pins, _, package = FIXTURE['fixture']()
+        # Verify historical closure receipts against their original pin,
+        # even after the checkout starts producing Finite stock schema 6.
+        (self.directory / 'sources').mkdir()
+        (self.directory / 'sources/dakota.json').write_bytes(encode(pins['dakota.json']))
+        self.enterContext(patch.object(verifier.candidate, 'ROOT', self.directory))
         self.args = Namespace(directory=self.directory, artifacts=self.directory / 'metadata.json', run=ORIGIN.run,
                               revision=ORIGIN.revision, attempt=1, foundation=pins['foundation.json']['rev'])
         self.files = {'qualification': package, 'preparation': {k: v for k, v in package.items() if k != verifier.FINAL}}

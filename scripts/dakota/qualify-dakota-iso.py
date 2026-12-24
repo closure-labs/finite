@@ -29,7 +29,9 @@ APP_PROBES = HERE.parents[1] / "tests/integration"
 home_closure = runpy.run_path(str(HOME_STORE))["home_closure"]
 TARGET = "finite-dakota-target"
 MEMORY_MIB = 6144
-PHASES = ("begin", "tpm", "recovery", "stage", "updated", "rolled-back")
+PHASES = PROOF["PHASES"]
+FORWARD = PROOF["FORWARD_PHASES"]
+FINITE_IMAGE = "ghcr.io/closure-labs/finite"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 VERITY = re.compile(r"[0-9a-f]{128}")
 
@@ -262,7 +264,7 @@ class InstalledGuest(DakotaGuest):
         # The staging deadline includes applying the update. A stalled boot
         # can blank its screen long before then. Sample once while waiting,
         # without interrupting record() or losing a partial receipt.
-        if self.phase == "stage":
+        if self.phase in ("stage", "forward-stage"):
             self.early_screen = (time.monotonic() + 60, monitor, mok, native)
         try:
             return self.record(BOOT_MARKER)
@@ -419,7 +421,7 @@ def installed_devices(phase, monitor, update_media):
     # Every installed boot needs media checks and private display diagnostics.
     # Only the graphical and disk recovery stages receive input.
     devices = ["-qmp", f"unix:{monitor},server=on,wait=off"]
-    if phase == "stage":
+    if phase in ("stage", "forward-stage"):
         devices.extend(update_media)
     return devices
 
@@ -437,7 +439,7 @@ def validate_installed_media(blocks, phase, firmware, work, *, separate_kit, ins
         expected["media"] = (installer_iso, "raw", True)
     if phase == "begin" and separate_kit:
         expected["nixkit"] = (work / "provision-nix.raw", "raw", True)
-    if phase == "stage":
+    if phase in ("stage", "forward-stage"):
         expected["update"] = (work / "update.raw", "raw", True)
 
     if not isinstance(blocks, list):
@@ -529,14 +531,14 @@ def validate_nix(nix, provider, payload_sha256, receipts):
 
 
 def desktop_arguments(command, revision):
-    # The installation, firmware ceremonies and all six lifecycle trials
+    # The installation, firmware ceremonies and lifecycle trials
     # stay disconnected. Only a separate boot can download desktop packages.
     if command.count("-nic") != 1 or command[command.index("-nic") + 1] != "none":
         raise ValueError("Expected an isolated stock VM before desktop activation")
     result = command.copy()
     result[result.index("-nic") + 1] = "user,model=virtio-net-pci,ipv6=off"
     # Test the same offline app installs as a physical pilot, without
-    # adding the test programs to the ISO or the six lifecycle boots.
+    # adding the test programs to the ISO or the lifecycle boots.
     extras = {"finite-foundation-revision": revision, "finite-home-store": HOME_STORE.read_text()}
     for name in ("gnome-flatpak.sh", "gnome-flatpak-frame.py", "gnome-homebrew.sh"):
         source = APP_PROBES / name
@@ -578,10 +580,39 @@ def graphical_login(guest, monitor, console, gnome, password):
     guest.expect(rb"(?m)^FINITE_DAKOTA_BOOT_STAGE graphical-session-ready\r?$", filter_kernel_messages=True, timeout=240)
 
 
+def lifecycle(work, finite):
+    """Fork the stopped VM after the verified prior image is staged.
+
+    An internal qcow2 snapshot shares unchanged blocks without adding a
+    backing file. Restore matching firmware and TPM state before the
+    original rollback and connected desktop trial.
+    """
+    for phase in PHASES:
+        yield phase
+        if not finite or phase != "stage":
+            continue
+        disk = work / "installed.qcow2"
+        variables, state = work / "OVMF_VARS.fd", work / "tpm"
+        saved = work / "prior-state"
+        saved.mkdir()
+        shutil.copyfile(variables, saved / variables.name)
+        shutil.copytree(state, saved / "tpm")
+        run("qemu-img", "snapshot", "-c", "prior", disk, timeout=180)
+        yield from FORWARD
+        run("qemu-img", "snapshot", "-a", "prior", disk, timeout=180)
+        run("qemu-img", "snapshot", "-d", "prior", disk, timeout=180)
+        (saved / variables.name).replace(variables)
+        state.rename(saved / "spent")
+        (saved / "tpm").rename(state)
+
+
 def qualify(args, work):
     if ISO["available_mib"]() < MEMORY_MIB + ISO["RESERVE_MIB"]:
         raise RuntimeError("Host lacks memory for the Dakota ISO plus its reserves")
     pin = json.loads((HERE.parents[1] / "sources/dakota.json").read_text())
+    finite = pin["nativeImage"] == FINITE_IMAGE
+    if not finite and pin["nativeImage"] != FINITE_IMAGE + "-gnome":
+        raise ValueError("Unknown Finite qualification origin")
     base = acceptance_state(args.integrity, pin, "base")
     update = acceptance_state(args.update_integrity, pin, "update")
     image = json.loads(args.iso_integrity.read_text())
@@ -657,14 +688,19 @@ def qualify(args, work):
     boots = work / "boots"
     boots.mkdir()
     receipts = {}
-    for phase in PHASES:
+    for phase in lifecycle(work, finite):
+        if phase == "forward-stage":
+            # Reuse the read-only disk slot. The original update archive has
+            # already been staged and is never needed by either rollback.
+            (work / "update.raw").unlink()
+            update_media = media(args.update.with_name("base.oci.tar"), args.integrity, work)
         print(f"Starting Dakota installed boot phase {phase}", flush=True)
         phase_work = boots / phase
         phase_work.mkdir()
         command = qemu("Finite Dakota Qualification", f"finite-dakota-iso-{phase}")
         command.extend(credentials(
             (HERE / "qualify-iso-phase.sh").read_text(),
-            f"/usr/bin/bash %d/finite-dakota-qa {phase} {args.provider}",
+            f"/usr/bin/bash %d/finite-dakota-qa {phase} {args.provider} {pin['nativeImage']}",
             {"finite-dakota-observer": (HERE / "qualify-dakota-iso-guest.sh").read_text(),
              "finite-dakota-home.gz": (HERE / "qualify-iso-home.sh").read_text(),
              "finite-foundation-revision": revision},
@@ -675,7 +711,7 @@ def qualify(args, work):
         monitor = boots / f"{phase}.sock"
         command.extend(installed_devices(phase, monitor, update_media))
         with tpm(state, phase != "recovery") as device, (phase_work / "serial.log").open("xb") as log:
-            timeout = {"stage": 2200, "begin": 1800}.get(phase, 600)
+            timeout = {"stage": 2200, "forward-stage": 2200, "begin": 1800}.get(phase, 600)
             with InstalledGuest([*command, *device], log, timeout, phase) as guest:
                 check_installed_media(guest, monitor, native["qmp_command"], phase, firmware, work, separate_kit=False)
                 if phase == "begin":
@@ -684,27 +720,20 @@ def qualify(args, work):
                 if phase == "recovery":
                     native["unlock"](guest, monitor, phase_work / "unlock.ppm", recovery)
                 observed = guest.installed_receipt(monitor, mok, native)
-                validate(observed, update if phase == "updated" else base)
+                validate(observed, update if phase in PROOF["PRIOR_PHASES"] else base)
                 if (observed.get("phase") != phase
                         or observed.get("tpmPresent") is not (phase != "recovery")
                         or observed.get("tpmTokenVerified") is not (phase != "recovery")):
                     raise ValueError("Unexpected installed Dakota boot phase or TPM evidence")
                 validate_nix(observed.get("nix"), args.provider, payload_sha256, receipts)
                 PROOF["validate_foundation"](observed["nix"].get("foundation"), revision, False, phase)
-                if phase == "stage" and (observed.get("stagedManifestDigest") != update["manifestDigest"]
-                                         or observed.get("stagedRootVerity") != update["bootableRootDigest"]):
-                    raise ValueError("The exact Dakota update was not staged")
-                if phase in ("updated", "rolled-back"):
-                    prior = base if phase == "updated" else update
-                    if (observed.get("rollbackRootVerity") != prior["bootableRootDigest"]
-                            or observed.get("rollbackQueued") is not (phase == "updated")):
-                        raise ValueError("Dakota rollback does not identify the expected predecessor")
+                PROOF["validate_transition"](observed, phase, base, update)
                 if receipts and (observed.get("luksUUID") != receipts["begin"]["luksUUID"]
                                  or observed.get("espPartUUID") != receipts["begin"]["espPartUUID"]):
                     raise ValueError("Dakota boot or update changed the installed disk identity")
                 receipts[phase] = observed
                 guest.shutdown()
-    if len({receipt["bootID"] for receipt in receipts.values()}) != len(PHASES):
+    if len({receipt["bootID"] for receipt in receipts.values()}) != len(receipts):
         raise ValueError("Dakota ISO qualification requires a fresh boot for every phase")
     print("Starting a fresh connected boot for the installed Foundation user service", flush=True)
     command = desktop_arguments(qemu("Finite Dakota Qualification", "finite-dakota-iso-desktop"), revision)
@@ -724,10 +753,11 @@ def qualify(args, work):
             guest.shutdown()
     if ISO["file_sha256"](args.iso) != iso_sha256:
         raise ValueError("Dakota ISO changed during qualification")
-    result = {"schema": 5, "isoSha256": iso_sha256, "bootTests": receipts, "graphical": graphical,
+    schema = PROOF["FORWARD_SCHEMA"] if finite else PROOF["STOCK_SCHEMA"]
+    result = {"schema": schema, "isoSha256": iso_sha256, "bootTests": receipts, "graphical": graphical,
               "desktop": {**desktop, "isoSha256": iso_sha256},
               "updateTransport": "verified-local-oci-archive"}
-    PROOF["validate_stock"](result, args.provider, iso_sha256, payload_sha256, revision)
+    PROOF["validate_stock"](result, args.provider, iso_sha256, payload_sha256, revision, schema=schema)
     if args.home_closure:
         with args.home_closure.open("x") as stream:
             json.dump(closure, stream)

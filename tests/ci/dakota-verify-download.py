@@ -157,7 +157,7 @@ class DownloadTests(unittest.TestCase):
         self.latest.return_value = self.selected
         self.receipt.unlink()
         self.receipt = self.directory / transport.FINITE_ASSET
-        self.write_files(schema=5)
+        self.write_files(schema=6)
         with (patch.object(download.attestation, 'read_attested_publication', return_value=self.publication),
               patch.object(download.audit.origin, 'verify_origin') as registry):
             registry.side_effect = ValueError('stable differs')
@@ -179,7 +179,7 @@ class DownloadTests(unittest.TestCase):
         self.latest.return_value = self.selected
         legacy = self.receipt
         self.receipt = self.directory / transport.FINITE_ASSET
-        self.write_files(schema=5)
+        self.write_files(schema=6)
         with self.assertRaisesRegex(ValueError, 'Mixed release'):
             self.verify(channel='rc')
         legacy.unlink()
@@ -192,9 +192,10 @@ class DownloadTests(unittest.TestCase):
             self.assertEqual(signed.call_count, 2)
             self.assertNotIn('GH_TOKEN', signed.call_args.args[2])
         self.latest.assert_called_once_with(self.client, 'rc')
-        self.write_files(schema=4)
-        with self.assertRaisesRegex(ValueError, 'AppArmor'):
-            self.verify(channel='rc')
+        for schema in (4, 5):
+            self.write_files(schema=schema)
+            with self.assertRaisesRegex(ValueError, 'AppArmor'):
+                self.verify(channel='rc')
 
 
     def test_reject_another_github_host_before_making_requests(self):

@@ -38,12 +38,16 @@ def zip_bytes(files):
     return buffer.getvalue()
 
 
-def fixture(*, image=None):
+def fixture(*, image='ghcr.io/closure-labs/finite-gnome', prior=False):
     pins = {name: json.loads((ROOT / 'sources' / name).read_bytes())
             for name in ('dakota.json', 'native-composefs-verifier.json', 'foundation.json')}
     pin, importer = pins['dakota.json'], pins['native-composefs-verifier.json']
-    if image is not None:
-        pin['nativeImage'] = image
+    pin['nativeImage'] = image
+    if prior:
+        pin.pop('workflowRevision', None)
+        pin.update(pin['update'])
+        pin['update'] = {**pin['update'], 'nativeDigest': 'sha256:' + '7' * 64, 'release': 'stable-20260101'}
+        pin['installerRevision'] = pin['revision']
     foundation = dict(revision=pins['foundation.json']['rev'], preset='bluefin-gnomeos', user='finite-desktop',
                       seeded=True, sessionStore=True, activated=False,
                       apparmor=dict(enforcing=True, denials=0))
@@ -60,7 +64,8 @@ def fixture(*, image=None):
                      'bootFiles': {f"usr/lib/modules/{selected['kernelRelease']}/vmlinuz": '1' * 64,
                                    f"usr/lib/modules/{selected['kernelRelease']}/initramfs.img": selected['nativeInitrdSha256'],
                                    'usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed': '3' * 64}}
-                    for role, selected, root, archive in (('base', pin, 'a', 'c'), ('update', pin['update'], 'b', 'd')))
+                    for role, selected, root, archive in (('base', pin, 'b' if prior else 'a', 'c'),
+                                                          ('update', pin['update'], 'e' if prior else 'b', 'd')))
     inputs = {'schema': 1, 'sourceRevision': ORIGIN.revision, 'runId': str(ORIGIN.run),
               'runAttempt': str(ORIGIN.attempt), 'baseManifest': pin['nativeDigest'], 'updateManifest': pin['update']['nativeDigest']}
     media = {'manifest_digest': pin['nativeDigest'], 'image_reference': pin['nativeImage'] + '@' + pin['nativeDigest'],
@@ -91,9 +96,17 @@ def fixture(*, image=None):
                             'nix-provisioning.tar.gz': candidate.descriptor(KIT),
                             'iso-update-integrity.json': candidate.descriptor(update_bytes),
                             'update.oci.tar': {'bytes': 1024, 'sha256': update['archiveSha256']}}}
+    finite = pin['nativeImage'] == candidate.FINITE_IMAGE
+    phases = candidate.PHASES
+    if finite:
+        checkpoint['files']['base.oci.tar'] = {'bytes': 1024, 'sha256': base['archiveSha256']}
+        phases += ('forward-stage', 'forward-boot', 'forward-rollback')
     boots = {}
-    for index, phase in enumerate(candidate.PHASES):
-        source = update if phase == 'updated' else base
+    for index, phase in enumerate(phases):
+        source = update if phase in ('updated', 'forward-stage', 'forward-rollback') else base
+        staged = {'stage': update, 'forward-stage': base}.get(phase, {})
+        rollback = {'updated': base, 'rolled-back': update,
+                    'forward-boot': update, 'forward-rollback': base}.get(phase, {})
         boots[phase] = {'schema': 1, 'phase': phase, 'bootID': f'{index:08d}-0000-0000-0000-000000000000',
                         'espPartUUID': '11111111-1111-1111-1111-111111111111', 'luksUUID': '22222222-2222-2222-2222-222222222222',
                         'secureBoot': True, 'shimValidated': True, 'mokEnrolled': True,
@@ -101,10 +114,10 @@ def fixture(*, image=None):
                         'rootVerity': source['bootableRootDigest'], 'manifestDigest': source['manifestDigest'],
                         'tpmPresent': phase != 'recovery', 'tpmTokenVerified': phase != 'recovery',
                         'tpmToken': '1', 'tpmKeyslot': '2', 'recoveryKeyslot': '0', 'tpmPCRs': [7],
-                        'stagedManifestDigest': update['manifestDigest'] if phase == 'stage' else '',
-                        'stagedRootVerity': update['bootableRootDigest'] if phase == 'stage' else '',
-                        'rollbackRootVerity': {'updated': base['bootableRootDigest'], 'rolled-back': update['bootableRootDigest']}.get(phase, ''),
-                        'rollbackQueued': phase == 'updated',
+                        'stagedManifestDigest': staged.get('manifestDigest', ''),
+                        'stagedRootVerity': staged.get('bootableRootDigest', ''),
+                        'rollbackRootVerity': rollback.get('bootableRootDigest', ''),
+                        'rollbackQueued': phase in ('updated', 'forward-boot'),
                         'nix': {'payloadSha256': kit, 'ordinaryUsers': 2, 'daemonActive': True,
                                 'nativeNixMount': True, 'rootReadOnly': True, 'foundation': foundation.copy(),
                                 'privateNixMount': True, 'witness': '/nix/store/' + 'e' * 32 + '-witness'},
@@ -113,7 +126,7 @@ def fixture(*, image=None):
                                       'shimPath': '/EFI/dakota/shimx64.efi', 'loaderPath': '/EFI/dakota/grubx64.efi'}}
     qualification = dict(schema=2, isoSha256=iso['sha256'], kitSha256=kit, providers={})
     for index, provider in enumerate(('determinate', 'community')):
-        result = dict(schema=5, isoSha256=iso['sha256'], bootTests=deepcopy(boots), updateTransport='verified-local-oci-archive',
+        result = dict(schema=6 if finite else 5, isoSha256=iso['sha256'], bootTests=deepcopy(boots), updateTransport='verified-local-oci-archive',
                       graphical=dict(installer=True, recoveryPage=True, initialSetup=True, gdmLogin=True, waylandSession=True,
                                      displayHandover=True, liveAccount=True, firstBootLogin=True))
         result['desktop'] = dict(bootID=f'abcdef0{index}-1111-2222-3333-444444444444', isoSha256=iso['sha256'],
@@ -122,6 +135,7 @@ def fixture(*, image=None):
                                flatpakLaunch=True, homebrewInstall=True)))
         for boot in result['bootTests'].values():
             boot['nix']['provider'] = provider
+            boot['bootID'] = str(index) + boot['bootID'][1:]
         identity = dict(schema=1, sourceRevision=ORIGIN.revision, runId=str(ORIGIN.run),
                         runAttempt=str(ORIGIN.attempt), kitSha256=kit, provider=provider)
         qualification['providers'][provider] = dict(stock=dict(**identity, result=result),
@@ -196,6 +210,43 @@ class DakotaCandidate(unittest.TestCase):
         sums = (self.output / 'SHA256SUMS').read_text()
         self.assertEqual(sums.splitlines()[0], result['isoSha256'] + '  finite.iso')
         self.assertNotIn('finite-gnome', sums)
+
+    def test_finite_checkpoint_rejects_missing_or_changed_forward_media(self):
+        self.pins, self.pilot, self.evidence = fixture(image=candidate.FINITE_IMAGE)
+        checkpoint = json.loads(self.evidence['prepared-inputs.json'])
+        for value in (None, {'sha256': '0' * 64, 'bytes': 100}, {'sha256': 'c' * 64, 'bytes': candidate.MAX_PILOT + 1}):
+            records = deepcopy(checkpoint)
+            if value is None:
+                del records['files']['base.oci.tar']
+            else:
+                records['files']['base.oci.tar'] = value
+            self.evidence['prepared-inputs.json'] = encoded(records)
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.stage()
+            self.assertFalse(self.output.exists())
+
+    def test_forward_switch_boot_and_rollback_are_mandatory_for_both_guests(self):
+        self.pins, self.pilot, self.evidence = fixture(image=candidate.FINITE_IMAGE)
+        key = 'dakota-iso-qualification.json'
+        original = self.evidence[key]
+        cases = [('forward-stage', 'manifestDigest', 'sha256:' + '0' * 64),
+                 ('forward-stage', 'stagedManifestDigest', ''), ('forward-stage', 'stagedRootVerity', ''),
+                 ('forward-boot', 'rollbackQueued', False), ('forward-boot', 'tpmTokenVerified', False),
+                 ('forward-boot', 'bootID', '00000000-0000-0000-0000-000000000000'),
+                 ('forward-rollback', 'rootVerity', 'f' * 128), ('forward-rollback', 'rollbackRootVerity', ''),
+                 ('forward-rollback', 'espPartUUID', '11111111-0000-0000-0000-000000000000')]
+        for provider in candidate.providers.PROVIDERS:
+            for phase, field, value in cases + [(p, None, None) for p in candidate.providers.FORWARD_PHASES]:
+                data = json.loads(original)
+                tests = data['providers'][provider]['stock']['result']['bootTests']
+                if field is None:
+                    del tests[phase]
+                else:
+                    tests[phase][field] = value
+                self.evidence[key] = self.pilot[key] = encoded(data)
+                with self.subTest(provider=provider, phase=phase, field=field), self.assertRaises(ValueError):
+                    self.stage()
+                self.assertFalse(self.output.exists())
 
     def test_unrecognized_registry_cannot_choose_the_iso_contract(self):
         self.pins, self.pilot, self.evidence = fixture(image='ghcr.io/closure-labs/finite-external')
@@ -546,6 +597,99 @@ class DakotaCandidate(unittest.TestCase):
         self.client.api.return_value = {'status': 'diverged', 'merge_base_commit': {'sha': original}}
         with self.assertRaisesRegex(ValueError, 'different source'):
             candidate.require_ancestor(self.client, original, current, 'different source')
+
+
+class StableUpdate(unittest.TestCase):
+    def setUp(self):
+        import dakota_published_audit as audit
+
+        self.reader = Mock(env={'HOME': '/read-only'})
+        self.now, self.old = {}, {}
+        self.pins, self.payloads = {}, {}
+        key = 'dakota-iso-qualification.json'
+        for item, prior in ((self.now, False), (self.old, True)):
+            pins, _, evidence = fixture(image=candidate.FINITE_IMAGE, prior=prior)
+            pins['dakota-uki-verifier.json'] = json.loads((ROOT / 'sources/dakota-uki-verifier.json').read_bytes())
+            pin, raw = pins['dakota.json'], evidence[key]
+            self.pins[prior], self.payloads[prior] = pins, raw
+            item.update(schema=3, nativeImage=pin['nativeImage'], channel='stable', compatibility='finite-1',
+                        producerRun=ORIGIN.run, producerAttempt=ORIGIN.attempt, sourceRevision=ORIGIN.revision,
+                        qualificationMerge='c' * 40 if prior else ORIGIN.merge,
+                        isoSha256=candidate.descriptor(ISO_BYTES)['sha256'],
+                        qualificationSha256=candidate.descriptor(raw)['sha256'],
+                        baseManifest=pin['nativeDigest'], updateManifest=pin['update']['nativeDigest'])
+        self.old.update(assets=[dict(name=key, id=23, size=len(self.payloads[True]), sha256=self.old['qualificationSha256'])])
+        self.raw = zip_bytes(fixture(image=candidate.FINITE_IMAGE)[2])
+        self.digest = 'sha256:' + hashlib.sha256(self.raw).hexdigest()
+        self.now.update(evidenceArtifactId=5, evidenceArtifactDigest=self.digest)
+        self.metadata = dict(id=5, name='finite-gnome-qualification-987-1', digest=self.digest,
+                             size_in_bytes=len(self.raw), expired=False)
+        self.api = {'actions/artifacts/5': self.metadata,
+                    'compare/' + self.old['qualificationMerge'] + '...' + self.now['qualificationMerge']:
+                        dict(status='ahead', merge_base_commit={'sha': self.old['qualificationMerge']})}
+        self.reader.api.side_effect = self.api.__getitem__
+
+        def source(reader, item, path):
+            self.assertIs(reader, self.reader)
+            return self.pins[item is self.old][path.removeprefix('sources/')]
+
+        def download(command, **kwargs):
+            if command[0] == 'gh':
+                self.assertEqual(command[-1], 'repos/closure-labs/finite/actions/artifacts/5/zip')
+                self.assertEqual(kwargs['env'], self.reader.env)
+                kwargs['stdout'].write(self.raw)
+            else:
+                self.assertEqual(command[0], 'curl')
+                self.assertNotIn('GH_TOKEN', kwargs['env'])
+                self.assertEqual(command[-1], 'https://api.github.com/repos/closure-labs/finite/releases/assets/23')
+                kwargs['stdout'].write(self.payloads[True])
+            return subprocess.CompletedProcess(command, 0)
+
+        self.enterContext(patch.object(audit, 'qualified_source', side_effect=source))
+        self.enterContext(patch.object(audit, 'qualified_pin', side_effect=lambda reader, item: source(reader, item, audit.PIN_PATH)))
+        self.enterContext(patch.object(subprocess, 'run', side_effect=download))
+
+    def verify(self):
+        return candidate.verify_stable_update(self.reader, self.now, self.old)
+
+    def test_exact_signed_predecessor_and_both_provider_measurements(self):
+        self.assertIs(self.verify(), True)
+        for which, field, value in [('dakota.json', 'bootCertificateDerSha256', 'f' * 64),
+                                    ('dakota.json', 'release', 'stable-20260101'),
+                                    ('dakota.json', 'nativeDigest', 'sha256:' + '1' * 64),
+                                    ('dakota-uki-verifier.json', 'bootcSha256', 'f' * 64),
+                                    ('native-composefs-verifier.json', 'bootcVersion', 'changed')]:
+            with self.subTest(field=field), patch.dict(self.pins[True][which], {field: value}), self.assertRaises(ValueError):
+                self.verify()
+        for provider in candidate.providers.PROVIDERS:
+            previous = json.loads(self.payloads[True])
+            previous['providers'][provider]['stock']['result']['bootTests']['begin']['bootFiles']['shimSha256'] = 'a' * 64
+            with patch.object(candidate, 'previous_proof', return_value=encoded(previous)), patch.dict(
+                    self.old, qualificationSha256=candidate.descriptor(encoded(previous))['sha256']), self.assertRaises(ValueError):
+                self.verify()
+
+    def test_same_manifest_refresh_keeps_bootc_and_all_image_inputs(self):
+        self.pins[True] = deepcopy(self.pins[False])
+        self.pins[True]['dakota.json']['installerRevision'] = '1' * 40
+        self.old.update({k: self.now[k] for k in ('baseManifest', 'updateManifest', 'qualificationSha256')})
+        with patch.object(candidate, 'previous_proof', return_value=self.payloads[False]):
+            self.assertIs(self.verify(), True)
+            with patch.dict(self.pins[False]['dakota.json'], kernelRelease='other'), self.assertRaises(ValueError):
+                self.verify()
+            with patch.dict(self.pins[True]['dakota-uki-verifier.json'], bootcSha256='f' * 64), self.assertRaises(ValueError):
+                self.verify()
+
+    def test_missing_replaced_or_foreign_evidence_denies_promotion(self):
+        for record, change in ((self.metadata, {'expired': True}), (self.metadata, {'id': 42}),
+                               (self.metadata, {'name': 'other'}), (self.now, {'evidenceArtifactDigest': 'bad'}),
+                               (self.now, {'qualificationSha256': '0' * 64}), (self.old, {'compatibility': 'other'}),
+                               (self.old, {'channel': 'rc'}), (self.old, {'qualificationSha256': '0' * 64})):
+            with self.subTest(field=list(change)), patch.dict(record, change), self.assertRaises(ValueError):
+                self.verify()
+        with patch.object(self, 'raw', self.raw[::-1]), self.assertRaises(ValueError):
+            self.verify()
+        with patch.dict(self.payloads, {True: self.payloads[True][::-1]}), self.assertRaises(ValueError):
+            self.verify()
 
 
 class PublisherEligibility(unittest.TestCase):

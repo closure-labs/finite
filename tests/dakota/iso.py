@@ -290,6 +290,36 @@ systemctl() {
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, "builder receipt"):
                 verify({**image, **change}, base, pin, iso, integrity)
 
+    def test_forward_stage_actually_switches_and_rejects_a_queued_rollback(self):
+        program = (ROOT / "scripts/dakota/qualify-iso-phase.sh").read_text()
+        block = program[program.index('  archive="$mountpoint/update.oci.tar"'):program.index('  umount "$mountpoint"')]
+        mocks = r"""
+phase=forward-stage
+mountpoint=$1
+timeout() {
+  [[ $* == "1800 bootc switch --transport oci-archive $mountpoint/update.oci.tar" ]]
+  echo switched
+}
+bootc() {
+  [[ $* == "status --json" ]]
+  echo "$status"
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "update.oci.tar").write_bytes(b"candidate")
+            manifest, verity = "sha256:" + "a" * 64, "b" * 128
+            (root / "update.json").write_text(json.dumps(dict(archiveSha256=hashlib.sha256(b"candidate").hexdigest(),
+                                                              manifestDigest=manifest, bootableRootDigest=verity)))
+            for queued, digest in ((False, manifest), (True, manifest), (False, "prior")):
+                status = dict(rollbackQueued=queued, staged=dict(image=dict(imageDigest=digest), composefs=dict(
+                    bootType="Bls", missingVerityAllowed=False, verity=verity)))
+                result = subprocess.run(["bash", "-euo", "pipefail", "-c", mocks + block, "qa", tmp],
+                                        env={**os.environ, "status": json.dumps(dict(status=status))},
+                                        capture_output=True, text=True)
+                self.assertIn("switched", result.stderr.splitlines())
+                self.assertEqual(result.returncode == 0, not queued and digest == manifest)
+
     def test_secure_boot_refresh_is_required_on_both_post_switch_boots(self):
         program = (ROOT / "scripts/dakota/qualify-iso-phase.sh").read_text()
         # Exercise the switch/rollback block alone, with no live system manager or disk.
@@ -319,13 +349,13 @@ systemctl() {
   esac
 }
 """
-        for phase in ("updated", "rolled-back"):
+        for phase in ("updated", "rolled-back", "forward-boot", "forward-rollback"):
             for failure in ("", "Wants", "Result", "ExecMainStartTimestampMonotonic", "audit"):
                 with self.subTest(phase=phase, failure=failure):
                     result = subprocess.run(["bash", "-euo", "pipefail", "-c", mocks + block, "qa", phase, failure],
                                             capture_output=True, text=True)
                     self.assertEqual(result.returncode == 0, not failure, result.stderr)
-                    self.assertEqual("queued" in result.stderr.splitlines(), phase == "updated" and failure in ("", "audit"))
+                    self.assertEqual("queued" in result.stderr.splitlines(), phase in ("updated", "forward-boot") and failure in ("", "audit"))
 
     def test_requires_the_exact_kernel_and_active_shim(self):
         expected = {
@@ -359,7 +389,7 @@ systemctl() {
         observer = (scripts / "qualify-dakota-iso-guest.sh").read_bytes()
         home = (scripts / "qualify-iso-home.sh").read_bytes()
         revision = HARNESS["PROOF"]["foundation_revision"]()
-        command = "/usr/bin/bash %d/finite-dakota-qa tpm community"
+        command = "/usr/bin/bash %d/finite-dakota-qa forward-rollback determinate ghcr.io/closure-labs/finite"
         args = HARNESS["credentials"](program.decode(), command,
                                       {"finite-dakota-observer": observer.decode(),
                                        "finite-dakota-home.gz": home.decode(),
@@ -922,12 +952,38 @@ check_desktop_probes() { [[ $phase == desktop && $checks == 1 && $failure != pro
                 self.assertEqual(log.getvalue().count("display start-job-text"), samples)
                 self.assertNotIn("private", log.getvalue())
 
+    def test_forward_path_forks_only_the_stopped_vm_and_restores_both_hardware_states(self):
+        lifecycle = HARNESS["lifecycle"]
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(lifecycle.__globals__, run=Mock()):
+            work = Path(temporary)
+            variables, state = work / "OVMF_VARS.fd", work / "tpm" / "state"
+            state.parent.mkdir()
+            for path in (variables, state):
+                path.write_text("original")
+            run = lifecycle.__globals__["run"]
+            self.assertEqual(tuple(lifecycle(work, False)), HARNESS["PHASES"])
+            run.assert_not_called()
+            phases = []
+            for phase in lifecycle(work, True):
+                phases.append(phase)
+                if phase == "forward-stage":
+                    for path in (variables, state):
+                        path.write_text("forward")
+                if phase in ("forward-boot", "forward-rollback", "updated", "rolled-back"):
+                    for path in (variables, state):
+                        self.assertEqual(path.read_text(), "forward" if phase.startswith("forward-") else "original")
+            self.assertEqual(phases, ["begin", "tpm", "recovery", "stage", "forward-stage", "forward-boot",
+                                      "forward-rollback", "updated", "rolled-back"])
+            self.assertEqual(run.call_args_list, [
+                call("qemu-img", "snapshot", flag, "prior", work / "installed.qcow2", timeout=180)
+                for flag in ("-c", "-a", "-d")])
+
     def test_every_installed_phase_has_a_private_monitor_and_only_its_own_media(self):
-        for phase in (*HARNESS["PHASES"], "desktop"):
+        for phase in (*HARNESS["PHASES"], *HARNESS["FORWARD"], "desktop"):
             with self.subTest(phase=phase):
                 monitor = Path("boots") / f"{phase}.sock"
                 devices = HARNESS["installed_devices"](phase, monitor, ["update"])
-                media = ["update"] if phase == "stage" else []
+                media = ["update"] if phase in ("stage", "forward-stage") else []
                 self.assertEqual(devices, ["-qmp", f"unix:{monitor},server=on,wait=off", *media])
 
     def test_live_media_are_exact_for_both_installer_layouts(self):
@@ -946,7 +1002,7 @@ check_desktop_probes() { [[ $phase == desktop && $checks == 1 && $failure != pro
 
         installer = work / "finite.iso"
         media = drive("media", installer)
-        for phase in (*HARNESS["PHASES"], "desktop", "install"):
+        for phase in (*HARNESS["PHASES"], *HARNESS["FORWARD"], "desktop", "install"):
             for separate in (False, True):
                 with self.subTest(phase=phase, separate=separate):
                     def verify(blocks):
@@ -960,7 +1016,7 @@ check_desktop_probes() { [[ $phase == desktop && $checks == 1 && $failure != pro
                             with self.assertRaisesRegex(ValueError, "embedded installer"):
                                 verify(blocks)
                             continue
-                    elif phase == "stage":
+                    elif phase in ("stage", "forward-stage"):
                         blocks.append(update)
                     elif phase == "begin" and separate:
                         blocks.append(kit)

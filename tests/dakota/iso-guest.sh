@@ -174,11 +174,15 @@ digest="sha256:$(printf 'a%.0s' {1..64})"
 status=$(jq -cn --arg digest "$digest" '{
   status:{booted:{image:{imageDigest:$digest,
     image:{transport:"registry", image:("ghcr.io/closure-labs/finite-gnome@" + $digest)}}}}}')
-check_native_origin "$status"
+check_native_origin "$status" ghcr.io/closure-labs/finite-gnome
+finite_status=$(jq '.status.booted.image.image.image |= sub("finite-gnome"; "finite")' <<< "$status")
+check_native_origin "$finite_status" ghcr.io/closure-labs/finite
+if check_native_origin "$status" ghcr.io/closure-labs/finite; then exit 1; fi
+if check_native_origin "$finite_status" ghcr.io/closure-labs/finite-gnome; then exit 1; fi
 for invalid in '.image.transport="oci-archive"' '.image.image="ghcr.io/closure-labs/finite-gnome:stable"' \
     '.image.image=("ghcr.io/projectbluefin/dakota@" + .imageDigest)' \
     '.imageDigest |= sub("a$"; "b")' 'del(.image)' 'del(.imageDigest)'; do
-  if check_native_origin "$(jq ".status.booted.image |= ($invalid)" <<< "$status")"; then
+  if check_native_origin "$(jq ".status.booted.image |= ($invalid)" <<< "$status")" ghcr.io/closure-labs/finite-gnome; then
     printf 'Accepted invalid native update origin\n' >&2
     exit 1
   fi

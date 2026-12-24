@@ -4,7 +4,8 @@ set -Eeuo pipefail
 umask 077
 phase=${1:?expected installed Dakota qualification phase}
 provider=${2:?expected Nix provider}
-[[ $# == 2 && $provider =~ ^(community|determinate)$ && $phase =~ ^(begin|tpm|recovery|stage|updated|rolled-back)$ ]]
+[[ $# == 3 && $provider =~ ^(community|determinate)$ ]]
+[[ $phase =~ ^(begin|tpm|recovery|stage|updated|rolled-back|forward-stage|forward-boot|forward-rollback)$ ]]
 trap 'printf "Dakota ISO boot phase %s failed at line %s\n" "$phase" "$LINENO" >&2' ERR
 # Firmware can leave the UART in the middle of a line. Start the first
 # fixed marker on a fresh line so the host can recognize it exactly.
@@ -18,7 +19,7 @@ boot_stage() {
 }
 
 boot_stage service-started
-observed=$(bash "${CREDENTIALS_DIRECTORY:?}/finite-dakota-observer" "$phase")
+observed=$(bash "${CREDENTIALS_DIRECTORY:?}/finite-dakota-observer" "$phase" "$3")
 boot_stage observer-passed
 # Only the claimed store may be writable at the native mount point.
 [[ /nix -ef /var/home/nix && ! -L /nix && ! -L /var/home/nix ]]
@@ -154,7 +155,7 @@ staged_manifest=''
 staged_verity=''
 rollback_verity=''
 rollback_queued=false
-if [[ $phase == stage ]]; then
+if [[ $phase == stage || $phase == forward-stage ]]; then
   media=/dev/disk/by-id/virtio-finite-dakota-update
   [[ -b $media && $media -ef /dev/disk/by-label/DAKOTAUPDATE && $(blockdev --getro "$media") == 1 ]]
   mountpoint=$(mktemp -d /run/dakota-update.XXXXXXXX)
@@ -166,6 +167,9 @@ if [[ $phase == stage ]]; then
   printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check >&2
   timeout 1800 bootc switch --transport oci-archive "$archive" >&2
   status=$(bootc status --json)
+  if [[ $phase == forward-stage ]]; then
+    jq -e '.status.rollbackQueued != true' <<< "$status" >/dev/null
+  fi
   staged_manifest=$(jq -er '.status.staged.image.imageDigest' <<< "$status")
   staged_verity=$(jq -er '.status.staged.composefs |
     select(.bootType == "Bls" and .missingVerityAllowed == false) | .verity' <<< "$status")
@@ -174,7 +178,7 @@ if [[ $phase == stage ]]; then
   umount "$mountpoint"
   rmdir "$mountpoint"
   trap - EXIT
-elif [[ $phase == updated || $phase == rolled-back ]]; then
+elif [[ $phase == updated || $phase == rolled-back || $phase == forward-boot || $phase == forward-rollback ]]; then
   status=$(bootc status --json)
   rollback_verity=$(jq -er '.status.rollback.composefs |
     select(.bootType == "Bls" and .missingVerityAllowed == false) | .verity' <<< "$status")
@@ -185,7 +189,7 @@ elif [[ $phase == updated || $phase == rolled-back ]]; then
   [[ " $wants " == *" $refresh "* ]]
   [[ $(systemctl show -P Result "$refresh") == success ]]
   [[ $(systemctl show -P ExecMainStartTimestampMonotonic "$refresh") -gt 0 ]]
-  if [[ $phase == updated ]]; then
+  if [[ $phase == updated || $phase == forward-boot ]]; then
     timeout 180 bootc rollback >&2
     bootc status --json | jq -e '.status.rollbackQueued == true' >&2
     rollback_queued=true

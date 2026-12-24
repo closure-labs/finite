@@ -61,7 +61,7 @@ def verify_receipts(publication, pin, foundation, media, qualification):
             and isinstance(results, dict) and results.keys() == set(providers.PROVIDERS),
             'GNOME qualification lacks both providers for the exact ISO and embedded payload')
     # Historical public receipts remain bound to the attested asset hashes.
-    allowed = (providers.STOCK_SCHEMA,) if publication['schema'] == 3 else (3, 4, providers.STOCK_SCHEMA)
+    allowed = (providers.FORWARD_SCHEMA,) if publication['schema'] == 3 else (3, 4, providers.STOCK_SCHEMA)
     schema = providers.recorded_schema(results, allowed)
     for provider, targets in results.items():
         require(isinstance(targets, dict) and targets.keys() == set(providers.TARGETS),
@@ -81,7 +81,7 @@ def verify_receipts(publication, pin, foundation, media, qualification):
         stock = targets['stock'].get('result')
         providers.validate_stock(stock, provider, iso, kit, revision, schema=schema)
         for phase, boot in stock['bootTests'].items():
-            source = pin['update'] if phase == 'updated' else pin
+            source = pin['update'] if phase in providers.PRIOR_PHASES else pin
             require(boot.get('manifestDigest') == source['nativeDigest']
                     and all(boot.get(key) is True for key in ('secureBoot', 'shimValidated', 'mokEnrolled'))
                     and boot.get('missingVerityAllowed') is False

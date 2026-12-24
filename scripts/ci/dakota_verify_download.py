@@ -85,7 +85,7 @@ def verify(client, selected, directory, iso=None, inline=False, *, channel=None)
     foundation = audit.qualified_source(client, publication, 'sources/foundation.json')
     qualification = object_json(data['dakota-iso-qualification.json'])
     verify_receipts(publication, pin, foundation, object_json(data['iso-integrity.json']), qualification)
-    schemas = (5,) if publication['schema'] == 3 else (4, 5)
+    schemas = (6,) if publication['schema'] == 3 else (4, 5)
     require(all(p['stock']['result']['schema'] in schemas for p in qualification['providers'].values()),
             'Current pilot requires installed AppArmor evidence for both Nix providers')
     if iso is not None:
