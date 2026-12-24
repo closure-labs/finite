@@ -2,7 +2,9 @@
 
 20 December 2026 · [Reviewed main revision](https://github.com/closure-labs/finite/commit/7ecbd919fd1fad0ee90e4c91bc0d7fbd46c582ee) · Workload sample through 18:05 UTC
 
-**Cutover update.** [Security reviews](security-review.md) now separate public
+**Cutover update.** Legacy review generation and replay have retired.
+Only [revocation](security-review.md#change-a-decision) remains available.
+[Security reviews](security-review.md) now separate public
 audits and candidates. Both Native production channels have retired.
 [Vintage](ci-and-releases.md#build-and-validate) retains manual recovery on
 main and unpublished branch tests.
@@ -176,7 +178,7 @@ flowchart TD
 - [Build](../.github/workflows/build.yml#L8) and [audit](../.github/workflows/image-security.yml#L3)
   request daily starts at 08:17 and 08:41 UTC. Hosted starts can be hours late.
   The audit verifies each signed digest and checks the tag again after scanning.
-  The [controller](../.github/workflows/decision-proposals.yml#L3) collects
+  The [controller](https://github.com/closure-labs/finite/blob/7ecbd919fd1fad0ee90e4c91bc0d7fbd46c582ee/.github/workflows/decision-proposals.yml#L3) collects
   trusted main evidence even when a later signing or VM job failed.
 - [Admission](../scripts/ci/security_admission.py#L249) selects one active
   decision per profile. Vintage pairs `finite` with `finite-dev`. Native Stable
@@ -185,13 +187,13 @@ flowchart TD
   advisory, severity, CVSS, known exploitation and exact shipped paths. A
   version-only change carries forward, but a different versioned path can
   expand exposure. Missing previously known CVSS fails closed.
-- [Proposal creation](../scripts/ci/decision-controller.py#L30) checks current
-  coverage and [pending proposals](../scripts/ci/decision_controller.py#L531).
+- [Proposal creation](https://github.com/closure-labs/finite/blob/7ecbd919fd1fad0ee90e4c91bc0d7fbd46c582ee/scripts/ci/decision-controller.py#L30) checks current
+  coverage and [pending proposals](https://github.com/closure-labs/finite/blob/7ecbd919fd1fad0ee90e4c91bc0d7fbd46c582ee/scripts/ci/decision_controller.py#L531).
   It binds the complete snapshot, prior records and producer packet into the
   proposal hash. A matching pending proposal grants no signing authority.
   [Queue verification](../scripts/ci/decision-check.py#L80) rejects stale or
   conflicting leaves. The PRs can coexist until that check.
-- The [replay journal](../scripts/ci/decision-controller.py#L57) records
+- The [replay journal](https://github.com/closure-labs/finite/blob/7ecbd919fd1fad0ee90e4c91bc0d7fbd46c582ee/scripts/ci/decision-controller.py#L57) records
   completed collection per producer attempt and scope. A partial failure can
   retry one scope without generating the other PRs again. [Scheduled replay](https://github.com/closure-labs/finite/actions/runs/50627097949/job/156217368721)
   reported both other scopes already collected. A repeated run is not
@@ -257,7 +259,7 @@ by code, history or run records. **M** means an inference needing validation.
 | P1.1 H | [Vintage](https://github.com/closure-labs/finite/actions/runs/50514356329/job/155871703505), [Dev](https://github.com/closure-labs/finite/actions/runs/50521910974/job/155894970569) and [drift retry](https://github.com/closure-labs/finite/actions/runs/50587214428/job/156100567312) all log missing `nh` at `fresh/initialize`. [The shared recipe](../recipes/shared/base.yml#L8) and [bootstrap](../files/system/usr/libexec/finite/home-init#L3) invoke Foundation without provisioning that tool explicitly. | [#756](https://github.com/closure-labs/finite/pull/756) supplies pinned `nh` during bootstrap. [Hosted fixtures](https://github.com/closure-labs/finite/actions/runs/50663679746/job/156332048269) passed. Verify first login, upgrade and rollback on both channels during their next manual qualification. |
 | P1.2 H | [Both](https://github.com/closure-labs/finite/actions/runs/50509118795/job/155855443988) [signers](https://github.com/closure-labs/finite/actions/runs/50509118795/job/155857889977) hit HTTP 403 with zero quota. Each Vintage profile revalidated the same 71 retired records. | [Paired collection](../scripts/ci/decision_controller.py#L509) shares retired provenance within one operation and immutable revision. The decision workflow no longer dispatches builds. Signers still verify live authority independently. |
 | P1.3 H | [Authority](../.github/workflows/decision-authority.yml#L4) and [CI admission](../.github/workflows/ci-run-admission.yml#L3) had 169 and 157 `pull_request_target` startup failures respectively. GitHub explicitly [blocked authority](https://github.com/closure-labs/finite/actions/runs/50650732071) and [admission](https://github.com/closure-labs/finite/actions/runs/50650733264) under its [public repository default policy](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target). Review and queue callbacks still ran. | [#759](https://github.com/closure-labs/finite/pull/759) added trusted completion recovery. [#766](https://github.com/closure-labs/finite/pull/766) removed the blocked triggers. Keep the default restriction, review callbacks and both queue checks. |
-| P1.4 H | [Single-profile recovery](../scripts/ci/decision_controller.py#L579) and [reused evidence](../scripts/ci/decision-controller.py#L30) could request a paired rebuild before checking for a pending review. The old PR summary hid the cause below up to 150 rows. | [#760](https://github.com/closure-labs/finite/pull/760) checks pending reviews and summarizes changed exposure. Missing paired evidence now blocks recovery. |
+| P1.4 H | [Single-profile recovery](../scripts/ci/decision_controller.py#L579) and [reused evidence](https://github.com/closure-labs/finite/blob/7ecbd919fd1fad0ee90e4c91bc0d7fbd46c582ee/scripts/ci/decision-controller.py#L30) could request a paired rebuild before checking for a pending review. The old PR summary hid the cause below up to 150 rows. | [#760](https://github.com/closure-labs/finite/pull/760) checks pending reviews and summarizes changed exposure. Missing paired evidence now blocks recovery. |
 | P2.1 H | Twelve Dakota-only paths forced legacy selection. The [GNOME workflow](../.github/workflows/dakota-pilot.yml#L1) has a separate trigger. Ordinary PR success alone does not qualify that pilot. | **Patched** [exact paths](../scripts/ci/impact.py#L201) and pilot guidance. Verify mixed changes and both Nix providers. Keep unknown files conservative. Low effort and risk. |
 | P2.2 H | The [bootc updater](https://github.com/closure-labs/finite/blob/7ecbd919fd1fad0ee90e4c91bc0d7fbd46c582ee/.github/workflows/update-bootc-runtime.yml#L22-L35) installed Nix before checking for updates and repeated setup on changes. The [image audit](https://github.com/closure-labs/finite/blob/7ecbd919fd1fad0ee90e4c91bc0d7fbd46c582ee/.github/workflows/image-security.yml#L31-L33) exported the read token throughout the job. | [#753](https://github.com/closure-labs/finite/pull/753) made setup conditional and scoped credentials. The hosted bootc updater has since retired. Maintainers can [propose a verified pin locally](bootc-runtime.md#propose-a-native-runtime-update). |
 | P2.3 H | ShellCheck 0.12 flagged recursive removal of `/opt` in the [disposable builder](https://github.com/closure-labs/finite/blob/55c75e514a42552b01a6da773f1b1f8c70a82152/experiments/containerfile/build.sh#L16). | The patch restricted removal to empty directories and links. The unpublished builder has since been retired. |

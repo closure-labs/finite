@@ -33,6 +33,18 @@ class ReleaseSelection(unittest.TestCase):
             self.assertNotIn('secrets.', json.dumps(job))
             self.assertTrue(set(job.get('permissions', {}).values()) <= {'read'})
 
+    def test_review_events_still_trigger_live_authority_without_satisfying_source_gate(self):
+        events = BUILD.get('on', BUILD.get(True))
+        self.assertEqual(events['pull_request_review']['types'], ['submitted', 'edited', 'dismissed'])
+        self.assertEqual(BUILD['jobs']['review-event']['if'], "github.event_name == 'pull_request_review'")
+        self.assertEqual(BUILD['jobs']['gate']['if'], "always() && github.event_name != 'pull_request_review'")
+        authority = yaml.safe_load((WORKFLOWS / 'decision-authority.yml').read_text())
+        callback = authority.get('on', authority.get(True))['workflow_run']
+        self.assertEqual(callback, {'workflows': [BUILD['name']], 'types': ['completed']})
+        discovery = authority['jobs']['discover']['if']
+        self.assertIn("github.event.workflow_run.event == 'pull_request_review'", discovery)
+        self.assertIn("github.event.workflow_run.event == 'merge_group'", discovery)
+
     def test_stale_inputs_cannot_narrow_checks_or_request_a_release(self):
         for target in ('finite', 'finite-dev', 'finite-native', 'finite-native-dev',
                        'finite-vintage', 'finite-vintage-dev', 'finite-vintage-pair', 'checks-only'):
@@ -63,8 +75,7 @@ class ReleaseSelection(unittest.TestCase):
                         self.assertNotIn(command, content)
                     permissions = job.get('permissions', workflow.get('permissions', {}))
                     if permissions.get('packages') == 'write':
-                        # Existing audited decision packets use OCI storage.
-                        self.assertIn(path.name, {'dakota-native-origin.yml', 'decision-proposals.yml'})
+                        self.assertEqual((path.name, name), ('dakota-native-origin.yml', 'promote'))
 
     def test_legacy_admin_and_gnome_delivery_remain_distinct(self):
         audit = yaml.safe_load((WORKFLOWS / 'image-security.yml').read_text())

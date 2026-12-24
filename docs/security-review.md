@@ -5,102 +5,21 @@ the signed origin and [review the installed packages](gnome-closure-verification
 The [critical findings review](gnome-critical-triage.md) shows how to check
 which components and code paths an advisory affects.
 
-For legacy images, CL Decider opens a pull request when a scan needs a human
-decision. The Vintage profiles share a review, and each Native profile has
-its own. A proposal includes a findings summary, vulnerability links and
-the complete evidence packet.
-
-Only a current member of **Super Admins** with maintain or admin repository
-access can authorize a decision. Approval applies to the exact reviewed PR head.
-
-## Review a decision PR
-
-1. Open the CL Decider PR and read its proposed disposition and rationale.
-2. Review new or worsened findings, affected components, severity, exploitation
-   status and shipped-file exposure. Follow the advisory links and immutable
-   evidence packet for detail.
-3. For acceptance, use **Files changed → Review changes → Approve → Submit
-   review**. Approve the latest head after any push. The App verifies your
-   current team membership and repository role.
-4. Let the required **Maintainer decision authority** and **CI gate** checks
-   finish. The merge queue then integrates the approved proposal.
-
-Approval carries forward within the same profile and review scope for unchanged
-or reduced risk. New or worsened risk requires a new decision. Current scan
-health, signatures and exact-image boot qualification are checked independently
-for every publication. Merging an acceptance starts no legacy builds.
-
-## When several reviews arrive together
-
-Match each review to its own PR. To check the current commit, run
-`gh pr view NUMBER --repo closure-labs/finite --json headRefOid --jq .headRefOid`
-with that PR's number. If you use a
-[Comment review](automation/security-decisions.md#authoritative-human-decision),
-the command must name this exact commit. If you submitted another PR's
-commit by mistake, submit a new review with the correct one.
-
-Check whether each proposal comes from a **published image audit** or a
-**candidate scan**. The PR links the producer attempt. Automatic acceptance
-proposals show how many findings are new or worse against each active decision
-at collection time. A changed file location can expand exposure even when the
-advisory and package name are unchanged. Inspect the complete packet before
-approving.
-
-Each scope needs a fresh decision after the cutover, even for an empty
-snapshot. The 104 older acceptances no longer grant permission. Expect up
-to three initial public reviews, one for the Vintage pair and one per Native
-channel. Candidate reviews can still arise during recovery.
-Review each PR against the evidence from its own producer. A public audit
-cannot approve a candidate, even with identical findings. Pending reviews
-grant no authority. See the [original incident](ci-cd-audit.md#why-the-reviews-repeat).
-
-Approving a historical candidate cannot restart a retired publisher.
-Retain the signed evidence and report unexpected changes to legacy tags.
-See the [current scope](ci-and-releases.md#vintage-and-native-scope).
-
-## Check a remediation
-
-For the published GNOME pilot, run [Verify published Finite GNOME integrity](../.github/workflows/dakota-published-audit.yml)
-on `main` with `inventory` enabled to scan the signed origin. For Home Manager
-changes, compare the [installed closures from both qualification guests](gnome-closure-verification.md).
-
-Vintage and Native retain daily public audits. Approval of a finding
-does not produce a patched image. Use [the GNOME migration guide](gnome-transition.md)
-to move off a frozen channel.
-
 ## Find a waiting decision
 
-Check the PR's latest checks first. A pending or failed authority check
-includes its reason; confirm that an eligible reviewer approved the latest head.
-A failed CI check links to the failing job. CL Decider's **Maintainer decision
-pipeline health** issue reports audit failures and freshness for each public
-channel, plus decisions waiting beyond their monitoring window.
-
-**Audit published image security** scans the signed public digest of `finite`,
-`finite-dev`, `finite-native` and `finite-native-dev` daily. A scan fails if its
-channel moves before it finishes. For a legacy decision, rerun the whole audit
-so both legacy profiles have successful evidence in one attempt. Successful
-Native scopes reach the review process independently of the other channels.
-Scheduled decision reconciliation can recover a missed audit callback. It checks
-the newest successful audit attempt per review scope within the evidence age
-limit and records completed collection on the decision journal. If collection
-fails, the next scheduled run can retry. For an explicit recheck, supply the
-audit run ID to **Reconcile maintainer decisions**.
-
-The [implementation status](ci-maintainer-decisions.md#bootstrap-and-cutover)
-tracks the one-time activation and release transition. The baseline was approved
-in [PR 188](https://github.com/closure-labs/finite/pull/188); the policy activation
-is tracked in [PR 191](https://github.com/closure-labs/finite/pull/191).
+The four [frozen Vintage and Native channels](ci-and-releases.md#vintage-and-native-scope)
+still receive daily audits. These scans no longer open decision PRs.
+Check **Audit published image security** and **Maintainer decision pipeline
+health** for failures. Closing an obsolete PR does not accept its findings.
+Use [the GNOME migration guide](gnome-transition.md) to move off a frozen
+channel.
 
 ## Change a decision
 
-Use **Reconcile maintainer decisions** on `main` to propose a rejection or
-revocation with a rationale. Revocation withdraws permission for future
-publication. It receives the same Super Admin review as acceptance.
-When proposing a rejection from an audit run, select the Native audit scope
-explicitly. Automatic selection retains the paired legacy rejection scope.
-
-For payload identities, live authority checks, risk comparisons and recovery,
-read the [security decision contracts](automation/security-decisions.md). App
-permissions and Community scanner settings are in the
-[App guide](maintainer-decision-app.md).
+Use **Revoke a legacy security decision** on protected `main`. Supply the
+full `decision_hash` of a current acceptance and a rationale. Verify the
+target's scope, affected profiles and prior decision on the resulting PR.
+A current Super Admin with maintain or admin access must review its exact
+head. The [decision contracts](automation/security-decisions.md) describe
+the independent authority checks. Revoking an acceptance prevents its
+future use. It does not withdraw an installer or approve another image.

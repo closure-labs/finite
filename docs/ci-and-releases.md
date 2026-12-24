@@ -700,11 +700,11 @@ The Fedora inventory gate applies to Vintage and Native. Dakota uses the
 Native Syft inventory and Grype results bind each scan to an immutable image
 and profile. The checked policy requires a substantial RPM inventory, verified
 Fedora release identity, current Fedora/KEV coverage and a healthy scanner.
-Databases and feeds must be at most 48 hours old. New or worsened audit
-findings follow the [security review guide](security-review.md). Accepting
-findings cannot authorize a retired publication path.
+Databases and feeds must be at most 48 hours old. Legacy audits no longer
+generate acceptance proposals. The [security review guide](security-review.md)
+explains how to revoke an existing acceptance.
 
-**Audit published image security** rescans the legacy channels daily and can
+**Audit published image security** rescans the four legacy channels daily and can
 run manually. CL Decider monitors audit health and maintains a recovery issue.
 
 The health check scheduled every six hours also watches the [daily GNOME audit](dakota-physical-pilot.md#check-the-published-gnome-origin).
