@@ -58,7 +58,10 @@ finish both publication steps for any candidate you still intend to publish.
 Even a retry checks those inputs against the reviewed head, the publisher
 checkout and current protected `main`. Unrelated merges can proceed.
 
-The qualification workflow retains the ISO and evidence for seven days.
+The qualification workflow retains the ISO and evidence for seven days
+from each upload. Allow time for the physical test and stable publication
+before the earliest required artifact expires. The security archive can
+expire hours before the ISO. Expired evidence requires fresh qualification.
 After merge, [automatic delivery](finite-delivery.md) signs the candidate,
 authenticates the release and verifies all public installer bytes.
 The verified first RC opens one hardware issue. Recover a missing issue
@@ -348,28 +351,13 @@ and the installed identity.
 
 ### Check AppArmor after installation
 
-New Type 1 qualifications require stock receipt schema 5 on both providers.
-The [December 21 pilot](https://github.com/closure-labs/finite/releases/tag/finite-gnome-pilot-50771938360-1)
-uses schema 4. It verifies the installed policy and the basic desktop tools.
-Only schema 5 proves a Flatpak launch and local formula installation.
-Keep the Home Manager profile schema separate.
-
-After [authenticating the download](#download-verify-and-install-dakota),
-check the evidence for the **new** probes in the signed qualification.
-This check intentionally fails on earlier media.
-
-```bash
-jq -e '
-  .providers | keys == ["community", "determinate"] and
-  all(.[]; .stock.result |
-    .schema == 5 and
-    (.desktop.foundation.apparmor ==
-      {enforcing:true, denials:0, nixpkgs:true, flatpak:true, homebrew:true,
-       flatpakLaunch:true, homebrewInstall:true}) and
-    (.bootTests | length == 6 and
-      all(.[]; .nix.foundation.apparmor == {enforcing:true, denials:0})))
-' dakota-iso-qualification.json
-```
+The [download verifier](#finite-rc-and-stable-downloads) checks the signed
+qualification for both Nix providers. Finite RC and stable releases require
+[stock receipt schema 6](../scripts/ci/dakota_provider_evidence.py). It
+requires enforcing AppArmor and zero relevant denials on all nine offline
+boots and the separate desktop boot. The [desktop probes](application-sources.md#what-the-iso-tests-cover)
+include a Flatpak launch and a local Homebrew installation. Stop if the
+verifier rejects the receipts or ISO.
 
 Use a fresh ISO for this change. Both bootc deployments include the
 Foundation selector `security=apparmor`. Both require a running kernel in
@@ -494,21 +482,29 @@ report the failing check and use the corresponding `/decider hardware-fail`
 line. The latest eligible decision controls promotion. Closing an issue
 cannot supply a pass. Neither comment withdraws an ISO.
 
-For earlier pilots, keep physical results on their original hardware PRs.
-**Merging one of those PRs withdraws its ISO.** Record any passing result
-on the matching PR and close it without merging.
+Use a fresh installation of the exact RC throughout the physical test.
+Leave the bootc origin and deployments intact. The hosted VMs exercise
+updates and rollback. The [installed update procedure](finite-stable-updates.md)
+requires two compatible stable releases.
 
 - Verify Secure Boot, systemd-boot Type #1, and the expected strict composefs
   digest with `bootctl status` and `bootc status --json`.
 - Verify unattended TPM unlock and a recovery-key unlock using Dakota's
   documented recovery route on the authorized spare. Keep the key out of
   evidence.
-- As two ordinary users, ping the daemon and access the same store path before
-  updating, after updating, and after rolling back. Record the exact booted
-  digest and the surviving store path.
+- As two ordinary users, run `nix store info --store daemon` and confirm
+  both can read the same file in `/nix/store`. Repeat after the TPM and
+  recovery-key reboots. Record the unchanged booted digest and whether
+  the file remained accessible to both users.
 - Verify that each desktop account has its own editable flake and an active
   Home Manager generation. Open an app you selected and confirm it launches
   again after signing out and back in.
+
+For earlier pilots, keep physical results on their original hardware PRs.
+**Merging one of those PRs withdraws its ISO.** Record any passing result
+on the matching PR and close it without merging.
+
+### What the hosted VMs verify
 
 The ISO boots the Finite derivative of the [pinned Dakota stable image](../sources/dakota.json).
 Hosted qualification stages the previous Finite derivative from an
@@ -559,8 +555,8 @@ neither the installed OS nor the host kernel settings.
 
 On the first installed boot, CI checks live access cleanup and signs in to
 the migrated account through GDM.
-Six offline boots check the shared store, the desktop user's Foundation
-flake and persistence of a personal edit. On a seventh boot with networking,
+Nine offline boots check the shared store, the desktop user's Foundation
+flake and persistence of a personal edit. On a separate boot with networking,
 the host signs in to that same account through GDM. The guest checks the
 active GNOME Shell Wayland session, automatic Foundation activation and the
 installed Home Manager generation. At both interactive logins CI checks the
