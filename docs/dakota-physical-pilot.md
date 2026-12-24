@@ -79,15 +79,22 @@ the merge and approval, current qualification inputs, exact artifacts, signed
 origin, release immutability and draft assets. If protected main moves during
 this final check, the draft stays private. Retry the failed job after the
 merge settles. A change to qualification inputs requires a fresh run and
-review. After publication the workflow opens the hardware check PR.
-Use `operation=propose` with the exact release tag if PR creation needs a retry.
-Use **Re-run failed jobs** on the original publication run to resume its draft.
+review. Use **Re-run failed jobs** on the original publication run to resume
+its draft. Publishing an ISO does not open a withdrawal PR.
 
-For a failed hardware check, an eligible Super Admin submits the single-line
-`/decider revoke-iso <full PR head SHA>` as a **Comment** review on that PR.
-After the required checks and merge queue accept the response, the reconciler
-withdraws the exact dedicated GitHub prerelease. Record a passing result in the
-PR and close it to keep the release available. Keep recovery keys out of the PR.
+For the first Finite release candidate, use `operation=hardware` on protected
+`main` with its exact `release_tag` to open or recover the
+[physical test issue](#record-the-result). It requires an authenticated
+Finite RC. Earlier GNOME pilot tags cannot satisfy the cutover check.
+
+If an installer must be withdrawn, request `operation=propose` with the exact
+public `release_tag`. This opens a withdrawal PR or reopens the original
+unmerged bot PR, including an earlier pilot's hardware PR. Review the exact
+tag and ISO digest. An eligible Super Admin must submit the single-line
+`/decider revoke-iso <full PR head SHA>` as a **Comment** review. Merging the
+approved proposal withdraws that release and preserves the Git tag. To retry
+an interrupted withdrawal, use `operation=revoke` with the merged
+`pull_request` number.
 
 The workflow also retains `finite-gnome-validation-inputs-<run>-<attempt>` for
 three days after preparation. Its receipt identifies the exact ISO, update
@@ -492,10 +499,23 @@ preview moves, then close and reopen it to verify that capture resumes.
 
 ## Record the result
 
-Find the [hardware check PR](https://github.com/closure-labs/finite/pulls?q=is%3Apr+is%3Aopen+%22Check+hardware+for+finite-gnome-pilot%22+in%3Atitle)
-with the **exact tag** in the verified release URL. Report results only on
-that PR. Record a pass in a comment and close the PR. **Merging it withdraws
-the pilot.**
+For the Finite cutover RC, use the [hardware issue](https://github.com/closure-labs/finite/issues?q=is%3Aissue+%22Check+Finite+cutover+hardware%22+in%3Atitle)
+opened by `github-actions[bot]`. Match its release tag, ISO SHA-256 and signed
+bootc digest to the authenticated download. Record the hardware model,
+provider and results below, including the
+[AppArmor checks](#check-apparmor-after-installation). Omit private paths,
+usernames, keys and raw logs.
+
+After every check passes, a current member of `closure-labs/super-admins`
+with maintain or admin access must post the exact `/decider hardware-pass`
+line printed in the issue as a separate, unedited comment. For a failure,
+report the failing check and use the corresponding `/decider hardware-fail`
+line. The latest eligible decision controls promotion. Closing an issue
+cannot supply a pass. Neither comment withdraws an ISO.
+
+For earlier pilots, keep physical results on their original hardware PRs.
+**Merging one of those PRs withdraws its ISO.** Record any passing result
+on the matching PR and close it without merging.
 
 - Verify Secure Boot, systemd-boot Type #1, and the expected strict composefs
   digest with `bootctl status` and `bootc status --json`.
