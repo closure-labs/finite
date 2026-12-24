@@ -432,7 +432,7 @@ class DakotaCandidate(unittest.TestCase):
             uploads = {'stock': add_job(workflow['stock'], 20, provider),
                        'uki': add_job(uki, 20, provider, workflow['uki']['name'] + ' / ')}
             for target, record in targets.items():
-                name = f'finite-gnome-{target}-{provider}-{ORIGIN.run}-1'
+                name = f'finite-{target}-{provider}-{ORIGIN.run}-1'
                 artifacts.append(dict(id=len(artifacts) + 1, name=name, expired=False, size_in_bytes=400,
                                       digest='sha256:' + 'a' * 64, workflow_run=origin, created_at=uploads[target],
                                       expires_at='2099-01-01T00:00:00Z'))
@@ -515,7 +515,7 @@ class DakotaCandidate(unittest.TestCase):
         with patch.object(candidate, 'verify_merge', return_value=(self.pins, candidate.stamp(times[45]))):
             self.client.api.side_effect = [run, pull, dict(total_count=1, jobs=[job]),
                                            dict(total_count=len(artifacts), artifacts=artifacts)]
-            self.assertEqual(candidate.verify_producer(*args)[-1]['name'], f'finite-gnome-dakota-{ORIGIN.run}-1.iso')
+            self.assertEqual(candidate.verify_producer(*args)[-1]['name'], f'finite-{ORIGIN.run}-1.iso')
             next(step for step in steps if step['name'] == 'Verify and link the complete qualified ISO')['conclusion'] = 'skipped'
             self.client.api.side_effect = [run, pull, dict(total_count=1, jobs=[job])]
             with self.assertRaisesRegex(ValueError, 'Verify and link'):
@@ -622,7 +622,7 @@ class StableUpdate(unittest.TestCase):
         self.raw = zip_bytes(fixture(image=candidate.FINITE_IMAGE)[2])
         self.digest = 'sha256:' + hashlib.sha256(self.raw).hexdigest()
         self.now.update(evidenceArtifactId=5, evidenceArtifactDigest=self.digest)
-        self.metadata = dict(id=5, name='finite-gnome-qualification-987-1', digest=self.digest,
+        self.metadata = dict(id=5, name='finite-qualification-987-1', digest=self.digest,
                              size_in_bytes=len(self.raw), expired=False)
         self.api = {'actions/artifacts/5': self.metadata,
                     'compare/' + self.old['qualificationMerge'] + '...' + self.now['qualificationMerge']:
@@ -726,8 +726,11 @@ class PublisherEligibility(unittest.TestCase):
             self.api[f'compare/{ancestor}...{descendant}'] = dict(status='ahead', merge_base_commit=dict(sha=ancestor))
 
         blobs = []
-        for path in ('sources/dakota.json', 'sources/native-composefs-verifier.json', 'sources/foundation.json',
-                     candidate.WORKFLOW, 'scripts/dakota/qualify-iso-home.sh'):
+        inputs = ['sources/dakota.json', 'sources/native-composefs-verifier.json', 'sources/foundation.json',
+                  candidate.WORKFLOW, 'scripts/dakota/qualify-iso-home.sh']
+        if (ROOT / 'sources/dakota-security.json').exists():
+            inputs.append('sources/dakota-security.json')
+        for path in inputs:
             raw = (ROOT / path).read_bytes()
             sha = hashlib.sha1(f'blob {len(raw)}\0'.encode() + raw, usedforsecurity=False).hexdigest()
             blobs.append(dict(type='blob', path=path, mode='100644', sha=sha))
@@ -756,6 +759,18 @@ class PublisherEligibility(unittest.TestCase):
             candidate.verify_merge(self.client, ORIGIN, self.pull, self.live)
         with self.assertRaisesRegex(ValueError, 'inputs changed since the original publisher checkout'):
             candidate.verify_merge(self.client, ORIGIN, self.pull, self.checkout)
+
+    def test_review_policy_must_match_even_when_all_remote_trees_agree(self):
+        path = 'sources/dakota-security.json'
+        for revision, tree in self.trees.items():
+            if path in tree:
+                tree[path]['sha'] = 'f' * 40
+            else:
+                sha = self.api['git/commits/' + revision]['tree']['sha']
+                entries = self.api[f'git/trees/{sha}?recursive=1']['tree']
+                entries.append(dict(type='blob', path=path, mode='100644', sha='f' * 40))
+        with self.assertRaisesRegex(ValueError, 'Security policy differs'):
+            candidate.verify_merge(self.client, ORIGIN, self.pull, self.live)
 
     def test_changed_publisher_checkout_is_rejected_even_if_live_main_matches_again(self):
         self.trees[self.checkout][candidate.WORKFLOW]['mode'] = '100755'

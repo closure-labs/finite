@@ -1,4 +1,5 @@
 """Exercise canonical Finite admission with synthetic signed-origin and Actions inputs."""
+from base64 import b64encode
 from contextlib import redirect_stdout
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
@@ -32,12 +33,24 @@ class CandidateSecurity(unittest.TestCase):
         self.log = self.enterContext(redirect_stdout(io.StringIO()))
         self.pin = dict(fixture['PIN'], nativeImage=gate.IMAGE)
         self.sbom = fixture['catalog']()
+        self.sbom['descriptor']['version'] = '1.44.0'
         self.sbom['artifacts'][0].update(locations=[LOCATION.copy()], metadata={'example': 'version'})
         self.sbom['files'] = [dict(location=LOCATION.copy(), digests=[dict(algorithm='sha256', value='a' * 64)])]
         self.scan = fixture['grype'](WHEN)
+        self.set_layers([LOCATION['layerID']])
         self.policy = {'schema': 1, 'dispositions': []}
-        self.match = dict(artifact=fixture['PACKAGE'].copy(), matchDetails=[dict(type='cpe-match')],
+        self.match = dict(artifact=dict(fixture['PACKAGE'], locations=[LOCATION.copy()]),
+                          matchDetails=[dict(type='cpe-match')],
                           vulnerability=dict(id='example-advisory', severity='Critical'))
+
+    def set_layers(self, layers):
+        config = gate.canonical(dict(rootfs=dict(type='layers', diff_ids=layers)))
+        image = 'sha256:' + gate.sha(config)
+        manifest = gate.canonical(dict(schemaVersion=2, config=dict(digest=image, size=len(config))))
+        digest = 'sha256:' + gate.sha(manifest)
+        self.sbom['source']['metadata'].update(imageID=image, manifestDigest=digest,
+                                                config=b64encode(config).decode(), manifest=b64encode(manifest).decode())
+        self.pin['nativeDigest'] = self.scan['source']['target']['manifestDigest'] = digest
 
     def assess(self, now=WHEN):
         return gate.assess(self.sbom, self.scan, self.pin, FOUNDATION, self.policy, now)
@@ -76,6 +89,53 @@ class CandidateSecurity(unittest.TestCase):
                 gate.check(self.assess())
         with self.assertRaisesRegex(ValueError, 'Unresolved'):
             gate.check(gate.assess(self.sbom, self.scan, self.pin, '9' * 40, self.policy, WHEN))
+
+    def test_missing_syft_version_rejects_even_an_empty_report(self):
+        for version in (None, '', '  ', 1):
+            with patch.dict(self.sbom['descriptor'], version=version), self.assertRaisesRegex(ValueError, 'Syft'):
+                self.assess()
+        del self.sbom['descriptor']['version']
+        with self.assertRaisesRegex(ValueError, 'Syft'):
+            self.assess()
+
+    def assert_unreviewable(self):
+        result = self.assess()
+        self.assertEqual(result['evidenceSha256'], [None])
+        self.assertEqual(result['blocked'], 1)
+        with self.assertRaisesRegex(ValueError, 'Unresolved'):
+            gate.check(result)
+
+    def test_agreeing_scanners_cannot_supply_a_layer_absent_from_the_bound_config(self):
+        self.scan['matches'] = [self.match]
+        for layers in (None, [], LOCATION['layerID'], ['sha256:' + '3' * 64], [LOCATION['layerID'], 'malformed']):
+            self.set_layers(layers)
+            self.assert_unreviewable()
+
+    def test_missing_file_evidence_cannot_be_reviewed(self):
+        self.scan['matches'] = [self.match]
+        for fields in (dict(location=None), dict(location={}), dict(digests=None)):
+            with patch.dict(self.sbom['files'][0], fields):
+                self.assert_unreviewable()
+
+    def test_location_sets_must_agree_and_valid_fingerprints_keep_syft_order(self):
+        self.scan['matches'] = [self.match]
+        package = self.sbom['artifacts'][0]
+        other = dict(LOCATION, path='/another')
+        package['locations'].append(other)
+        self.sbom['files'].append(dict(location=other, digests=[dict(algorithm='sha256', value='b' * 64)]))
+        artifact = self.match['artifact']
+        for locations in (None, [], [LOCATION], [LOCATION, other, dict(LOCATION, path='/third')],
+                          [other, dict(LOCATION, layerID='sha256:' + '3' * 64)], [other, {}]):
+            with patch.dict(artifact, locations=locations):
+                self.assert_unreviewable()
+        artifact['locations'] = [other, LOCATION]
+        inputs = dict(pins=gate.scope(self.pin, FOUNDATION), syft=self.sbom['descriptor']['version'],
+                      grype=self.scan['descriptor']['version'])
+        original = dict(inputs=inputs, component=package, fileSha256=['a' * 64, 'b' * 64],
+                        match=dict(self.match, relatedVulnerabilities=[]))
+        self.assertEqual(self.assess()['evidenceSha256'], [gate.sha(gate.canonical(original))])
+        del artifact['locations']
+        self.assert_unreviewable()
 
     def test_no_permanent_duplicate_unbounded_or_blanket_exceptions(self):
         self.review()

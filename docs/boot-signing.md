@@ -3,7 +3,7 @@
 Hosted Native signing and publication have ended. Retain the existing
 certificate and recovery material for installed systems. This page records
 the Native signing identity and earlier qualification process. Finite GNOME
-uses [separate qualification and publication](ci-and-releases.md#finite-gnome-release-path).
+uses [separate qualification and publication](ci-and-releases.md#finite-release-path).
 
 The production UKI/EFI signer is separate from Cosign image/release signing and
 from the existing akmods module-signing MOK. The dedicated GitHub environment

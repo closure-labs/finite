@@ -153,7 +153,7 @@ class Qualification(unittest.TestCase):
                 self.write(target, provider, '2')
 
     def write(self, target, provider, attempt):
-        directory = self.root / f'finite-gnome-{target}-{provider}-1234-{attempt}'
+        directory = self.root / f'finite-{target}-{provider}-1234-{attempt}'
         directory.mkdir()
         record = dict(schema=1, provider=provider, kitSha256=KIT, runId='1234',
                       runAttempt=attempt, sourceRevision=CHECKPOINT['sourceRevision'])
@@ -184,7 +184,7 @@ class Qualification(unittest.TestCase):
                        paths=[HomeClosure.generation, HomeClosure.dependency], store=HomeClosure.inventory())
         (self.root / 'home-closure.json').write_text(json.dumps(closure))
         for provider in evidence.PROVIDERS:
-            folder = self.root / f'finite-gnome-stock-{provider}-1234-2'
+            folder = self.root / f'finite-stock-{provider}-1234-2'
             receipt = folder / 'stock-qualification.json'
             raw = receipt.read_bytes()
             subprocess.run(['bash', '-eu', '-c', 'work=$1 evidence=$2\n' + collect,

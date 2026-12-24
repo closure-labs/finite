@@ -169,9 +169,14 @@ class Update(unittest.TestCase):
 
     def test_active_hardware_override_cannot_migrate_to_another_kernel(self):
         self.camera.side_effect = lambda path: path == '/etc/systemd/system/finite-xps9350-webcam.service'
-        with self.assertRaisesRegex(ValueError, 'camera override'):
-            self.run_check(stage=self.selected)
-        self.assertFalse(self.switches)
+        # Successive vendor releases can ship the exact same kernel.
+        target = self.pins[self.new['tag']]['dakota-uki-verifier.json']
+        for change in ({'kernelRelease': self.lock['kernelRelease'] + '-other'},
+                       {'kernelRelease': self.lock['kernelRelease'], 'xps9350': {}}):
+            with self.subTest(change=change), patch.dict(target, change), self.assertRaisesRegex(
+                    ValueError, 'camera override'):
+                self.run_check(stage=self.selected)
+            self.assertFalse(self.switches)
 
     def test_no_skipping_or_cross_channel_upgrades(self):
         for target in ([self.old['tag'], self.new['baseManifest']], [self.new['tag'], self.old['baseManifest']]):

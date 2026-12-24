@@ -1,5 +1,5 @@
 [Unit]
-Description=Initialize this account's pinned Finite GNOME configuration
+Description=Initialize this account's pinned Finite configuration
 ConditionUser=!@system
 ConditionKernelCommandLine=!dakota.live
 ConditionPathExists=/var/lib/finite-nix/control/foundation.json

@@ -167,7 +167,7 @@ def apparmor_verifier():
     shebang, _, body = script.partition('\n')
     if not shebang.endswith('/bin/bash') or not body.strip() or '/nix/store/' in body:
         raise ValueError('The Foundation verifier must run with Dakota system tools')
-    return script
+    return runpy.run_path(str(HERE / 'dakota_apparmor.py'))['verifier'](script)
 
 
 def installed(work, phase, action, *, negative=False, media=(), update_manifest=None, provider=None):

@@ -8,7 +8,7 @@ let
   applications = foundation.lib.mkApplications {inherit pkgs releaseInfo;};
   template = foundation.lib.mkConsumerTemplate {inherit pkgs releaseInfo;};
   profile = pkgs.writeText "finite-dakota-profile.json" (builtins.toJSON {
-    profile = "finite-gnome";
+    profile = "finite";
     foundation = "bluefin-gnomeos";
     hardware = "generic-x86_64";
   });

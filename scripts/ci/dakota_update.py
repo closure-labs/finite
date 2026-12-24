@@ -1,4 +1,4 @@
-"""Derive a complete Finite GNOME proposal from a freshly authenticated Dakota image."""
+"""Derive a complete Finite proposal from a freshly authenticated Dakota image."""
 import argparse
 from contextlib import closing
 import hashlib
@@ -17,8 +17,10 @@ import dakota_upstream as upstream
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/dakota'))
 import branding
+import dakota_apparmor
 import native_layer
 import vendor_oci as oci
+from verified_importer import check_importer
 
 SOURCE = 'sources/dakota.json'
 VERIFIER = 'sources/dakota-uki-verifier.json'
@@ -68,21 +70,6 @@ def reviewed_importer(candidate):
     return {'bootcSha256': binary, 'bootcVersion': version}
 
 
-def check_importer(rootfs, reviewed, measured):
-    if measured != reviewed['bootcSha256']:
-        raise ValueError('Reviewed bootc hash differs from the signed image')
-    # Only execute explicitly selected bytes. The rootless container gets the
-    # unpacked vendor tree, no workspace mounts, host proxy or network.
-    result = subprocess.run([
-        'podman', 'run', '--rm', '--network=none', '--http-proxy=false',
-        '--cap-drop=all', '--read-only', '--security-opt=no-new-privileges',
-        '--rootfs', str(rootfs), '/usr/bin/bootc', '--version',
-    ], stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
-        env={name: os.environ[name] for name in ('HOME', 'PATH', 'XDG_RUNTIME_DIR', 'USER') if name in os.environ})
-    if result.returncode or result.stdout.strip() != reviewed['bootcVersion'].encode():
-        raise ValueError('Isolated Dakota bootc version check failed')
-
-
 def kernel_source(release):
     """Read the kernel.org signed checksum list without running downloaded code."""
     version = release.removesuffix('.0')
@@ -123,6 +110,7 @@ def refresh(pin, lock, candidate, image, rootfs, *, reviewed=None):
             or candidate['digest'] in (pin['digest'], pin['update']['digest'])
             or image.index['manifests'][0]['digest'] != candidate['digest']):
         raise ValueError('Stale or inconsistent Dakota proposal inputs')
+    dakota_apparmor.check_vendor(rootfs)
     kernel, = (rootfs / 'usr/lib/modules').glob('*/vmlinuz')
     release = kernel.parent.name
     if not re.fullmatch(r'[1-9][0-9]*\.[0-9]+\.[0-9]+', release):

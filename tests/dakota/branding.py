@@ -45,6 +45,8 @@ def fixture(files):
 
 class Branding(unittest.TestCase):
     def test_both_images_keep_upstream_versions_and_finite_identity(self):
+        self.assertEqual(PIN['nativeImage'], 'ghcr.io/closure-labs/finite')
+        self.assertNotEqual(PIN['nativeDigest'], PIN['update']['nativeDigest'])
         for pin in (PIN, PIN['update']):
             files = b.root_files(pin)
             text = files['usr/lib/os-release'].decode()

@@ -16,11 +16,12 @@ COPY branding/usr/ /usr/
 COPY finite-boot.pem /usr/share/finite/secure-boot/finite-boot.pem
 COPY 10-dakota-uki.toml /usr/lib/bootc/kargs.d/10-dakota-uki.toml
 COPY 20-foundation-apparmor.toml /usr/lib/bootc/kargs.d/20-foundation-apparmor.toml
-COPY 10-snap-confine.conf /usr/lib/systemd/system/apparmor.service.d/10-snap-confine.conf
+RUN test ! -e /usr/lib/snapd && test ! -e /usr/bin/snap && test ! -e /usr/lib/tmpfiles.d/snapd.conf
+COPY policy/etc/apparmor.d/ /etc/apparmor.d/
 # Dakota already enables the loader. Check both UKI variants offline.
 RUN test -x /usr/bin/timeout && test -x /usr/bin/cat \
     && test -x /usr/bin/apparmor_parser && test -x /usr/bin/systemd-tmpfiles \
-    && test -s /usr/lib/tmpfiles.d/snapd.conf && test -s /etc/apparmor.d/bin.ping \
+    && test -s /etc/apparmor.d/tunables/global && test -s /etc/apparmor.d/bin.ping \
     && test /etc/systemd/system/multi-user.target.wants/apparmor.service -ef /usr/lib/systemd/system/apparmor.service
 RUN if test "$NIX_MODE" = community-installer; then \
         install -d -m 0755 /nix && test ! -e /etc/nix/nix.conf \

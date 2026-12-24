@@ -5,3 +5,33 @@ The bootc argument, systemd drop-in and verifier are generated from
 Foundation modules/home/apparmor at the revision in sources/foundation.json.
 Finite uses the system Bash interpreter in the exported verifier and
 restores the generated final newline when building the image.
+
+AppArmor 4.1.8 profile sources
+Copyright and license notices are preserved in the individual source files.
+See COPYING.profiles for the upstream GPL version 2 terms.
+
+Dakota removed Snap in projectbluefin/dakota#2175. That also removed the
+common AppArmor profiles and include files. The December 22 image retains
+the same AppArmor runtime, loader and seven top-level libvirt/LXC profiles.
+All seven need the missing tunables/global. Restore only the policy package,
+leaving the vendor profiles in place. The December 17 predecessor still
+ships Snap and keeps its own complete vendor policy and drop-in.
+
+profiles-4.1.8.json stores the 310 unmodified source files relative to
+etc/apparmor.d, including their original line endings and notices. They
+come from signed ghcr.io/projectbluefin/dakota at the December 17 digest
+sha256:fb5a075f616aa1b38246cb05c46623c93bccf804a864e5f0fc788d507f228951.
+Verify the Dakota identity and provenance using scripts/dakota/upstream.sh
+with the corresponding pin. In the authenticated OCI manifest select layer
+110 (zero-based), sha256:08acae579ecf750b4babdde06462514697eb8a2279b5f3e3ffda235c792c1f0a.
+Check the compressed hash and the uncompressed config diff ID. Stream
+only regular files under etc/apparmor.d/ from this layer, excluding all
+other packages and the separate Snap layer. Reject duplicates and links.
+For each relative path use the original UTF-8 bytes decoded as text.
+Serialize this mapping with Python json.dumps(files, sort_keys=True,
+indent=2) followed by a single newline. The expected SHA-256 is
+b277359bc33e7c19e56f1b9d81d976d78cefddda23df21124c67806001e71ead.
+
+scripts/dakota/dakota_apparmor.py specializes the Foundation verifier's
+profile list at build time for the Snap-free image. A changed vendor
+policy or reintroduced Snap package requires review before updating.

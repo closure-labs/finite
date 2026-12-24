@@ -1,4 +1,4 @@
-"""Discover Dakota stable without changing the qualified Finite GNOME inputs."""
+"""Discover Dakota stable without changing the qualified Finite inputs."""
 from datetime import datetime, timezone
 from functools import partial
 import hashlib
@@ -107,7 +107,7 @@ def observe(root, inspect, read=None):
     changed = digest != pinned['digest']
     if changed:
         print(f"::warning file=sources/dakota.json::Dakota {tag} supersedes {pinned['release']}. "
-              f"Qualify Finite GNOME on {IMAGE}@{digest} before promotion.")
+              f"Qualify Finite on {IMAGE}@{digest} before promotion.")
     return {'schema': 1, 'observedAt': datetime.now(timezone.utc).isoformat(timespec='seconds'),
             'image': IMAGE, 'releaseUrl': f'{WEB}/releases/tag/{tag}', 'pinned': pinned,
             'candidate': candidate, 'changed': changed, 'qualification': 'not-performed'}

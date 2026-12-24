@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "dispositions": [
+    {
+      "status": "not_affected",
+      "evidenceSha256": "17d8257a5a879a43ef124a8e14828c6e503d43d596776985791aff2914dd959a",
+      "analysis": "FFmpeg n8.1.4 includes backport a4024c9. The pinned SDK selects the patched source and the codec configuration patch preserves it. All six library hashes match. Source attribution relies on the signed Dakota build, without an independent binary rebuild. See docs/finite-cutover-security.md and run 51487420855, attempt 1.",
+      "expiresAt": "2027-01-07T00:00:00Z",
+      "justification": "vulnerable_code_not_present"
+    },
+    {
+      "status": "not_affected",
+      "evidenceSha256": "d72b1596cbd0be7381732ba66148ba24f9b39deea250a63e7b76235791f5eba9",
+      "analysis": "Gum 2.0.2 omits all three HTTP packages affected by GO-2026-6612. The binary matches the reviewed build. See docs/finite-cutover-security.md and run 51487420855, attempt 1.",
+      "expiresAt": "2027-01-07T00:00:00Z",
+      "justification": "vulnerable_code_not_present"
+    },
+    {
+      "status": "not_affected",
+      "evidenceSha256": "c1fc3b821b3ee5232d6e67237150fa0cbc106850a717ad35a3d7434d7f3839ef",
+      "analysis": "Git LFS 3.8.1 uses the client wrapper with patched Go 1.27.4. The identical executable lacks http2legacy and does not use the server path in GO-2026-6612. See docs/finite-cutover-security.md and run 51487420855, attempt 1.",
+      "expiresAt": "2027-01-07T00:00:00Z",
+      "justification": "vulnerable_code_not_in_execute_path"
+    },
+    {
+      "status": "not_affected",
+      "evidenceSha256": "bfc372246227be748e7b67d45f7c78beebe14217d8e2a09647a008b8beab9b57",
+      "analysis": "Gum 2.0.2 omits all three HTTP packages affected by GO-2026-6612. The binary matches the reviewed build. See docs/finite-cutover-security.md and run 51487420855, attempt 1.",
+      "expiresAt": "2027-01-07T00:00:00Z",
+      "justification": "vulnerable_code_not_present"
+    },
+    {
+      "status": "not_affected",
+      "evidenceSha256": "d81d49b85bd3c5a27e4d8357936adee23f3aef255a256fcf5d8dbf596a89bcb1",
+      "analysis": "Gum 2.0.2 omits all three HTTP packages affected by GO-2026-6612. The binary matches the reviewed build. See docs/finite-cutover-security.md and run 51487420855, attempt 1.",
+      "expiresAt": "2027-01-07T00:00:00Z",
+      "justification": "vulnerable_code_not_present"
+    },
+    {
+      "status": "not_affected",
+      "evidenceSha256": "5b48f71d50ec27f74bcaa53eb874c17390f4d4917d7f45eec8b8e439c9d80a12",
+      "analysis": "FFmpeg n8.1.4 includes backport 572719f. The pinned SDK selects the patched source and the codec configuration patch preserves it. All six library hashes match. Source attribution relies on the signed Dakota build, without an independent binary rebuild. See docs/finite-cutover-security.md and run 51487420855, attempt 1.",
+      "expiresAt": "2027-01-07T00:00:00Z",
+      "justification": "vulnerable_code_not_present"
+    },
+    {
+      "status": "not_affected",
+      "evidenceSha256": "6ab5771610724e238b21f7f098c177f102276d15a910f853c2569f4f53148306",
+      "analysis": "Gum 2.0.2 targets Linux amd64. The Windows-only code in GO-2026-6604 is absent. See docs/finite-cutover-security.md and run 51487420855, attempt 1.",
+      "expiresAt": "2027-01-07T00:00:00Z",
+      "justification": "vulnerable_code_not_present"
+    },
+    {
+      "status": "not_affected",
+      "evidenceSha256": "db57186b0370c495dd21e6692a0272e5207a222a13bb4f23f7d051e2f2556b15",
+      "analysis": "Gum 2.0.2 targets Linux amd64. The Windows-only code in GO-2026-6604 is absent. See docs/finite-cutover-security.md and run 51487420855, attempt 1.",
+      "expiresAt": "2027-01-07T00:00:00Z",
+      "justification": "vulnerable_code_not_present"
+    }
+  ]
+}
