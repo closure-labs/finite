@@ -10,6 +10,9 @@ from unittest.mock import Mock, patch
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts/ci'))
+import dakota_hardware as hardware
+import dakota_published_audit as audit
+import dakota_release_transport as transport
 import dakota_native_origin as origin
 import dakota_release_attestation as attestation
 import dakota_release_candidate as candidate
@@ -36,7 +39,45 @@ PUBLICATION = {
 }
 
 
+RC_TAG = 'v2026.12.24.1-rc.1'
+STABLE_TAG = RC_TAG.removesuffix('-rc.1')
+
+
+def finite(tag=RC_TAG):
+    assets = [{**item, 'name': item['name'].replace(transport.ISO, transport.FINITE_ISO)}
+              for item in PUBLICATION['assets'][:-1]]
+    return {**PUBLICATION, 'schema': 3, 'nativeImage': transport.FINITE_IMAGE, 'compatibility': 'finite-1',
+            'channel': transport.release_channel(tag), 'tag': tag, 'kind': transport.FINITE_KIND, 'assets': assets}
+
+
 class DakotaReleaseAttestationTests(unittest.TestCase):
+    def test_calver_receipt_uses_the_protected_signer_and_finite_filename(self):
+        for tag in (STABLE_TAG, RC_TAG):
+            publication = finite(tag)
+            raw = attestation.publication_bytes(publication)
+            client = Mock(environment={})
+            client.api.return_value = {'id': 42, 'assets': [{
+                'name': transport.FINITE_ASSET, 'id': 9, 'size': len(raw),
+                'digest': 'sha256:' + hashlib.sha256(raw).hexdigest()}]}
+
+            def run(command, **kwargs):
+                if command[1] == 'api':
+                    kwargs['stdout'].write(raw)
+                else:
+                    self.assertEqual(command[:3], ['gh', 'attestation', 'verify'])
+                    self.assertEqual(Path(command[3]).name, transport.FINITE_ASSET)
+                    self.assertIn(publication['publisherRevision'], command)
+                    self.assertIn('--deny-self-hosted-runners', command)
+                return Mock(returncode=0)
+
+            with (self.subTest(tag=tag), patch.object(attestation.subprocess, 'run', side_effect=run),
+                  patch.object(attestation, 'live_publication') as live):
+                self.assertEqual(attestation.read_attested_publication(client, tag), publication)
+                live.assert_called_once_with(client, publication)
+                client.api.return_value['assets'][0]['name'] = transport.PUBLICATION_ASSET
+                with self.assertRaises(ValueError):
+                    attestation.read_attested_publication(client, tag)
+
     def test_embedded_payload_receipt_still_requires_protected_attestation(self):
         current = {**PUBLICATION, 'schema': 2, 'assets': PUBLICATION['assets'][:-1]}
         with tempfile.TemporaryDirectory() as directory, patch.object(attestation.subprocess, 'run') as run:
@@ -114,8 +155,9 @@ class DakotaReleaseAttestationTests(unittest.TestCase):
         steps = workflow['jobs']['publish']['steps']
         policy, = [s for s in steps if s.get('id') == 'policy-token']
         self.assertEqual(policy['uses'], '$/.github/actions/review-app-token')
-        self.assertEqual(yaml.safe_load(policy['with']['permissions']),
-                         {k: 'read' for k in ('actions', 'administration', 'checks', 'contents', 'pull-requests')})
+        required = {k: 'read' for k in ('actions', 'administration', 'checks', 'contents', 'pull-requests')}
+        self.assertIn(yaml.safe_load(policy['with']['permissions']),
+                      (required, {**required, 'issues': 'read', 'members': 'read'}))
         publish, = [s for s in steps if s.get('id') == 'published']
         self.assertEqual(publish['env']['FINITE_DAKOTA_SETTINGS_TOKEN'], '${{ steps.policy-token.outputs.token }}')
         for name in ('qualification_run', 'qualification_attempt', 'qualification_pr'):
@@ -144,6 +186,26 @@ class DraftRecheckTests(unittest.TestCase):
         self.get = self.enterContext(patch.object(attestation, 'get_json'))
         self.tip = {'name': 'main', 'protected': True, 'commit': {'sha': 'd' * 40}}
         self.get.side_effect = [self.tip, {'enabled': True}, self.tip]
+
+    def test_new_publication_verifies_the_reviewed_pin_before_calling_the_release_gate(self):
+        publication = finite()
+        with (patch.object(origin, 'verify_candidate', create=True) as verify_candidate,
+              patch.object(attestation, 'promotion_authority') as gate):
+            self.get.side_effect = [self.tip]
+            with self.assertRaisesRegex(ValueError, 'differs from the current qualification'):
+                attestation.recheck_draft(publication, self.revision, 'read-token')
+            verify_candidate.assert_not_called()
+            gate.assert_not_called()
+            self.pin['nativeImage'] = transport.FINITE_IMAGE
+            self.get.side_effect = [self.tip, {'enabled': True}, self.tip]
+            with patch.object(origin, 'check_pin'):
+                attestation.recheck_draft(publication, self.revision, 'read-token')
+            self.origin.assert_not_called()
+            self.assertEqual(verify_candidate.call_args.args[:2], (self.pin, self.ids))
+            policy_client, reader, record = gate.call_args.args
+            self.assertEqual(policy_client.environment, reader.env)
+            self.assertEqual(policy_client.environment['GH_TOKEN'], 'read-token')
+            self.assertEqual(record, publication)
 
     def test_publish_entry_point_checks_the_verified_receipt_and_keeps_policy_token_out_of_the_writer(self):
         with (tempfile.TemporaryDirectory() as directory,
@@ -222,6 +284,103 @@ class DraftRecheckTests(unittest.TestCase):
             self.get.side_effect = [self.tip, {'enabled': True}, tip]
             with self.assertRaisesRegex(ValueError, 'main'):
                 attestation.recheck_draft(self.publication, self.revision, 'read-token')
+
+
+class StableAuthorityTests(unittest.TestCase):
+    def setUp(self):
+        self.reader = Mock()
+        self.client = Mock()
+        self.latest = self.enterContext(patch.object(audit, 'latest_pilot'))
+        self.rc = finite()
+        self.cutover = self.enterContext(patch.object(hardware, 'verify_pass', return_value=self.rc))
+        self.previous = self.enterContext(patch.object(attestation, 'read_attested_publication'))
+        self.previous_pin = self.enterContext(patch.object(audit, 'qualified_pin'))
+        self.alias = self.enterContext(patch.object(origin, 'verify_origin'))
+        self.update = self.enterContext(patch.object(candidate, 'verify_stable_update', create=True, return_value=True))
+        self.live = self.enterContext(patch.object(attestation, 'live_publication'))
+        self.current = {**finite(STABLE_TAG), 'releaseId': 43, 'publisherRun': 45}
+        self.previous_tag = 'v2026.12.23.3'
+        self.previous.return_value = {**finite(self.previous_tag), 'baseManifest': self.current['updateManifest']}
+        self.current_rc = (1, RC_TAG, 42)
+        self.prior = (1, self.previous_tag, 42)
+
+    def gate(self, **changes):
+        attestation.promotion_authority(self.client, self.reader, {**self.current, **changes})
+
+    def test_first_stable_requires_hardware_for_identical_rc_bytes_not_matching_remote_ids(self):
+        self.latest.side_effect = [None, self.current_rc, None, self.current_rc]
+        self.rc['assets'][0]['id'] += 10
+        self.gate()
+        self.cutover.assert_called_once_with(self.client, RC_TAG)
+        self.previous.assert_not_called()
+        self.update.assert_not_called()
+
+    def test_initial_stable_rejects_wrong_identity_mismatched_receipts_or_new_release(self):
+        for rc in (None, (1, 'v2026.12.24.2-rc.1', 42), (1, RC_TAG, 99)):
+            self.latest.side_effect = [None, rc]
+            with self.assertRaises(ValueError):
+                self.gate()
+        for key in ('producerRun', 'producerAttempt', 'qualificationPr', 'qualificationMerge', 'sourceRevision',
+                    'isoSha256', 'baseManifest', 'updateManifest', 'compatibility', 'nativeImage', 'assets'):
+            self.latest.side_effect = [None, self.current_rc]
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.gate(**{key: [] if key == 'assets' else 'changed'})
+        self.latest.side_effect = [None, self.current_rc, self.prior]
+        with self.assertRaisesRegex(ValueError, 'order changed'):
+            self.gate()
+        self.latest.side_effect = [None, self.current_rc]
+        self.cutover.side_effect = ValueError('missing pass')
+        with self.assertRaisesRegex(ValueError, 'missing pass'):
+            self.gate()
+        self.update.assert_not_called()
+
+    def test_subsequent_stable_requires_direct_verified_predecessor_or_compatible_same_origin(self):
+        for digest in (self.current['baseManifest'], self.current['updateManifest']):
+            self.latest.side_effect = [self.prior, None, self.prior]
+            self.previous.return_value['baseManifest'] = digest
+            self.gate()
+            self.update.assert_called_with(self.reader, self.current, self.previous.return_value)
+            self.live.assert_called_with(self.client, self.previous.return_value)
+        self.cutover.assert_not_called()
+        self.update.return_value = False
+        self.latest.side_effect = [self.prior, None]
+        with self.assertRaisesRegex(ValueError, 'direct update'):
+            self.gate()
+
+    def test_previous_release_with_pending_or_incorrect_registry_alias_blocks_next_stable(self):
+        self.latest.side_effect = [self.prior, None]
+        self.alias.side_effect = ValueError('stable alias mismatch')
+        with self.assertRaisesRegex(ValueError, 'alias mismatch'):
+            self.gate()
+        self.update.assert_not_called()
+        self.live.assert_not_called()
+
+    def test_stale_mixed_or_unavailable_predecessor_cannot_bypass_release_gate(self):
+        for key in ('channel', 'compatibility', 'baseManifest', 'releaseId', 'nativeImage'):
+            self.latest.side_effect = [self.prior, None]
+            with self.subTest(key=key), patch.dict(self.previous.return_value, {key: 'other'}), self.assertRaises(ValueError):
+                self.gate()
+        self.latest.side_effect = [self.prior, None]
+        self.previous.return_value = None
+        with self.assertRaisesRegex(ValueError, 'changed during authorization'):
+            self.gate()
+        self.latest.side_effect = [self.prior, None]
+        with self.assertRaisesRegex(ValueError, 'advance'):
+            self.gate(tag=self.previous_tag)
+        self.latest.side_effect = RuntimeError('unavailable')
+        with self.assertRaisesRegex(RuntimeError, 'unavailable'):
+            self.gate()
+        self.update.assert_not_called()
+        self.cutover.assert_not_called()
+
+    def test_rc_is_independent_of_hardware_and_earlier_rc_must_not_replace_a_newer_one(self):
+        self.latest.side_effect = [None, None]
+        self.gate(tag=RC_TAG, channel='rc')
+        self.latest.side_effect = [None, self.current_rc]
+        with self.assertRaisesRegex(ValueError, 'advance the RC'):
+            self.gate(tag=RC_TAG, channel='rc')
+        self.cutover.assert_not_called()
+        self.update.assert_not_called()
 
 
 if __name__ == '__main__':

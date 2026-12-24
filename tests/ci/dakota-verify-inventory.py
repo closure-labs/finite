@@ -45,6 +45,15 @@ def pilot():
                 assets=[dict(name=name, id=i, size=7, sha256='4' * 64) for i, name in enumerate(names, 1)])
 
 
+def finite(tag='v2026.12.24.1'):
+    publication = {**pilot(), 'tag': tag, 'schema': 3, 'kind': transport.FINITE_KIND,
+                   'nativeImage': transport.FINITE_IMAGE, 'channel': transport.release_channel(tag),
+                   'compatibility': transport.COMPATIBILITY}
+    for item in publication['assets']:
+        item['name'] = item['name'].replace(transport.ISO, transport.FINITE_ISO)
+    return publication
+
+
 class OfflineInventory(unittest.TestCase):
     def setUp(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -102,6 +111,20 @@ class OfflineInventory(unittest.TestCase):
         for result in (origin, vendor):
             self.assertEqual(result['nativeDigest'], DIGEST)
             self.assertFalse(result['authorizesPublication'])
+
+    def test_schema_three_inventory_requires_the_new_signed_image_despite_same_manifest(self):
+        publication = finite()
+        self.publication.write_bytes(transport.publication_bytes(publication))
+        self.binding['release'] = publication['tag']
+        with self.assertRaisesRegex(ValueError, 'Syft source'):
+            self.verify(self.origin())
+        with patch.object(verifier, 'IMAGE', transport.FINITE_IMAGE):
+            catalog = self.origin()
+        result = self.verify(catalog)
+        self.assertEqual(result['release'], publication['tag'])
+        self.assertEqual(result['nativeDigest'], publication['baseManifest'])
+        self.assertFalse(result['authorizesPublication'])
+        self.assertEqual(self.verify(self.vendor(), 'vendor')['sources'], 2)
 
     def test_critical_summary_counts_only_active_matches_and_preserves_distinct_ids(self):
         direct = {'artifact': ORIGIN['PACKAGE'].copy(), 'matchDetails': [{'type': 'exact-direct-match'}],

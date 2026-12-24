@@ -15,7 +15,8 @@ import dakota_verify_download as download
 import dakota_release_transport as transport
 import impact
 
-pilot = runpy.run_path(str(ROOT / 'tests/ci/dakota-verify-inventory.py'))['pilot']
+fixtures = runpy.run_path(str(ROOT / 'tests/ci/dakota-verify-inventory.py'))
+pilot = fixtures['pilot']
 
 
 class DownloadTests(unittest.TestCase):
@@ -150,16 +151,125 @@ class DownloadTests(unittest.TestCase):
                 download.main()
             self.assertEqual(error.exception.code, 2)
 
-    def test_check_does_not_build_images(self):
-        self.assertEqual(impact.product_plan(['scripts/ci/dakota_verify_download.py']),
-                         {'checks': True, 'nix': False, 'profiles': []})
-        self.assertIn('python3 tests/ci/dakota-verify-download.py', (ROOT / 'lib/bluebuild-checks.nix').read_text())
+    def test_stable_discovery_and_verified_download_require_the_signed_live_alias(self):
+        self.publication = fixtures['finite']()
+        self.selected = (123, self.publication['tag'], self.publication['releaseId'])
+        self.latest.return_value = self.selected
+        self.receipt.unlink()
+        self.receipt = self.directory / transport.FINITE_ASSET
+        self.write_files(schema=5)
+        with (patch.object(download.attestation, 'read_attested_publication', return_value=self.publication),
+              patch.object(download.audit.origin, 'verify_origin') as registry):
+            registry.side_effect = ValueError('stable differs')
+            with self.assertRaisesRegex(ValueError, 'stable differs'):
+                download.discover(self.client, self.selected, None)
+            with self.assertRaisesRegex(ValueError, 'stable differs'):
+                self.verify(iso=self.iso)
+            self.live.assert_not_called()
+            registry.side_effect = None
+            download.discover(self.client, self.selected, None)
+            self.assertEqual(self.verify(iso=self.iso), self.publication)
+            self.assertEqual(registry.call_count, 4)
+            self.assertNotIn('GH_TOKEN', registry.call_args.args[2])
+            self.assertEqual(registry.call_args.args[:2], ('pin', (123, 1, 42)))
+
+    def test_new_download_names_and_old_qualification_cannot_be_mixed(self):
+        self.publication = fixtures['finite']('v2026.12.24.1-rc.1')
+        self.selected = (123, self.publication['tag'], self.publication['releaseId'])
+        self.latest.return_value = self.selected
+        legacy = self.receipt
+        self.receipt = self.directory / transport.FINITE_ASSET
+        self.write_files(schema=5)
+        with self.assertRaisesRegex(ValueError, 'Mixed release'):
+            self.verify(channel='rc')
+        legacy.unlink()
+        self.assertEqual(self.verify(channel='rc', iso=self.iso), self.publication)
+        self.latest.assert_called_once_with(self.client, 'rc')
+        self.write_files(schema=4)
+        with self.assertRaisesRegex(ValueError, 'AppArmor'):
+            self.verify(channel='rc')
+
 
     def test_reject_another_github_host_before_making_requests(self):
         with patch.dict(download.os.environ, GH_HOST='example.invalid'), patch.object(sys, 'argv', ['verify']), \
                 patch('sys.stderr', StringIO()), self.assertRaises(SystemExit):
             download.main()
         self.latest.assert_not_called()
+
+
+class ChannelDiscovery(unittest.TestCase):
+    def setUp(self):
+        self.client = Mock()
+        self.pilot = {'id': 11, 'tag_name': 'finite-gnome-pilot-123-1', 'draft': False,
+                      'author': {'login': 'github-actions[bot]', 'id': 41898282},
+                      'immutable': True, 'prerelease': True, 'published_at': '2026-12-20T01:00:00Z'}
+        self.rc = {**self.pilot, 'id': 12, 'tag_name': 'v2026.12.24.3-rc.1',
+                   'published_at': '2026-12-24T10:00:00Z'}
+        self.stable = {**self.pilot, 'id': 13, 'tag_name': 'v2026.12.24.2', 'prerelease': False,
+                       'published_at': '2026-12-24T09:00:00Z'}
+
+    def test_stable_precedes_newer_rc_and_pilot_and_explicit_channels_never_fall_back(self):
+        self.client.api.return_value = [self.pilot, self.rc, self.stable]
+        self.assertEqual(download.audit.latest_pilot(self.client)[1], self.stable['tag_name'])
+        self.assertEqual(download.audit.latest_pilot(self.client, 'rc')[1], self.rc['tag_name'])
+        self.assertEqual(download.audit.latest_pilot(self.client, 'pilot')[1], self.pilot['tag_name'])
+        self.client.api.return_value = [self.pilot, self.rc]
+        self.assertEqual(download.audit.latest_pilot(self.client)[1], self.rc['tag_name'])
+        with self.assertRaises(ValueError):
+            download.audit.latest_pilot(self.client, 'stable')
+        self.assertIsNone(download.audit.latest_pilot(self.client, 'stable', allow_missing=True))
+
+    def test_malformed_or_rollback_versions_fail_closed(self):
+        later = {**self.stable, 'id': 14, 'published_at': '2026-12-24T11:00:00Z'}
+        for change in ({'tag_name': 'v2026.12.24.1'}, {'tag_name': 'v2026.12.24.3-rc.1'},
+                       {'tag_name': 'v2026.02.29.3'}, {'tag_name': 'v2026.12.24.03'},
+                       {'tag_name': 'v2026.12.24.3', 'author': {}}, {'tag_name': 'v2026.12.24.3', 'immutable': False}):
+            self.client.api.return_value = [self.stable, {**later, **change}]
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                download.audit.latest_pilot(self.client, 'stable', allow_missing=True)
+        self.client.api.return_value = [self.stable, {**later, 'tag_name': 'v2026.12.24.10'}]
+        self.assertEqual(download.audit.latest_pilot(self.client)[2], 14)
+
+    def test_manual_candidate_audit_verifies_digest_before_and_after_without_using_stable_alias(self):
+        audit = download.audit
+        publication = {**fixtures['finite'](self.stable['tag_name']), 'releaseId': self.stable['id']}
+        pin = dict(nativeDigest=publication['baseManifest'], nativeImage=transport.FINITE_IMAGE,
+                   digest='sha256:' + 'a' * 64, release=publication['baseRelease'])
+        self.client.api.return_value = [self.pilot, self.rc, self.stable]
+        with (patch.object(audit.attestation, 'read_attested_publication', return_value=publication) as read,
+              patch.object(audit, 'qualified_pin', return_value=pin),
+              patch.object(audit.origin, 'verify_candidate', create=True) as candidate,
+              patch.object(audit.origin, 'verify_origin') as origin, patch.object(audit, 'live_publication')):
+            with self.assertRaisesRegex(ValueError, 'superseded'):
+                audit.audit(self.client, tag='v2026.12.24.1')
+            read.assert_not_called()
+            note = audit.audit(self.client, tag=self.stable['tag_name'], release_id=13)
+            self.assertIn('candidate-' + pin['nativeDigest'][7:], note)
+            self.assertEqual(candidate.call_count, 2)
+            origin.assert_not_called()
+            audit.audit(self.client)
+            self.assertEqual(origin.call_count, 2)
+            self.assertEqual(candidate.call_count, 2)
+
+    def test_scheduled_health_never_accepts_a_manual_candidate(self):
+        audit = download.audit
+        env = {'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': audit.REPOSITORY,
+               'GITHUB_REF': 'refs/heads/main', 'GITHUB_REF_PROTECTED': 'true',
+               'GITHUB_EVENT_NAME': 'schedule', 'RUNNER_TEMP': '/unused',
+               'GITHUB_WORKFLOW_REF': f'{audit.REPOSITORY}/.github/workflows/dakota-published-audit.yml@refs/heads/main',
+               'FINITE_AUDIT_TAG': self.stable['tag_name']}
+        with (patch.dict(audit.os.environ, env, clear=True), patch.object(audit, 'audit') as run,
+              self.assertRaisesRegex(ValueError, 'scheduled inventory')):
+            audit.main()
+        run.assert_not_called()
+
+
+class DownloadContract(unittest.TestCase):
+    def test_check_does_not_build_images(self):
+        self.assertEqual(impact.product_plan(['scripts/ci/dakota_verify_download.py']),
+                         {'checks': True, 'nix': False, 'profiles': []})
+        self.assertIn('python3 tests/ci/dakota-verify-download.py', (ROOT / 'lib/bluebuild-checks.nix').read_text())
+
 
 
 if __name__ == '__main__':

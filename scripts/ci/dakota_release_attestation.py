@@ -9,15 +9,15 @@ import resource
 import subprocess
 import tempfile
 
-from dakota_release_transport import (PUBLICATION_ASSET, finalize, live_publication,
-                                      publication_bytes, publish, validate_publication)
+from dakota_release_transport import (CANDIDATE_KEYS, PILOT_IMAGE, PUBLICATION_ASSET, TAG, finalize,
+                                      finite_candidate, live_publication, publication_asset, publication_bytes,
+                                      publish, validate_publication, version)
 from github_api import get_json
 from release_set import GitHubClient
 
 
 REPOSITORY = 'closure-labs/finite'
 WORKFLOW = '.github/workflows/dakota-iso-reconciliation.yml'
-TAG = re.compile(r'finite-gnome-pilot-[1-9][0-9]*-[1-9][0-9]*')
 SHA = re.compile(r'[0-9a-f]{40}')
 DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
 RECEIPT_LIMIT = 64 * 1024
@@ -29,6 +29,8 @@ def verified_receipt(path, *, bundle=None):
     if not 0 < len(raw) <= RECEIPT_LIMIT:
         raise ValueError('Invalid Dakota publication receipt size')
     publication = validate_publication(json.loads(raw))
+    if path.name != publication_asset(publication['tag']):
+        raise ValueError('Unexpected receipt filename for this publication')
     if raw != publication_bytes(publication):
         raise ValueError('Dakota publication receipt must use canonical bytes')
     token = os.environ.get('FINITE_DAKOTA_ATTESTATION_TOKEN')
@@ -46,18 +48,19 @@ def verified_receipt(path, *, bundle=None):
 
 
 def read_attested_publication(client, tag):
-    if not TAG.fullmatch(tag):
-        raise ValueError('Expected an exact Finite GNOME pilot tag')
+    if not isinstance(tag, str) or not TAG.fullmatch(tag):
+        raise ValueError('Expected an exact Finite GNOME pilot tag or Finite CalVer tag')
+    name = publication_asset(tag)
     release = client.api(f'releases/tags/{tag}', missing=True)
     if release is None:
         return None
-    receipt, = [asset for asset in release['assets'] if asset.get('name') == PUBLICATION_ASSET]
+    receipt, = [asset for asset in release['assets'] if asset.get('name') == name]
     asset_id, size, digest = receipt.get('id'), receipt.get('size'), receipt.get('digest')
     if (type(asset_id) is not int or asset_id <= 0 or type(size) is not int
             or not 0 < size <= RECEIPT_LIMIT or not isinstance(digest, str) or not DIGEST.fullmatch(digest)):
         raise ValueError('Invalid Finite GNOME release receipt asset metadata')
     with tempfile.TemporaryDirectory(prefix='finite-dakota-receipt-') as directory:
-        path = Path(directory) / PUBLICATION_ASSET
+        path = Path(directory) / name
         with path.open('xb') as output:
             result = subprocess.run([
                 'gh', 'api', f'repos/{REPOSITORY}/releases/assets/{asset_id}',
@@ -115,6 +118,64 @@ def require_immutable_releases(reader):
         raise ValueError('Repository release immutability must be enabled before publication')
 
 
+def previous_release(client, selected):
+    _, tag, release_id = selected
+    receipt = read_attested_publication(client, tag)
+    if not receipt or receipt['tag'] != tag or receipt['releaseId'] != release_id:
+        raise ValueError('Previous Finite publication changed during authorization')
+    return receipt
+
+
+def promotion_authority(client, reader, publication):
+    """Never infer first-cutover authority from a missing or inaccessible release."""
+    import dakota_hardware as hardware
+    import dakota_published_audit as audit
+    import dakota_release_candidate as candidate
+
+    def latest(channel):
+        return audit.latest_pilot(client, channel, allow_missing=True)
+
+    channel, tag = publication['channel'], publication['tag']
+    stable, rc = latest('stable'), latest('rc')
+    if stable and version(tag) <= version(stable[1]):
+        raise ValueError('Finite publication must advance the stable version')
+    if channel == 'rc':
+        if rc and version(tag) <= version(rc[1]):
+            raise ValueError('Finite publication must advance the RC version')
+        return
+    if stable is None:
+        if not rc or rc[1] != tag + '-rc.1':
+            raise ValueError('First stable requires its own latest public RC')
+        verified = hardware.verify_pass(client, rc[1])
+
+        def assets(receipt):
+            return [(item['name'], item['size'], item['sha256']) for item in receipt['assets']]
+
+        if (verified['releaseId'] != rc[2] or verified['tag'] != rc[1]
+                or any(verified[key] != publication[key] for key in CANDIDATE_KEYS | {'nativeImage', 'compatibility'})
+                or assets(verified) != assets(publication)):
+            raise ValueError('Stable ISO, qualification or asset bytes differ from the hardware-tested RC')
+    else:
+        previous = previous_release(client, stable)
+        if (previous.get('schema') != 3 or previous.get('channel') != 'stable'
+                or previous.get('nativeImage') != publication['nativeImage']
+                or previous.get('compatibility') != publication['compatibility']
+                or previous['baseManifest'] not in (publication['updateManifest'], publication['baseManifest'])):
+            raise ValueError('Incompatible or non-adjacent Finite predecessor')
+        # An immutable release awaiting its public audit is not yet a live
+        # upgrade source. Require the last alias and signature independently.
+        previous_pin = audit.qualified_pin(client, previous)
+        ids = previous['producerRun'], previous['producerAttempt'], previous['qualificationPr']
+        with tempfile.TemporaryDirectory() as directory:
+            public = audit.origin.isolated_environment(Path(directory) / 'public')
+            audit.origin.verify_origin(previous_pin, ids, public)
+        if candidate.verify_stable_update(reader, publication, previous) is not True:
+            raise ValueError('Missing verified direct update or compatible installer evidence')
+        live_publication(client, previous)
+    if latest('stable') != stable or (stable is None and latest('rc') != rc):
+        raise ValueError('Finite publication order changed during authorization')
+
+
 def recheck_draft(publication, revision, token):
     """Bind the attested draft to fresh merge, producer and signed-origin evidence."""
     import dakota_native_origin as origin
@@ -133,13 +194,21 @@ def recheck_draft(publication, revision, token):
         pin = pins['dakota.json']
         origin.check_pin(pin)
         require(producer.revision == publication['sourceRevision'] and producer.merge == publication['qualificationMerge']
+                and pin['nativeImage'] == publication.get('nativeImage', PILOT_IMAGE)
                 and pin['release'] == publication['baseRelease'] and pin['nativeDigest'] == publication['baseManifest']
                 and pin['update']['nativeDigest'] == publication['updateManifest']
                 and pilot['id'] == publication['pilotArtifactId'] and pilot['digest'] == publication['pilotArtifactDigest']
                 and evidence['id'] == publication['evidenceArtifactId'] and evidence['digest'] == publication['evidenceArtifactDigest']
                 and image['size_in_bytes'] == publication['isoSize'] and image['digest'] == 'sha256:' + publication['isoSha256'],
                 'Attested Dakota draft differs from the current qualification')
-        origin.verify_origin(pin, ids, origin.isolated_environment(Path(directory) / 'public'))
+        public = origin.isolated_environment(Path(directory) / 'public')
+        if publication['schema'] == 3:
+            origin.verify_candidate(pin, ids, public)
+            client = GitHubClient(REPOSITORY)
+            client.environment = reader.env.copy()
+            promotion_authority(client, reader, publication)
+        else:
+            origin.verify_origin(pin, ids, public)
         require_immutable_releases(reader)
         require(reader.protected_tip() == tip, 'Protected main moved during the final Dakota check; retry the draft')
 
@@ -155,6 +224,8 @@ def main():
     prepare.add_argument('--receipt', type=Path, required=True)
     release = operations.add_parser('publish')
     release.add_argument('--receipt', type=Path, required=True)
+    for operation in (prepare, release):
+        operation.add_argument('--tag', help='Exact Finite CalVer tag, required for the new native image')
     args = parser.parse_args()
     revision = protected_dispatch()
     settings_token = os.environ.pop('FINITE_DAKOTA_SETTINGS_TOKEN', None)
@@ -163,14 +234,20 @@ def main():
         from dakota_release_candidate import stage
 
         candidate = stage(client, args.run, args.attempt, args.pr, revision, args.assets)
+        candidate = finite_candidate(candidate, args.tag)
+        if args.receipt.name != (publication_asset(args.tag) if args.tag else PUBLICATION_ASSET):
+            raise ValueError('Publisher receipt filename differs from the requested channel')
         publisher = {'publisherRun': int(os.environ['GITHUB_RUN_ID']),
                      'publisherAttempt': int(os.environ['GITHUB_RUN_ATTEMPT']), 'publisherRevision': revision}
         publish(client, candidate, args.assets, publisher, args.receipt)
     else:
         publication = verified_receipt(args.receipt)
+        if (publication['tag'] if publication['schema'] == 3 else None) != (args.tag or None):
+            raise ValueError('Publication differs from the exact dispatched Finite tag')
         finalize(client, publication, recheck=lambda payload: recheck_draft(payload, revision, settings_token))
         with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
             print('tag=' + publication['tag'], file=output)
+            print('release_id=' + str(publication['releaseId']), file=output)
         print(f'Published https://github.com/{REPOSITORY}/releases/tag/{publication["tag"]}')
 
 

@@ -5,6 +5,7 @@ import resource
 import subprocess
 import tempfile
 
+from dakota_release_transport import FINITE_IMAGE, PILOT_TAG, release_channel
 from dakota_release_candidate import COMMIT, DIGEST, matches, object_json, require
 
 
@@ -123,7 +124,10 @@ def verify(pin, public, output, publication):
             'Invalid qualified Dakota vendor identity')
     require(matches(DIGEST, pin.get('nativeDigest')) and publication.get('baseManifest') == pin['nativeDigest']
             and publication.get('baseRelease') == pin.get('release') and matches(COMMIT, publication.get('qualificationMerge'))
-            and matches(r'finite-gnome-pilot-[1-9][0-9]*-[1-9][0-9]*', publication.get('tag')),
+            and ((publication.get('schema') != 3 and matches(PILOT_TAG, publication.get('tag')))
+                 or (publication.get('schema') == 3 and publication.get('channel') in ('stable', 'rc')
+                     and publication['channel'] == release_channel(publication.get('tag'))
+                     and publication.get('nativeImage') == pin.get('nativeImage') == FINITE_IMAGE)),
             'Invalid GNOME publication for the Dakota inventory')
     env = {key: public[key] for key in ('HOME', 'PATH', 'DOCKER_CONFIG', 'REGISTRY_AUTH_FILE',
                                         'SSL_CERT_FILE', 'NIX_SSL_CERT_FILE') if key in public}

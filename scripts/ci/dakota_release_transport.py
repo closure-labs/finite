@@ -1,4 +1,5 @@
 """Stage and publish an exact, independently qualified Dakota physical pilot."""
+from datetime import date
 import hashlib
 from pathlib import Path
 import re
@@ -14,7 +15,17 @@ KIND = 'dakota-pilot-publication'
 ISO = 'finite-gnome-dakota.iso'
 PART_BYTES = 1900 * 1024 * 1024
 MAX_ASSET_BYTES = 2_000_000_000
-PUBLICATION_SCHEMA = 2
+PUBLICATION_SCHEMA = 3
+PILOT_TAG = re.compile(r'finite-gnome-pilot-[1-9][0-9]*-[1-9][0-9]*')
+FINITE_TAG = re.compile(r'v([0-9]{4}\.[0-9]{2}\.[0-9]{2})\.([1-9][0-9]*)(-rc\.1)?')
+TAG = re.compile(PILOT_TAG.pattern + '|' + FINITE_TAG.pattern)
+PILOT_IMAGE = 'ghcr.io/closure-labs/finite-gnome'
+FINITE_IMAGE = 'ghcr.io/closure-labs/finite'
+FINITE_ISO = 'finite.iso'
+FINITE_ASSET = 'finite-publication.json'
+FINITE_KIND = 'finite-publication'
+COMPATIBILITY = 'finite-1'
+FINITE_KEYS = {'nativeImage', 'compatibility', 'channel', 'tag'}
 SUPPORT_ASSETS = ('SHA256SUMS', 'dakota-iso-qualification.json', 'iso-integrity.json')
 CANDIDATE_INTS = ('producerRun', 'producerAttempt', 'qualificationPr', 'isoSize',
                   'pilotArtifactId', 'evidenceArtifactId')
@@ -60,6 +71,25 @@ Check the image and embedded payload against the qualification receipt as descri
 '''
 
 
+FINITE_NOTES = """Install Finite from the verified ISO. [Read the installation guide](https://github.com/closure-labs/finite/blob/{revision}/docs/dakota-physical-pilot.md#download-verify-and-install-dakota) before writing installation media. The installer includes Determinate Nix, community Nix and Foundation.
+
+Use a trusted checkout of [Finite](https://github.com/closure-labs/finite/tree/{revision}) and the permanent assets on this release. In an empty download directory, save `finite-publication.json`, `iso-integrity.json`, `dakota-iso-qualification.json`, `SHA256SUMS` and every numbered `finite.iso.partNN`. Set `verifier` to the absolute path of `scripts/ci/dakota_verify_download.py` in the checkout.
+
+```bash
+(
+  set -eu
+  export LC_ALL=C
+  python3 "$verifier" --channel {channel} --receipts .
+  cat finite.iso.part[0-9][0-9] > finite.iso
+  sha256sum --check SHA256SUMS
+  python3 "$verifier" --channel {channel} --receipts . --iso finite.iso
+)
+```
+
+Stop on any failure. Require the verified ISO digest and this exact release URL. During promotion, the stable check can fail until the public audit finishes. [Review qualification](https://github.com/closure-labs/finite/actions/runs/{run}/attempts/{attempt}).
+"""
+
+
 def positive(value):
     return type(value) is int and value > 0
 
@@ -68,14 +98,52 @@ def matches(pattern, value):
     return isinstance(value, str) and re.fullmatch(pattern, value) is not None
 
 
+def version(tag):
+    match = FINITE_TAG.fullmatch(tag) if isinstance(tag, str) else None
+    if not match:
+        raise ValueError('Expected a Finite CalVer release tag')
+    return date.fromisoformat(match[1].replace('.', '-')), int(match[2])
+
+
+def release_channel(tag):
+    if matches(PILOT_TAG, tag):
+        return 'pilot'
+    version(tag)
+    return 'rc' if tag.endswith('-rc.1') else 'stable'
+
+
+def publication_asset(tag):
+    return PUBLICATION_ASSET if release_channel(tag) == 'pilot' else FINITE_ASSET
+
+
+def finite_candidate(candidate, tag):
+    """Treat the reviewed source pin as authoritative for the publisher format."""
+    if 'nativeImage' not in candidate:
+        if tag:
+            raise ValueError('A GNOME pilot cannot publish a Finite version')
+        return candidate
+    result = {**candidate, 'tag': tag, 'channel': release_channel(tag), 'compatibility': COMPATIBILITY}
+    validate_candidate(result)
+    return result
+
+
+def candidate_fields(value):
+    keys = CANDIDATE_KEYS | FINITE_KEYS if value['schema'] == PUBLICATION_SCHEMA else CANDIDATE_KEYS
+    return {key: value[key] for key in keys}
+
+
 def validate_candidate(candidate):
-    if (not isinstance(candidate, dict) or set(candidate) != CANDIDATE_KEYS
+    if (not isinstance(candidate, dict) or set(candidate) not in (CANDIDATE_KEYS, CANDIDATE_KEYS | FINITE_KEYS)
             or any(not positive(candidate[key]) for key in CANDIDATE_INTS)
             or any(not matches(pattern, candidate[key]) for key, pattern in CANDIDATE_PATTERNS.items())
             or candidate['baseManifest'] == candidate['updateManifest']
             or candidate['pilotArtifactId'] == candidate['evidenceArtifactId']
             or candidate['isoSize'] > 100 * PART_BYTES):
         raise ValueError('Invalid Dakota pilot candidate')
+    if 'nativeImage' in candidate and (
+            candidate['nativeImage'] != FINITE_IMAGE or candidate['compatibility'] != COMPATIBILITY
+            or candidate['channel'] not in ('stable', 'rc') or candidate['channel'] != release_channel(candidate['tag'])):
+        raise ValueError('Invalid Finite image, compatibility, release channel or tag')
 
 
 def validate_publisher(publisher):
@@ -86,11 +154,14 @@ def validate_publisher(publisher):
 
 
 def release_tag(candidate):
+    if 'nativeImage' in candidate:
+        return candidate['tag']
     return f"finite-gnome-pilot-{candidate['producerRun']}-{candidate['producerAttempt']}"
 
 
-def asset_names(size, *, schema=PUBLICATION_SCHEMA):
-    parts = tuple(f'{ISO}.part{index:02}' for index in range((size + PART_BYTES - 1) // PART_BYTES))
+def asset_names(size, *, schema=2):
+    iso = FINITE_ISO if schema == PUBLICATION_SCHEMA else ISO
+    parts = tuple(f'{iso}.part{index:02}' for index in range((size + PART_BYTES - 1) // PART_BYTES))
     # Hardware reviews and revocations still verify the original immutable
     # inventory for releases that predate the embedded Nix payload.
     legacy = ('nix-provisioning.tar.gz',) if schema == 1 else ()
@@ -99,11 +170,14 @@ def asset_names(size, *, schema=PUBLICATION_SCHEMA):
 
 def validate_publication(payload):
     keys = CANDIDATE_KEYS | PUBLISHER_KEYS | {'schema', 'kind', 'tag', 'releaseId', 'assets'}
+    finite = isinstance(payload, dict) and payload.get('schema') == PUBLICATION_SCHEMA
+    if finite:
+        keys |= FINITE_KEYS
     if (not isinstance(payload, dict) or set(payload) != keys or type(payload['schema']) is not int
-            or payload['schema'] not in (1, PUBLICATION_SCHEMA)
-            or payload['kind'] != KIND or not positive(payload['releaseId'])):
+            or payload['schema'] not in (1, 2, PUBLICATION_SCHEMA)
+            or payload['kind'] != (FINITE_KIND if finite else KIND) or not positive(payload['releaseId'])):
         raise ValueError('Invalid Dakota publication receipt')
-    validate_candidate({key: payload[key] for key in CANDIDATE_KEYS})
+    validate_candidate(candidate_fields(payload))
     validate_publisher({key: payload[key] for key in PUBLISHER_KEYS})
     if payload['tag'] != release_tag(payload) or not isinstance(payload['assets'], list):
         raise ValueError('Dakota publication has an invalid tag or asset list')
@@ -130,7 +204,9 @@ def publication_bytes(payload):
 
 
 def local_inventory(directory, candidate):
-    parts, names = asset_names(candidate['isoSize'])
+    finite = 'nativeImage' in candidate
+    iso = FINITE_ISO if finite else ISO
+    parts, names = asset_names(candidate['isoSize'], schema=PUBLICATION_SCHEMA if finite else 2)
     if directory.is_symlink() or sorted(item.name for item in directory.iterdir()) != names:
         raise ValueError('Dakota pilot staging contains an unexpected asset inventory')
     records, whole = {}, hashlib.sha256()
@@ -156,7 +232,7 @@ def local_inventory(directory, candidate):
                    for index, name in enumerate(parts))
             or records['dakota-iso-qualification.json']['sha256'] != candidate['qualificationSha256']):
         raise ValueError('Staged Dakota pilot differs from its qualified input')
-    checksums = f"{candidate['isoSha256']}  {ISO}\n" + ''.join(
+    checksums = f"{candidate['isoSha256']}  {iso}\n" + ''.join(
         f"{item['sha256']}  {name}\n" for name, item in records.items() if name != 'SHA256SUMS')
     with (directory / 'SHA256SUMS').open('rb') as stream:
         if stream.read(len(checksums) + 1) != checksums.encode('ascii'):
@@ -168,10 +244,10 @@ def release_identity(item, tag, release_id=None):
     author = item.get('author') if isinstance(item, dict) else None
     if (not isinstance(item, dict) or item.get('tag_name') != tag or not positive(item.get('id'))
             or (release_id is not None and item['id'] != release_id)
-            or type(item.get('draft')) is not bool or item.get('prerelease') is not True
+            or type(item.get('draft')) is not bool or item.get('prerelease') is not (release_channel(tag) != 'stable')
             or not isinstance(author, dict) or author.get('login') != 'github-actions[bot]'
             or author.get('id') != 41898282):
-        raise ValueError('GitHub release is not the exact Actions Dakota pilot prerelease')
+        raise ValueError('GitHub release differs from the expected Actions publisher or channel')
     return item
 
 
@@ -199,8 +275,9 @@ def reservation_hash(candidate, inventory):
 
 
 def release_body(identity, publisher, candidate):
-    return NOTES.format(revision=publisher['publisherRevision'], run=candidate['producerRun'],
-                        attempt=candidate['producerAttempt']) + (
+    notes = FINITE_NOTES if 'nativeImage' in candidate else NOTES
+    return notes.format(revision=publisher['publisherRevision'], run=candidate['producerRun'],
+                        attempt=candidate['producerAttempt'], channel=candidate.get('channel')) + (
         f"\n<!-- finite-dakota-pilot:{identity}:{publisher['publisherRun']}:"
         f"{publisher['publisherAttempt']}:{publisher['publisherRevision']} -->\n"
     )
@@ -236,7 +313,7 @@ def verify_inventory(client, release_id, expected, *, complete=False, staging=Fa
 
 def manifest_record(payload):
     content = publication_bytes(payload)
-    return {'name': PUBLICATION_ASSET, 'size': len(content), 'sha256': hashlib.sha256(content).hexdigest()}
+    return {'name': publication_asset(payload['tag']), 'size': len(content), 'sha256': hashlib.sha256(content).hexdigest()}
 
 
 def live_publication(client, payload, *, missing=False):
@@ -251,7 +328,7 @@ def live_publication(client, payload, *, missing=False):
     if release['draft'] or release.get('immutable') is not True or client.tag_target(tag) != payload['qualificationMerge']:
         raise ValueError('Dakota pilot is not the protected immutable public release')
     expected = {asset['name']: asset for asset in payload['assets']}
-    expected[PUBLICATION_ASSET] = manifest_record(payload)
+    expected[publication_asset(tag)] = manifest_record(payload)
     verify_inventory(client, release_id, expected, complete=True)
     return release
 
@@ -305,13 +382,15 @@ def publish(client, candidate, assets, publisher, receipt):
     assets, receipt = Path(assets), Path(receipt)
     expected = local_inventory(assets, candidate)
     tag, identity = release_tag(candidate), reservation_hash(candidate, expected)
+    finite = 'nativeImage' in candidate
+    receipt_name = publication_asset(tag)
     release = find_release(client, tag)
     if release is None:
         if client.tag_target(tag) is not None:
             raise ValueError('Dakota pilot tag is already reserved without a release')
         request = {'tag_name': tag, 'target_commitish': candidate['qualificationMerge'],
-                   'name': 'Finite GNOME physical pilot ' + candidate['baseRelease'],
-                   'draft': True, 'prerelease': True, 'make_latest': 'false',
+                   'name': 'Finite ' + tag if finite else 'Finite GNOME physical pilot ' + candidate['baseRelease'],
+                   'draft': True, 'prerelease': release_channel(tag) != 'stable', 'make_latest': 'false',
                    'body': release_body(identity, publisher, candidate)}
         try:
             release = release_identity(client.api('releases', 'POST', request), tag)
@@ -324,8 +403,8 @@ def publish(client, candidate, assets, publisher, receipt):
     remote = client.assets(release_id)
     # The receipt may already exist after an interrupted finalization. It can
     # only describe a complete product inventory with the same server IDs.
-    if PUBLICATION_ASSET in remote:
-        if set(remote) != set(expected) | {PUBLICATION_ASSET}:
+    if receipt_name in remote:
+        if set(remote) != set(expected) | {receipt_name}:
             raise ValueError('Dakota pilot receipt exists for an incomplete or unexpected inventory')
     elif release['draft']:
         for name in expected:
@@ -333,14 +412,15 @@ def publish(client, candidate, assets, publisher, receipt):
         remote = verify_inventory(client, release_id, expected, complete=True)
     else:
         raise ValueError('Public Dakota pilot has no canonical publication receipt')
-    payload = {'schema': PUBLICATION_SCHEMA, 'kind': KIND, **candidate, **publisher, 'tag': tag, 'releaseId': release_id,
+    payload = {'schema': PUBLICATION_SCHEMA if finite else 2, 'kind': FINITE_KIND if finite else KIND,
+               **candidate, **publisher, 'tag': tag, 'releaseId': release_id,
                'assets': [{**item, 'id': remote[name]['id']} for name, item in expected.items()]}
     expected = {item['name']: item for item in payload['assets']}
-    expected[PUBLICATION_ASSET] = manifest_record(payload)
+    expected[publication_asset(tag)] = manifest_record(payload)
     if release['draft']:
         check_draft(client, release, candidate, identity, publisher)
         with tempfile.TemporaryDirectory(prefix='finite-dakota-receipt-') as temporary:
-            manifest = Path(temporary) / PUBLICATION_ASSET
+            manifest = Path(temporary) / receipt_name
             manifest.write_bytes(publication_bytes(payload))
             upload_missing(client, release, candidate, identity, publisher, manifest, expected)
         verify_inventory(client, release_id, expected, complete=True)
@@ -358,17 +438,17 @@ def publish(client, candidate, assets, publisher, receipt):
 
 
 def finalize(client, payload, *, recheck):
-    """Make an attested exact draft visible as an immutable non-latest prerelease."""
+    """Publish the attested draft. A separate post-publication audit owns the Latest badge."""
     require_repository(client)
     validate_publication(payload)
     release_id, tag = payload['releaseId'], payload['tag']
     release = release_identity(client.api(f'releases/{release_id}'), tag, release_id)
     if not release['draft']:
         return live_publication(client, payload)
-    if payload['schema'] != PUBLICATION_SCHEMA:
+    if payload['schema'] == 1:
         raise ValueError('Cannot promote a legacy Dakota pilot draft')
     expected = {asset['name']: asset for asset in payload['assets']}
-    candidate = {key: payload[key] for key in CANDIDATE_KEYS}
+    candidate = candidate_fields(payload)
     publisher = {key: payload[key] for key in PUBLISHER_KEYS}
     identity = reservation_hash(candidate, {name: {key: value for key, value in item.items() if key != 'id'}
                                            for name, item in expected.items()})
@@ -377,10 +457,14 @@ def finalize(client, payload, *, recheck):
     recheck(payload)
     # Re-read the draft and every asset after the external checks finish.
     check_draft(client, release, candidate, identity, publisher)
-    expected[PUBLICATION_ASSET] = manifest_record(payload)
+    expected[publication_asset(tag)] = manifest_record(payload)
     verify_inventory(client, release_id, expected, complete=True)
     try:
-        client.publish(release_id, prerelease=True)
+        if payload.get('channel') == 'stable':
+            # The shared legacy publisher allows GitHub to advance Latest for stable releases.
+            client.api(f'releases/{release_id}', 'PATCH', {'draft': False, 'prerelease': False, 'make_latest': 'false'})
+        else:
+            client.publish(release_id, prerelease=True)
     except (RuntimeError, subprocess.SubprocessError):
         current = release_identity(client.api(f'releases/{release_id}'), tag, release_id)
         if current['draft']:

@@ -45,6 +45,12 @@ class GitHub:
             if self.uncertain_creation:
                 raise RuntimeError('lost the creation response')
             return deepcopy(self.record)
+        if endpoint == f'releases/{self.id}' and method == 'PATCH':
+            assert data == {'draft': False, 'prerelease': False, 'make_latest': 'false'}
+            self.record.update(**data, immutable=True)
+            self.promotions.append((self.id, False))
+            self.tag = self.record['target_commitish']
+            return deepcopy(self.record)
         if endpoint == f'releases/{self.id}' and method == 'GET' and (self.record is not None or missing):
             return deepcopy(self.record)
         raise AssertionError((endpoint, method, missing))
@@ -124,6 +130,72 @@ class DakotaTransportTests(unittest.TestCase):
 
     def stage(self, publisher=None):
         return release.publish(self.client, self.candidate, self.directory, publisher or self.publisher, self.receipt)
+
+    def finite(self, tag):
+        self.candidate = release.finite_candidate({**self.candidate, 'nativeImage': release.FINITE_IMAGE}, tag)
+        for path in self.directory.glob(release.ISO + '.part*'):
+            path.rename(path.with_name(path.name.replace(release.ISO, release.FINITE_ISO)))
+        checksums = self.directory / 'SHA256SUMS'
+        checksums.write_text(checksums.read_text().replace(release.ISO, release.FINITE_ISO))
+
+    def test_finite_rc_preserves_qualified_assets_and_is_idempotent(self):
+        self.finite('v2026.12.24.1-rc.1')
+        payload = self.stage()
+        self.assertEqual(payload['schema'], 3)
+        self.assertEqual(payload['channel'], 'rc')
+        self.assertEqual(payload['compatibility'], 'finite-1')
+        self.assertEqual(payload['tag'], 'v2026.12.24.1-rc.1')
+        self.assertEqual(payload['nativeImage'], 'ghcr.io/closure-labs/finite')
+        self.assertEqual(self.receipt.read_bytes(), self.client.uploaded['finite-publication.json'])
+        self.assertNotIn(release.PUBLICATION_ASSET, self.client.uploaded)
+        self.assertIn('--channel rc --receipts . --iso finite.iso', self.client.record['body'])
+        self.assertIn('/actions/runs/84/attempts/2', self.client.record['body'])
+        self.assertNotIn('finite-gnome', self.client.record['body'])
+        self.assertIn('finite.iso.part00', self.client.uploaded)
+        self.assertEqual(self.stage(), payload)
+        item = release.finalize(self.client, payload, recheck=self.recheck)
+        self.assertTrue(item['prerelease'])
+        self.assertEqual(self.client.promotions, [(42, True)])
+        self.assertEqual(release.finalize(self.client, payload, recheck=self.recheck), item)
+        self.recheck.assert_called_once_with(payload)
+
+    def test_stable_does_not_move_latest_before_public_audit(self):
+        self.finite('v2026.12.24.10')
+        payload = self.stage()
+        self.assertEqual(payload['channel'], 'stable')
+        self.assertFalse(self.client.record['prerelease'])
+        self.assertEqual(self.client.record['make_latest'], 'false')
+        self.recheck.side_effect = ValueError('hardware required')
+        with self.assertRaisesRegex(ValueError, 'hardware required'):
+            release.finalize(self.client, payload, recheck=self.recheck)
+        self.assertEqual(self.client.promotions, [])
+        self.recheck.side_effect = None
+        item = release.finalize(self.client, payload, recheck=self.recheck)
+        self.assertTrue(item['immutable'])
+        self.assertFalse(item['prerelease'])
+        self.assertEqual(self.client.promotions, [(42, False)])
+        self.client.record['prerelease'] = True
+        with self.assertRaises(ValueError):
+            release.live_publication(self.client, payload)
+
+    def test_publication_formats_channels_and_calver_cannot_be_mixed(self):
+        with self.assertRaises(ValueError):
+            release.finite_candidate(self.candidate, 'v2026.12.24.1')
+        for tag in (None, 'v2026.02.29.1', 'v2026.12.24.0', 'v2026.12.24.01',
+                    'v2026.12.24.1-rc.2', 'finite-gnome-pilot-84-2', 'v2026.12.24.1/../../other'):
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                release.finite_candidate({**self.candidate, 'nativeImage': release.FINITE_IMAGE}, tag)
+        self.finite('v2026.12.24.1-rc.1')
+        payload = self.stage()
+        for key, value in [('compatibility', 'finite-2'), ('nativeImage', release.PILOT_IMAGE),
+                           ('schema', 2), ('kind', release.KIND), ('tag', 'v2026.12.24.1'),
+                           ('channel', 'stable'), ('tag', 'finite-gnome-pilot-84-2')]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                release.validate_publication({**payload, key: value})
+        wrong = deepcopy(payload)
+        next(a for a in wrong['assets'] if a['name'].endswith('part00'))['name'] = release.ISO + '.part00'
+        with self.assertRaises(ValueError):
+            release.validate_publication(wrong)
 
     def test_exact_draft_and_receipt_can_be_finalized_only_after_staging(self):
         payload = self.stage()
