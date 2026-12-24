@@ -12,8 +12,6 @@ import subprocess
 import sys
 import time
 
-import yaml
-
 identity_spec = importlib.util.spec_from_file_location('image_identity', Path(__file__).with_name('image_identity.py'))
 identity_module = importlib.util.module_from_spec(identity_spec)
 identity_spec.loader.exec_module(identity_module)
@@ -41,6 +39,8 @@ def digest(value):
 
 
 def recipes(root=ROOT, *, include_native=False):
+    import yaml
+
     result, foundations = {}, {}
     profiles = {**PROFILES, **NATIVE_PROFILES} if include_native else PROFILES
     for profile, (foundation, tags) in profiles.items():
@@ -301,25 +301,30 @@ def freshness(now=None, *, require_daily=False):
             continue
         scheduled = run.get('event') == 'schedule' and run.get('display_title') == 'Daily Finite candidate'
         expedited = run.get('event') == 'workflow_dispatch' and run.get('display_title') == 'Expedited Finite candidate'
-        if signed and not scheduled:
+        discovery = run.get('event') == 'schedule' and run.get('display_title') == 'Signed Dakota discovery'
+        # The morning health check usually sees today's poll before yesterday's
+        # batch. Either one can complete the pair of required observations.
+        check_proposal_run = (scheduled and not daily) or (expedited and not signed)
+        check_resolution = not signed and (not require_daily or discovery)
+        if not (check_proposal_run or check_resolution):
             continue
         jobs = github(f"actions/runs/{run['id']}/jobs?filter=latest&per_page=100")['jobs']
-        if (scheduled and not daily) or expedited:
+        if check_proposal_run:
             check_proposal(run, jobs)
             if scheduled:
                 daily = run['id']
-        if require_daily and (run.get('event') != 'schedule' or run.get('display_title') != 'Signed Dakota discovery'):
-            continue
-        for job in jobs:
-            if job['name'] != 'Resolve Dakota stable' or job['conclusion'] != 'success':
-                continue
-            checks = [step['conclusion'] for step in job.get('steps', [])
-                      if step['name'] == 'Compare the signed Dakota stable image with Finite GNOME']
-            if checks != ['success']:
-                continue
-            checked = datetime.fromisoformat(job['completed_at'].replace('Z', '+00:00'))
-            if not signed and cutoff <= checked <= now:
-                signed = {'dakota_last_success': job['completed_at'], 'dakota_url': job['html_url']}
+        if check_resolution:
+            for job in jobs:
+                if job['name'] != 'Resolve Dakota stable' or job['conclusion'] != 'success':
+                    continue
+                checks = [step['conclusion'] for step in job.get('steps', [])
+                          if step['name'] == 'Compare the signed Dakota stable image with Finite GNOME']
+                if checks != ['success']:
+                    continue
+                checked = datetime.fromisoformat(job['completed_at'].replace('Z', '+00:00'))
+                if cutoff <= checked <= now:
+                    signed = {'dakota_last_success': job['completed_at'], 'dakota_url': job['html_url']}
+                    break
         if signed and (daily or not require_daily):
             return signed
     if signed:
