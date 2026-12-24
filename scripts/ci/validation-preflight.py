@@ -11,7 +11,7 @@ import dependency_update as dependency
 from governed_tree import SHA, compare, file_inventory, governed, inventory_snapshot
 
 
-def inspect(event, env, api=get_json):
+def inspect(event, env, api=get_json, *, route_only=False):
     repository, target = env['GITHUB_REPOSITORY'], env['GITHUB_SHA']
     if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repository) or not SHA.fullmatch(target):
         raise ValueError('Invalid validation repository or SHA')
@@ -54,18 +54,38 @@ def inspect(event, env, api=get_json):
                              + expected_bot + ', a Maintainer or a Super Admin, then review its current head. '
                              'Approval or auto-merge on the original PR cannot change its submitter.')
     sensitive = compare(api, repository, target, head, paths)
+    qualification = None
+    if repository == 'closure-labs/finite':
+        from dakota_preflight import route
+        qualification = route(api, pull, paths, event['merge_group'] if reference else None, route_only=route_only)
     latest = api(endpoint)
-    if inventory_snapshot(latest, repository, number) != snapshot:
+    if (inventory_snapshot(latest, repository, number) != snapshot
+            or latest['head'].get('ref') != pull['head'].get('ref')):
         raise ValueError('PR changed during preflight; validate and review its current head')
     if reference and api(f'repos/{repository}/git/ref/{reference}').get('object', {}).get('sha') != target:
         raise ValueError('Merge group changed during preflight; validate the current queue head')
     return {'schema': 1, 'repository': repository, 'target': target, 'head': head,
-            'pullRequest': number, 'governedPaths': sensitive, 'authorizesPublication': False}
+            'pullRequest': number, 'governedPaths': sensitive, 'authorizesPublication': False,
+            'qualification': qualification}
+
+
+def require_qualification(result, needs):
+    if (needs['impact']['outputs'].get('qualification') != 'true' or needs['checks']['result'] != 'success'
+            or not result['qualification'] or 'run' not in result['qualification']):
+        raise ValueError('Required qualification, routing or Nix and runtime contracts are missing')
 
 
 def main():
     try:
-        result = inspect(json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text()), os.environ)
+        route_only = sys.argv[1:] == ['--route-only']
+        result = inspect(json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text()), os.environ, route_only=route_only)
+        if route_only:
+            with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+                print('qualification=' + json.dumps(result['qualification'] is not None), file=output)
+        elif sys.argv[1:] == ['--verify-qualification']:
+            require_qualification(result, json.loads(os.environ['NEEDS']))
+        elif sys.argv[1:]:
+            raise ValueError('Unexpected validation preflight arguments')
         print(json.dumps(result))
         return 0
     except (ValueError, KeyError, TypeError, RuntimeError) as error:

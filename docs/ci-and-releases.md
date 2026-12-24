@@ -429,6 +429,13 @@ both Nix providers, UKI trials, packaging, [inventory evidence](gnome-inventory.
 and the exact human review before queueing. Finish publication before
 merging another change to the qualification inputs.
 
+[Request review of the qualified Finite candidate](../.github/workflows/dakota-ready.yml)
+checks a successful push against the current Decider draft before marking
+it ready for human review. The protected queue rechecks qualification for
+the exact candidate and assembled inputs. See [qualification and retry
+instructions](dakota-physical-pilot.md#qualify-and-publish-an-image).
+The review workflow grants no approval and cannot enqueue or publish a release.
+
 [Dakota upstream check freshness](https://github.com/closure-labs/finite/actions/workflows/upstream-health.yml)
 runs daily at 07:11 UTC. It requires a signed resolution in the last 24
 hours. After cutover it requires a four-hour discovery run for that check
