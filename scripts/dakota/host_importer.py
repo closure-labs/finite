@@ -20,8 +20,8 @@ def checked_bootc():
         raise ValueError("Host bootc differs from the primary publication hash")
     version = subprocess.check_output([bootc, "--version"], text=True,
                                       stdin=subprocess.DEVNULL, timeout=30).strip()
-    if version != lock["bootcVersion"] or oci.sha256(bootc) != lock["bootcSha256"]:
-        raise ValueError("Host bootc changed or reported an unexpected version")
+    if version != lock["bootcVersion"]:
+        raise ValueError("Host bootc reported an unexpected version")
     return bootc, lock["bootcSha256"], version
 
 

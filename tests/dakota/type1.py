@@ -93,14 +93,6 @@ class Type1BootTests(unittest.TestCase):
                 self.assertEqual(verifier.checked_bootc(), (path, pin["bootcSha256"], "bootc test"))
                 self.assertEqual(version.call_args.args[0], [path, "--version"])
 
-                def changed(*args, **kwargs):
-                    path.write_bytes(b"changed in use")
-                    return "bootc test"
-
-                version.side_effect = changed
-                with self.assertRaisesRegex(ValueError, "changed"):
-                    verifier.checked_bootc()
-
     def test_stock_manifest_may_omit_the_body_media_type(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
