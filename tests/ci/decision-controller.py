@@ -65,188 +65,23 @@ def proposal():
 
 
 class Controller(unittest.TestCase):
-    def callback_event(self):
-        run = {**RUN, 'head_repository': {'id': 1293375784, 'full_name': mod.REPOSITORY}}
-        return {'repository': {'id': 1293375784, 'full_name': mod.REPOSITORY}, 'workflow_run': run}
-
-    def callback_reads(self, event, items=None):
-        return [event['workflow_run'], {'total_count': len(items or []), 'artifacts': items or []},
-                copy.deepcopy(event['workflow_run'])]
-
-    def test_failed_callback_without_scans_skips_privileged_setup_only(self):
-        for conclusion in ('failure', 'cancelled', 'timed_out'):
-            event = self.callback_event()
-            event['workflow_run']['conclusion'] = conclusion
-            with self.subTest(conclusion=conclusion), \
-                    mock.patch.object(mod, 'api', side_effect=self.callback_reads(event)) as api:
-                result = mod.callback_work('workflow_run', event)
-            self.assertFalse(result['needed'])
-            self.assertEqual(result['sourceAttempt'], 2)
-            self.assertEqual(result['sourceConclusion'], conclusion)
-            self.assertFalse(result['authorizesPublication'])
-            self.assertEqual(len(api.call_args_list), 3)
-            self.assertTrue(all(len(call.args) == 1 and not call.kwargs for call in api.call_args_list))
-
-    def test_success_manual_untrusted_schedule_and_audit_callbacks_keep_work_without_reads(self):
-        event = self.callback_event()
-        for name in ('workflow_dispatch', 'schedule', 'push'):
-            with self.subTest(name=name), mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(mod, 'api') as api:
-                self.assertTrue(mod.callback_work(name, event)['needed'])
-                api.assert_not_called()
-        for field, value in (('conclusion', 'success'), ('conclusion', 'unknown'),
-                             ('path', '.github/workflows/image-security.yml'),
-                             ('event', 'pull_request'), ('head_branch', 'feature')):
-            changed = copy.deepcopy(event)
-            changed['workflow_run'][field] = value
-            with self.subTest(field=field, value=value), mock.patch.object(mod, 'api') as api:
-                self.assertTrue(mod.callback_work('workflow_run', changed)['needed'])
-                api.assert_not_called()
-
-    def checks_only_callback(self):
-        event = self.callback_event()
-        run = event['workflow_run']
-        run.update(event='workflow_dispatch', conclusion='success', display_title='Build Finite [target:checks-only]')
-        reads = self.callback_reads(event, [{'id': 1, 'name': 'nix-observations-7-2'}])
-        jobs = self.no_image_jobs()
-        for name in ('Stage shared image payload', 'Build native tools', 'Native production / root',
-                     'Native production / attest'):
-            jobs.append({**jobs[-1], 'name': name})
-        reads.insert(2, {'total_count': len(jobs), 'jobs': jobs})
-        return event, reads
-
-    def test_checks_only_callback_requires_both_image_families_to_be_skipped(self):
-        event, reads = self.checks_only_callback()
-        with mock.patch.object(mod, 'api', side_effect=reads) as api:
-            result = mod.callback_work('workflow_run', event)
-        self.assertFalse(result['needed'])
-        self.assertEqual(result['reason'], 'checks-only-without-scans')
-        self.assertFalse(result['authorizesPublication'])
-        self.assertEqual(len(api.call_args_list), 4)
-        self.assertIn('/runs/7/attempts/2/jobs?', api.call_args_list[2].args[0])
-        self.assertTrue(all(len(call.args) == 1 and not call.kwargs for call in api.call_args_list))
-        for index, job in enumerate(reads[2]['jobs']):
-            changed = copy.deepcopy(reads)
-            changed[2]['jobs'][index]['conclusion'] = 'success' if job['conclusion'] == 'skipped' else 'skipped'
-            with self.subTest(job=job['name']), mock.patch.object(mod, 'api', side_effect=changed):
-                self.assertTrue(mod.callback_work('workflow_run', event)['needed'])
-
-    def test_checks_only_title_never_suppresses_scans_or_uncertain_metadata(self):
-        for mutate in (
-            lambda r: r[1]['artifacts'][0].update(name='security-finite-native-7-2'),
-            lambda r: r[1]['artifacts'][0].update(name='security-finite-7-1', expired=True),
-            lambda r: r[2].update(total_count=1000),
-            lambda r: r[2]['jobs'][0].update(run_attempt=3),
-            lambda r: r[2]['jobs'][0].update(head_sha='b' * 40),
-            lambda r: r[2]['jobs'][-2].update(name='Other job'),
-            lambda r: r[2]['jobs'][-1].update(name='Publish (finite) / build'),
-            lambda r: r[2]['jobs'][-1].update(name='Build native tools'),
-            lambda r: r[2].clear(),
-            lambda r: r[3].update(run_attempt=3),
-            lambda r: r[3].update(display_title='Build Finite'),
-        ):
-            event, reads = self.checks_only_callback()
-            mutate(reads)
-            with self.subTest(mutate=mutate), mock.patch.object(mod, 'api', side_effect=reads):
-                self.assertTrue(mod.callback_work('workflow_run', event)['needed'])
-        for field, value in (('path', '.github/workflows/image-security.yml'), ('event', 'push'),
-                             ('display_title', 'Build Finite [target:finite-native]')):
-            event, _ = self.checks_only_callback()
-            event['workflow_run'][field] = value
-            with self.subTest(field=field), mock.patch.object(mod, 'api') as api:
-                self.assertTrue(mod.callback_work('workflow_run', event)['needed'])
-                api.assert_not_called()
-
-    def test_partial_expired_wrong_attempt_and_malformed_scan_metadata_keep_collector(self):
-        event = self.callback_event()
-        for item in ({'id': 1, 'name': 'security-finite-7-2'},
-                     {'id': 1, 'name': 'security-finite-7-1', 'expired': True},
-                     {'id': '1', 'name': 'costs'}, {'id': 1, 'name': None}):
-            with self.subTest(item=item), \
-                    mock.patch.object(mod, 'api', side_effect=self.callback_reads(event, [item])):
-                self.assertTrue(mod.callback_work('workflow_run', event)['needed'])
-
-    def test_callback_origin_mismatch_and_rerun_races_keep_existing_validation(self):
-        event = self.callback_event()
-        for index in (0, 2):
-            for field, value in (('id', 8), ('run_attempt', 3), ('head_sha', 'b' * 40),
-                                 ('status', 'in_progress'), ('conclusion', 'success'),
-                                 ('event', 'workflow_dispatch'), ('path', 'other.yml'),
-                                 ('head_branch', 'feature'), ('head_repository', {'full_name': 'other/repo'})):
-                reads = self.callback_reads(event)
-                reads[index] = {**reads[index], field: value}
-                with self.subTest(index=index, field=field), mock.patch.object(mod, 'api', side_effect=reads):
-                    self.assertTrue(mod.callback_work('workflow_run', event)['needed'])
-        for key, value in (('repository', {'id': 1, 'full_name': mod.REPOSITORY}),
-                           ('repository', {'id': 1293375784, 'full_name': 'other/repo'}),
-                           ('workflow_run', None)):
-            with self.subTest(key=key, value=value), mock.patch.object(mod, 'api'):
-                self.assertTrue(mod.callback_work('workflow_run', {**event, key: value})['needed'])
-
-    def test_callback_inventory_pagination_is_complete_and_bounded(self):
-        event = self.callback_event()
-        items = [{'id': n, 'name': 'costs-' + str(n)} for n in range(1, 101)]
-        for count, last in ((100, []), (101, [{'id': 101, 'name': 'costs-101'}])):
-            reads = [event['workflow_run'], {'total_count': count, 'artifacts': items},
-                     {'total_count': count, 'artifacts': last}, event['workflow_run']]
-            with self.subTest(count=count), mock.patch.object(mod, 'api', side_effect=reads):
-                self.assertFalse(mod.callback_work('workflow_run', event)['needed'])
-        for inventory in ({'total_count': 1, 'artifacts': []},
-                          {'total_count': 1000, 'artifacts': items},
-                          {'total_count': True, 'artifacts': []},
-                          {'total_count': 2, 'artifacts': [items[0], items[0]]},
-                          {'total_count': 0, 'artifacts': 'unknown'}, {}):
-            with self.subTest(inventory=inventory), mock.patch.object(mod, 'api',
-                    side_effect=[event['workflow_run'], inventory]):
-                self.assertTrue(mod.callback_work('workflow_run', event)['needed'])
-        with mock.patch.object(mod, 'api', side_effect=[event['workflow_run'],
-                {'total_count': 100, 'artifacts': items}, {'total_count': 99, 'artifacts': []}]):
-            self.assertTrue(mod.callback_work('workflow_run', event)['needed'])
-        with mock.patch.object(mod, 'api', side_effect=ValueError('read failed')):
-            self.assertTrue(mod.callback_work('workflow_run', event)['needed'])
-
-    def test_callback_workflow_gates_setup_and_credentials(self):
+    def test_legacy_generator_cannot_be_restarted_by_delayed_events(self):
         import yaml
-        steps = yaml.safe_load((ROOT / '.github/workflows/decision-proposals.yml').read_text())['jobs']['reconcile']['steps']
-        probe = next(step for step in steps if step.get('id') == 'callback')
-        setup = next(step for step in steps if step.get('uses') == '$/.github/actions/setup-nix')
-        self.assertLess(steps.index(probe), steps.index(setup))
-        self.assertEqual(probe['env'], {'GH_TOKEN': '${{ github.token }}'})
-        self.assertIn('callback_work(', probe['run'])
-        for step in steps:
-            if step.get('uses') == '$/.github/actions/setup-nix' or step.get('id') == 'review-token' \
-                    or step.get('name') in ('Resolve declared review App credentials', 'Propose findings or reconcile approved decisions'):
-                self.assertIn("steps.callback.outputs.needed == 'true'", step['if'])
-
-    def test_audit_replay_is_scheduled_under_the_same_eligible_job_lock(self):
-        import yaml
-        workflow = yaml.safe_load((ROOT / '.github/workflows/decision-proposals.yml').read_text())
-        self.assertTrue(workflow[True]['schedule'])
-        self.assertEqual(workflow[True]['workflow_run']['branches'], ['main'])
-        self.assertNotIn('concurrency', workflow)
-        job = workflow['jobs']['reconcile']
-        self.assertEqual(job['concurrency'], {'group': 'finite-decision-reconciliation', 'cancel-in-progress': False})
-        self.assertIn('github.event.workflow_run.head_repository.full_name == github.repository', job['if'])
-        controller = next(step['run'] for step in job['steps'] if step.get('name') == 'Propose findings or reconcile approved decisions')
-        self.assertIn('elif [[ $GITHUB_EVENT_NAME == schedule ]]; then\n    python3 scripts/ci/decision-controller.py replay-audits', controller)
-
-    def test_audit_replay_discovery_is_bounded_recent_and_trusted(self):
-        now = datetime(2026, 1, 2, 1, tzinfo=timezone.utc)
-        valid = {**RUN, 'path': '.github/workflows/image-security.yml', 'event': 'schedule', 'created_at': '2026-01-02T00:00:00Z'}
-        newer = {**valid, 'id': 8, 'created_at': '2026-01-02T00:59:00Z'}
-        stale = {**valid, 'id': 9, 'created_at': '2026-01-01T00:59:59Z'}
-        foreign = {**newer, 'id': 10, 'head_repository': {'full_name': 'fork/finite'}}
-        other_head = {**newer, 'id': 11, 'head_branch': 'not-main'}
-        untrusted_event = {**newer, 'id': 12, 'event': 'push'}
-        with mock.patch.object(mod, 'api', return_value={'workflow_runs': [valid, stale, foreign, other_head, untrusted_event, newer]}) as api:
-            self.assertEqual([origin['runId'] for origin in mod.recent_published_audits(now)], [8, 7])
-            endpoint = api.call_args.args[0]
-            self.assertIn('branch=main&status=completed', endpoint)
-            self.assertIn('created=%3E%3D2026-01-01T01:00:00Z&per_page=10', endpoint)
-            self.assertEqual(api.call_count, 1)
-        for records in ([valid] * 11, [valid, valid], [{**valid, 'created_at': '2026-01-02T01:01:00Z'}]):
-            with self.subTest(records=records), mock.patch.object(mod, 'api', return_value={'workflow_runs': records}), \
-                    self.assertRaises(ValueError):
-                mod.recent_published_audits(now)
+        doc = yaml.safe_load((ROOT / '.github/workflows/decision-proposals.yml').read_text())
+        self.assertEqual(set(doc[True]), {'workflow_dispatch'})
+        self.assertEqual(set(doc[True]['workflow_dispatch']['inputs']), {'decision_hash', 'rationale'})
+        self.assertEqual(doc['permissions'], {'contents': 'read'})
+        self.assertEqual(set(doc['jobs']), {'revoke'})
+        job = doc['jobs']['revoke']
+        self.assertIn('github.ref_protected', job['if'])
+        self.assertIn("github.event_name == 'workflow_dispatch'", job['if'])
+        self.assertNotIn('permissions', job)
+        self.assertNotIn('packages:', str(job))
+        self.assertNotIn('REGISTRY_TOKEN', str(job))
+        self.assertIn('decision-controller.py revoke ', job['steps'][-1]['run'])
+        with mock.patch.object(mod, 'api', side_effect=AssertionError('unexpected read')):
+            for event in ('workflow_run', 'schedule', 'workflow_dispatch'):
+                self.assertFalse(mod.callback_work(event, {})['needed'])
 
     def test_security_summary_exposes_both_profiles_and_prioritizes_review_risks(self):
         from security_decisions import normalize_findings
@@ -515,26 +350,6 @@ class Controller(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, 'fresh vulnerability evidence'):
                 mod.collect_scope(AUDIT_ORIGIN, [entry], Path(temporary) / 'published', profile, window)
 
-    def test_published_native_sibling_is_processed_after_collection_failure(self):
-        spec = importlib.util.spec_from_file_location('controller_cli_published', ROOT / 'scripts/ci/decision-controller.py')
-        cli = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(cli)
-        args = SimpleNamespace(packet_directory=Path('/unused'), disposition='accepted', audit_scope='automatic')
-        scopes = [(profile,) for profile in mod.NATIVE_PROFILES]
-        producer = {**AUDIT_ORIGIN, 'artifacts': [audit_artifacts()[3]]}
-        with mock.patch.object(mod, 'published_audit_scopes', return_value=(scopes, {})), \
-                mock.patch.object(mod, 'collection', return_value=audit_artifacts()), \
-                mock.patch.object(mod, 'producer_window'), \
-                mock.patch.object(mod, 'collect_scope', side_effect=[ValueError('unavailable'), (producer, [])]), \
-                mock.patch.object(cli, 'propose_findings', return_value={'status': 'covered'}) as propose_findings, \
-                contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()) as stdout, \
-                self.assertRaisesRegex(ValueError, 'could not be authenticated and collected'):
-            cli.collect_published(args, AUDIT_ORIGIN)
-        self.assertEqual(propose_findings.call_args.args[1], producer)
-        self.assertEqual(json.loads(stdout.getvalue())['results'], [
-            {'profiles': ['finite-native'], 'status': 'collection-failed'},
-            {'profiles': ['finite-native-dev'], 'status': 'covered'}])
-
     def test_audit_script_scans_the_verified_profile_and_requires_current_tag(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
@@ -779,49 +594,6 @@ touch scanned
             mod.collect(7, Path('/unused'))
         skipped.assert_not_called()
 
-    def test_no_image_cli_returns_success_without_proposal_or_dispatch(self):
-        spec = importlib.util.spec_from_file_location('controller_cli_no_image', ROOT / 'scripts/ci/decision-controller.py')
-        cli = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(cli)
-        with mock.patch.object(sys, 'argv', ['decision-controller.py', 'collect', '--run', '7']), \
-                mock.patch.object(mod, 'trusted_context'), \
-                mock.patch.object(mod, 'producer', return_value=ORIGIN), \
-                mock.patch.object(mod, 'collect', side_effect=mod.NoImageWork(ORIGIN)), \
-                mock.patch.object(mod, 'current_admission') as admission, \
-                mock.patch.object(mod, 'consolidation_status') as dispatch, \
-                mock.patch.object(mod, 'propose') as propose, \
-                contextlib.redirect_stdout(io.StringIO()) as output:
-            cli.main()
-        result = json.loads(output.getvalue())
-        self.assertEqual(result['status'], 'no-image-work')
-        self.assertFalse(result['authorizesPublication'])
-        self.assertFalse(result['proposalRequired'])
-        admission.assert_not_called()
-        dispatch.assert_not_called()
-        propose.assert_not_called()
-
-    def test_decision_workflow_cannot_dispatch_legacy_builds(self):
-        import yaml
-        document = yaml.safe_load((ROOT / '.github/workflows/decision-proposals.yml').read_text())
-        events = document[True]
-        self.assertNotIn('push', events)
-        self.assertEqual(events['workflow_run']['workflows'], ['Build Finite', 'Audit published image security'])
-        condition = document['jobs']['reconcile']['if']
-        self.assertNotIn("workflow_run.event == 'push'", condition)
-        self.assertIn("workflow_run.name == 'Audit published image security'", condition)
-        inputs = events['workflow_dispatch']['inputs']
-        self.assertEqual(set(inputs), {'producer_run', 'disposition', 'rationale', 'audit_scope', 'decision_hash'})
-        self.assertEqual(inputs['disposition']['options'], ['accepted', 'rejected', 'revoked'])
-        job = document['jobs']['reconcile']
-        self.assertEqual(job.get('permissions', document['permissions'])['actions'], 'read')
-        tokens = [yaml.safe_load(step['with']['permissions']) for step in job['steps']
-                  if step.get('uses') == '$/.github/actions/review-app-token']
-        self.assertEqual([token['actions'] for token in tokens], ['read'])
-        script = next(step['run'] for step in job['steps'] if 'PRODUCER_RUN' in step.get('env', {}))
-        self.assertNotIn('reconcile-decisions.py', script)
-        for operation in ('revoke', 'collect --native-build-scan', 'collect --run', 'replay-audits'):
-            self.assertIn('decision-controller.py ' + operation, script)
-
     def test_producer_scope_cannot_be_overridden_in_packet_validation(self):
         document = proposal()
         document['payload']['reviewScope'] = 'published-audit'
@@ -897,23 +669,6 @@ touch scanned
                 mock.patch.object(mod, 'collection', return_value=artifacts()[:1]), self.assertRaises(mod.ConsolidationRequired):
             mod.collect(7, Path('/unused'))
 
-    def test_covered_and_pending_skip_registry_upload_and_new_pr(self):
-        spec = importlib.util.spec_from_file_location('controller_cli_test', ROOT / 'scripts/ci/decision-controller.py')
-        cli = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(cli)
-        for statuses, pending in (({'finite': {'status': 'covered'}, 'finite-dev': {'status': 'covered'}}, None),
-                                  ({'finite': {'status': 'review-required'}, 'finite-dev': {'status': 'covered'}}, {'status': 'pending-review'})):
-            with mock.patch.object(sys, 'argv', ['decision-controller.py', 'collect', '--run', '7', '--packet-directory', '/unused']), \
-                    mock.patch.object(mod, 'producer', return_value=ORIGIN), \
-                    mock.patch.object(mod, 'trusted_context'), mock.patch.object(mod, 'collect', return_value=(ORIGIN, [])), \
-                    mock.patch.object(mod, 'current_admission', return_value=statuses), mock.patch.object(mod, 'decision_ids', return_value=[]), \
-                    mock.patch.object(mod, 'pending_proposal', return_value=pending), mock.patch.object(cli.decision_packets, 'push') as push, \
-                    mock.patch.object(mod, 'propose') as propose, contextlib.redirect_stdout(io.StringIO()) as output:
-                cli.main()
-                push.assert_not_called()
-                propose.assert_not_called()
-                self.assertIn('covered' if pending is None else 'pending-review', output.getvalue())
-
     def test_pending_snapshot_deduplicates_without_authorizing_publication(self):
         document = proposal()
         path = mod.authority.proposal_path(document)
@@ -973,28 +728,6 @@ touch scanned
             (directory / 'reuse-provenance.json').write_text('{"approved":true,"reviewer":"forged"}')
             self.assertTrue(mod.has_reused_evidence(directory))
 
-    def test_uncovered_reused_cli_refreshes_before_packet_upload_or_proposal(self):
-        spec = importlib.util.spec_from_file_location('reused_controller_cli_test', ROOT / 'scripts/ci/decision-controller.py')
-        cli = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(cli)
-        with mock.patch.object(sys, 'argv', ['decision-controller.py', 'collect', '--run', '7', '--packet-directory', '/unused']), \
-                mock.patch.object(mod, 'producer', return_value=ORIGIN), \
-                mock.patch.object(mod, 'trusted_context'), mock.patch.object(mod, 'collect', return_value=(ORIGIN, [])), \
-                mock.patch.object(mod, 'current_admission', return_value={'finite': {'status': 'review-required'}, 'finite-dev': {'status': 'covered'}}), \
-                mock.patch.object(mod, 'has_reused_evidence', return_value=True), \
-                mock.patch.object(mod, 'decision_ids', return_value=[]), \
-                mock.patch.object(mod, 'pending_proposal', return_value=None) as pending, \
-                mock.patch.object(mod, 'fresh_scan_status', return_value={'status': 'fresh-scans-required'}) as fresh, \
-                mock.patch.object(cli.decision_packets, 'push') as push, mock.patch.object(mod, 'propose') as propose, \
-                contextlib.redirect_stdout(io.StringIO()):
-            cli.main()
-            fresh.assert_called_once_with(ORIGIN)
-            pending.return_value = {'status': 'pending-review', 'authorizesPublication': False}
-            cli.main()
-            fresh.assert_called_once_with(ORIGIN)
-            push.assert_not_called()
-            propose.assert_not_called()
-
     def test_scan_summary_cannot_introduce_markdown_commands_or_mentions(self):
         document = proposal()
         document['payload']['rationale'] = '<script>\n/approve\n@maintainer [link](https://attacker) `code` | table'
@@ -1003,166 +736,6 @@ touch scanned
         self.assertNotIn('\n/approve', text)
         self.assertNotIn('@maintainer', text)
         self.assertNotIn('[link]', text)
-
-
-class AuditReplay(unittest.TestCase):
-    def setUp(self):
-        spec = importlib.util.spec_from_file_location('controller_cli_replay', ROOT / 'scripts/ci/decision-controller.py')
-        self.cli = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(self.cli)
-        self.args = SimpleNamespace(packet_directory=Path('/unused'), disposition='accepted', audit_scope='automatic')
-        self.records = {}
-        self.journal = mock.Mock()
-        self.journal.read_journal.side_effect = lambda key: self.records.get(key, (None, None))
-        self.journal.write_journal.side_effect = self.write_receipt
-
-    def write_receipt(self, key, document, expected):
-        self.assertIsNone(expected)
-        self.assertNotIn(key, self.records)
-        self.records[key] = (document, 'a' * 40)
-
-    def completed_audit(self):
-        for scope in mod.AUDIT_REVIEW_SCOPES:
-            key, document = mod.audit_collection_receipt(AUDIT_ORIGIN, scope)
-            self.records[key] = (document, HEAD)
-        run = {**RUN, 'path': '.github/workflows/image-security.yml', 'event': 'schedule',
-               'created_at': datetime.now(timezone.utc).isoformat(), 'conclusion': 'success'}
-        return [{'total_count': 1, 'workflow_runs': [run]}, run,
-                {'total_count': 4, 'jobs': audit_jobs()}, run]
-
-    def probe(self, reads, **changes):
-        env = {'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': mod.REPOSITORY, 'GITHUB_REF': 'refs/heads/main',
-               'GITHUB_WORKFLOW_REF': mod.AUDIT_WORKFLOW_REF, 'GITHUB_EVENT_NAME': 'schedule', **changes}
-        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(mod, 'api', side_effect=reads) as api, \
-                mock.patch('release_set.GitHubClient', return_value=self.journal):
-            result = mod.callback_work(env['GITHUB_EVENT_NAME'], {})
-        self.assertTrue(all(len(call.args) == 1 and not call.kwargs for call in api.call_args_list))
-        self.journal.write_journal.assert_not_called()
-        return result, [call.args[0] for call in api.call_args_list]
-
-    def test_scheduled_probe_skips_only_after_all_exact_receipts_and_live_recheck(self):
-        result, reads = self.probe(self.completed_audit())
-        self.assertFalse(result['needed'])
-        self.assertFalse(result['authorizesPublication'])
-        self.assertEqual((result['status'], result['unavailableScopes']), ('published-audit-replay-complete', []))
-        self.assertIn('/workflows/image-security.yml/runs?', reads[0])
-        self.assertIn('/runs/7/attempts/2/jobs?', reads[2])
-        self.assertEqual(reads[1], reads[-1])
-        self.assertEqual(self.journal.read_journal.call_args_list, [mock.call(key) for key in self.records])
-
-    def test_scheduled_probe_defers_incomplete_failed_or_changed_audits_to_full_replay(self):
-        runs, run, jobs, _ = self.completed_audit()
-        items = jobs['jobs']
-        for bad_jobs in ({**jobs, 'total_count': 5}, {'total_count': 3, 'jobs': items[:-1]},
-                         {**jobs, 'jobs': items[:-1] + [items[0]]}, {**jobs, 'jobs': None},
-                         *({**jobs, 'jobs': [{**items[0], **bad}, *items[1:]]}
-                           for bad in ({'conclusion': 'failure'}, {'run_attempt': 1}, {'head_sha': 'b' * 40},
-                                       {'id': 2}, {'name': 'another job'}))):
-            with self.subTest(jobs=bad_jobs):
-                self.assertTrue(self.probe([runs, run, bad_jobs])[0]['needed'])
-        for bad in ({'total_count': 0, 'workflow_runs': []}, {**runs, 'total_count': 2},
-                    mod.GitHubReadError('read failed'), {'workflow_runs': [run]}):
-            self.assertTrue(self.probe([bad])[0]['needed'])
-        for change in ({'run_attempt': 3}, {'head_sha': 'b' * 40}, {'status': 'in_progress'},
-                       {'conclusion': 'failure'}, {'path': 'image-security.yml'}):
-            self.assertTrue(self.probe([runs, run, jobs, {**run, **change}])[0]['needed'])
-            self.assertTrue(self.probe([runs, {**run, **change}])[0]['needed'])
-
-    def test_missing_stale_or_unreadable_receipts_always_run_controller(self):
-        reads = self.completed_audit()
-        for key, (document, version) in list(self.records.items()):
-            for invalid in ((None, None), ({**document, 'runAttempt': 1}, version), (document, 'invalid'),
-                            ({**document, 'authorizesPublication': True}, version)):
-                self.records[key] = invalid
-                self.assertTrue(self.probe(reads)[0]['needed'])
-            self.records[key] = (document, version)
-        self.journal.read_journal.side_effect = mod.GitHubReadError('unavailable')
-        self.assertTrue(self.probe(reads)[0]['needed'])
-        for change in ({'GITHUB_WORKFLOW_REF': 'another workflow'}, {'GITHUB_REF': 'refs/heads/feature'},
-                       {'GITHUB_EVENT_NAME': 'workflow_dispatch'}):
-            result, calls = self.probe([], **change)
-            self.assertTrue(result['needed'])
-            self.assertEqual(calls, [])
-
-    def test_successful_scope_is_journaled_and_failed_scope_retries_independently(self):
-        scopes = [(profile,) for profile in mod.NATIVE_PROFILES]
-        stable, dev = [mod.audit_collection_receipt(AUDIT_ORIGIN, scope)[0] for scope in scopes]
-        covered = {'status': 'covered'}
-        with mock.patch.object(mod, 'collection', return_value=audit_artifacts()) as inventory, \
-                mock.patch.object(mod, 'producer_window'), \
-                mock.patch.object(mod, 'collect_scope', return_value=(AUDIT_ORIGIN, [])) as collect, \
-                mock.patch.object(self.cli, 'propose_findings', side_effect=[ValueError('scan unavailable'), covered, covered]), \
-                contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()) as output:
-            with self.assertRaises(self.cli.AuditCollectionFailed):
-                self.cli.collect_published(self.args, AUDIT_ORIGIN, audit=(scopes, {}), journal=self.journal)
-            self.assertEqual(set(self.records), {dev})
-            self.cli.collect_published(self.args, AUDIT_ORIGIN, audit=(scopes, {}), journal=self.journal)
-            self.assertEqual(set(self.records), {stable, dev})
-            self.cli.collect_published(self.args, AUDIT_ORIGIN, audit=(scopes, {}), journal=self.journal)
-        self.assertEqual([call.args[3] for call in collect.call_args_list], [scopes[0], scopes[1], scopes[0]])
-        self.assertEqual(inventory.call_count, 2)
-        self.assertEqual([item['status'] for item in json.loads(output.getvalue().splitlines()[-1])['results']],
-                         ['already-collected', 'already-collected'])
-        self.assertFalse(self.records[stable][0]['authorizesPublication'])
-
-    def test_receipts_bind_the_producer_attempt_source_and_scope(self):
-        profile = ('finite-native',)
-        original, document = mod.audit_collection_receipt(AUDIT_ORIGIN, profile)
-        for change in ({'runId': 8}, {'runAttempt': 3}, {'headSha': 'b' * 40}):
-            self.assertNotEqual(original, mod.audit_collection_receipt({**AUDIT_ORIGIN, **change}, profile)[0])
-        self.assertNotEqual(original, mod.audit_collection_receipt(AUDIT_ORIGIN, ('finite-native-dev',))[0])
-        self.records[original] = ({**document, 'headSha': 'b' * 40}, 'a' * 40)
-        with mock.patch.object(mod, 'collection') as inventory, contextlib.redirect_stderr(io.StringIO()), \
-                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(self.cli.AuditCollectionFailed):
-            self.cli.collect_published(self.args, AUDIT_ORIGIN, audit=([profile], {}), journal=self.journal)
-        inventory.assert_not_called()
-        self.journal.write_journal.assert_not_called()
-
-    def test_replay_uses_newest_available_scope_without_reprocessing_siblings(self):
-        newest = {**AUDIT_ORIGIN, 'runId': 9}
-        older = {**AUDIT_ORIGIN, 'runId': 8}
-        stable, dev = [(profile,) for profile in mod.NATIVE_PROFILES]
-        with mock.patch.object(mod, 'recent_published_audits', return_value=[newest, older, AUDIT_ORIGIN]), \
-                mock.patch.object(mod, 'producer', side_effect=[newest, older]) as producer, \
-                mock.patch.object(mod, 'published_audit_scopes', side_effect=[([dev], {}), (list(mod.AUDIT_REVIEW_SCOPES), {})]), \
-                mock.patch.object(self.cli, 'collect_published') as collect, contextlib.redirect_stdout(io.StringIO()):
-            self.cli.replay_audits(self.args, self.journal)
-        self.assertEqual([call.args[0] for call in producer.call_args_list], [9, 8])
-        self.assertEqual([(call.args[1]['runId'], call.kwargs['audit'][0]) for call in collect.call_args_list],
-                         [(9, [dev]), (8, [mod.PROFILES, stable])])
-        self.assertTrue(all(call.kwargs['journal'] is self.journal for call in collect.call_args_list))
-
-    def test_replay_rejects_a_changed_attempt_and_manual_collection_bypasses_receipts(self):
-        with mock.patch.object(mod, 'recent_published_audits', return_value=[AUDIT_ORIGIN]), \
-                mock.patch.object(mod, 'producer', return_value={**AUDIT_ORIGIN, 'runAttempt': 3}), \
-                mock.patch.object(self.cli, 'collect_published') as collect, \
-                self.assertRaisesRegex(ValueError, 'changed during replay discovery'):
-            self.cli.replay_audits(self.args, self.journal)
-        collect.assert_not_called()
-        with mock.patch.object(sys, 'argv', ['decision-controller.py', 'collect', '--run', '7']), \
-                mock.patch.dict(os.environ, {'GITHUB_EVENT_NAME': 'workflow_dispatch'}), \
-                mock.patch.object(mod, 'trusted_context'), mock.patch.object(mod, 'producer', return_value=AUDIT_ORIGIN), \
-                mock.patch.object(self.cli, 'collect_published') as collect:
-            self.cli.main()
-        self.assertIsNone(collect.call_args.kwargs['journal'])
-
-    def test_automatic_audit_callback_and_scheduled_replay_use_the_same_journal(self):
-        environments = {'GITHUB_WORKFLOW_REF': mod.AUDIT_WORKFLOW_REF, 'GITHUB_EVENT_NAME': 'workflow_run'}
-        with mock.patch.dict(os.environ, environments), mock.patch.object(mod, 'trusted_context'), \
-                mock.patch.object(mod, 'producer', return_value=AUDIT_ORIGIN), \
-                mock.patch('release_set.GitHubClient', return_value=self.journal) as client, \
-                mock.patch.object(self.cli, 'collect_published') as collect, \
-                mock.patch.object(self.cli, 'replay_audits') as replay:
-            with mock.patch.object(sys, 'argv', ['decision-controller.py', 'collect', '--run', '7']):
-                self.cli.main()
-            with mock.patch.object(sys, 'argv', ['decision-controller.py', 'replay-audits']):
-                with self.assertRaisesRegex(ValueError, 'requires a scheduled reconciliation'):
-                    self.cli.main()
-                with mock.patch.dict(os.environ, {'GITHUB_EVENT_NAME': 'schedule'}):
-                    self.cli.main()
-        self.assertIs(collect.call_args.kwargs['journal'], self.journal)
-        self.assertIs(replay.call_args.args[1], self.journal)
-        self.assertEqual(client.call_args_list, [mock.call(mod.REPOSITORY, 'automation/decision-journal')] * 2)
 
 
 class BootstrapNativeObservations(unittest.TestCase):

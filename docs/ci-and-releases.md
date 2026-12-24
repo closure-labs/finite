@@ -920,9 +920,9 @@ Databases and feeds must be at most 48 hours old; publication evidence must be
 at most 24 hours old. Signing and promotion verify current evidence again.
 
 In `maintainer-decision` mode, publication also requires authenticated human
-acceptance of the findings. New or worsened risk opens a decision PR for a
-Super Admin; covered findings continue unattended. The
-[security review guide](security-review.md) explains approval, and the
+acceptance of the findings. Uncovered risk blocks a retained product. Legacy
+audits no longer generate acceptance proposals. The
+[security review guide](security-review.md) explains revocation, and the
 [rollout status](ci-maintainer-decisions.md#bootstrap-and-cutover) identifies the
 activation boundary. Technical verification failures stop publication.
 
