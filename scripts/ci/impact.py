@@ -67,6 +67,7 @@ QUALIFICATION_ONLY = {
     'scripts/ci/dakota_hardware.py',
     '.github/workflows/dakota-published-audit.yml', 'scripts/ci/dakota_published_audit.py',
     'scripts/ci/dakota_installer_audit.py', 'scripts/ci/dakota_verify_download.py',
+    'scripts/ci/dakota_security.py', 'sources/dakota-security.json',
     'scripts/ci/dakota_triage.py', 'scripts/ci/dakota_vendor_inventory.py',
     'scripts/ci/dakota_verify_inventory.py', 'scripts/ci/dakota_verify_closures.py',
     'scripts/ci/dakota_release_attestation.py', 'scripts/ci/dakota_release_candidate.py',

@@ -193,7 +193,7 @@ invalid attachment fails this manual check. Daily origin scans can still run.
 
 ## Download, verify, and install Dakota
 
-Use Linux with Python 3.11 or newer and a current GitHub CLI signed in to
+Use Linux with Python 3.11 or newer, Cosign, Skopeo and a current GitHub CLI signed in to
 GitHub.com with attestation support. From the root of a trusted checkout of
 [Finite on main](https://github.com/closure-labs/finite/tree/main), run the
 following commands in Bash. Keep this terminal open.
@@ -203,9 +203,42 @@ verifier="$PWD/scripts/ci/dakota_verify_download.py"
 python3 "$verifier"
 ```
 
-This prints the newest immutable pilot URL by publication time. Discovery
-alone does not verify any files. The **Latest** badge can point to a legacy
-image and older pilots can still have open hardware checks.
+The verifier selects stable first, then the newest RC, then the last GNOME
+pilot. GitHub Latest can still point to an older Dev build during cutover.
+For a physical test, require the RC URL in the hardware issue. To verify
+the first public stable build, replace `rc` with `stable` below.
+
+### Finite RC and stable downloads
+
+Run these commands in the same Bash terminal. Start in a fresh empty
+directory. Save the three JSON files and SHA256SUMS from the selected
+release, verify them, then download every numbered part from that URL.
+
+```bash
+(
+  set -eu
+  channel=rc
+  url=$(python3 "$verifier" --channel "$channel")
+  echo "$url"
+  tag=${url##*/}
+  gh release download "$tag" --repo closure-labs/finite \
+    --pattern finite-publication.json --pattern dakota-iso-qualification.json \
+    --pattern iso-integrity.json --pattern SHA256SUMS
+  python3 "$verifier" --channel "$channel" --receipts .
+  gh release download "$tag" --repo closure-labs/finite --pattern 'finite.iso.part*'
+  export LC_ALL=C
+  cat finite.iso.part[0-9][0-9] > finite.iso
+  sha256sum --check SHA256SUMS
+  python3 "$verifier" --channel "$channel" --receipts . --iso finite.iso
+)
+```
+
+Stop if the signature, attestation, origin, provider, release URL or ISO
+check fails. Compare the full ISO digest with the physical test issue
+before writing the image. Continue with the [installation steps](#check-the-image-and-choose-a-provider)
+after the final check. The legacy file names below apply only to pilots.
+
+### Historical GNOME pilots
 
 In a new, empty download directory, save `SHA256SUMS`, `iso-integrity.json`,
 `dakota-iso-qualification.json` and `finite-gnome-publication.json` from

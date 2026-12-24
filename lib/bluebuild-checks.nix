@@ -128,6 +128,7 @@ in {
     python3 tests/ci/dakota-native-origin.py
     python3 tests/ci/dakota-vendor-inventory.py
     python3 tests/ci/dakota-verify-inventory.py
+    python3 tests/ci/dakota-security.py
     python3 tests/ci/dakota-verify-download.py
     python3 tests/ci/dakota-verify-closures.py
     python3 tests/dakota/native-layer.py

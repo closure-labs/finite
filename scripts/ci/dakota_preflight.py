@@ -4,6 +4,7 @@ import hashlib
 from urllib.parse import quote
 
 import dakota_release_candidate as candidate
+import dakota_security as security
 from dakota_release_candidate import matches, require
 from governed_tree import governed
 
@@ -78,7 +79,13 @@ def verify(client, pull, target, parent, expected=None):
     foundation = pin(client, tree, 'sources/foundation.json')['rev']
     require(matches(candidate.COMMIT, foundation), 'Invalid candidate Foundation pin')
     context, _, qualification, image = candidate.verify_package(client, origin, run)
-    candidate.verify_evidence(client, origin, context, qualification, image, dakota, foundation)
+    options = {}
+    if dakota.get('nativeImage') == security.IMAGE:
+        # This process runs trusted base code. Read data only from the exact
+        # Git blob of the proposed disposition policy, never a PR checkout.
+        options['policy'] = (pin(client, tree, security.POLICY) if security.POLICY in tree
+                             else {'schema': 1, 'dispositions': []})
+    candidate.verify_evidence(client, origin, context, qualification, image, dakota, foundation, **options)
     require(push(client, revision, branch) == (run_id, attempt), 'Qualification changed during verification')
     return {'run': run_id, 'attempt': attempt, 'head': revision}
 
@@ -87,7 +94,8 @@ def route(api, pull, paths, group, *, route_only=False):
     branch = pull['head'].get('ref')
     require(isinstance(branch, str) and branch, 'Missing PR head branch')
     if not branch.startswith(PREFIX):
-        require(not PINS.intersection(paths), 'Dakota and Foundation release pins require a fix/dakota-qualification/ branch')
+        require(not (PINS | {security.POLICY}).intersection(paths),
+                'Release pins and security reviews require a fix/dakota-qualification/ branch')
         return None
     check_pull(pull, pull['head']['sha'], branch)
     require(any(map(governed, paths)), 'A publishable qualification requires a governed change')

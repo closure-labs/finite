@@ -86,6 +86,18 @@ python3 scripts/dakota/type1-evidence.py --variant update --archive "$bundle/upd
 	--receipt "$evidence/iso-update-integrity.json" --certificate "$work/update.pem" --scratch "$work"
 cp -- "$evidence/iso-update-integrity.json" "$bundle/"
 cmp -- "$pilot/pilot.pem" "$work/update.pem"
+# Scan the verified, unmodified bootc manifest before committing to the ISO
+# build and the four VMs. Keep the scan outside the reusable preparation kit.
+case "$(jq -er .nativeImage sources/dakota.json)" in
+ghcr.io/closure-labs/finite)
+	printf 'security=true\n' >>"$GITHUB_OUTPUT"
+	scanner=$(nix build "${nix_args[@]}" --file lib/ci-tools.nix scanner-tools)
+	PATH="$scanner/bin:$PATH" python3 scripts/ci/dakota_security.py prepare \
+		--archive "$work/base.oci.tar" --output "$RUNNER_TEMP/finite-candidate-security"
+	;;
+ghcr.io/closure-labs/finite-gnome) ;;
+*) printf 'Unknown Finite origin.\n' >&2; exit 1 ;;
+esac
 openssl x509 -in "$pilot/pilot.pem" -outform DER -out "$pilot/pilot.cer"
 # Package once with original modes and links. Only the installed ISO and
 # the independent UKI test runner need these bytes, never a second download.
