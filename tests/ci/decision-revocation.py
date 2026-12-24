@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Human rejection/revocation remains usable when accepted evidence has expired."""
+import contextlib
 import copy
+import io
 import importlib.util
 import json
 from pathlib import Path
@@ -131,28 +133,30 @@ class Revocations(unittest.TestCase):
                 patch.object(controller, 'producer', side_effect=AssertionError('No old artifact fetch')):
             controller.validate_proposal_packet(proposal)
 
-    def test_rejection_explicitly_bypasses_covered_and_pending_acceptance_suppression(self):
-        spec = importlib.util.spec_from_file_location('rejection_cli', ROOT / 'scripts/ci/decision-controller.py')
+    def test_only_manual_protected_revocation_can_propose(self):
+        spec = importlib.util.spec_from_file_location('revocation_cli', ROOT / 'scripts/ci/decision-controller.py')
         cli = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cli)
-        directory = self.root / 'fresh-packet'
-        origin = {'runId': 5, 'workflow': 'build.yml'}
-        with patch.object(sys, 'argv', ['decision-controller.py', 'collect', '--run', '5', '--packet-directory', str(directory),
-                                       '--disposition', 'rejected', '--rationale', 'Reject actual exposed risk']), \
-                patch.object(controller, 'trusted_context'), patch.object(controller, 'producer', return_value=origin), \
-                patch.object(controller, 'collect', return_value=(origin, [])), \
-                patch.object(controller, 'current_admission', side_effect=AssertionError('Covered cannot suppress rejection')), \
-                patch.object(controller, 'pending_proposal', side_effect=AssertionError('Pending acceptance cannot suppress rejection')), \
-                patch.object(controller, 'has_reused_evidence', return_value=False), \
-                patch.object(controller, 'decision_ids', return_value=[self.identity]), \
-                patch.object(cli.decision_packets, 'push', return_value=self.parent['payload']['packet']), \
-                patch.object(controller, 'propose', return_value='https://example.test/review') as propose:
+        env = {'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': controller.REPOSITORY,
+               'GITHUB_REF': 'refs/heads/main', 'GITHUB_REF_PROTECTED': 'true',
+               'GITHUB_WORKFLOW_REF': controller.AUDIT_WORKFLOW_REF, 'GITHUB_EVENT_NAME': 'workflow_dispatch'}
+        args = ['decision-controller.py', 'revoke', '--decision-hash', self.identity, '--rationale', 'Withdraw']
+        proposal = self.create()
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()), \
+                patch.dict(controller.os.environ, env, clear=True), patch.object(sys, 'argv', args), \
+                patch.object(cli.decision_revocation, 'create', return_value=proposal) as create, \
+                patch.object(controller, 'propose', return_value=123) as propose:
+            for key, value in [('GITHUB_EVENT_NAME', 'workflow_run'), ('GITHUB_EVENT_NAME', 'schedule'),
+                               ('GITHUB_REF_PROTECTED', 'false'), ('GITHUB_WORKFLOW_REF', 'untrusted')]:
+                with patch.dict(controller.os.environ, {key: value}), self.assertRaises(ValueError):
+                    cli.main()
+            for command in ('collect', 'propose', 'replay-audits'):
+                with patch.object(sys, 'argv', [args[0], command, *args[2:]]), self.assertRaises(SystemExit):
+                    cli.main()
+            create.assert_not_called()
+            propose.assert_not_called()
             cli.main()
-        proposal = propose.call_args.args[0]
-        self.assertEqual(proposal['payload']['reviewScope'], 'candidate')
-        self.assertEqual(proposal['payload']['disposition'], 'rejected')
-        self.assertEqual(proposal['payload']['rationale'], 'Reject actual exposed risk')
-        self.assertEqual(proposal['payload']['supersedes'], [self.identity])
+            propose.assert_called_once_with(proposal)
 
 
 if __name__ == '__main__':

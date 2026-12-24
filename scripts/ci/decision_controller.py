@@ -1,7 +1,7 @@
 """Protected default-branch decision proposals; no scan result grants human approval."""
 import importlib.util
 import html
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import resource
 import json
 import os
@@ -23,7 +23,6 @@ NATIVE_PRODUCTION = 'native-production-validation.yml'
 PUBLISHED_AUDIT = 'image-security.yml'
 AUDIT_PROFILES = PROFILES + NATIVE_PROFILES
 AUDIT_REVIEW_SCOPES = (PROFILES, *((profile,) for profile in NATIVE_PROFILES))
-AUDIT_REPLAY_LIMIT = 10
 AUDIT_WORKFLOW_REF = f'{REPOSITORY}/.github/workflows/decision-proposals.yml@refs/heads/main'
 SCAN_PRODUCERS = {'build.yml': {'push', 'schedule', 'workflow_dispatch'},
                   PUBLISHED_AUDIT: {'schedule', 'workflow_dispatch'},
@@ -119,91 +118,8 @@ def collection(path, key=None):
 
 
 def callback_work(event_name, event):
-    """Skip empty builds and fully collected scheduled replays.
-
-    This is a workload hint, never evidence of security health or approval.
-    Unknown metadata retains the existing controller and its strict validation.
-    """
-    needed = {'schema': 1, 'needed': True, 'reason': 'controller-required'}
-    if event_name == 'schedule':
-        try:
-            return collected_replay() or needed
-        except (ValueError, KeyError, TypeError, AttributeError, RuntimeError, OSError,
-                OverflowError, subprocess.SubprocessError):
-            return needed
-    if event_name != 'workflow_run':
-        return needed
-    try:
-        expected = event['workflow_run']
-        run_id = expected['id']
-        if (type(run_id) is not int or run_id <= 0
-                or event['repository']['full_name'] != REPOSITORY
-                or event['repository']['id'] != 1293375784):
-            return needed
-        fields = ('id', 'path', 'event', 'head_branch', 'status', 'conclusion',
-                  'head_sha', 'run_attempt')
-        # The title is only a hint to inspect the actual jobs and artifacts.
-        checks_only = (expected.get('event') == 'workflow_dispatch'
-                       and expected.get('conclusion') == 'success'
-                       and expected.get('display_title') == 'Build Finite [target:checks-only]')
-        if checks_only:
-            fields += ('display_title',)
-
-        def matches(run):
-            return (isinstance(run, dict)
-                    and all(run.get(key) == expected.get(key) for key in fields)
-                    and run.get('path') == '.github/workflows/build.yml'
-                    and run.get('event') in PRODUCERS['build.yml']
-                    and run.get('head_branch') == 'main'
-                    and run.get('status') == 'completed'
-                    and (checks_only or run.get('conclusion') in ('failure', 'cancelled', 'timed_out'))
-                    and type(run.get('run_attempt')) is int and run['run_attempt'] > 0
-                    and re.fullmatch(r'[0-9a-f]{40}', run.get('head_sha', ''))
-                    and run.get('head_repository', {}).get('full_name') == REPOSITORY
-                    and run.get('head_repository', {}).get('id') == 1293375784
-                    and expected.get('head_repository', {}).get('full_name') == REPOSITORY
-                    and expected.get('head_repository', {}).get('id') == 1293375784)
-        # Ordinary successful builds and audits need no additional API reads.
-        if not matches(expected):
-            return needed
-        endpoint = f'repos/{REPOSITORY}/actions/runs/{run_id}'
-        if not matches(api(endpoint)):
-            return needed
-        seen, count = set(), None
-        for page in range(1, 11):
-            result = api(endpoint + f'/artifacts?per_page=100&page={page}')
-            total, items = result['total_count'], result['artifacts']
-            if (type(total) is not int or not 0 <= total <= 999
-                    or (count is not None and total != count)
-                    or not isinstance(items, list) or len(items) > 100):
-                return needed
-            count = total
-            for artifact in items:
-                if (not isinstance(artifact, dict) or type(artifact.get('id')) is not int
-                        or artifact['id'] <= 0 or artifact['id'] in seen
-                        or not isinstance(artifact.get('name'), str)):
-                    return needed
-                seen.add(artifact['id'])
-                # Include expired, partial and older-attempt scans: only the
-                # existing collector can validate or reject their provenance.
-                if artifact['name'].startswith('security-'):
-                    return needed
-            if len(items) < 100:
-                if len(seen) != count:
-                    return needed
-                if checks_only and not skipped_image_work(producer_record(run_id, expected, SCAN_PRODUCERS),
-                                                           checks_only=True):
-                    return needed
-                if not matches(api(endpoint)):
-                    return needed
-                return {'schema': 1, 'needed': False,
-                        'reason': 'checks-only-without-scans' if checks_only else 'failed-build-without-scans',
-                        'sourceRun': run_id, 'sourceAttempt': expected['run_attempt'],
-                        'sourceConclusion': expected['conclusion'],
-                        'authorizesPublication': False}
-    except (ValueError, KeyError, TypeError, AttributeError):
-        pass
-    return needed
+    """Delayed jobs from the retired workflow still import this from live main."""
+    return {'schema': 1, 'needed': False, 'reason': 'legacy-intake-retired'}
 
 
 def producer(run_id, allowed=None):
@@ -224,46 +140,6 @@ def producer_record(run_id, run, allowed):
         raise ValueError('Evidence producer is not a completed trusted main workflow')
     return {'repository': REPOSITORY, 'workflow': workflow, 'runId': run_id,
             'runAttempt': run['run_attempt'], 'headSha': run['head_sha'], 'artifacts': []}
-
-
-def recent_published_audits(now=None, *, require_complete=False):
-    """Use a short discovery window; reauthenticate each producer before replay."""
-    now = now or datetime.now(timezone.utc)
-    hours = load_json(ROOT / 'automation/security/image-policy.json')['maxEvidenceAgeHours']
-    if type(hours) is not int or hours < 1:
-        raise ValueError('Invalid published audit replay age')
-    cutoff = now - timedelta(hours=hours)
-    lower = cutoff.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-    endpoint = (f'repos/{REPOSITORY}/actions/workflows/{PUBLISHED_AUDIT}/runs'
-                f'?branch=main&status=completed&created=%3E%3D{lower}&per_page={AUDIT_REPLAY_LIMIT}')
-    response = api(endpoint)
-    records = response.get('workflow_runs') if isinstance(response, dict) else None
-    if not isinstance(records, list) or len(records) > AUDIT_REPLAY_LIMIT:
-        raise ValueError('Invalid bounded published audit run inventory')
-    if require_complete and (type(response.get('total_count')) is not int or response['total_count'] != len(records)):
-        raise ValueError('Incomplete published audit run inventory')
-    candidates = {}
-    for run in records:
-        if not isinstance(run, dict):
-            raise ValueError('Malformed published audit run')
-        if (run.get('head_branch') != 'main' or run.get('event') not in SCAN_PRODUCERS[PUBLISHED_AUDIT]
-                or run.get('head_repository', {}).get('full_name') != REPOSITORY):
-            continue
-        run_id = run.get('id')
-        if type(run_id) is not int or run_id < 1 or run_id in candidates:
-            raise ValueError('Invalid or duplicate published audit run identity')
-        origin = producer_record(run_id, run, {PUBLISHED_AUDIT})
-        value = run.get('created_at')
-        if not isinstance(value, str):
-            raise ValueError('Published audit run creation time is required')
-        created = datetime.fromisoformat(value.replace('Z', '+00:00'))
-        if created.tzinfo is None or created > now:
-            raise ValueError('Untrusted published audit run creation time')
-        if created >= cutoff:
-            candidates[run_id] = (created, origin)
-    if require_complete and len(candidates) != len(records):
-        raise ValueError('Unexpected published audit source or time')
-    return [origin for _, origin in sorted(candidates.values(), key=lambda item: (item[0], item[1]['runId']), reverse=True)]
 
 
 def producer_window(origin, *, now=None):
@@ -506,55 +382,6 @@ def published_audit_scopes(origin, *, require_complete=False):
     # prevent a healthy Native sibling from reaching review.
     scopes = [scope for scope in AUDIT_REVIEW_SCOPES if all(states[profile] == 'success' for profile in scope)]
     return scopes, states
-
-
-def audit_collection_receipt(origin, profiles):
-    document = {'schema': 1, 'kind': 'published-audit-collection', 'authorizesPublication': False,
-                'repository': origin['repository'], 'workflow': origin['workflow'], 'runId': origin['runId'],
-                'runAttempt': origin['runAttempt'], 'headSha': origin['headSha'], 'profiles': list(profiles)}
-    return canonical_hash(document), document
-
-
-def audit_journal():
-    from release_set import GitHubClient
-    if os.environ.get('GITHUB_WORKFLOW_REF') != AUDIT_WORKFLOW_REF:
-        raise ValueError('Published audit journal requires the protected decision workflow')
-    return GitHubClient(REPOSITORY, 'automation/decision-journal')
-
-
-def collected_replay():
-    """Prove the ordinary fully collected case. Let replay handle partial audits."""
-    trusted_context()
-    if os.environ.get('GITHUB_EVENT_NAME') != 'schedule':
-        return None
-    journal = audit_journal()
-    recent = recent_published_audits(require_complete=True)
-    if not recent:
-        return None
-    # Full replay selects the newest successful producer per scope. Only a
-    # complete first run can settle every scope without checking older runs.
-    latest = recent[0]
-    def unchanged():
-        run = api(f'repos/{REPOSITORY}/actions/runs/{latest["runId"]}')
-        return (run.get('conclusion') == 'success' and run.get('path') == '.github/workflows/' + PUBLISHED_AUDIT
-                and producer_record(latest['runId'], run, {PUBLISHED_AUDIT}) == latest)
-
-    if not unchanged():
-        return None
-    scopes, _ = published_audit_scopes(latest, require_complete=True)
-    if tuple(scopes) != AUDIT_REVIEW_SCOPES:
-        return None
-    for profiles in scopes:
-        key, _ = audit_collection_receipt(latest, profiles)
-        recorded, version = journal.read_journal(key)
-        if canonical_hash(recorded) != key or not re.fullmatch('[0-9a-f]{40}', version or ''):
-            return None
-    if not unchanged():
-        return None
-    return {'schema': 1, 'needed': False, 'reason': 'audit-already-collected',
-            'status': 'published-audit-replay-complete', 'unavailableScopes': [],
-            'sourceRun': latest['runId'], 'sourceAttempt': latest['runAttempt'],
-            'authorizesPublication': False}
 
 
 def has_reused_evidence(directory):

@@ -142,7 +142,7 @@ The check launcher discovers the proof names and aggregate derivation in one
 root-flake evaluation, releases that evaluator, builds the aggregate, then checks
 standard flake outputs and every proof closure. Creating the launcher itself
 does not evaluate Den or Home Manager. The lock updater retains its exact
-flake-provided devenv package and reviewed weekly update workflow.
+flake-provided devenv package for the weekly input refresh.
 
 Foundation owns the Home Manager modules, catalog and tested dependency lock.
 Finite pins a CI-qualified Foundation source with Tack and includes its source
@@ -307,11 +307,42 @@ candidate does not pull in new upstream fixes. See the
 ## Bluefin updates and recovery
 
 [Update Dakota upstream](https://github.com/closure-labs/finite/actions/workflows/update-bluefin.yml)
-is scheduled every four hours at minute 43 and supports manual dispatch.
-Both triggers check the signed stable image for Finite GNOME and can open
-a draft qualification PR.
-The workflow has no legacy recipe, queue or recovery jobs. Daily security
-audits of published Vintage and Native images continue independently.
+checks signed Dakota stable every four hours at minute 43. These discovery
+runs do not download image layers or open PRs. At 09:47 UTC the same
+workflow collects one set of [qualification inputs](#daily-finite-candidate).
+GitHub may delay a run.
+
+### Daily Finite candidate
+
+Automatic drafts require the `ghcr.io/closure-labs/finite` origin, the
+qualification preflight and the protected readiness workflow on `main`.
+Before cutover, a manual Dakota dispatch can measure an importer change.
+It cannot create a legacy pilot PR.
+
+The daily job checks the signed Dakota release and the [CI-qualified
+Foundation branch](foundation-delivery.md). Monday's job also refreshes
+`flake.lock` and `devenv.lock`. A pending Foundation check leaves the
+existing verified pin in place. An unresolved Dakota trust change stops
+the combined batch. Read the [importer review guide](dakota-importer-review.md)
+before requesting another measurement.
+
+For an urgent update, dispatch **Update Dakota upstream** on protected
+`main`. Choose `daily` for the usual Dakota and Foundation inputs,
+`all` to include both general locks, or `dakota`, `foundation` or `locks`
+for a single source. A Foundation-only run can advance a security fix
+while the new Dakota importer awaits review. Every scope still verifies
+the signed upstream observation. For example, to check the configured
+Foundation maintenance line immediately, run
+
+```bash
+gh workflow run update-bluefin.yml --repo closure-labs/finite --ref main -f scope=foundation
+```
+
+The proposal stops if another qualification PR is open, the branch has
+already been proposed, `main` advances, or no files change. Wait for the
+next eligible batch or dispatch the desired scope again. An expedited run
+cannot replace a pending head or reopen a declined set of pins. If a
+Monday refresh was deferred, include `locks` or `all` on the retry.
 
 ### Manual Classic and DX pins
 
@@ -386,13 +417,18 @@ For a new digest, a separate job checks for a previous proposal before
 downloading any layers. It verifies the release again, reconstructs the
 Finite image and initrd, and refreshes the UKI, kernel and camera inputs.
 The previous base becomes the offline switch target. A changed Secure Boot
-certificate or bootc importer stops automation for a separate trust review.
+certificate or bootc importer stops automation for a
+[separate trust review](dakota-importer-review.md).
 
-The Decider App pushes a new `fix/dakota-qualification/stable-<digest>`
-branch, triggering **Qualify Finite GNOME**, and opens a [draft PR](dakota-physical-pilot.md#qualify-and-publish-an-image).
-Repeat polls respect open and closed proposals and never replace a branch.
-If the PR request failed after a push, a retry can use that branch only
-when its single commit is based on main and matches the proposed changes.
+The Decider App pushes a create-only `fix/dakota-qualification/inputs-<hash>`
+branch and opens a [draft PR](dakota-physical-pilot.md#qualify-and-publish-an-image).
+Its hash covers the final Dakota, Foundation and general Nix inputs.
+If a PR request failed after a push, the next identical batch can recover
+the branch only when the exact single-commit changes still match. Wait for
+both Nix providers, UKI trials, packaging, [inventory evidence](gnome-inventory.md)
+and the exact human review before queueing. Finish publication before
+merging another change to the qualification inputs.
+
 [Request review of the qualified Finite candidate](../.github/workflows/dakota-ready.yml)
 checks a successful push against the current Decider draft before marking
 it ready for human review. The protected queue rechecks qualification for
@@ -401,11 +437,11 @@ instructions](dakota-physical-pilot.md#qualify-and-publish-an-image).
 The review workflow grants no approval and cannot enqueue or publish a release.
 
 [Dakota upstream check freshness](https://github.com/closure-labs/finite/actions/workflows/upstream-health.yml)
-is scheduled daily at 07:11 UTC. It requires a successful **Resolve Dakota
-stable** job and signed image comparison in the last 24 hours. A successful
-resolution counts even if the draft proposal fails.
-GitHub can delay scheduled workflows. This monitor exposes stale checks when
-it runs but cannot guarantee alerts during a platform-wide Actions outage.
+runs daily at 07:11 UTC. It requires a signed resolution in the last 24
+hours. After cutover it requires a four-hour discovery run for that check
+and also checks the latest completed scheduled batch
+within 36 hours, including proposal failures and pending trust reviews.
+A successful discovery or expedited dispatch cannot replace that batch.
 
 [Dakota stable installer UKI tracker](https://github.com/closure-labs/finite/actions/workflows/dakota-uki-watch.yml)
 reports the state of [Dakota #2017](https://github.com/projectbluefin/dakota/issues/2017),
@@ -526,9 +562,8 @@ suppressions. Remove the projection when the pinned Actionlint supports native
 self-repository references. The [dependency review guide](dependency-review.md)
 covers action updates and nested dependencies.
 
-Dependency updates use the retained workflows. Weekly lock refreshes and
-Foundation release proposals use repository-scoped Decider tokens for PR
-creation. Remaining legacy updater/queue operations read the GitHub secret
+The [daily candidate](#daily-finite-candidate) uses a repository-scoped
+Decider token for PR creation. Dependabot queue operations read the GitHub secret
 `MERGE_QUEUE_PAT` (including an organization secret granted to this repository).
 Workflows map it to SecretSpec's internal `MERGE_QUEUE_TOKEN` key, so existing
 local pass entries keep their names. Release publishing uses the same mapping.
@@ -729,19 +764,14 @@ when devenv reports an uploader warning without failing its command.
 
 Cachix uses an installed devenv CLI when available; runners without it realize
 `.#devenv`. The input follows upstream without a fixed release tag, and the CLI
-need not match the module lock's version. The existing weekly **Update Nix flake
-inputs** workflow refreshes both `flake.lock` and `devenv.lock` and opens a PR.
-Runners adopt those updates after merge; Dependabot is not needed for this path.
-The lock updater disables SecretSpec in an isolated temporary configuration and
-clears write credentials while refreshing public inputs. The developer
+need not match the module lock's version. The weekly refresh joins the [daily candidate](#daily-finite-candidate)
+on Monday. Runners adopt the new inputs after merge.
+The lock updater disables SecretSpec in an isolated temporary configuration
+and clears write credentials while refreshing public inputs. The developer
 configuration keeps its keyring requirement.
 
-The flake and Dependabot queue workflows run only from this
-repository's `main`, including manual dispatches. Their public setup receives no
-updater credential. They realize and validate immutable helper paths before any
-candidate source changes, and never reevaluate candidate Nix inputs in a
-credential-bearing step. Changed-source validation must succeed before the
-existing queue credential is resolved; no-change refreshes do not resolve it.
+The Dependabot queue workflow runs only from this repository's `main`.
+It validates immutable helper paths before resolving the queue credential.
 Dependabot discovers remote action pins in both the Nix and Cosign composite
 action directories. These boundaries do not change update authorship, review
 eligibility, required checks or protected-branch approval policy.
@@ -801,42 +831,18 @@ before computing change outputs. Generated updates pass text checks before a
 PR is created. Dedicated credentials remain scoped to existing PR/merge steps;
 the default workflow token has contents-read permission.
 
-Weekly lock-refresh PRs use a short-lived repository-scoped Decider App token
-for branch pushes and PR creation, after public lock generation and validation.
-The workflow authenticates the configured bot's live GitHub identity and uses
-its bot name and noreply email for both commit author and committer. The PR
-validator requires that same App author; it does not fall back to a personal
-PAT for creation. Its `automation/decider-weekly-flake-input-refresh` branch
-avoids reusing the older personal-authored refresh PR. The existing updater
-credential remains separate for protected native auto-merge/queue requests. Existing PR authors
-cannot be changed; supersede a personal-authored PR with the reviewed bot PR
-that retains its changes.
+The daily candidate job realizes updater and validation tools from
+trusted main before changing any inputs. It has read permissions only.
+It validates synchronized locks and repository text, then passes a bounded
+set of file contents to a fresh writer job. The writer stages only the
+eight allowlisted input paths in Git's index. It never checks out candidate
+code or evaluates candidate Nix inputs. It checks the active qualification,
+branch history and main revision again before pushing.
 
-Foundation update proposals use the same authenticated Decider commit identity,
-with only Contents/PR write on this repository. The main-only updater resolves
-the configured branch's CI-qualified tip or an explicit tagged release. It
-validates the locks and text before issuing its fresh token and clears the App
-key before PR creation. It receives no publishing
-PAT and grants no merge or release approval. Existing protected review,
-qualification and publication requirements still apply.
-
-The Foundation updater stops at PR creation. The weekly flake updater checks
-the authored PR's repository, branch, base, title and allowed files. It then
-re-reads the head and requests native auto-merge with
-`--match-head-commit`. Each metadata read and the single request are bounded to
-60 seconds. Successful helper completion means the request was accepted, not
-that CI passed or the PR merged. GitHub retains required checks, human authority
-and merge-queue enforcement; missing, blocked or failed CI cannot be bypassed.
-
-The helper no longer waits on child runs, approves executions, dispatches a
-replacement full OS build or updates a behind branch. Behind PRs retain their
-existing head; a deliberate branch update requires review of its new head.
-Blocked execution remains with trusted CI admission or an authorized human.
-A failed or timed-out queue request is not retried automatically: inspect native
-PR state before retrying because the server may already have accepted it.
-See the [GitHub CLI merge behavior](https://cli.github.com/manual/gh_pr_merge).
-A fresh dispatch after integration uses the corrected workflow; rerunning an
-older run uses its older revision.
+The writer alone obtains a short-lived repository-scoped Decider App token
+with Contents and Pull requests write permissions. It verifies the bot's live
+identity and uses its noreply address. It has no queue or release token.
+An urgent dispatch follows the same qualification and approval process.
 
 The live merge queue allows 240 minutes for required checks. The Actions
 validation path has a 100-minute configured ceiling across source selection,
@@ -925,9 +931,9 @@ Databases and feeds must be at most 48 hours old; publication evidence must be
 at most 24 hours old. Signing and promotion verify current evidence again.
 
 In `maintainer-decision` mode, publication also requires authenticated human
-acceptance of the findings. New or worsened risk opens a decision PR for a
-Super Admin; covered findings continue unattended. The
-[security review guide](security-review.md) explains approval, and the
+acceptance of the findings. Uncovered risk blocks a retained product. Legacy
+audits no longer generate acceptance proposals. The
+[security review guide](security-review.md) explains revocation, and the
 [rollout status](ci-maintainer-decisions.md#bootstrap-and-cutover) identifies the
 activation boundary. Technical verification failures stop publication.
 

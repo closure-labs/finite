@@ -1,11 +1,38 @@
 name: Update Dakota upstream
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch' && 'Expedited Finite candidate' ||
+      github.event.schedule == '43 */4 * * *' && 'Signed Dakota discovery' || 'Daily Finite candidate' }}
 
 on:
   schedule:
     - cron: "43 */4 * * *"
+    - cron: "47 9 * * 0,2-6"
+    - cron: "47 9 * * 1"
   workflow_dispatch:
+    inputs:
+      scope:
+        description: Prepare a candidate now. Daily includes Dakota and Foundation. All adds the general Nix locks.
+        type: choice
+        options: [daily, dakota, foundation, locks, all]
+        default: daily
+      version:
+        description: Optional exact published Foundation tag (vX.Y.Z) for a scope including Foundation
+        type: string
+      reviewed_image_digest:
+        description: Only after importer review, the signed Dakota image digest including sha256 prefix
+        type: string
+      reviewed_bootc_sha256:
+        description: Reviewed SHA-256 of usr/bin/bootc in that exact image
+        type: string
+      reviewed_bootc_version:
+        description: Expected full version output, for example bootc 1.17.6
+        type: string
 
-# Bootstrap public options; setup-nix resolves them through SecretSpec.
+# Discovery does not compete with the single serialized qualification writer.
+concurrency:
+  group: ${{ github.event.schedule == '43 */4 * * *' && 'finite-dakota-observation' || 'finite-input-proposal' }}
+  cancel-in-progress: false
+
 env:
   FINITE_CI_VARS: ${{ toJSON(vars) }}
 
@@ -15,12 +42,9 @@ permissions:
 jobs:
   dakota:
     name: Resolve Dakota stable
-    if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main'
+    if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.ref_protected
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    concurrency:
-      group: dakota-upstream-observation
-      cancel-in-progress: false
     outputs:
       changed: ${{ steps.resolve.outputs.changed }}
       candidate: ${{ steps.resolve.outputs.candidate }}
@@ -44,60 +68,172 @@ jobs:
           retention-days: 14
 
   dakota-proposal:
-    name: Propose a Finite GNOME qualification
+    name: Prepare the Finite qualification inputs
     needs: dakota
     if: >-
-      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
-      needs.dakota.outputs.changed == 'true'
+      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.ref_protected &&
+      (github.event_name == 'workflow_dispatch' || github.event.schedule != '43 */4 * * *')
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    concurrency:
-      group: dakota-upstream-proposal
-      cancel-in-progress: false
+    timeout-minutes: 330
     permissions:
+      actions: read
       contents: read
       pull-requests: read
     env:
       DAKOTA_CANDIDATE: ${{ needs.dakota.outputs.candidate }}
+    outputs:
+      changed: ${{ steps.batch.outputs.changed }}
+      bundle: ${{ steps.batch.outputs.bundle }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Skip existing proposals before downloading image layers
+      - name: Check the cutover, active qualification and pending trust reviews
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          DAKOTA_CHANGED: ${{ needs.dakota.outputs.changed }}
+          SCOPE: ${{ inputs.scope || (github.event.schedule == '47 9 * * 1' && 'all' || 'daily') }}
+          FOUNDATION_VERSION: ${{ inputs.version }}
+          REVIEW_REQUESTED: ${{ inputs.reviewed_image_digest != '' || inputs.reviewed_bootc_sha256 != '' || inputs.reviewed_bootc_version != '' }}
         run: python3 scripts/ci/dakota_proposal.py plan
+      - name: Report pending Dakota trust review
+        if: steps.plan.outputs.blocked_run != ''
+        env:
+          BLOCKED_RUN: ${{ steps.plan.outputs.blocked_run }}
+        run: |
+          echo "Awaiting [Dakota pin review](https://github.com/closure-labs/finite/actions/runs/$BLOCKED_RUN). Skipping this download." >> "$GITHUB_STEP_SUMMARY"
       - uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
-        if: steps.plan.outputs.create == 'true'
+        if: steps.plan.outputs.dakota == 'true'
         with:
           skip-if-available: "30G"
       - uses: $/.github/actions/setup-nix
         if: steps.plan.outputs.create == 'true'
         with:
           job-profile: controller
-      - name: Reverify Dakota and derive the native image, UKI and driver pins
+      - name: Realize trusted updater tools before changing any input
+        id: updater-tools
         if: steps.plan.outputs.create == 'true'
+        env:
+          FOUNDATION: ${{ steps.plan.outputs.foundation }}
+          LOCKS: ${{ steps.plan.outputs.locks }}
+        run: |
+          if [[ $LOCKS == true ]]; then
+            update=$(nix build --accept-flake-config .#ci-update-locks --no-link --print-out-paths)
+            [[ $update =~ ^/nix/store/[a-z0-9]{32}-finite-update-locks$ ]]
+            echo "update=$update" >>"$GITHUB_OUTPUT"
+          fi
+          if [[ $FOUNDATION == true ]]; then
+            foundation=$(nix build --file lib/ci-tools.nix ci-foundation-update --no-link --print-out-paths)
+            [[ $foundation =~ ^/nix/store/[a-z0-9]{32}-finite-update-foundation$ ]]
+            echo "foundation=$foundation" >>"$GITHUB_OUTPUT"
+          fi
+          if [[ $LOCKS == true || $FOUNDATION == true ]]; then
+            validate=$(nix build --file lib/ci-tools.nix ci-lock-validate --no-link --print-out-paths)
+            [[ $validate =~ ^/nix/store/[a-z0-9]{32}-finite-ci-validate-locks$ ]]
+            echo "validate=$validate" >>"$GITHUB_OUTPUT"
+          fi
+      - name: Reverify Dakota and derive the native image, UKI and driver pins
+        id: refresh
+        if: steps.plan.outputs.dakota == 'true'
+        env:
+          DAKOTA_REVIEWED_IMAGE: ${{ inputs.reviewed_image_digest }}
+          DAKOTA_REVIEWED_BOOTC: ${{ inputs.reviewed_bootc_sha256 }}
+          DAKOTA_REVIEWED_VERSION: ${{ inputs.reviewed_bootc_version }}
         run: |
           tools=$(nix build --file lib/ci-tools.nix native-boot-tools --no-link --print-out-paths)
           export PATH="$PATH:$tools/bin"
           nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/dakota_update.py
-          git diff --check
+      - name: Retain the Dakota trust review request
+        if: failure() && steps.refresh.outputs.review_required == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.plan.outputs.review_name }}
+          path: ${{ runner.temp }}/dakota-review.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Select the CI-qualified Foundation source
+        id: release
+        if: steps.plan.outputs.foundation == 'true'
+        timeout-minutes: 15
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FOUNDATION_VERSION: ${{ inputs.version }}
+          FOUNDATION_TOOL: ${{ steps.updater-tools.outputs.foundation }}
+        run: |
+          args=()
+          if [[ -n $FOUNDATION_VERSION ]]; then
+            args+=("--version=$FOUNDATION_VERSION")
+          fi
+          "$FOUNDATION_TOOL/bin/finite-update-foundation" "${args[@]}" "$GITHUB_OUTPUT"
+      - name: Refresh general flake and devenv inputs
+        id: source
+        if: steps.plan.outputs.locks == 'true'
+        env:
+          UPDATE_TOOL: ${{ steps.updater-tools.outputs.update }}
+        run: '"$UPDATE_TOOL/bin/finite-update-locks" "$GITHUB_OUTPUT"'
+      - name: Validate synchronized locks
+        if: steps.release.outputs.changed == 'true' || steps.source.outputs.changed == 'true'
+        env:
+          VALIDATE_TOOL: ${{ steps.updater-tools.outputs.validate }}
+        run: '"$VALIDATE_TOOL/bin/finite-ci-validate-locks"'
+      - name: Validate generated text
+        if: steps.plan.outputs.create == 'true'
+        run: python3 -I scripts/ci/repository-check.py --text-only
+      - name: Package only the validated input changes
+        if: steps.plan.outputs.create == 'true'
+        id: batch
+        env:
+          INCLUDE_DAKOTA: ${{ steps.plan.outputs.dakota }}
+          INCLUDE_FOUNDATION: ${{ steps.release.outputs.changed }}
+          INCLUDE_LOCKS: ${{ steps.source.outputs.changed }}
+        run: python3 scripts/ci/dakota_proposal.py batch
+
+  draft:
+    name: Open the Finite qualification draft
+    needs: [dakota, dakota-proposal]
+    if: >-
+      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.ref_protected &&
+      needs.dakota-proposal.outputs.changed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      DAKOTA_CANDIDATE: ${{ needs.dakota.outputs.candidate }}
+      DAKOTA_REVIEWED_BOOTC: ${{ inputs.reviewed_bootc_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: controller
+          cache-mode: none
+      - name: Validate input data and recheck the main branch and draft history
+        id: stage
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FINITE_INPUT_BUNDLE: ${{ needs.dakota-proposal.outputs.bundle }}
+        run: python3 scripts/ci/dakota_proposal.py stage
       - name: Create the repository-scoped PR token
         id: dakota-token
-        if: steps.plan.outputs.create == 'true'
+        if: steps.stage.outputs.branch != ''
         uses: $/.github/actions/review-app-token
         with:
           client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
           private-key: ${{ secrets.DECIDER_KEY }}
-          reason: Finite GNOME Dakota qualification PR authorship
+          reason: Finite qualification PR authorship
           permissions: |
             contents: write
             pull-requests: write
       - name: Push the qualification branch and open its draft PR
-        if: steps.plan.outputs.create == 'true'
+        if: steps.stage.outputs.branch != ''
         env:
           GH_TOKEN: ${{ steps.dakota-token.outputs.token }}
           APP_SLUG: ${{ steps.dakota-token.outputs.app-slug }}
           EXPECTED_BOT: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
+          EXPECTED_BRANCH: ${{ steps.stage.outputs.branch }}
         run: python3 scripts/ci/dakota_proposal.py publish

@@ -1,57 +1,33 @@
-name: Reconcile maintainer decisions
+name: Revoke a legacy security decision
 on:
-  workflow_run: # zizmor: ignore[dangerous-triggers] Only trusted main code handles authenticated native artifacts.
-    workflows: [Build Finite, Audit published image security]
-    branches: [main]
-    types: [completed]
-  schedule:
-    - cron: '37 */6 * * *'
   workflow_dispatch:
     inputs:
-      producer_run:
-        description: Trusted main producer run to propose. Leave empty for revocation
-        type: string
-        default: ''
-      disposition:
-        description: Proposed human decision; automatic reconciliation proposes accepted findings only
-        type: choice
-        options: [accepted, rejected, revoked]
-        default: accepted
-      rationale:
-        description: Required explanation for rejection or revocation
-        type: string
-        default: ''
-      audit_scope:
-        description: Published-audit scope for an explicit decision; automatic reviews all healthy scopes
-        type: choice
-        options: [automatic, legacy, finite-native, finite-native-dev]
-        default: automatic
       decision_hash:
-        description: Current accepted decision hash to revoke; no new scan is required
+        description: Current accepted decision hash to revoke
         type: string
-        default: ''
+        required: true
+      rationale:
+        description: Reason to withdraw the existing acceptance
+        type: string
+        required: true
+
 permissions:
   contents: read
-  actions: read
-  packages: write
+
 env:
   FINITE_CI_VARS: ${{ toJSON(vars) }}
+
 jobs:
-  reconcile:
+  revoke:
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
-      vars.FINITE_REVIEW_APP_ID != '' &&
-      (github.event_name != 'workflow_run' ||
-       (github.event.workflow_run.head_branch == 'main' &&
-        github.event.workflow_run.head_repository.full_name == github.repository &&
-        (github.event.workflow_run.event == 'workflow_dispatch' ||
-         (github.event.workflow_run.event == 'schedule' &&
-          github.event.workflow_run.name == 'Audit published image security'))))
+      github.ref_protected && github.event_name == 'workflow_dispatch' &&
+      vars.FINITE_REVIEW_APP_ID != ''
     concurrency:
       group: finite-decision-reconciliation
       cancel-in-progress: false
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - name: Monitor hosted runner (Community)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
@@ -59,80 +35,34 @@ jobs:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
           persist-credentials: false
-      - name: Check for pending scan collection before controller setup
-        id: callback
+      - name: Validate the requested decision before minting credentials
         env:
-          GH_TOKEN: ${{ github.token }}
+          DECISION_HASH: ${{ inputs.decision_hash }}
+          RATIONALE: ${{ inputs.rationale }}
         run: |
-          python3 -S - <<'PYTHON'
-          import json, os, sys
-          sys.path.insert(0, 'scripts/ci')
-          from decision_controller import callback_work
-          with open(os.environ['GITHUB_EVENT_PATH']) as source:
-              value = callback_work(os.environ['GITHUB_EVENT_NAME'], json.load(source))
-          print(json.dumps(value))
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-              output.write('needed=' + str(value['needed']).lower() + '\n')
-          PYTHON
+          [[ $DECISION_HASH =~ ^[0-9a-f]{64}$ && $RATIONALE =~ [^[:space:]] ]]
+          test -f "automation/decisions/security/$DECISION_HASH.json"
       - uses: $/.github/actions/setup-nix
         with:
           job-profile: controller
-        if: steps.callback.outputs.needed == 'true'
       - name: Generate short-lived repository-scoped review token
         id: review-token
-        if: steps.callback.outputs.needed == 'true'
         uses: $/.github/actions/review-app-token
         with:
           client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
           private-key: ${{ secrets.DECIDER_KEY }}
-          reason: Finite human decision authority App
+          reason: Propose withdrawal of one legacy acceptance
           permissions: |
             contents: write
             pull-requests: write
-            actions: read
             administration: read
             members: read
-      - name: Propose findings or reconcile approved decisions
-        if: success() && steps.callback.outputs.needed == 'true'
+      - name: Propose a revocation for independent human review
         env:
           GH_TOKEN: ${{ steps.review-token.outputs.token }}
-          FINITE_DECIDER_ACTIONS_READ_TOKEN: ${{ github.token }}
-          REGISTRY_TOKEN: ${{ github.token }}
           FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
           FINITE_REVIEW_APP_ID: ${{ vars.FINITE_REVIEW_APP_ID }}
-          PRODUCER_RUN: ${{ github.event.workflow_run.id || inputs.producer_run }}
-          PROPOSAL_DISPOSITION: ${{ inputs.disposition || 'accepted' }}
-          DECISION_RATIONALE: ${{ inputs.rationale || '' }}
-          AUDIT_SCOPE: ${{ inputs.audit_scope || 'automatic' }}
-          DECISION_HASH: ${{ inputs.decision_hash || '' }}
-        run: |
-          nix develop --file lib/ci-tools.nix release --command bash <<'CONTROLLER'
-          set -euo pipefail
-          trap 'oras logout ghcr.io >/dev/null 2>&1 || true' EXIT
-          printf '%s' "$REGISTRY_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          collection_status=0
-          if [[ $PROPOSAL_DISPOSITION == revoked ]]; then
-            [[ -z $PRODUCER_RUN && -n $DECISION_HASH && -n $DECISION_RATIONALE && $AUDIT_SCOPE == automatic ]]
-            python3 scripts/ci/decision-controller.py revoke --decision-hash "$DECISION_HASH" --rationale "$DECISION_RATIONALE"
-          else
-            [[ -z $DECISION_HASH ]]
-            if [[ $PROPOSAL_DISPOSITION == rejected ]]; then
-              [[ -n $PRODUCER_RUN && -n $DECISION_RATIONALE ]]
-            fi
-            [[ -n $PRODUCER_RUN || $AUDIT_SCOPE == automatic ]]
-            if [[ -n $PRODUCER_RUN ]]; then
-              [[ $PRODUCER_RUN =~ ^[1-9][0-9]*$ ]]
-              if [[ $AUDIT_SCOPE == automatic ]]; then
-                python3 scripts/ci/decision-controller.py collect --native-build-scan --run "$PRODUCER_RUN" --packet-directory .bluebuild/decision-native \
-                  --disposition "$PROPOSAL_DISPOSITION" --rationale "$DECISION_RATIONALE" || collection_status=1
-              fi
-              python3 scripts/ci/decision-controller.py collect --run "$PRODUCER_RUN" --packet-directory .bluebuild/decision-packet \
-                --disposition "$PROPOSAL_DISPOSITION" --rationale "$DECISION_RATIONALE" --audit-scope "$AUDIT_SCOPE" || collection_status=1
-            elif [[ $GITHUB_EVENT_NAME == schedule ]]; then
-              python3 scripts/ci/decision-controller.py replay-audits --packet-directory .bluebuild/audit-replay || collection_status=1
-            fi
-          fi
-          exit "$collection_status"
-          CONTROLLER
+          DECISION_HASH: ${{ inputs.decision_hash }}
+          RATIONALE: ${{ inputs.rationale }}
+        run: python3 -B scripts/ci/decision-controller.py revoke --decision-hash="$DECISION_HASH" --rationale="$RATIONALE"

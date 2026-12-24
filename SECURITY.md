@@ -30,8 +30,8 @@ evidence](docs/gnome-closure-verification.md) covers the two qualification
 VMs. Local customizations can change the packages on your system.
 
 Daily audits of the four legacy channels check their published digests.
-CL Decider routes findings for [human review](docs/security-review.md).
-An eligible Super Admin must approve the exact decision PR commit.
+The [legacy decision workflow](docs/security-review.md) only proposes
+revocation of existing acceptances. Each requires Super Admin review.
 [Signature verification and boot qualification](docs/ci-and-releases.md#image-vulnerability-gate)
 remain separate publication requirements.
 

@@ -25,6 +25,62 @@ VERIFIER = 'sources/dakota-uki-verifier.json'
 CONTAINER = 'experiments/dakota-foundation/native/Containerfile'
 CERT = 'usr/lib/dakota/secure-boot/dakota-secure-boot.der'
 AUTOSIGNER = 'B8868C80BA62A1FFFAF5FDA9632D3A06589DA6B1'
+UPDATER = 'closure-labs/finite/.github/workflows/update-bluefin.yml@refs/heads/main'
+
+
+class PinReviewRequired(ValueError):
+    """A signed candidate differs from a trust pin. Never authorize a write."""
+    def __init__(self, component, expected, measured):
+        super().__init__('Review the changed Dakota ' + component + ' before repinning it')
+        self.component, self.expected, self.measured = component, expected, measured
+
+    def report(self, candidate):
+        if not (os.environ.get('GITHUB_OUTPUT') and os.environ.get('RUNNER_TEMP')):
+            return
+        report = dict(candidate=candidate, component=self.component, pinnedSha256=self.expected,
+                      measuredSha256=self.measured, authorizesUpdate=False)
+        with (Path(os.environ['RUNNER_TEMP']) / 'dakota-review.json').open('x') as out:
+            json.dump(report, out, indent=2)
+        with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+            print('review_required=true', file=output)
+        with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+            print(f"### Review required for Dakota {self.component}\n\n"
+                  f"Signed image `{upstream.IMAGE}@{candidate['digest']}` at `{candidate['revision']}`\n\n"
+                  f"Pinned SHA-256 `{self.expected}`\n\nMeasured SHA-256 `{self.measured}`\n\n"
+                  "No pins changed. Follow the [review procedure]"
+                  "(https://github.com/closure-labs/finite/blob/main/docs/dakota-importer-review.md).", file=summary)
+
+
+def reviewed_importer(candidate):
+    digest = os.environ.get('DAKOTA_REVIEWED_IMAGE', '')
+    binary = os.environ.get('DAKOTA_REVIEWED_BOOTC', '')
+    version = os.environ.get('DAKOTA_REVIEWED_VERSION', '')
+    if not (digest or binary or version):
+        return None
+    if (os.environ.get('GITHUB_EVENT_NAME') != 'workflow_dispatch'
+            or os.environ.get('GITHUB_WORKFLOW_REF') != UPDATER
+            or os.environ.get('GITHUB_REF') != 'refs/heads/main'
+            or os.environ.get('GITHUB_REF_PROTECTED') != 'true'
+            or digest != candidate['digest'] or not re.fullmatch(r'sha256:[0-9a-f]{64}', digest)
+            or not re.fullmatch(r'[0-9a-f]{64}', binary)
+            or not re.fullmatch(r'bootc [0-9]+\.[0-9]+\.[0-9]+', version)):
+        raise ValueError('Expected an exact reviewed Dakota digest, bootc SHA-256 and version on protected main')
+    return {'bootcSha256': binary, 'bootcVersion': version}
+
+
+def check_importer(rootfs, reviewed, measured):
+    if measured != reviewed['bootcSha256']:
+        raise ValueError('Reviewed bootc hash differs from the signed image')
+    # Only execute explicitly selected bytes. The rootless container gets the
+    # unpacked vendor tree, no workspace mounts, host proxy or network.
+    result = subprocess.run([
+        'podman', 'run', '--rm', '--network=none', '--http-proxy=false',
+        '--cap-drop=all', '--read-only', '--security-opt=no-new-privileges',
+        '--rootfs', str(rootfs), '/usr/bin/bootc', '--version',
+    ], stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+        env={name: os.environ[name] for name in ('HOME', 'PATH', 'XDG_RUNTIME_DIR', 'USER') if name in os.environ})
+    if result.returncode or result.stdout.strip() != reviewed['bootcVersion'].encode():
+        raise ValueError('Isolated Dakota bootc version check failed')
 
 
 def kernel_source(release):
@@ -60,7 +116,7 @@ def contained(root, relative):
     return path
 
 
-def refresh(pin, lock, candidate, image, rootfs):
+def refresh(pin, lock, candidate, image, rootfs, *, reviewed=None):
     """Hash the merged root, then reconstruct the signed-source delta from its archive."""
     if (lock['sourceDigest'] != pin['digest'] or lock['sourceImage'] != pin['image']
             or lock['sourceRevision'] != pin['revision'] or candidate['release'] <= pin['release']
@@ -76,9 +132,15 @@ def refresh(pin, lock, candidate, image, rootfs):
     files = {path.replace(previous, directory): oci.sha256(contained(rootfs, path.replace(previous, directory)))
              for path in lock['bootFiles']}
     if files[CERT] != pin['bootCertificateDerSha256']:
-        raise ValueError('Dakota Secure Boot certificate rotation requires separate review')
-    if oci.sha256(contained(rootfs, 'usr/bin/bootc')) != lock['bootcSha256']:
-        raise ValueError('Review the changed Dakota bootc importer before repinning it')
+        raise PinReviewRequired('Secure Boot certificate', pin['bootCertificateDerSha256'], files[CERT])
+    measured = oci.sha256(contained(rootfs, 'usr/bin/bootc'))
+    if reviewed:
+        if measured == lock['bootcSha256']:
+            raise ValueError('The Dakota importer has not changed')
+        check_importer(rootfs, reviewed, measured)
+        lock = {**lock, **reviewed}
+    elif measured != lock['bootcSha256']:
+        raise PinReviewRequired('bootc importer', lock['bootcSha256'], measured)
     identity = contained(rootfs, 'usr/lib/os-release').read_text()
     if not re.search(r'^VERSION_ID="?' + re.escape(candidate['osVersion']) + '"?$', identity, re.M):
         raise ValueError('Dakota OS version differs from the signed image label')
@@ -111,7 +173,7 @@ def refresh(pin, lock, candidate, image, rootfs):
                       'kernelRelease': release, 'bootFiles': files, 'xps9350': xps}
 
 
-def prepare(root, candidate, archive, work):
+def prepare(root, candidate, archive, work, *, reviewed=None):
     pin = json.loads((root / SOURCE).read_text())
     lock = json.loads((root / VERIFIER).read_text())
     container = (root / CONTAINER).read_text()
@@ -125,7 +187,7 @@ def prepare(root, candidate, archive, work):
         # Raw unpack avoids an unneeded second filesystem inventory for repacking.
         subprocess.run(['umoci', 'raw', 'unpack', '--rootless', '--image', str(work / 'oci') + ':candidate',
                         work / 'rootfs'], check=True, timeout=1200, env={**os.environ, 'GOMEMLIMIT': '512MiB'})
-        updated, verifier = refresh(pin, lock, candidate, image, work / 'rootfs')
+        updated, verifier = refresh(pin, lock, candidate, image, work / 'rootfs', reviewed=reviewed)
     (root / SOURCE).write_text(json.dumps(updated, indent=2) + '\n')
     (root / VERIFIER).write_text(json.dumps(verifier, indent=2) + '\n')
     (root / CONTAINER).write_text(f"FROM {upstream.IMAGE}@{candidate['digest']}\n" + container[len(before):])
@@ -140,6 +202,7 @@ def main():
     candidate = report['candidate']
     if not report['changed'] or candidate != json.loads(os.environ.get('DAKOTA_CANDIDATE', json.dumps(candidate))):
         raise ValueError('Dakota stable changed after discovery or is already pinned')
+    reviewed = reviewed_importer(candidate)
     with tempfile.TemporaryDirectory(prefix='dakota-proposal-') as tmp:
         work = Path(tmp).resolve()
         archive = args.archive or work / 'vendor.oci.tar'
@@ -147,7 +210,11 @@ def main():
             subprocess.run(['skopeo', '--tmpdir', work, 'copy', '--retry-times', '2', '--preserve-digests',
                             f"docker://{upstream.IMAGE}@{candidate['digest']}",
                             f'oci-archive:{archive}:candidate'], check=True, timeout=1200)
-        prepare(ROOT, candidate, archive, work)
+        try:
+            prepare(ROOT, candidate, archive, work, reviewed=reviewed)
+        except PinReviewRequired as error:
+            error.report(candidate)
+            raise
 
 
 if __name__ == '__main__':

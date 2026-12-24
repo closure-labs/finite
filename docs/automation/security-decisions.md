@@ -114,60 +114,20 @@ Upload evidence as an OCI artifact in `ghcr.io/closure-labs/finite-decisions` an
 
 PR and merge-group required checks must execute trusted default-branch verification code and compare the proposal content of the synthetic queued tree with the exact approved PR head. Rebasing the queue may change commit IDs but must not change the canonical proposal hash. Prevent unreviewed changes to governed policy and decision-controller files through a separate required authority check. No approval receipt commit is needed.
 
-## Scheduled public audit replay
+## Retired review intake
 
-Every six hours, **Reconcile maintainer decisions** checks for missed
-public scans. If all four jobs in the newest eligible audit succeeded and
-the journal contains exact receipts for the Vintage pair and both Native
-scopes, the workflow rechecks the run attempt and reports
-`audit-already-collected`. This skips Nix setup, the review App token
-and registry login. Partial results, missing receipts and API errors
-keep the full replay path. Manual decisions and completion callbacks
-keep their existing checks. Collection receipts grant no approval.
+Legacy audits provide monitoring while the old images remain published.
+The controller has no completion callback or periodic replay. Delayed
+callbacks that load current main skip all collection before obtaining App
+or registry credentials. Existing acceptance and revocation records still
+govern retained products. A fresh or worsened exposure without coverage
+blocks publication.
 
-## Builds without image work
+## Proposing a revocation
 
-A trusted main build may pass its checks while change selection skips both
-image matrices. When no security archives exist, the collector authenticates
-the exact run, attempt and commit in the complete GitHub job inventory. Both
-image matrix placeholders must be skipped, and selection, documentation and
-the CI gate must succeed. The collector reports `no-image-work` and exits
-successfully so decision reconciliation and health checks continue. This grants
-no publication authority. Failed or ambiguous jobs, actual image jobs, partial
-or wrong-attempt scans, and missing published-image audit scans still fail or
-follow the existing single-profile consolidation path.
-
-## Reused native evidence
-
-Optional `original-security-result.json` and `reuse-provenance.json` files remain bounded transport metadata. Their contents never establish human approval. Current valid native evidence may continue unattended when live human admission covers its findings.
-
-An uncovered reused scan cannot become a new decision packet by assigning
-it the later transport run's timestamps. For uncovered Vintage findings the
-controller checks for a pending paired proposal that covers the observed
-risk and supersedes the current ledger. It also performs that check before
-consolidating a single-profile scan. A match grants no authority. If a
-fresh paired snapshot is required, keep the candidate blocked. Vintage
-production has ended. A covered single-profile scan from a resumed run
-needs no additional build or review request.
-
-The decision workflow has read-only Actions access on every trigger.
-It can collect evidence, replay missed public audits and propose decisions.
-Recovery requires a separate [manual Build Finite dispatch](../ci-and-releases.md)
-from current main. A retained Vintage candidate requires its original build
-run and exact digest. The publisher verifies fresh scan health and live
-candidate authority independently of the operator's request.
-
-## Proposing rejection or revocation
-
-Dispatch **Reconcile maintainer decisions** on main. Select `rejected`, provide
-a fresh complete `producer_run` and a rationale to propose rejection even when
-an existing acceptance or pending acceptance proposal covers that scan. This
-changes the proposed disposition only; an active Super Admin with maintain/admin access still reviews
-and merges the exact approved proposal head.
-
-Select `revoked`, leave `producer_run` empty, and provide the current accepted
-`decision_hash` plus a rationale to withdraw an existing acceptance without
-fresh scans or access to expired scan artifacts. The proposal copies the exact
+Dispatch **Revoke a legacy security decision** on protected main. Provide
+the current accepted `decision_hash` and a rationale. The proposed revocation
+requires no fresh scan and can reference expired scan artifacts. The proposal copies the exact
 accepted profiles, findings and immutable packet, and explicitly supersedes
 that accepted leaf. The App check authenticates its canonical parent's bot merge
 and rejects altered scope, findings, packet identity or a stale parent. The new
