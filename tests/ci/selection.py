@@ -647,13 +647,15 @@ class Gate(unittest.TestCase):
             self.assertNotRegex(step.get('run', ''), r'\bnix (?:shell|build|develop|eval|run)\b')
         author = jobs['draft']['steps']
         self.assertEqual(author[0]['with'], {'ref': '${{ github.sha }}', 'persist-credentials': False})
-        self.assertEqual(author[1]['id'], 'stage')
-        token = author[2]
+        self.assertEqual(author[1]['uses'], '$/.github/actions/setup-nix')
+        self.assertEqual(author[1]['with'], {'job-profile': 'controller', 'cache-mode': 'none'})
+        self.assertEqual(author[2]['id'], 'stage')
+        token = author[3]
         self.assertEqual(token['if'], "steps.stage.outputs.branch != ''")
         self.assertEqual(token['uses'], '$/.github/actions/review-app-token')
         self.assertEqual(yaml.safe_load(token['with']['permissions']), {'contents': 'write', 'pull-requests': 'write'})
-        self.assertEqual(author[3]['env']['GH_TOKEN'], '${{ steps.dakota-token.outputs.token }}')
-        self.assertEqual(author[3]['env']['EXPECTED_BRANCH'], '${{ steps.stage.outputs.branch }}')
+        self.assertEqual(author[4]['env']['GH_TOKEN'], '${{ steps.dakota-token.outputs.token }}')
+        self.assertEqual(author[4]['env']['EXPECTED_BRANCH'], '${{ steps.stage.outputs.branch }}')
         self.assertNotIn('MERGE_QUEUE', str(workflow))
         self.assertNotIn('nix ', str(author))
         self.assertNotIn('auto-merge', str(workflow))

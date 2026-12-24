@@ -182,7 +182,9 @@ class DakotaUpdate(unittest.TestCase):
         self.assertIn("needs.dakota-proposal.outputs.changed == 'true'", author['if'])
         self.assertEqual(author['needs'], ['dakota', 'dakota-proposal'])
         self.assertTrue(author['steps'][-1]['run'].endswith('dakota_proposal.py publish'))
-        for step in author['steps'][2:]:
+        self.assertEqual(author['steps'][1]['uses'], '$/.github/actions/setup-nix')
+        self.assertEqual(author['steps'][2]['id'], 'stage')
+        for step in author['steps'][3:]:
             self.assertEqual(step['if'], "steps.stage.outputs.branch != ''")
 
 

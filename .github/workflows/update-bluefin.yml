@@ -208,6 +208,10 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: controller
+          cache-mode: none
       - name: Validate input data and recheck the main branch and draft history
         id: stage
         env:
