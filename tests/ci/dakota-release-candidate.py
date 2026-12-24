@@ -38,10 +38,12 @@ def zip_bytes(files):
     return buffer.getvalue()
 
 
-def fixture():
+def fixture(*, image=None):
     pins = {name: json.loads((ROOT / 'sources' / name).read_bytes())
             for name in ('dakota.json', 'native-composefs-verifier.json', 'foundation.json')}
     pin, importer = pins['dakota.json'], pins['native-composefs-verifier.json']
+    if image is not None:
+        pin['nativeImage'] = image
     foundation = dict(revision=pins['foundation.json']['rev'], preset='bluefin-gnomeos', user='finite-desktop',
                       seeded=True, sessionStore=True, activated=False,
                       apparmor=dict(enforcing=True, denials=0))
@@ -182,6 +184,24 @@ class DakotaCandidate(unittest.TestCase):
         self.assertEqual(sums[0], result['isoSha256'] + '  ' + candidate.ISO)
         self.assertEqual(sums[1:], [candidate.descriptor(file.read_bytes())['sha256'] + '  ' + file.name
                                     for file in sorted(self.output.iterdir()) if file.name != 'SHA256SUMS'])
+
+    def test_finite_pin_stages_only_canonical_iso_names(self):
+        image = 'ghcr.io/closure-labs/finite'
+        self.pins, self.pilot, self.evidence = fixture(image=image)
+        result = self.stage()
+        self.assertEqual(result['nativeImage'], image)
+        parts = sorted(self.output.glob('*.part*'))
+        self.assertEqual([p.name for p in parts], [f'finite.iso.part{i:02d}' for i in range(4)])
+        self.assertEqual(b''.join(p.read_bytes() for p in parts), ISO_BYTES)
+        sums = (self.output / 'SHA256SUMS').read_text()
+        self.assertEqual(sums.splitlines()[0], result['isoSha256'] + '  finite.iso')
+        self.assertNotIn('finite-gnome', sums)
+
+    def test_unrecognized_registry_cannot_choose_the_iso_contract(self):
+        self.pins, self.pilot, self.evidence = fixture(image='ghcr.io/closure-labs/finite-external')
+        with self.assertRaises(ValueError):
+            self.stage()
+        self.assertFalse(self.output.exists())
 
     def test_rejects_expanded_archive_with_changed_iso_and_removes_output(self):
         self.pilot['iso/dakota-live.iso'] = ISO_BYTES[::-1]

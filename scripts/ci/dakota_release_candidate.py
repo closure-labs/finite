@@ -22,6 +22,8 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = '.github/workflows/dakota-pilot.yml'
 BRANCH = r'fix/dakota-qualification/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*'
 ISO = 'finite-gnome-dakota.iso'
+FINITE_ISO = 'finite.iso'
+FINITE_IMAGE = 'ghcr.io/closure-labs/finite'
 PART_SIZE = 1900 * 1024**2
 MAX_PILOT = 8 * 1024**3
 MAX_KIT = 1024**3
@@ -387,7 +389,8 @@ def exact_type1(receipt, pin, importer, variant):
             and ('kernelRelease' not in source or kernel == f"usr/lib/modules/{source['kernelRelease']}/vmlinuz")
             and hashes[kernel.removesuffix('vmlinuz') + 'initramfs.img'] == source['nativeInitrdSha256']
             and source['nativeInitrdSha256'] != source['vendorInitrdSha256']
-            and receipt.get('bootType') == 'Bls' and receipt.get('image') == pin['nativeImage'] == 'ghcr.io/closure-labs/finite-gnome'
+            and receipt.get('bootType') == 'Bls' and receipt.get('image') == pin['nativeImage']
+            and pin['nativeImage'] in ('ghcr.io/closure-labs/finite-gnome', FINITE_IMAGE)
             and receipt.get('vendorManifestDigest') == source['digest']
             and receipt.get('manifestDigest') == source['nativeDigest'] != source['digest'] and receipt.get('release') == source['release']
             and receipt.get('sourceRevision') == source['revision']
@@ -496,7 +499,7 @@ def exact_media(metadata, evidence, checkpoint, pins):
     return iso_file
 
 
-def store_iso(bundle, output, expected):
+def store_iso(bundle, output, expected, *, iso_name=ISO):
     zipped, files = bundle
     entry = files['iso/dakota-live.iso']
     require(entry.file_size == expected['bytes'] and 0 < entry.file_size <= MAX_PILOT,
@@ -514,7 +517,7 @@ def store_iso(bundle, output, expected):
                     if part is not None:
                         part.close()
                         digests[name] = part_digest.hexdigest()
-                    name = f'{ISO}.part{len(digests):02d}'
+                    name = f'{iso_name}.part{len(digests):02d}'
                     part = (output / name).open('xb')
                     part_digest = hashlib.sha256()
                     remaining = PART_SIZE
@@ -553,6 +556,8 @@ def stage(client, run_id, attempt, pull_request, main_sha, output: Path) -> dict
     providers.validate(combined, object_json(evidence['prepared-inputs.json']), attempt)
     verify_qualifiers(client, origin, context, prep_attempt, combined)
     output.mkdir(mode=0o700)
+    cutover = pin['nativeImage'] == FINITE_IMAGE
+    iso_name = FINITE_ISO if cutover else ISO
     try:
         with archive(pilot, MAX_PILOT, 1800, PILOT_FILES) as bundle:
             metadata = {name: small(bundle, name) for name in PILOT_METADATA}
@@ -560,19 +565,20 @@ def stage(client, run_id, attempt, pull_request, main_sha, output: Path) -> dict
             require(qualified == evidence['dakota-iso-qualification.json'],
                     'Dakota qualification receipts from both native uploads must be byte-identical')
             iso_file = exact_media(metadata, evidence, checkpoint, pins)
-            digests = store_iso(bundle, output, iso_file)
+            digests = store_iso(bundle, output, iso_file, iso_name=iso_name)
         for name, public in (('dakota-iso-qualification.json', qualified), ('iso-integrity.json', metadata['iso/iso-integrity.json'])):
             with (output / name).open('xb') as stream:
                 stream.write(public)
             digests[name] = descriptor(public)['sha256']
         with (output / 'SHA256SUMS').open('x', encoding='ascii', newline='\n') as stream:
-            stream.write(f'{iso_file["sha256"]}  {ISO}\n')
+            stream.write(f'{iso_file["sha256"]}  {iso_name}\n')
             for name, sha in sorted(digests.items()):
                 stream.write(f'{sha}  {name}\n')
     except BaseException:
         shutil.rmtree(output)
         raise
-    return {'producerRun': run_id, 'producerAttempt': attempt, 'qualificationPr': pull_request,
+    return {**({'nativeImage': FINITE_IMAGE} if cutover else {}),
+            'producerRun': run_id, 'producerAttempt': attempt, 'qualificationPr': pull_request,
             'sourceRevision': origin.revision, 'qualificationMerge': origin.merge, 'isoSha256': iso_file['sha256'], 'isoSize': iso_file['bytes'],
             'baseManifest': pin['nativeDigest'], 'updateManifest': pin['update']['nativeDigest'], 'baseRelease': pin['release'],
             'pilotArtifactId': pilot['id'], 'pilotArtifactDigest': pilot['digest'],
