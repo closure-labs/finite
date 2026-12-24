@@ -352,9 +352,26 @@ class QualifiedImageTests(unittest.TestCase):
                 steps = spec['jobs'][job]['steps']
                 tools, = [i for i, step in enumerate(steps) if step.get('uses') == '$/.github/actions/setup-vm-tools']
                 host, = [i for i, step in enumerate(steps) if step.get('name') == 'Prepare the disposable VM host']
+                download, = [i for i, step in enumerate(steps)
+                             if step.get('name') == "Download the current workflow run's prepared inputs"]
                 self.assertLess(tools, host)
+                self.assertLess(host, download)
+                if job == 'stock':
+                    self.assertEqual(steps[download]['with']['digest-mismatch'], 'error')
                 prepare = steps[host]['run']
                 self.assertLess(prepare.index('python3-seccomp'), prepare.index('python3 tests/dakota/tpm-qemu.py'))
+
+    def test_failed_installer_stops_community_lifecycle_but_keeps_diagnostics(self):
+        job = yaml.safe_load((ROOT / '.github/workflows/dakota-community-nix.yml').read_text())['jobs']['qualify']
+        steps = job['steps']
+        trial, = [s for s in steps if s.get('name') == 'Exercise the upstream installer on a clean Dakota UKI']
+        lifecycle, = [s for s in steps if s.get('name') == 'Boot and qualify the selected UKI provider']
+        diagnostics, = [s for s in steps if s.get('name') == 'Retain disposable UKI VM diagnostics']
+        self.assertLess(steps.index(trial), steps.index(lifecycle))
+        self.assertEqual(trial['if'], "matrix.provider == 'community'")
+        self.assertFalse(trial.get('continue-on-error', False))
+        self.assertEqual(lifecycle.get('if', 'success()'), 'success()')
+        self.assertEqual(diagnostics['if'], 'always()')
 
     def test_raw_iso_is_the_verified_pilot_and_summary_rejects_digest_drift(self):
         pilot = yaml.safe_load((ROOT / '.github/workflows/dakota-pilot.yml').read_text())
