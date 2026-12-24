@@ -25,7 +25,7 @@ VERIFIER = 'sources/dakota-uki-verifier.json'
 CONTAINER = 'experiments/dakota-foundation/native/Containerfile'
 CERT = 'usr/lib/dakota/secure-boot/dakota-secure-boot.der'
 AUTOSIGNER = 'B8868C80BA62A1FFFAF5FDA9632D3A06589DA6B1'
-UPDATER = 'closure-labs/finite/.github/workflows/update-bluefin.yml@refs/heads/main'
+UPDATER = upstream.UPDATER
 
 
 class PinReviewRequired(ValueError):
