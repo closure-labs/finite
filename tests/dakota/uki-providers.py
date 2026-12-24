@@ -422,8 +422,12 @@ journalctl() {
             mode = create('sys/module/apparmor/parameters/mode', 'enforce')
             create('sys/kernel/security/lsm', 'capability,apparmor')
             create('proc/cmdline', 'quiet security=apparmor')
-            unit = tools / 'systemctl'
-            unit.symlink_to(shutil.which('true'))
+            # Nix Coreutils dispatches by argv[0], so a renamed link to true
+            # cannot stand in for systemctl. Check the exact service calls.
+            unit = create('usr/bin/systemctl', f'#!{shutil.which("bash")}\n'
+                          '[[ $# == 4 && $1 == --system && ( $2 == is-enabled || $2 == is-active ) && '
+                          '$3 == --quiet && $4 == apparmor.service ]]\n')
+            unit.chmod(0o755)
             loaded = create('sys/kernel/security/apparmor/profiles', 'ping (enforce)\n')
             check(0)
             for path in policy['SNAP'][:3]:
