@@ -29,7 +29,7 @@ QUALIFICATION_ONLY = {
     'scripts/ci/source_proof.py',
     'scripts/ci/foundation_timings.py',
     'scripts/workstation/cleanup-brew.py',
-    'scripts/ci/decision-check.py',
+    'scripts/ci/decision-check.py', 'scripts/ci/decision-tools.nix',
     "scripts/ci/github_api.py", "scripts/ci/release_readiness.py",
     "scripts/ci/release-readiness.py", "scripts/ci/delivery-health.py", "scripts/ci/decision-health.py",
     'scripts/ci/release_versions.py',

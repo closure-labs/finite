@@ -97,6 +97,57 @@ class GitHub(fixtures.GitHub):
         return super().__call__(endpoint)
 
 
+class PacketRegistry(unittest.TestCase):
+    def test_other_decisions_still_validate_without_registry_access(self):
+        with (mock.patch.dict(mod.os.environ, {}, clear=True),
+              mock.patch('decision_controller.validate_proposal_packet') as validate,
+              mock.patch.object(mod.subprocess, 'run') as login):
+            for kind in ('release-set', 'security-revocation', mod.authority.DAKOTA_ISO_REVOCATION,
+                         mod.authority.NATIVE_ISO_REVOCATION):
+                mod.validate_proposal_packet({'kind': kind})
+                validate.assert_called_with({'kind': kind})
+            login.assert_not_called()
+
+    def test_security_findings_use_private_login_and_cleanup_even_on_validation_failure(self):
+        env = {'GITHUB_ACTOR': 'actor', 'REGISTRY_TOKEN': 'registry-fixture', 'GH_TOKEN': 'app-fixture',
+               'DOCKER_CONFIG': 'original'}
+        with (mock.patch.dict(mod.os.environ, env),
+              mock.patch.object(mod.subprocess, 'run') as login,
+              mock.patch('decision_controller.validate_proposal_packet') as validate):
+            def reject(proposal):
+                login.assert_called_once()
+                args, options = login.call_args
+                self.assertEqual(args[0], ['oras', 'login', 'ghcr.io', '--username', 'actor', '--password-stdin'])
+                self.assertTrue(options['check'])
+                self.assertEqual(options['input'], env['REGISTRY_TOKEN'])
+                self.assertNotIn('GH_TOKEN', options['env'])
+                config = options['env']['DOCKER_CONFIG']
+                self.assertEqual(config, mod.os.environ['DOCKER_CONFIG'])
+                self.assertEqual(Path(config).stat().st_mode & 0o777, 0o700)
+                raise ValueError('invalid packet')
+            validate.side_effect = reject
+            with self.assertRaisesRegex(ValueError, 'invalid packet'):
+                mod.validate_proposal_packet(PROPOSAL)
+            validate.assert_called_once_with(PROPOSAL)
+            self.assertFalse(Path(login.call_args.kwargs['env']['DOCKER_CONFIG']).exists())
+            self.assertEqual(mod.os.environ['DOCKER_CONFIG'], 'original')
+
+    def test_failed_or_missing_login_cannot_validate_a_security_packet(self):
+        env = {'GITHUB_ACTOR': 'actor', 'PATH': '/bin'}
+        with (mock.patch.dict(mod.os.environ, env, clear=True),
+              mock.patch.object(mod.subprocess, 'run', side_effect=mod.subprocess.TimeoutExpired('oras', 60)) as login,
+              mock.patch('decision_controller.validate_proposal_packet') as validate):
+            with self.assertRaises(mod.authority.AuthorityError):
+                mod.validate_proposal_packet(PROPOSAL)
+            login.assert_not_called()
+            mod.os.environ['REGISTRY_TOKEN'] = 'registry-fixture'
+            with self.assertRaises(mod.subprocess.TimeoutExpired):
+                mod.validate_proposal_packet(PROPOSAL)
+            self.assertNotIn('DOCKER_CONFIG', mod.os.environ)
+            self.assertFalse(Path(login.call_args.kwargs['env']['DOCKER_CONFIG']).exists())
+            validate.assert_not_called()
+
+
 class Checks(unittest.TestCase):
     def setUp(self):
         patcher = mock.patch.object(mod, 'validate_proposal_packet', return_value={})
@@ -582,6 +633,13 @@ class Checks(unittest.TestCase):
         self.assertNotIn('workflow_run.id', group)
         command = next(s['run'] for s in writer['steps'] if '--expected-head' in s.get('run', ''))
         self.assertIn('--target-sha', command)
+        steps = writer['steps']
+        tools = next(s for s in steps if s.get('id') == 'tools')
+        token = next(s for s in steps if s.get('id') == 'review-token')
+        self.assertLess(steps.index(tools), steps.index(token))
+        self.assertIn('nix build --file scripts/ci/decision-tools.nix', tools['run'])
+        self.assertNotIn('nix develop', command)
+        self.assertNotIn('oras login', command)
 
     def test_security_authority_boundary_paths(self):
         for path in ('scripts/ci/applicability-evidence.py', 'scripts/bluebuild/future-scan-helper.py', 'flake.lock', 'flake.nix', 'cosign.pub', 'lib/mk-pkgs.nix',

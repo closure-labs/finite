@@ -90,6 +90,15 @@ jobs:
       - uses: $/.github/actions/setup-nix
         with:
           job-profile: controller
+      - name: Prepare pinned review tools before minting the App token
+        id: tools
+        shell: bash
+        run: |
+          tools=$(nix build --file scripts/ci/decision-tools.nix --no-link --print-out-paths)
+          [[ $tools =~ ^/nix/store/[a-z0-9]{32}-finite-decision-tools$ ]]
+          for tool in gh curl oras; do test -x "$tools/bin/$tool"; done
+          "$tools/bin/python3" -c 'import yaml'
+          echo "path=$tools" >>"$GITHUB_OUTPUT"
       - name: Generate short-lived repository-scoped review token
         id: review-token
         uses: $/.github/actions/review-app-token
@@ -106,6 +115,7 @@ jobs:
             members: read
       - name: Authenticate review and publish App-origin authority check
         env:
+          DECISION_TOOLS: ${{ steps.tools.outputs.path }}
           GH_TOKEN: ${{ steps.review-token.outputs.token }}
           FINITE_DECIDER_ACTIONS_READ_TOKEN: ${{ github.token }}
           REGISTRY_TOKEN: ${{ github.token }}
@@ -116,12 +126,9 @@ jobs:
           EXPECTED_HEAD: ${{ matrix.head }}
           TARGET_SHA: ${{ matrix.target }}
         run: |
-          nix develop --file lib/ci-tools.nix release --command bash <<'AUTHORITY'
           set -euo pipefail
-          trap 'oras logout ghcr.io >/dev/null 2>&1 || true' EXIT
-          printf '%s' "$REGISTRY_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          export PATH="$DECISION_TOOLS/bin:$PATH"
           mode=--collector-run
           if [[ $GITHUB_EVENT_NAME != workflow_run ]]; then mode=--recovery-run; fi
           python3 scripts/ci/decision-check.py "$mode" "$AUTHORITY_RUN" \
             --pull-request "$TARGET_PR" --expected-head "$EXPECTED_HEAD" --target-sha "$TARGET_SHA"
-          AUTHORITY
