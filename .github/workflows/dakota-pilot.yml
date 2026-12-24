@@ -136,13 +136,6 @@ jobs:
         env:
           PREPARED_ARTIFACT_ID: ${{ needs.prepare.outputs.artifact-id }}
         run: '[[ $PREPARED_ARTIFACT_ID =~ ^[1-9][0-9]*$ ]]'
-      - name: Download the current workflow run's prepared inputs
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          artifact-ids: ${{ needs.prepare.outputs.artifact-id }}
-          digest-mismatch: error
-          merge-multiple: true
-          path: ${{ runner.temp }}/finite-dakota-prepared/
       - uses: $/.github/actions/setup-nix
         with:
           job-profile: image
@@ -158,6 +151,13 @@ jobs:
           python3 tests/dakota/tpm-qemu.py
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
           test -r /dev/kvm && test -w /dev/kvm
+      - name: Download the current workflow run's prepared inputs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact-id }}
+          digest-mismatch: error
+          merge-multiple: true
+          path: ${{ runner.temp }}/finite-dakota-prepared/
       - name: Qualify stock Dakota and post-install Nix
         env:
           NIX_PROVIDER: ${{ matrix.provider }}

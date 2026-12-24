@@ -74,7 +74,6 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/finite-dakota-prepared/
       - name: Verify the kit or prepare standalone test inputs
-        id: inputs
         env:
           PREPARED_ARTIFACT_ID: ${{ inputs.artifact-id }}
           FINITE_DAKOTA_PREPARED_ATTEMPT: ${{ inputs.attempt }}
@@ -84,7 +83,6 @@ jobs:
         if: matrix.provider == 'community'
         run: python3 scripts/native-installer/watch-memory.py bash scripts/dakota/qualify-uki-providers.sh installer
       - name: Boot and qualify the selected UKI provider
-        if: "!cancelled() && steps.inputs.outcome == 'success'"
         run: python3 scripts/native-installer/watch-memory.py bash scripts/dakota/qualify-uki-providers.sh qualify
       - name: Retain UKI qualification evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

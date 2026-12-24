@@ -96,6 +96,37 @@ class Type1BootTests(unittest.TestCase):
                     BOOT_INPUTS(root)
                 (root / file).touch()
 
+    def test_host_importer_uses_only_the_primary_publication_pin_before_execution(self):
+        verifier = EVIDENCE["host_importer"]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp).resolve() / "bootc"
+            path.write_bytes(b"host fixture")
+            pin = dict(bootcVersion="bootc test", architecture="x86_64", bootcSha256=OCI.sha256(path))
+            with (patch.object(verifier.json, "loads", return_value=pin),
+                  patch.object(verifier.shutil, "which", return_value=str(path)) as which,
+                  patch.object(verifier.platform, "machine", return_value="x86_64") as arch,
+                  patch.object(verifier.subprocess, "check_output") as version):
+                which.return_value = None
+                with self.assertRaisesRegex(ValueError, "Missing"):
+                    verifier.checked_bootc()
+                which.return_value = str(path)
+                arch.return_value = "aarch64"
+                with self.assertRaisesRegex(ValueError, "architecture"):
+                    verifier.checked_bootc()
+                arch.return_value = "x86_64"
+                path.write_bytes(b"another build")
+                pin["additionalBootcSha256"] = [OCI.sha256(path)]
+                with self.assertRaisesRegex(ValueError, "primary"):
+                    verifier.checked_bootc()
+                version.assert_not_called()
+                path.write_bytes(b"host fixture")
+                version.return_value = "bootc other"
+                with self.assertRaisesRegex(ValueError, "version"):
+                    verifier.checked_bootc()
+                version.return_value = "bootc test\n"
+                self.assertEqual(verifier.checked_bootc(), (path, pin["bootcSha256"], "bootc test"))
+                self.assertEqual(version.call_args.args[0], [path, "--version"])
+
     def test_stock_manifest_may_omit_the_body_media_type(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
