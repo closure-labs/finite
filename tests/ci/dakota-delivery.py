@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -157,6 +158,38 @@ class Delivery(unittest.TestCase):
                                                  'docker://' + PIN['nativeImage'] + ':stable'])
                 self.assertEqual(marks, ['origin', 'latest', 'origin'])
                 self.assertTrue(authority.call_args.kwargs['activating'])
+
+    def test_stage_runs_one_origin_check_and_stops_on_failure(self):
+        steps = workflow('dakota-iso-reconciliation')['jobs']['publish']['steps']
+        stage = next(s['run'] for s in steps if 'dakota_release_attestation.py stage' in s.get('run', ''))
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+
+        def execute(tag, **changes):
+            env = dict(PATH=os.environ['PATH'], RUNNER_TEMP=directory, RECEIPT_NAME='receipt.json',
+                       RELEASE_TAG=tag, QUALIFICATION_RUN='511', QUALIFICATION_ATTEMPT='1', QUALIFICATION_PR='30')
+            # Exercise the actual workflow shell without running a scan or staging assets.
+            stub = 'nix() { echo "$*"; [[ $FAIL != true ]]; }\n'
+            result = subprocess.run(['bash', '-e', '-c', stub + stage], cwd=directory, env={**env, **changes},
+                                    text=True, capture_output=True)
+            return result.returncode, [line.split('python3 ', 1)[1] for line in result.stdout.splitlines()]
+
+        for tag, verifier in ((RC, 'dakota_security.py signed'), (TAG, 'dakota_security.py signed'),
+                              ('', 'dakota_native_origin.py verify')):
+            with self.subTest(tag=tag):
+                status, calls = execute(tag)
+                self.assertEqual(status, 0)
+                self.assertEqual(len(calls), 2)
+                identity = ' --run 511 --attempt 1 --pr 30'
+                self.assertTrue(calls[0].startswith('scripts/ci/' + verifier + identity))
+                self.assertTrue(calls[1].startswith('scripts/ci/dakota_release_attestation.py stage' + identity))
+                status, failed = execute(tag, FAIL='true')
+                self.assertNotEqual(status, 0)
+                self.assertEqual(failed, calls[:1])
+        for invalid in (dict(QUALIFICATION_RUN='1' * 21), dict(QUALIFICATION_ATTEMPT='1000'),
+                        dict(QUALIFICATION_PR='0'), dict(QUALIFICATION_PR='01')):
+            status, calls = execute(RC, **invalid)
+            self.assertNotEqual(status, 0)
+            self.assertEqual(calls, [])
 
     def test_publication_chain_preserves_separate_read_and_write_jobs(self):
         jobs = workflow('dakota-iso-reconciliation')['jobs']
