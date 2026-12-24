@@ -517,8 +517,12 @@ distinct deployment. Rollback restores the exact release shipped on the ISO.
 For a Finite image, each provider also runs a forward update trial. Once
 the previous deployment is staged and the VM has shut down, CI snapshots
 the disk, firmware and TPM. The `forward-stage` boot runs the previous
-deployment and invokes `bootc switch` against the exact candidate archive
-sealed during preparation. The `forward-boot` boot must start the candidate
+deployment. Since bootc rejects a switch to an already deployed root, CI
+checks both manifest and verity digests against the stage receipt and
+verifies the candidate archive. Only on this disposable VM fork, it removes
+the matching unpinned candidate from the rollback slot, verifies the
+running deployment again and invokes `bootc switch` against the exact
+candidate archive sealed during preparation. The `forward-boot` boot must start the candidate
 and queue rollback. The `forward-rollback` boot must return to the previous
 deployment. CI restores the snapshot before the original `updated` and
 `rolled-back` checks. Stock receipt schema 6 requires all nine offline
