@@ -13,6 +13,40 @@ cannot be supported, withhold approval and require a vendor fix or stronger
 evidence. A passing scan with the proposed dispositions cannot approve a
 release. A changed candidate must qualify again.
 
+## Review the signed rescan after #867
+
+[Qualification 51513443487](https://github.com/closure-labs/finite/actions/runs/51513443487)
+used the 23 December Grype database. The [signed rescan](https://github.com/closure-labs/finite/actions/runs/51536224185/job/159274083602)
+stopped before RC publication with four unresolved observations. The failed
+job retained the totals only. Replaying Grype 0.112.0 with the 24 December
+database on the exact same authenticated Syft catalog reproduced all four
+failures. This isolates a sufficient cause without relying on the failed
+runner's temporary files.
+
+- Verify artifact `17740189867` against GitHub and the ZIP digest
+  `800dd32ef87d504e699de152dccfe2dfc55c51e13347443fd022466f04001794`.
+  Check both inner hashes against `security.json` and bind the catalog
+  to the signed native manifest. The fresh database was built at
+  06:22:58 UTC on 24 December. Its published archive SHA-256 was
+  `201570a2b35b41bea692b4e9aa0a059a1c0dc154f2cc0e4448985db0d04fe11f`.
+- Both assessments have 1,274 packages, eight critical observations and
+  zero known exploited. The new database added one low-severity observation.
+  For the eight critical observations the only differences after excluding
+  volatile risk rankings were six first-observed dates. Four moved from
+  October 14 to 15 and two from November 25 to 24. The available versions,
+  releases, advisory dates, aliases, severity, exploit status and affected
+  bytes were unchanged.
+- For `fix.available` records whose kind is exactly `first-observed`, the
+  review now excludes just the feed's observation date after checking that
+  the record has a version and valid calendar date. The original reports
+  and archive hashes retain the date. Release and advisory dates, fix state,
+  versions and all other fields remain bound. Missing or malformed
+  first-observed dates stop review.
+- The four revised fingerprints require review on a fresh qualification.
+  The remaining four, all analyses and all expirations stay unchanged.
+  Replaying both catalogs with each individual disposition removed blocks
+  precisely that observation. A fresh signed rescan is still required.
+
 ## Review the AppArmor correction
 
 [Qualification 51492887227](https://github.com/closure-labs/finite/actions/runs/51492887227)
