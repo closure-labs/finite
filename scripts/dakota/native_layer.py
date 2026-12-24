@@ -190,6 +190,8 @@ def source_and_delta(image, pin, variant, *, derived):
     """Check immutable source identity, then enforce the independent result pin."""
     if variant not in ("base", "update") or pin.get("schema") != 1:
         raise ValueError("Expected a Dakota base or update pin")
+    if pin.get("nativeImage") != "ghcr.io/closure-labs/finite":
+        raise ValueError("Expected the canonical Finite image")
     selected = pin if variant == "base" else pin["update"]
     source = {"mediaType": oci.MANIFEST, "digest": selected["digest"]}
     if image.index["manifests"][0]["digest"] != selected["nativeDigest" if derived else "digest"]:

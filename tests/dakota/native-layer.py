@@ -81,7 +81,7 @@ class NativeLayer(unittest.TestCase):
         self.branding = branded_files(base["kernelRelease"])
         self.files = self.enterContext(patch.object(native.branding, "image_files", return_value=self.branding))
         self.pin = {**base, "schema": 1, "repository": "https://github.com/projectbluefin/dakota",
-                    "update": update}
+                    "nativeImage": "ghcr.io/closure-labs/finite", "update": update}
         self.archive = self.tmp / "vendor.tar"
         self.output = self.tmp / "native.tar"
         write(self.archive, self.source)
@@ -244,6 +244,14 @@ class NativeLayer(unittest.TestCase):
         self.assertEqual(writer.digest.digest(), hashlib.sha256(block + b"tail").digest())
         self.assertEqual(hashlib.sha256(stream).hexdigest(),
                          "3cab9b0b49c0e498ba8de0fc2a2e9f3b00784407738b8f61c6b459c155882e0d")
+
+    def test_both_deployments_require_the_canonical_registry(self):
+        for variant in ("base", "update"):
+            for image in ("ghcr.io/closure-labs/finite-gnome", "ghcr.io/elsewhere/finite",
+                          "ghcr.io/closure-labs/finite:stable", None):
+                with self.subTest(variant=variant, image=image), self.assertRaisesRegex(ValueError, "canonical"):
+                    native.build(self.archive, self.output, dict(self.pin, nativeImage=image), variant)
+                self.assertFalse(self.output.exists())
 
     def test_wrong_source_variant_or_rebuilt_manifest_is_rejected(self):
         for pin, variant in [(self.pin, "update"), ({**self.pin, "revision": "c" * 40}, "base"),

@@ -62,7 +62,7 @@ base_digest=$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' "$pin")
 release=$(jq -er '.release | select(test("^stable-[0-9]{8}$"))' "$pin")
 workflow_revision=$(jq -er '(.workflowRevision // .revision) | select(test("^[0-9a-f]{40}$"))' "$pin")
 certificate_sha=$(jq -er '.bootCertificateDerSha256 | select(test("^[0-9a-f]{64}$"))' "$pin")
-native_image=$(jq -er '.nativeImage | select(. == "ghcr.io/closure-labs/finite-gnome")' "$pin")
+native_image=$(jq -er '.nativeImage | select(. == "ghcr.io/closure-labs/finite")' "$pin")
 native_digest=$(jq -er '.nativeDigest | select(test("^sha256:[0-9a-f]{64}$"))' "$pin")
 installer_revision=$(jq -er '.installerRevision | select(test("^[0-9a-f]{40}$"))' "$pin")
 # Dakota records the origin without a registry signature policy. Never
