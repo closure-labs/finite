@@ -87,6 +87,17 @@ jobs:
           python3 scripts/native-installer/watch-memory.py bash scripts/dakota/qualify-hosted.sh prepare
           receipt=$(sha256sum <"$RUNNER_TEMP/finite-dakota-prepared/prepared-inputs.json")
           printf 'attempt=%s\nreceipt-sha256=%s\n' "$GITHUB_RUN_ATTEMPT" "${receipt%% *}" >>"$GITHUB_OUTPUT"
+      - name: Retain Finite security evidence
+        if: always() && steps.checkpoint.outputs.security == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: finite-security-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/finite-candidate-security/security.json
+            ${{ runner.temp }}/finite-candidate-security/sbom.syft.json
+            ${{ runner.temp }}/finite-candidate-security/vulnerabilities.json
+          if-no-files-found: error
+          retention-days: 7
       - name: Retain prepared Dakota validation inputs
         id: retain
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

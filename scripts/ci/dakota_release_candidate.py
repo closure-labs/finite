@@ -36,6 +36,7 @@ PHASES = providers.PHASES
 INPUT_ROOTS = ('.github/actions/', '.tack/', 'experiments/dakota-foundation/', 'files/dakota/', 'lib/', 'patches/nix/',
                'scripts/dakota/', 'scripts/native-installer/', 'sources/', 'tests/dakota/')
 INPUTS = {WORKFLOW, '.github/workflows/dakota-community-nix.yml', 'scripts/ci/dakota_provider_evidence.py',
+          'scripts/ci/dakota_security.py', 'scripts/ci/dakota_triage.py',
           'tests/integration/gnome-flatpak.sh', 'tests/integration/gnome-flatpak-frame.py',
           'tests/integration/gnome-homebrew.sh',
           'tests/nix/completed-resume-416.py', 'tests/nix/community-resume-416.py',
@@ -239,6 +240,14 @@ def verify_merge(client, origin, pull, main_sha):
         blob = hashlib.sha1(f'blob {len(raw)}\0'.encode() + raw, usedforsecurity=False).hexdigest()
         require(current.get(path) == ('100644', blob), 'Checked-in Dakota pin differs from protected main: ' + name)
         pins[name] = object_json(raw)
+    if pins['dakota.json'].get('nativeImage') == 'ghcr.io/closure-labs/finite':
+        import dakota_security as security
+        path = ROOT / security.POLICY
+        expected = None
+        if path.exists():
+            raw = path.read_bytes()
+            expected = '100644', hashlib.sha1(f'blob {len(raw)}\0'.encode() + raw, usedforsecurity=False).hexdigest()
+        require(current.get(security.POLICY) == expected, 'Security policy differs from protected main')
     return pins, merged
 
 
@@ -287,7 +296,7 @@ def verify_package(client, origin, run):
             native_artifact(artifacts, origin, f'finite-gnome-dakota-{run_id}-{attempt}.iso', image, MAX_PILOT))
 
 
-def verify_qualifiers(client, origin, context, prep_attempt, qualification):
+def verify_qualifiers(client, origin, context, prep_attempt, qualification, *, security_inputs=None):
     """Recheck every successful producer independently of the packaging job."""
     window, artifacts = context
     attempts = {}
@@ -301,6 +310,17 @@ def verify_qualifiers(client, origin, context, prep_attempt, qualification):
     prep = job('Prepare shared Nix validation inputs', prep_attempt)
     prepared = step_window(prep, 'Retain prepared Dakota validation inputs')
     require(window[0] <= stamp(prep['started_at']) <= prepared[0], 'Dakota preparation timing differs')
+    if security_inputs is not None:
+        import dakota_security as security
+        pin, foundation, policy = security_inputs
+        if policy is None:
+            # Reproduce eligibility at merge. A fresh signed rescan is required
+            # separately at activation even if a physical test takes days.
+            now = stamp(client.api(f'pulls/{origin.pull_request}')['merged_at'])
+            policy = security.local_policy()
+        else:
+            now = datetime.now(timezone.utc)
+        security.verify_upload(prep, artifacts, origin, prep_attempt, pin, foundation, policy, now)
     for provider, targets in qualification['providers'].items():
         for target, receipt in targets.items():
             attempt = int(receipt['runAttempt'])
@@ -540,7 +560,7 @@ def store_iso(bundle, output, expected):
     return digests
 
 
-def verify_evidence(client, origin, context, qualification, image, pin, foundation):
+def verify_evidence(client, origin, context, qualification, image, pin, foundation, *, policy=None):
     """Authenticate the small receipts and their providers at queue time and publication."""
     with archive(qualification, MAX_EVIDENCE, 120, EVIDENCE_FILES) as bundle:
         evidence = {name: small(bundle, name) for name in EVIDENCE_FILES}
@@ -553,7 +573,9 @@ def verify_evidence(client, origin, context, qualification, image, pin, foundati
     combined = object_json(evidence['dakota-iso-qualification.json'])
     providers.validate(combined, object_json(evidence['prepared-inputs.json']), origin.attempt,
                        expected_revision=foundation)
-    verify_qualifiers(client, origin, context, prep_attempt, combined)
+    canonical = pin.get('nativeImage') == 'ghcr.io/closure-labs/finite'
+    verify_qualifiers(client, origin, context, prep_attempt, combined,
+                      security_inputs=(pin, foundation, policy) if canonical else None)
     return checkpoint, evidence
 
 

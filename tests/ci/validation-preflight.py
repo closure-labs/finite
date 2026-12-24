@@ -228,7 +228,7 @@ class Preflight(unittest.TestCase):
             self.check()
 
     def test_release_pin_renames_and_direct_edits_require_qualification(self):
-        for pin in ('sources/dakota.json', 'sources/foundation.json'):
+        for pin in ('sources/dakota.json', 'sources/foundation.json', 'sources/dakota-security.json'):
             for row in ({'filename': pin, 'status': 'modified'},
                         {'filename': 'docs/moved.json', 'previous_filename': pin, 'status': 'renamed'}):
                 self.files = [row]
@@ -340,8 +340,28 @@ class Qualification(unittest.TestCase):
             evidence.assert_called_once()
             self.assertEqual(evidence.call_args.args[2:5], ('context', 'receipt', 'iso'))
             self.assertEqual(evidence.call_args.args[-1], json.loads((ROOT / 'sources/foundation.json').read_text())['rev'])
-            evidence.side_effect = lambda *args: self.run.update(run_attempt=3)
+            evidence.side_effect = lambda *args, **kwargs: self.run.update(run_attempt=3)
             with self.assertRaisesRegex(ValueError, 'changed during'):
+                self.verify()
+
+    def test_canonical_security_policy_comes_from_the_exact_candidate_tree(self):
+        policy = {'schema': 1, 'dispositions': []}
+        for path, data in (('sources/dakota.json', {'nativeImage': qualification.security.IMAGE}),
+                           (qualification.security.POLICY, policy)):
+            raw = json.dumps(data).encode()
+            sha = hashlib.sha1(f'blob {len(raw)}\0'.encode() + raw, usedforsecurity=False).hexdigest()
+            self.api['git/blobs/' + sha] = dict(sha=sha, encoding='base64', content=b64encode(raw).decode(),
+                                                size=len(raw))
+            for tree in ('1' * 40, '2' * 40):
+                rows = self.api[f'git/trees/{tree}?recursive=1']['tree']
+                rows[:] = [row for row in rows if row['path'] != path]
+                rows.append(dict(type='blob', path=path, sha=sha, mode='100644'))
+        with patch.object(candidate, 'verify_package', return_value=('context', 'kit', 'receipt', 'iso')), \
+                patch.object(candidate, 'verify_evidence') as evidence:
+            self.verify()
+            self.assertEqual(evidence.call_args.kwargs, {'policy': policy})
+            self.api['git/blobs/' + sha]['content'] = b64encode(b'{}').decode()
+            with self.assertRaisesRegex(ValueError, 'Git blob'):
                 self.verify()
 
     def test_trusted_callback_matches_exact_repository_and_workflow(self):

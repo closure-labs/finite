@@ -1,0 +1,173 @@
+"""Exercise canonical Finite admission with synthetic signed-origin and Actions inputs."""
+from contextlib import redirect_stdout
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+import io
+import os
+from pathlib import Path
+import runpy
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'scripts/ci'))
+import dakota_native_origin as origin
+import dakota_security as gate
+
+fixture = runpy.run_path(str(ROOT / 'tests/ci/dakota-native-origin.py'))
+WHEN = datetime(2025, 1, 1, tzinfo=timezone.utc)
+STAMP = '2025-01-01T00:00:00Z'
+FOUNDATION = '1' * 40
+LOCATION = {'layerID': 'sha256:' + '2' * 64, 'path': '/example'}
+
+
+class CandidateSecurity(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch('subprocess.Popen', side_effect=AssertionError('Unexpected subprocess')))
+        self.enterContext(patch('socket.socket', side_effect=AssertionError('Unexpected network')))
+        self.log = self.enterContext(redirect_stdout(io.StringIO()))
+        self.pin = dict(fixture['PIN'], nativeImage=gate.IMAGE)
+        self.sbom = fixture['catalog']()
+        self.sbom['artifacts'][0].update(locations=[LOCATION.copy()], metadata={'example': 'version'})
+        self.sbom['files'] = [dict(location=LOCATION.copy(), digests=[dict(algorithm='sha256', value='a' * 64)])]
+        self.scan = fixture['grype'](WHEN)
+        self.policy = {'schema': 1, 'dispositions': []}
+        self.match = dict(artifact=fixture['PACKAGE'].copy(), matchDetails=[dict(type='cpe-match')],
+                          vulnerability=dict(id='example-advisory', severity='Critical'))
+
+    def assess(self, now=WHEN):
+        return gate.assess(self.sbom, self.scan, self.pin, FOUNDATION, self.policy, now)
+
+    def review(self):
+        self.scan['matches'] = [self.match]
+        evidence, = self.assess()['evidenceSha256']
+        self.assertRegex(evidence, '^[0-9a-f]{64}$')
+        self.policy['dispositions'].append(dict(evidenceSha256=evidence, status='not_affected',
+                                               justification='vulnerable_code_not_present',
+                                               expiresAt='2025-01-02T00:00:00Z', analysis='Synthetic fixture only'))
+
+    def test_critical_and_kev_including_suppressions_and_aliases_block_without_leaking_matches(self):
+        gate.check(self.assess())
+        for key in ('matches', 'ignoredMatches'):
+            for alias in (False, True):
+                for entry in (self.match['vulnerability'], dict(id='example-kev', severity='Low', knownExploited=[{}])):
+                    finding = dict(self.match, vulnerability=entry)
+                    if alias:
+                        finding.update(vulnerability=dict(id='example', severity='High'), relatedVulnerabilities=[entry])
+                    with patch.dict(self.scan, {key: [finding]}), self.assertRaisesRegex(ValueError, 'Unresolved'):
+                        gate.check(self.assess())
+        self.assertNotIn('example', self.log.getvalue())
+
+    def test_review_requires_the_same_advisory_metadata_location_hash_and_inputs(self):
+        self.review()
+        gate.check(self.assess())
+        package = self.sbom['artifacts'][0]
+        for target, change in [(self.match['vulnerability'], dict(id='another')),
+                               (self.match['vulnerability'], dict(knownExploited=[{}])),
+                               (package, dict(metadata={'example': 'changed'})),
+                               (package, dict(locations=[dict(LOCATION, path='/other')])),
+                               (self.sbom['files'][0]['digests'][0], dict(value='c' * 64)),
+                               (self.sbom, dict(files=[])), (self.pin, dict(digest='sha256:' + '9' * 64))]:
+            with patch.dict(target, change), self.assertRaisesRegex(ValueError, 'Unresolved'):
+                gate.check(self.assess())
+        with self.assertRaisesRegex(ValueError, 'Unresolved'):
+            gate.check(gate.assess(self.sbom, self.scan, self.pin, '9' * 40, self.policy, WHEN))
+
+    def test_no_permanent_duplicate_unbounded_or_blanket_exceptions(self):
+        self.review()
+        item, = self.policy['dispositions']
+        for change in (dict(evidenceSha256='*'), dict(expiresAt=STAMP), dict(status='accepted'),
+                       dict(analysis=' '), dict(expiresAt='2030-01-01T00:00:00Z')):
+            with patch.dict(item, change), self.assertRaises(ValueError):
+                self.assess()
+        self.policy['dispositions'].append(deepcopy(item))
+        with self.assertRaises(ValueError):
+            self.assess()
+
+    def test_fresh_at_scan_and_decision_time(self):
+        self.assess(WHEN + timedelta(hours=24))
+        for offset in (timedelta(hours=24, seconds=1), -timedelta(minutes=6)):
+            with self.assertRaises(ValueError):
+                self.assess(WHEN + offset)
+        for provider in self.scan['descriptor']['db']['providers'].values():
+            with patch.dict(provider, captured=(WHEN - timedelta(hours=47)).isoformat()):
+                self.assess()
+                with self.assertRaises(ValueError):
+                    self.assess(WHEN + timedelta(hours=2))
+
+    def test_incomplete_or_wrong_scanner_input_fails_closed(self):
+        self.scan['matches'] = [self.match]
+        for target, change in [(self.pin, dict(nativeImage=origin.IMAGE)),
+                               (self.sbom['source']['metadata'], dict(manifestDigest='other')),
+                               (self.scan['source']['target'], dict(manifestDigest='other')),
+                               (self.scan['descriptor']['db']['status'], dict(valid=False)),
+                               (self.match['vulnerability'], dict(knownExploited=False))]:
+            with patch.dict(target, change), self.assertRaises(ValueError):
+                self.assess()
+
+    def test_signed_rescan_checks_the_candidate_before_scanning_immutable_bytes(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (directory / 'sources').mkdir()
+        (directory / 'sources/dakota.json').write_bytes(gate.canonical(self.pin))
+        self.enterContext(patch.object(gate, 'ROOT', directory))
+        args = SimpleNamespace(action='signed', run=1, attempt=2, pr=3, output=directory / 'scan')
+        with patch.object(origin, 'verify_candidate', create=True, side_effect=ValueError('Unsigned')), \
+                self.assertRaisesRegex(ValueError, 'Unsigned'):
+            gate.execute(args)
+        with patch.object(origin, 'verify_candidate', create=True) as verified, \
+                patch.dict(os.environ, GH_TOKEN='synthetic'), \
+                patch.object(gate.subprocess, 'run', side_effect=TimeoutError) as syft, self.assertRaises(TimeoutError):
+            gate.execute(args)
+        self.assertEqual(verified.call_args.args[:2], (self.pin, (1, 2, 3)))
+        self.assertEqual(syft.call_args.args[0][2], 'registry:' + gate.IMAGE + '@' + self.pin['nativeDigest'])
+        self.assertNotIn('GH_TOKEN', syft.call_args.kwargs['env'])
+
+    def test_security_artifact_matches_exact_preparation_step_bytes_and_attempt(self):
+        producer = gate.candidate.Origin(123, 3, 4, 'b' * 40, 'fix/dakota-qualification/test', 'c' * 40)
+        names = ['Prepare verified Dakota validation inputs', 'Retain Finite security evidence',
+                 'Retain prepared Dakota validation inputs']
+        job = dict(started_at=STAMP, completed_at=STAMP,
+                   steps=[dict(name=n, status='completed', conclusion='success', started_at=STAMP,
+                               completed_at=STAMP) for n in names])
+        files = {gate.CATALOG: gate.canonical(self.sbom), gate.SCAN: gate.canonical(self.scan)}
+        receipt = dict(self.assess(), revision=producer.revision, run=123, attempt=2,
+                       sha256={key: gate.sha(raw) for key, raw in files.items()})
+        files[gate.RECEIPT] = gate.canonical(receipt)
+        native = dict(id=123, head_sha=producer.revision, head_branch=producer.branch,
+                      repository_id=gate.candidate.REPOSITORY_ID, head_repository_id=gate.candidate.REPOSITORY_ID)
+        artifact = dict(name='finite-security-123-2', id=123, workflow_run=native, expired=False,
+                        created_at=STAMP, expires_at='2099-01-01T00:00:00Z')
+
+        def verify(**changes):
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, 'w') as archive:
+                for name, raw in files.items():
+                    archive.writestr(name, raw)
+            meta = dict(artifact, size_in_bytes=data.tell(), digest='sha256:' + gate.sha(data.getvalue()))
+            meta.update(changes)
+
+            def download(*_, stdout, **kwargs):
+                stdout.write(data.getvalue())
+
+            with patch.object(gate.subprocess, 'run', side_effect=download):
+                gate.verify_upload(job, [meta], producer, 2, self.pin, FOUNDATION, self.policy, WHEN)
+
+        verify()
+        for change in (dict(name='finite-security-123-3'), dict(expired=True), dict(digest='sha256:' + '9' * 64)):
+            with self.assertRaises(ValueError):
+                verify(**change)
+        with patch.dict(job['steps'][1], conclusion='skipped'), self.assertRaises(ValueError):
+            verify()
+        with patch.dict(files, {gate.SCAN: files[gate.SCAN] + b' '}), self.assertRaisesRegex(ValueError, 'digest'):
+            verify()
+        for change in (dict(attempt=1), dict(revision='b' * 39), dict(blocked=1)):
+            with patch.dict(files, {gate.RECEIPT: gate.canonical(dict(receipt, **change))}), self.assertRaises(ValueError):
+                verify()
+
+
+if __name__ == '__main__':
+    unittest.main()

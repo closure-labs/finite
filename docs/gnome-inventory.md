@@ -98,3 +98,55 @@ The [21 December review](gnome-critical-triage.md) illustrates this distinction.
 Eight critical observations covered four package IDs. Grype reported six
 advisory IDs. Checking the two Go aliases reduced the review to four
 advisories. The summary makes no decision about applicability or approval.
+
+## Gate a canonical Finite candidate
+
+For `ghcr.io/closure-labs/finite`, qualification scans the verified base OCI
+archive before building the ISO and starting VMs. The scope is the merged
+bootc filesystem. The installer, test update and installed Home Manager
+closure have separate evidence. The historical `finite-gnome` pilot remains
+readable under its original contract.
+
+The preparation job retains `finite-security-RUN-PREPARE_ATTEMPT` for seven
+days, including when an urgent finding stops qualification. Inspect
+`security.json` for counts. Keep scanner output inside the artifact.
+Readiness and queue checks authenticate the exact preparation job, attempt,
+upload window and ZIP digest. They recompute the decision from Syft and
+Grype, including aliases and suppressed matches. A scan over 24 hours old
+requires fresh preparation. The database and GitHub, Go, NVD and KEV feeds
+must each be at most 48 hours old at scan and decision time.
+
+Unresolved critical and known exploited matches block delivery. Fix the
+component upstream and qualify the new candidate. When evidence establishes
+that the exact component is unaffected, propose a reviewed
+`sources/dakota-security.json` on a qualification branch. The default set
+is empty. Schema 1 contains a `dispositions` array. Each entry requires all
+of the following.
+
+- Set `status` to `not_affected`. Include verifiable supporting evidence in
+  `analysis` and select the applicable `justification` in
+  [the validator](../scripts/ci/dakota_security.py).
+- Use the exact `evidenceSha256` from the authenticated candidate scan after
+  independently confirming applicability. Its entries follow active then
+  suppressed urgent matches in report order. Each binds both source pins,
+  scanner versions, package metadata, all located file hashes, advisory
+  evidence and matching details. A null entry lacks sufficient evidence for
+  review. Changing the inputs invalidates the disposition.
+- Set `expiresAt` to a UTC timestamp ending in `Z` within the next 30 days.
+  Remove expired records before the next qualification.
+
+Reviewers must verify the analysis. The gate checks identity, scope and
+expiry. It cannot establish the truth of a human assessment. No finding
+from the historical inventory carries approval.
+
+Staging replays the original decision at merge time. Before activation,
+refresh the scan after physical signoff using the protected checkout and
+the release shell. The command verifies the candidate tag, exact digest,
+qualification and vendor signature annotations before pulling anonymously
+by digest. It leaves the stable tag untouched.
+
+```bash
+python3 scripts/ci/dakota_security.py signed \
+  --run "$QUALIFICATION_RUN" --attempt "$QUALIFICATION_ATTEMPT" \
+  --pr "$QUALIFICATION_PR" --output "$RUNNER_TEMP/finite-rescan"
+```
