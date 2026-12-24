@@ -739,9 +739,9 @@ publication finishes. A diagnostic run cannot replace the exact
 
 ## Delivery resilience and release readiness
 
-For GNOME, [authenticate the pilot receipts](dakota-physical-pilot.md#download-verify-and-install-dakota).
-Check both community and Determinate Nix. Stock receipt schema 5 requires
-AppArmor enforcement and zero relevant denials on six offline boots and a
+For Finite, [authenticate the RC or stable receipts](dakota-physical-pilot.md#finite-rc-and-stable-downloads).
+Check both community and Determinate Nix. Stock receipt schema 6 requires
+AppArmor enforcement and zero relevant denials on nine offline boots and a
 separate GNOME desktop boot per provider. The desktop tests run Neovim
 from the active Home Manager generation, draw a Wayland frame in a sandboxed
 Flatpak and install, link and run a local Homebrew formula. See
