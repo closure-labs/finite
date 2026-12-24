@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -398,6 +399,7 @@ journalctl() {
         source = (ROOT / 'files/dakota/apparmor/foundation-dakota-apparmor-verify').read_text()
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
+
             def create(path, contents):
                 target = root / path
                 target.parent.mkdir(exist_ok=True, parents=True)
@@ -405,6 +407,13 @@ journalctl() {
                 return target
 
             script = policy['verifier'](source).replace("root=''", f"root='{root}'")
+            # Nix provides these binaries on PATH, outside the guest's /usr/bin.
+            script = script.replace('coreutils=/usr/bin', 'coreutils="$root/usr/bin"')
+            tools = root / 'usr/bin'
+            tools.mkdir(parents=True)
+            for name in ('cat', 'timeout'):
+                (tools / name).symlink_to(shutil.which(name))
+
             def check(expected):
                 result = subprocess.run(['bash', '-c', script, 'verifier', '--verify'], capture_output=True)
                 self.assertEqual(result.returncode, expected, result.stderr)
@@ -413,8 +422,8 @@ journalctl() {
             mode = create('sys/module/apparmor/parameters/mode', 'enforce')
             create('sys/kernel/security/lsm', 'capability,apparmor')
             create('proc/cmdline', 'quiet security=apparmor')
-            unit = create('usr/bin/systemctl', '#!/bin/bash\nexit 0\n')
-            unit.chmod(0o755)
+            unit = tools / 'systemctl'
+            unit.symlink_to(shutil.which('true'))
             loaded = create('sys/kernel/security/apparmor/profiles', 'ping (enforce)\n')
             check(0)
             for path in policy['SNAP'][:3]:
