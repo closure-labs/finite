@@ -70,6 +70,9 @@ mkdir -- "$evidence"
 tools=$(nix build "${nix_args[@]}" --file lib/ci-tools.nix native-boot-tools)
 importer=$(nix build "${nix_args[@]}" --file lib/ci-tools.nix native-bootc)
 export PATH="$importer/bin:$tools/bin:$PATH"
+# Reject a mismatched substitute before retrieving either signed vendor archive.
+# Type #1 verification checks the resolved binary again for each import.
+python3 scripts/dakota/host_importer.py
 bundle="$work/prepared"
 pilot="$bundle/pilot"
 mkdir -p -- "$pilot"
