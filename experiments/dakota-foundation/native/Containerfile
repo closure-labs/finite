@@ -1,4 +1,4 @@
-FROM ghcr.io/projectbluefin/dakota@sha256:fb5a075f616aa1b38246cb05c46623c93bccf804a864e5f0fc788d507f228951
+FROM ghcr.io/projectbluefin/dakota@sha256:bd4383ec1da54bde2422eeed5c7a0e726565ff80834adc4895e4cb13fb98da90
 
 COPY --chmod=0644 nix.mount /usr/lib/systemd/system/nix.mount
 COPY --chmod=0755 nix-client /usr/libexec/finite-native-nix-client
