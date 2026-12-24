@@ -23,20 +23,37 @@ open a draft PR against `main`. **Keep it out of the
 merge queue until Qualify Finite GNOME succeeds on the exact PR head.**
 Each new push cancels the previous qualification on that branch. Other
 branches and manual validation on `main` run independently.
+
+Changes to `sources/dakota.json` or `sources/foundation.json` must use this
+branch prefix, including changes proposed by updaters. If a proposal uses
+another branch, carry the full change onto a new qualification branch.
+Ordinary PR checks run in parallel with qualification. For Decider-authored
+drafts the [review workflow](../.github/workflows/dakota-ready.yml) checks
+the successful push, receipts and proposed merge on trusted `main` before
+marking the exact draft ready. Mark a hand-written draft ready yourself.
+
 Wait for both providers to pass the installed ISO tests, including Home Manager
 activation, the separate Foundation UKI trials, the upstream installer trial
 and final packaging. Then obtain the required human
 `/decider approve <full PR head SHA>` review and use the merge queue.
-If the PR merges too early, a fresh qualification PR is required. A
-publishable PR must include a [governed change](../scripts/ci/governed_tree.py)
+A publishable PR must include a [governed change](../scripts/ci/governed_tree.py)
 and run the Nix and runtime contracts. Check that **Maintainer decision
 authority** reports `Eligible human approval verified for governed changes.`
 before queueing. A successful check that says no review was required cannot
 authorize publication. Manual runs on `main` provide validation only.
 
+The [queue check](../scripts/ci/dakota_preflight.py) requires one successful
+push run on the exact branch and head. It checks the current attempt, the
+provider and packaging jobs, five small receipt archives, the live pilot
+and ISO upload metadata, and every qualification input in the assembled
+merge. It fails immediately if the VMs are still running. Requeue after
+success. If inputs changed, evidence expired or the push is ambiguous,
+push a fresh commit based on current `main` and repeat qualification and
+review. The publisher independently verifies the full ISO bytes.
+
 Opening a draft on a different qualification branch leaves a merged
 candidate eligible. Before merging changes to
-[qualification inputs](../scripts/ci/dakota_release_candidate.py#L35-L45),
+[qualification inputs](../scripts/ci/dakota_release_candidate.py#L36-L48),
 finish both publication steps for any candidate you still intend to publish.
 Even a retry checks those inputs against the reviewed head, the publisher
 checkout and current protected `main`. Unrelated merges can proceed.

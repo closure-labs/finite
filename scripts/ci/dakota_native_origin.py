@@ -18,6 +18,7 @@ import vendor_oci
 
 WORKFLOW = f'{REPOSITORY}/.github/workflows/dakota-native-origin.yml@refs/heads/main'
 IMAGE = 'ghcr.io/closure-labs/finite-gnome'
+FINITE_IMAGE = 'ghcr.io/closure-labs/finite'
 ISSUER = 'https://token.actions.githubusercontent.com'
 
 
@@ -36,7 +37,7 @@ def protected_revision():
 
 
 def check_pin(pin):
-    require(pin.get('nativeImage') == IMAGE
+    require(pin.get('nativeImage') in (IMAGE, FINITE_IMAGE)
             and all(qualification.matches(qualification.DIGEST, pin.get(key)) for key in ('nativeDigest', 'digest'))
             and pin['nativeDigest'] != pin['digest'], 'Expected the reviewed Finite GNOME native image pin')
 
@@ -58,8 +59,9 @@ def command(args, environment, *, timeout=300, data=None, check=True):
 
 
 def signed_reference(pin, ids):
+    check_pin(pin)
     run, attempt, pr = ids
-    return (f"{IMAGE}@{pin['nativeDigest']}",
+    return (f"{pin['nativeImage']}@{pin['nativeDigest']}",
             ['-a', f'qualification={run}/{attempt}/{pr}', '-a', f"vendor={pin['digest']}"])
 
 
@@ -70,19 +72,33 @@ def signature_matches(pin, ids, public):
     return result.returncode == 0
 
 
-def verify_public_manifest(tag, digest, public):
-    result = command(['skopeo', 'inspect', '--no-creds', '--raw', 'docker://' + IMAGE + ':' + tag], public, check=False)
+def verify_public_manifest(tag, digest, public, *, image=IMAGE):
+    require(image in (IMAGE, FINITE_IMAGE) and qualification.matches(qualification.DIGEST, digest)
+            and tag in ('stable', 'candidate-' + digest[7:]), 'Unrecognized Finite manifest reference')
+    result = command(['skopeo', 'inspect', '--no-creds', '--raw', 'docker://' + image + ':' + tag], public, check=False)
     require(result.returncode == 0, 'Native image unavailable anonymously. Check GHCR package visibility and retry.')
     require('sha256:' + hashlib.sha256(result.stdout).hexdigest() == digest,
             'Published native Dakota manifest differs from the qualified pin')
 
 
+def verify_candidate(pin, ids, public):
+    check_pin(pin)
+    require(pin['nativeImage'] == FINITE_IMAGE, 'Candidate must target the Finite registry')
+    digest = pin['nativeDigest']
+    verify_public_manifest('candidate-' + digest[7:], digest, public, image=FINITE_IMAGE)
+    require(signature_matches(pin, ids, public), 'Candidate qualification signature is missing')
+
+
 def verify_origin(pin, ids, public):
-    verify_public_manifest('stable', pin['nativeDigest'], public)
+    check_pin(pin)
+    verify_public_manifest('stable', pin['nativeDigest'], public, image=pin['nativeImage'])
     require(signature_matches(pin, ids, public), 'Missing protected signature for this exact native Dakota qualification')
 
 
 def promote(client, ids, revision, pin, work, public):
+    check_pin(pin)
+    image = pin['nativeImage']
+
     def recheck():
         _, pins, *_ = qualification.verify_producer(client, *ids, revision)
         require(pins['dakota.json'] == pin, 'Native Dakota source changed since qualification')
@@ -106,9 +122,9 @@ def promote(client, ids, revision, pin, work, public):
              '--password-stdin', 'ghcr.io'], private, data=os.environ['GH_TOKEN'].encode())
     copy = ['skopeo', 'copy', '--preserve-digests', '--retry-times', '2']
     candidate = 'candidate-' + digest.removeprefix('sha256:')
-    command([*copy, layout, 'docker://' + IMAGE + ':' + candidate],
+    command([*copy, layout, 'docker://' + image + ':' + candidate],
             private, timeout=1500)
-    verify_public_manifest(candidate, digest, public)
+    verify_public_manifest(candidate, digest, public, image=image)
     reference, annotations = signed_reference(pin, ids)
     if not signature_matches(pin, ids, public):
         # Only signing needs the GitHub OIDC request credential.
@@ -117,9 +133,12 @@ def promote(client, ids, revision, pin, work, public):
         command(['cosign', 'sign', '--yes', *annotations, reference], signing)
         require(signature_matches(pin, ids, public), 'Native Dakota signature failed anonymous verification')
 
-    # Block stale retries and changes during the rebuild. Move stable by
-    # immutable digest only, then verify the public view from a clean client.
     recheck()
+    # A renamed candidate must pass the independent public installer audit
+    # before a separate release job can activate it. Never move stable here.
+    if image == FINITE_IMAGE:
+        verify_candidate(pin, ids, public)
+        return
     command([*copy, 'docker://' + reference, 'docker://' + IMAGE + ':stable'], private, timeout=600)
     verify_origin(pin, ids, public)
 
@@ -144,7 +163,8 @@ def main():
         work = Path(scratch)
         public = isolated_environment(work / 'public')
         if args.action == 'verify':
-            verify_origin(pin, ids, public)
+            verifier = verify_candidate if pin['nativeImage'] == FINITE_IMAGE else verify_origin
+            verifier(pin, ids, public)
         else:
             revision = protected_revision()
             client = GitHubClient(REPOSITORY)
@@ -153,7 +173,7 @@ def main():
                 require(candidate['baseManifest'] == pin['nativeDigest'], 'Qualification used a different native image')
             else:
                 promote(client, ids, revision, pin, work, public)
-    print(f"Verified {args.action} for {IMAGE}@{pin['nativeDigest']}")
+    print(f"Verified {args.action} for {pin['nativeImage']}@{pin['nativeDigest']}")
 
 
 if __name__ == '__main__':

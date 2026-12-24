@@ -103,8 +103,11 @@ def validate_stock(stock, provider, iso, kit, revision, *, schema=STOCK_SCHEMA):
     validate_foundation(desktop['foundation'], revision, True, 'desktop', stock_schema=schema)
 
 
-def validate(receipt, checkpoint, attempt, *, historical_closures=False):
-    revision = foundation_revision()
+def validate(receipt, checkpoint, attempt, *, historical_closures=False, expected_revision=None):
+    # A trusted main callback must validate the pin from the candidate Git tree.
+    revision = foundation_revision() if expected_revision is None else expected_revision
+    if not isinstance(revision, str) or not re.fullmatch(r'[0-9a-f]{40}', revision):
+        raise ValueError('Invalid expected Foundation revision')
     files = checkpoint['files']
     kit = files['nix-provisioning.tar.gz']['sha256']
     iso = files['pilot/iso/dakota-live.iso']['sha256']

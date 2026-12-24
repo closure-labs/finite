@@ -392,8 +392,13 @@ The Decider App pushes a new `fix/dakota-qualification/stable-<digest>`
 branch, triggering **Qualify Finite GNOME**, and opens a [draft PR](dakota-physical-pilot.md#qualify-and-publish-an-image).
 Repeat polls respect open and closed proposals and never replace a branch.
 If the PR request failed after a push, a retry can use that branch only
-when its single commit is based on main and matches the proposed changes. The PR stays out of
-the merge queue until qualification succeeds and a human approves the exact head.
+when its single commit is based on main and matches the proposed changes.
+[Request review of the qualified Finite candidate](../.github/workflows/dakota-ready.yml)
+checks a successful push against the current Decider draft before marking
+it ready for human review. The protected queue rechecks qualification for
+the exact candidate and assembled inputs. See [qualification and retry
+instructions](dakota-physical-pilot.md#qualify-and-publish-an-image).
+The review workflow grants no approval and cannot enqueue or publish a release.
 
 [Dakota upstream check freshness](https://github.com/closure-labs/finite/actions/workflows/upstream-health.yml)
 is scheduled daily at 07:11 UTC. It requires a successful **Resolve Dakota

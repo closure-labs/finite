@@ -1,13 +1,22 @@
 #!/usr/bin/env python3
 """Early validation and App authority share exact changed-tree semantics."""
+from base64 import b64encode
 from copy import deepcopy
+import hashlib
 import importlib.util
+import json
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import Mock, patch
+
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/ci'))
+import dakota_preflight as qualification
+import dakota_ready as drafts
+import dakota_release_candidate as candidate
 import governed_tree as tree
 spec = importlib.util.spec_from_file_location('preflight', ROOT / 'scripts/ci/validation-preflight.py')
 preflight = importlib.util.module_from_spec(spec)
@@ -18,7 +27,7 @@ REPO = 'closure-labs/finite'
 
 class Preflight(unittest.TestCase):
     def setUp(self):
-        self.pull = {'number': 7, 'state': 'open', 'head': {'sha': HEAD},
+        self.pull = {'number': 7, 'state': 'open', 'head': {'sha': HEAD, 'ref': 'maintenance'},
                      'base': {'ref': 'main', 'repo': {'full_name': REPO}, 'sha': 'e' * 40}, 'changed_files': 1}
         self.files = [{'filename': 'scripts/ci/example.py', 'status': 'modified'}]
         self.reviewed = [{'path': self.files[0]['filename'], 'type': 'blob', 'mode': '100644', 'sha': 'c' * 40}]
@@ -217,6 +226,201 @@ class Preflight(unittest.TestCase):
         self.target = []
         with self.assertRaisesRegex(ValueError, '.github/workflows/example.yml, scripts/ci/example.py'):
             self.check()
+
+    def test_release_pin_renames_and_direct_edits_require_qualification(self):
+        for pin in ('sources/dakota.json', 'sources/foundation.json'):
+            for row in ({'filename': pin, 'status': 'modified'},
+                        {'filename': 'docs/moved.json', 'previous_filename': pin, 'status': 'renamed'}):
+                self.files = [row]
+                with self.subTest(row=row), self.assertRaisesRegex(ValueError, 'qualification/ branch'):
+                    self.check()
+
+    def test_ordinary_pr_checks_do_not_wait_and_candidate_queue_cannot_skip_verification(self):
+        repo = {'full_name': REPO, 'id': candidate.REPOSITORY_ID}
+        self.pull.update(draft=False, merged=False)
+        self.pull['base']['repo'] = repo
+        self.pull['head'].update(ref='fix/dakota-qualification/test', repo=repo)
+        base = self.pull['base']['sha']
+        with patch.object(qualification, 'verify', side_effect=ValueError('Pending qualification')) as verify:
+            self.assertIsNone(self.check()['qualification'])
+            verify.assert_not_called()
+            self.env['GITHUB_EVENT_NAME'] = 'merge_group'
+            self.event = {'merge_group': {'head_sha': TARGET, 'base_ref': 'refs/heads/main', 'base_sha': base,
+                          'head_ref': 'refs/heads/gh-readonly-queue/main/pr-7-' + base}}
+            selection = preflight.inspect(self.event, self.env, self.api, route_only=True)
+            self.assertTrue(selection['qualification']['required'])
+            verify.assert_not_called()
+            with self.assertRaisesRegex(ValueError, 'Pending qualification'):
+                self.check()
+            verify.assert_called_once()
+            self.pull['head']['repo'] = dict(repo, id=777)
+            with self.assertRaisesRegex(ValueError, 'same-repository'):
+                self.check()
+
+
+class Qualification(unittest.TestCase):
+    def setUp(self):
+        self.repo = {'full_name': REPO, 'id': candidate.REPOSITORY_ID}
+        self.bot = 'cl-decider[bot]'
+        self.branch = 'fix/dakota-qualification/stable-example'
+        self.base = 'e' * 40
+        self.pull = dict(number=7, state='open', merged=False, draft=True, mergeable=True, node_id='PR_7',
+                         merge_commit_sha=TARGET, user={'type': 'Bot', 'login': self.bot},
+                         head=dict(sha=HEAD, repo=self.repo, ref=self.branch),
+                         base=dict(sha=self.base, repo=self.repo, ref='main'))
+        self.run = dict(id=123, run_attempt=2, workflow_id=447967996, path=candidate.WORKFLOW,
+                        status='completed', conclusion='success', event='push', head_sha=HEAD,
+                        head_branch=self.branch, head_repository=self.repo, repository=self.repo)
+        self.merged = dict(sha=TARGET, tree={'sha': '2' * 40}, parents=[{'sha': self.base}, {'sha': HEAD}])
+        self.api = {
+            'actions/runs/123/attempts/2': self.run,
+            'git/commits/' + HEAD: dict(sha=HEAD, tree={'sha': '1' * 40}),
+            'git/commits/' + TARGET: self.merged,
+            'pulls/7': self.pull,
+        }
+        entries = []
+        for path in qualification.PINS:
+            raw = (ROOT / path).read_bytes()
+            sha = hashlib.sha1(f'blob {len(raw)}\0'.encode() + raw, usedforsecurity=False).hexdigest()
+            self.api['git/blobs/' + sha] = dict(sha=sha, encoding='base64', content=b64encode(raw).decode(),
+                                                size=len(raw))
+            entries.append(dict(type='blob', path=path, sha=sha, mode='100644'))
+        for sha in ('1' * 40, '2' * 40):
+            self.api[f'git/trees/{sha}?recursive=1'] = dict(sha=sha, tree=deepcopy(entries), truncated=False)
+        self.assembled = self.api[f'git/trees/{"2" * 40}?recursive=1']['tree']
+        self.listing = dict(total_count=1, workflow_runs=[self.run])
+        self.client = Mock()
+        self.client.api.side_effect = self.read
+
+    def read(self, path):
+        if path.startswith('actions/workflows/'):
+            self.assertEqual(path, 'actions/workflows/447967996/runs?event=push&head_sha=' + HEAD +
+                             '&branch=fix%2Fdakota-qualification%2Fstable-example&per_page=100')
+            return self.listing
+        if path.startswith('pulls?'):
+            return [self.pull]
+        return self.api[path]
+
+    def verify(self):
+        return qualification.verify(self.client, self.pull, TARGET, self.base)
+
+    def test_only_current_exact_successful_push_and_attempt_qualify(self):
+        for changed in (dict(event='workflow_dispatch'), dict(path='.github/workflows/build.yml'),
+                        dict(id=0), dict(workflow_id=1), dict(head_repository=dict(self.repo, id=1)),
+                        dict(head_sha=TARGET), dict(head_branch='main'), dict(conclusion='failure'),
+                        dict(status='in_progress'), dict(run_attempt=0)):
+            with self.subTest(changed=changed), patch.dict(self.run, changed), self.assertRaises(ValueError):
+                self.verify()
+        for count, rows in ((0, []), (2, [self.run] * 2), (3, [self.run])):
+            with patch.dict(self.listing, total_count=count, workflow_runs=rows), self.assertRaises(ValueError):
+                self.verify()
+        with patch.dict(self.api, {'actions/runs/123/attempts/2': dict(self.run, run_attempt=1)}), \
+                self.assertRaisesRegex(ValueError, 'same-repository'):
+            self.verify()
+
+    def test_stale_parent_unrelated_input_change_and_replaced_pin_block(self):
+        with patch.dict(self.merged, parents=[{'sha': self.base}, {'sha': '9' * 40}]), \
+                self.assertRaisesRegex(ValueError, 'second parent'):
+            self.verify()
+        self.assembled.append(dict(type='blob', path='scripts/dakota/new-input', mode='100644', sha=HEAD))
+        with self.assertRaisesRegex(ValueError, 'inputs changed'):
+            self.verify()
+        self.assembled.pop()
+        sha = self.assembled[0]['sha']
+        self.api['git/blobs/' + sha]['content'] = b64encode(b'{}').decode()
+        with self.assertRaisesRegex(ValueError, 'Git blob'):
+            self.verify()
+
+    def test_queue_reuses_publication_verifiers_and_rechecks_attempt_after_reads(self):
+        self.assembled.append(dict(type='blob', path='README.md', mode='100644', sha=HEAD))
+        with patch.object(candidate, 'verify_package', return_value=('context', 'kit', 'receipt', 'iso')) as package, \
+                patch.object(candidate, 'verify_evidence') as evidence:
+            self.assertEqual(self.verify(), dict(run=123, attempt=2, head=HEAD))
+            package.assert_called_once()
+            evidence.assert_called_once()
+            self.assertEqual(evidence.call_args.args[2:5], ('context', 'receipt', 'iso'))
+            self.assertEqual(evidence.call_args.args[-1], json.loads((ROOT / 'sources/foundation.json').read_text())['rev'])
+            evidence.side_effect = lambda *args: self.run.update(run_attempt=3)
+            with self.assertRaisesRegex(ValueError, 'changed during'):
+                self.verify()
+
+    def test_trusted_callback_matches_exact_repository_and_workflow(self):
+        env = dict(GITHUB_EVENT_NAME='workflow_run', GITHUB_REF='refs/heads/main', GITHUB_REF_PROTECTED='true',
+                   GITHUB_REPOSITORY=REPO)
+        event = dict(action='completed', repository=self.repo, workflow_run=self.run)
+        self.assertEqual(drafts.callback(event, env), self.run)
+        for fields in (dict(head_repository=dict(self.repo, id=11)), dict(event='workflow_dispatch'),
+                       dict(path='another.yml'), dict(head_branch='main'), dict(conclusion='failure')):
+            with patch.dict(self.run, fields), self.assertRaises(ValueError):
+                drafts.callback(event, env)
+        for fields in (dict(GITHUB_REF='refs/heads/dev'), dict(GITHUB_REF_PROTECTED='false'),
+                       dict(GITHUB_EVENT_NAME='pull_request')):
+            with self.assertRaises(ValueError):
+                drafts.callback(event, {**env, **fields})
+
+    def test_only_the_current_bot_draft_can_be_marked_ready(self):
+        with patch.object(qualification, 'verify') as verify:
+            self.assertEqual(drafts.inspect(self.client, self.run, self.bot), (7, TARGET))
+            verify.assert_called_once_with(self.client, self.pull, TARGET, self.base, (123, 2))
+        with patch.object(drafts.subprocess, 'run') as write:
+            for change in (dict(draft=False), dict(state='closed'), dict(head=dict(self.pull['head'], sha=TARGET)),
+                           dict(user=dict(type='User', login=self.bot)), dict(user=dict(type='Bot', login='other[bot]'))):
+                with patch.dict(self.pull, change):
+                    self.assertIsNone(drafts.inspect(self.client, self.run, self.bot))
+                    drafts.ready(self.client, self.run, self.bot, 7, TARGET)
+            for change in (dict(merge_commit_sha=HEAD), dict(mergeable=False), dict(auto_merge={'enabled': True})):
+                with patch.dict(self.pull, change), self.assertRaises(ValueError):
+                    drafts.ready(self.client, self.run, self.bot, 7, TARGET)
+            with self.assertRaises(ValueError):
+                drafts.ready(self.client, dict(self.run, run_attempt=1), self.bot, 7, TARGET)
+            write.assert_not_called()
+            result = dict(number=7, headRefOid=HEAD, state='OPEN', isDraft=False)
+            write.return_value.returncode = 0
+            write.return_value.stdout = json.dumps({'data': {'markPullRequestReadyForReview': {'pullRequest': result}}})
+            drafts.ready(self.client, self.run, self.bot, 7, TARGET)
+            write.assert_called_once()
+            self.assertIn('markPullRequestReadyForReview', write.call_args.args[0][4])
+            self.assertEqual(write.call_args.args[0][-1], 'id=PR_7')
+            write.return_value.stdout = write.return_value.stdout.replace(HEAD, TARGET)
+            with self.assertRaisesRegex(ValueError, 'PR state changed'):
+                drafts.ready(self.client, self.run, self.bot, 7, TARGET)
+
+    def test_queue_requires_positive_routing_and_completed_runtime_contracts(self):
+        needs = {'impact': {'outputs': {'qualification': 'true'}}, 'checks': {'result': 'success'}}
+        verified = {'qualification': {'run': 123, 'attempt': 1, 'head': HEAD}}
+        preflight.require_qualification(verified, needs)
+        for early in (None, {'required': True}):
+            with self.assertRaises(ValueError):
+                preflight.require_qualification({'qualification': early}, needs)
+        with patch.dict(needs['checks'], result='skipped'), self.assertRaises(ValueError):
+            preflight.require_qualification(verified, needs)
+        with patch.dict(needs['impact']['outputs'], clear=True), self.assertRaises(ValueError):
+            preflight.require_qualification(verified, needs)
+
+    def test_workflow_permissions_and_trusted_checkout(self):
+        folder = ROOT / '.github/workflows'
+        build = yaml.safe_load((folder / 'build.yml').read_text())['jobs']
+        self.assertNotIn('actions', build['impact']['permissions'])
+        self.assertEqual(build['impact']['outputs']['qualification'], '${{ steps.preflight.outputs.qualification }}')
+        select = next(s for s in build['impact']['steps'] if s.get('id') == 'preflight')
+        self.assertEqual(select['run'], 'python3 scripts/ci/validation-preflight.py --route-only')
+        self.assertEqual(build['gate']['permissions']['actions'], 'read')
+        self.assertIn('impact', build['gate']['needs'])
+        gate = build['gate']['steps'][-1]
+        self.assertEqual(gate['if'], "github.event_name == 'merge_group' && needs.impact.outputs.qualification != 'false'")
+        self.assertEqual(gate['run'], 'python3 scripts/ci/validation-preflight.py --verify-qualification')
+        policy = yaml.safe_load((folder / 'dakota-ready.yml').read_text())
+        producer = yaml.safe_load((ROOT / candidate.WORKFLOW).read_text())
+        self.assertEqual(policy[True], {'workflow_run': dict(workflows=[producer['name']],
+                                                           branches=['fix/dakota-qualification/**'], types=['completed'])})
+        self.assertEqual(policy['permissions'], {})
+        self.assertNotIn('secrets.', json.dumps(policy))
+        for key, job in policy['jobs'].items():
+            self.assertEqual(job['permissions'], {'actions': 'read', 'contents': 'read',
+                                                 'pull-requests': 'write' if key == 'ready' else 'read'})
+            checkout, operation = job['steps']
+            self.assertEqual(checkout['with'], {'ref': '${{ github.sha }}', 'persist-credentials': False})
+            self.assertEqual(operation['run'], 'python3 scripts/ci/dakota_ready.py ' + key)
 
 
 if __name__ == '__main__':
