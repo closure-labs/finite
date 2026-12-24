@@ -726,8 +726,11 @@ class PublisherEligibility(unittest.TestCase):
             self.api[f'compare/{ancestor}...{descendant}'] = dict(status='ahead', merge_base_commit=dict(sha=ancestor))
 
         blobs = []
-        for path in ('sources/dakota.json', 'sources/native-composefs-verifier.json', 'sources/foundation.json',
-                     candidate.WORKFLOW, 'scripts/dakota/qualify-iso-home.sh'):
+        inputs = ['sources/dakota.json', 'sources/native-composefs-verifier.json', 'sources/foundation.json',
+                  candidate.WORKFLOW, 'scripts/dakota/qualify-iso-home.sh']
+        if (ROOT / 'sources/dakota-security.json').exists():
+            inputs.append('sources/dakota-security.json')
+        for path in inputs:
             raw = (ROOT / path).read_bytes()
             sha = hashlib.sha1(f'blob {len(raw)}\0'.encode() + raw, usedforsecurity=False).hexdigest()
             blobs.append(dict(type='blob', path=path, mode='100644', sha=sha))
@@ -756,6 +759,18 @@ class PublisherEligibility(unittest.TestCase):
             candidate.verify_merge(self.client, ORIGIN, self.pull, self.live)
         with self.assertRaisesRegex(ValueError, 'inputs changed since the original publisher checkout'):
             candidate.verify_merge(self.client, ORIGIN, self.pull, self.checkout)
+
+    def test_review_policy_must_match_even_when_all_remote_trees_agree(self):
+        path = 'sources/dakota-security.json'
+        for revision, tree in self.trees.items():
+            if path in tree:
+                tree[path]['sha'] = 'f' * 40
+            else:
+                sha = self.api['git/commits/' + revision]['tree']['sha']
+                entries = self.api[f'git/trees/{sha}?recursive=1']['tree']
+                entries.append(dict(type='blob', path=path, mode='100644', sha='f' * 40))
+        with self.assertRaisesRegex(ValueError, 'Security policy differs'):
+            candidate.verify_merge(self.client, ORIGIN, self.pull, self.live)
 
     def test_changed_publisher_checkout_is_rejected_even_if_live_main_matches_again(self):
         self.trees[self.checkout][candidate.WORKFLOW]['mode'] = '100755'
