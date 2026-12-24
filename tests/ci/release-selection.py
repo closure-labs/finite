@@ -75,7 +75,13 @@ class ReleaseSelection(unittest.TestCase):
                         self.assertNotIn(command, content)
                     permissions = job.get('permissions', workflow.get('permissions', {}))
                     if permissions.get('packages') == 'write':
-                        self.assertEqual((path.name, name), ('dakota-native-origin.yml', 'promote'))
+                        self.assertIn((path.name, name), {('dakota-native-origin.yml', 'promote'),
+                                                        ('dakota-iso-reconciliation.yml', 'activate')})
+                        self.assertEqual(job['environment'], 'release')
+                        if name == 'activate':
+                            self.assertEqual(job['needs'], ['publish', 'inspect'])
+                            self.assertIn('github.ref_protected', job['if'])
+                            self.assertIn('scripts/ci/dakota_delivery.py activate', content)
 
     def test_legacy_admin_and_gnome_delivery_remain_distinct(self):
         audit = yaml.safe_load((WORKFLOWS / 'image-security.yml').read_text())
