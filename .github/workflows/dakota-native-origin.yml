@@ -3,6 +3,9 @@ name: Promote the qualified Finite GNOME bootc origin
 on:
   workflow_dispatch:
     inputs:
+      release_tag:
+        description: Exact CalVer tag to deliver after anonymous candidate verification
+        type: string
       qualification_run:
         description: Successful Dakota branch push run ID
         type: string
@@ -85,3 +88,24 @@ jobs:
         run: |
           nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_native_origin.py promote \
             --run "$QUALIFICATION_RUN" --attempt "$QUALIFICATION_ATTEMPT" --pr "$QUALIFICATION_PR"
+
+  deliver:
+    needs: promote
+    if: github.ref_protected && inputs.release_tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Dispatch exact ISO publication after successful signing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: python3 scripts/ci/dakota_delivery.py publish

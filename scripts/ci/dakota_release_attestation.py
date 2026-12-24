@@ -126,13 +126,34 @@ def previous_release(client, selected):
     return receipt
 
 
-def promotion_authority(client, reader, publication):
+def current_approval(reader, publication):
+    """A green historical merge cannot resurrect a withdrawn or ineligible review."""
+    from decision_controller import authority
+    from dakota_release_candidate import stamp
+
+    def api(path):
+        return get_json(path, environment=reader.env)
+
+    number = publication['qualificationPr']
+    review = authority.approval(api, REPOSITORY, number, publication['sourceRevision'])
+    pull = reader.api(f'pulls/{number}')
+    if (pull['merged'] is not True or pull['merge_commit_sha'] != publication['qualificationMerge']
+            or pull['head']['sha'] != publication['sourceRevision']
+            or stamp(review['submitted_at']) > stamp(pull['merged_at'])):
+        raise ValueError('The current Finite approval does not cover this merged candidate')
+
+
+def promotion_authority(client, reader, publication, *, activating=False):
     """Never infer first-cutover authority from a missing or inaccessible release."""
     import dakota_hardware as hardware
     import dakota_published_audit as audit
     import dakota_release_candidate as candidate
 
+    current_approval(reader, publication)
+
     def latest(channel):
+        if activating and channel == 'stable':
+            return audit.latest_pilot(client, channel, allow_missing=True, preceding=(tag, publication['releaseId']))
         return audit.latest_pilot(client, channel, allow_missing=True)
 
     channel, tag = publication['channel'], publication['tag']
@@ -168,7 +189,15 @@ def promotion_authority(client, reader, publication):
         ids = previous['producerRun'], previous['producerAttempt'], previous['qualificationPr']
         with tempfile.TemporaryDirectory() as directory:
             public = audit.origin.isolated_environment(Path(directory) / 'public')
-            audit.origin.verify_origin(previous_pin, ids, public)
+            try:
+                audit.origin.verify_origin(previous_pin, ids, public)
+            except ValueError:
+                if not activating:
+                    raise
+                # Recovery after the exact alias moved but Latest did not.
+                current = audit.qualified_pin(client, publication)
+                target = publication['producerRun'], publication['producerAttempt'], publication['qualificationPr']
+                audit.origin.verify_origin(current, target, public)
         if candidate.verify_stable_update(reader, publication, previous) is not True:
             raise ValueError('Missing verified direct update or compatible installer evidence')
         live_publication(client, previous)

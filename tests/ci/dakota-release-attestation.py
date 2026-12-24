@@ -292,6 +292,7 @@ class StableAuthorityTests(unittest.TestCase):
         self.client = Mock()
         self.latest = self.enterContext(patch.object(audit, 'latest_pilot'))
         self.rc = finite()
+        self.approval = self.enterContext(patch.object(attestation, 'current_approval'))
         self.cutover = self.enterContext(patch.object(hardware, 'verify_pass', return_value=self.rc))
         self.previous = self.enterContext(patch.object(attestation, 'read_attested_publication'))
         self.previous_pin = self.enterContext(patch.object(audit, 'qualified_pin'))
@@ -306,6 +307,12 @@ class StableAuthorityTests(unittest.TestCase):
 
     def gate(self, **changes):
         attestation.promotion_authority(self.client, self.reader, {**self.current, **changes})
+
+    def test_withdrawn_or_ineligible_reviewer_stops_even_a_valid_hardware_pass(self):
+        self.approval.side_effect = ValueError('withdrawn')
+        with self.assertRaisesRegex(ValueError, 'withdrawn'):
+            self.gate()
+        self.cutover.assert_not_called()
 
     def test_first_stable_requires_hardware_for_identical_rc_bytes_not_matching_remote_ids(self):
         self.latest.side_effect = [None, self.current_rc, None, self.current_rc]

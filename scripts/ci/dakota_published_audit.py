@@ -24,7 +24,7 @@ PIN_LIMIT = 64 * 1024
 MAX_PAGES = 10
 
 
-def latest_pilot(client, channel=None, *, allow_missing=False):
+def latest_pilot(client, channel=None, *, allow_missing=False, preceding=None):
     """GitHub orders releases by creation, which can precede publication by days."""
     releases = {key: [] for key in ('stable', 'rc', 'pilot')}
     require(channel is None or channel in releases, 'Unknown release channel')
@@ -53,6 +53,13 @@ def latest_pilot(client, channel=None, *, allow_missing=False):
     # exists, the first cutover RC takes precedence over historical pilots.
     group = channel or next((key for key, values in releases.items() if values), 'pilot')
     selected = releases[group]
+    if preceding is not None:
+        require(group == 'stable' and selected, 'No published stable to activate')
+        selected.sort(reverse=True)
+        require(selected[0][1:] == preceding and all(row[0] < selected[0][0]
+                and version(row[1]) < version(preceding[0]) for row in selected[1:]),
+                'Activation must select the unique newest stable')
+        selected = selected[1:]
     if allow_missing and not selected:
         return None
     require(selected, 'No published Finite release for ' + group)

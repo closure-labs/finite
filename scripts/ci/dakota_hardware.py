@@ -102,9 +102,11 @@ def find_issue(client, expected, published):
     return found
 
 
-def ensure_issue(client, tag):
+def ensure_issue(client, tag, *, inspected_id=None):
     """A serialized protected dispatch can recover a lost POST response by rediscovery."""
     publication, published = candidate(client, tag)
+    if inspected_id is not None and publication['releaseId'] != inspected_id:
+        raise ValueError('Hardware release changed after public verification')
     expected = ticket(publication)
     existing = find_issue(client, expected, published)
     if existing is not None:
@@ -164,7 +166,7 @@ def main():
     parser.add_argument('--tag', required=True)
     args = parser.parse_args()
     protected_dispatch()
-    number = ensure_issue(GitHubClient(REPOSITORY), args.tag)
+    number = ensure_issue(GitHubClient(REPOSITORY), args.tag, inspected_id=int(os.environ['RELEASE_ID']))
     with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
         print(f'[Record physical cutover results]({URL}/issues/{number})', file=summary)
 
