@@ -1,0 +1,102 @@
+# Review the first Finite security scan
+
+[Qualification 51487420855, attempt 1](https://github.com/closure-labs/finite/actions/runs/51487420855)
+stopped before building an ISO. At 02:32 UTC on 24 December 2026 its
+verified image had 1,274 packages, 693 matches, eight critical observations
+and no known exploited matches. None was suppressed. The eight observations
+cover four advisories. The [proposed dispositions](../sources/dakota-security.json)
+apply to this exact evidence through 6 January 2027 UTC. They expire at
+the start of 7 January. They leave the findings visible.
+
+Review the evidence below before approving the new head. If any conclusion
+cannot be supported, withhold approval and require a vendor fix or stronger
+evidence. A passing scan with the proposed dispositions cannot approve a
+release. A changed candidate must qualify again.
+
+## Verify the evidence
+
+- The [preparation job](https://github.com/closure-labs/finite/actions/runs/51487420855/job/159114793470)
+  ran on `1c7f7f169819d5d7e176481359fd6835d009189e`. It verified both vendor
+  signatures and their provenance, reconstructed the native image, checked
+  the [new importer](dakota-importer-review.md#first-finite-iso) in isolation
+  and reached the security gate.
+- Match artifact ID `17730565255`, name `finite-security-51487420855-1`,
+  size 589,453 bytes and SHA-256
+  `d62bd6270f5267ae868db5326c24cef41caa0ad2add53d08425bf0666def09d8`
+  against GitHub. Verify both file hashes in `security.json`. The native
+  manifest digest is `sha256:0aac7a9a437080171a3233e022eaada00c6c258a5fc40f79cdc143208c5d6f6d`.
+  The original Actions artifact has seven days of retention.
+- The [gate](../scripts/ci/dakota_security.py) checks the embedded image
+  manifest and configuration, package locations, scanner versions and
+  freshness of the database and advisory feeds. Replaying the original
+  scan without dispositions blocks all eight. Removing any single proposed
+  entry blocks its observation. Changing the Foundation pin blocks all eight.
+  A fresh qualification, protected queue check and signed public rescan
+  remain mandatory.
+- Compare the [earlier review](gnome-critical-triage.md#recheck-the-evidence).
+  The package versions, advisory metadata and aliases agree after excluding
+  volatile risk rankings. Syft 1.44.0 and Grype 0.112.0 agree on the locations.
+  The bytes below were independently hashed from the authenticated compressed
+  and uncompressed vendor layers. The merged Finite catalog agrees on every
+  location, layer and file hash. Git LFS moved to a different layer but its
+  file is identical. The FFmpeg and Gum layer digests also matched.
+
+| File | Layer index | SHA-256 |
+| --- | ---: | --- |
+| `/usr/bin/git-lfs` | 63 | `8a72fcb300b464ba4e67105666a418575c037844d6b8639efe8fff42489452eb` |
+| `/usr/bin/gum` | 91 | `279fb12ba05ebfec7ef77707c3874800b42acdc4d62f83d854b780d91db5e034` |
+| `/usr/lib/x86_64-linux-gnu/libavcodec.so.62.28.104` | 47 | `90f78ff3f05e089aa56f8c993fc9cb9373c5187b6a697fa7c77f474a2f285c52` |
+| `/usr/lib/x86_64-linux-gnu/libavdevice.so.62.3.104` | 47 | `3f2fa99b50e9227c7fafb216cc5cd4719b54f08bce7abd32972a3bc5180e6e0a` |
+| `/usr/lib/x86_64-linux-gnu/libavfilter.so.11.14.104` | 47 | `05accc898237748f2f22c93bc99fb45b027c4bbc8c6b176d2d7809524b270c28` |
+| `/usr/lib/x86_64-linux-gnu/libavformat.so.62.12.104` | 47 | `1500aac80981ae0a329543f0370d772105c0356156f754391406a792d2d9f348` |
+| `/usr/lib/x86_64-linux-gnu/libavutil.so.60.26.104` | 47 | `c1e6c7bd937de3dd47da0887a7640e540886542f4f6f14f143ccd171173025c3` |
+| `/usr/lib/x86_64-linux-gnu/libswresample.so.6.3.104` | 47 | `f2fdbad352308dd06744b5a0e93f0bddaff854e1230ebdcc03a7cc6f2204bebc` |
+
+## Assess the four advisories
+
+### Gum and Git LFS
+
+The [build and package review](gnome-critical-triage.md#http2-applicability-on-22-december-2026)
+applies to the identical executables above.
+
+- Two Gum observations concern GO-2026-6604 and its alias. These apply only
+  to Windows. The executable was built for Linux amd64.
+- Three Gum observations concern GO-2026-6612. The build dependency graph
+  and function table omit all three affected HTTP packages.
+- One Git LFS observation concerns GO-2026-6612. This executable uses
+  client wrappers on Go 1.27.4, which includes the standard library fix.
+  The affected server implementation requires the absent `http2legacy` tag.
+  The source and binary checks support the conclusion that the server path
+  does not execute in this build.
+
+### FFmpeg 8.1.4 on Dakota stable-20261222
+
+Both fixes are present in the pinned source. The [Dakota release inventory](https://github.com/projectbluefin/dakota/releases/download/stable-20261222/dakota.spdx.json)
+identifies FFmpeg 8.1.4 from `freedesktop-sdk.bst:components/ffmpeg.bst`.
+Its SHA-256 matched [GitHub asset metadata](https://api.github.com/repos/projectbluefin/dakota/releases/assets/923684049)
+at `25960063995607a91a6fa5fa6e49d2825c1383698b9db5c7624d48c3b1e6cadb`.
+
+[Dakota’s signed commit](https://github.com/projectbluefin/dakota/blob/547143f4a4e879af09ececf0173f1108dccd76fa/elements/freedesktop-sdk.bst#L3-L11)
+pins SDK 26.08.6. Its [component](https://gitlab.com/freedesktop-sdk/freedesktop-sdk/-/blob/c5c56bafc5ffd18a979e91622533d0b6bc1b9406/elements/components/ffmpeg.bst#L7-8)
+includes the [source pin](https://gitlab.com/freedesktop-sdk/freedesktop-sdk/-/blob/c5c56bafc5ffd18a979e91622533d0b6bc1b9406/elements/include/ffmpeg.yml#L155-161).
+GitHub verified the [signed n8.1.4 tag](https://api.github.com/repos/FFmpeg/FFmpeg/git/tags/c76d21d928d5f6e10e3c7c896ce0c29681baacff)
+targeting that exact commit, `b591b1fc0f69af869a2462963b96ef8aeeb456b6`.
+[Dakota’s only FFmpeg patch](https://github.com/projectbluefin/dakota/blob/547143f4a4e879af09ececf0173f1108dccd76fa/patches/freedesktop-sdk-dakota/0002-ffmpeg-enable-all-native-codecs.patch)
+changes the description and codec flags.
+
+| Advisory | Mainline fix | Backport | Identical Git blob at backport and release |
+| --- | --- | --- | --- |
+| [CVE-2026-135736](https://www.cve.org/CVERecord?id=CVE-2026-135736) | [24ad423](https://github.com/FFmpeg/FFmpeg/commit/24ad423d908cd595c983b6c503ddb0ee94901ba2) | [a4024c9](https://github.com/FFmpeg/FFmpeg/commit/a4024c9db1a0100bdcdd8e403a24397ec1575859) | [`6dd08dd10f80ec1c8b5f2664d42aeee2e585c89e`](https://github.com/FFmpeg/FFmpeg/blob/b591b1fc0f69af869a2462963b96ef8aeeb456b6/libavfilter/vf_deband.c) |
+| [CVE-2026-135743](https://www.cve.org/CVERecord?id=CVE-2026-135743) | [3dd257f](https://github.com/FFmpeg/FFmpeg/commit/3dd257f99b5cdc1bf38e1cadff1e34ec559c7b7c) | [572719f](https://github.com/FFmpeg/FFmpeg/commit/572719fc3d06f5c0259765cffff08b8f5fedfec9) | [`e00405995c17bbcc5fd9b6f3cf3782a82a844fc4`](https://github.com/FFmpeg/FFmpeg/blob/b591b1fc0f69af869a2462963b96ef8aeeb456b6/libavfilter/af_dynaudnorm.c) |
+
+The added and removed lines match each advisory’s mainline fix. Recheck with
+GitHub’s read-only API under `repos/FFmpeg/FFmpeg`. Resolve `git/ref/tags/n8.1.4`
+through `git/tags/{object.sha}` and check `verification.verified` and `object.sha`.
+For each backport, `compare/{backport}...{release}` should return that backport
+as `merge_base_commit.sha`. Compare each `files[].sha` from `commits/{backport}`
+with `sha` from `contents/{filename}?ref={release}`. Matching blobs show the
+patched files survived unchanged.
+
+This supports two version-only overmatches. The SDK commit signature was
+unavailable. No independent rebuild or binary attestation tied the installed
+library to those sources. Keep the findings visible.
