@@ -264,10 +264,18 @@ class Qualification(unittest.TestCase):
         self.bot = 'cl-decider[bot]'
         self.branch = 'fix/dakota-qualification/stable-example'
         self.base = 'e' * 40
+        # The PR was opened before an unrelated merge landed on main.
+        # GitHub can keep reporting the creation base even after replacing
+        # refs/pull/7/merge with a merge on the new protected main.
+        self.creation = 'f' * 40
+        self.env = dict(APP_SLUG='cl-decider', GITHUB_SHA=self.base, FINITE_REVIEW_APP_ID='5384448',
+                        GITHUB_WORKFLOW_REF=REPO + '/.github/workflows/dakota-ready.yml@refs/heads/main')
+        self.enterContext(patch.object(drafts.subprocess, 'check_output', return_value=self.base + '\n'))
+        self.graph_merge = dict(baseRef={'name': 'main', 'target': {'oid': self.base}}, potentialMergeCommit={'oid': TARGET})
         self.pull = dict(number=7, state='open', merged=False, draft=True, mergeable=True, node_id='PR_7',
                          merge_commit_sha=TARGET, user={'type': 'Bot', 'login': self.bot},
                          head=dict(sha=HEAD, repo=self.repo, ref=self.branch),
-                         base=dict(sha=self.base, repo=self.repo, ref='main'))
+                         base=dict(sha=self.creation, repo=self.repo, ref='main'))
         self.run = dict(id=123, run_attempt=2, workflow_id=447967996, path=candidate.WORKFLOW,
                         status='completed', conclusion='success', event='push', head_sha=HEAD,
                         head_branch=self.branch, head_repository=self.repo, repository=self.repo)
@@ -276,6 +284,8 @@ class Qualification(unittest.TestCase):
             'actions/runs/123/attempts/2': self.run,
             'git/commits/' + HEAD: dict(sha=HEAD, tree={'sha': '1' * 40}),
             'git/commits/' + TARGET: self.merged,
+            'git/ref/pull/7/merge': dict(ref='refs/pull/7/merge', object=dict(type='commit', sha=TARGET)),
+            'branches/main': dict(name='main', protected=True, commit=dict(sha=self.base)),
             'pulls/7': self.pull,
         }
         entries = []
@@ -378,32 +388,69 @@ class Qualification(unittest.TestCase):
             with self.assertRaises(ValueError):
                 drafts.callback(event, {**env, **fields})
 
+    def test_stale_creation_base_allows_only_an_unchanged_qualification_tree_on_callback_main(self):
+        self.assertNotEqual(self.pull['base']['sha'], self.env['GITHUB_SHA'])
+        self.assembled.append(dict(type='blob', path='README.md', mode='100644', sha=HEAD))
+        with patch.object(candidate, 'verify_package', return_value=('context', 'kit', 'receipt', 'iso')), \
+                patch.object(candidate, 'verify_evidence') as evidence:
+            self.assertEqual(drafts.inspect(self.client, self.run, self.bot, self.env), (7, TARGET, False))
+            evidence.assert_called_once()
+            self.assembled.append(dict(type='blob', path='scripts/dakota/changed', mode='100644', sha=HEAD))
+            with self.assertRaisesRegex(ValueError, 'inputs changed'):
+                drafts.inspect(self.client, self.run, self.bot, self.env)
+
+    def test_no_writer_accepts_a_stale_test_merge_or_untrusted_callback(self):
+        self.setup_inputs()
+        ref = self.api['git/ref/pull/7/merge']
+        main = self.api['branches/main']
+        changes = [(self.env, dict(GITHUB_SHA=self.creation)), (main, dict(protected=False)),
+                   (main, dict(commit={'sha': self.creation})), (main, dict(name='elsewhere')),
+                   (ref, dict(ref='refs/pull/9/merge')), (ref['object'], dict(type='tag')),
+                   (ref['object'], dict(sha=self.creation)), (self.merged, dict(sha=HEAD)),
+                   (self.merged, dict(parents=[{'sha': self.creation}, {'sha': HEAD}])),
+                   (self.merged, dict(parents=[{'sha': HEAD}, {'sha': self.base}])),
+                   (self.merged, dict(parents=[{'sha': self.base}, {'sha': TARGET}])),
+                   (self.merged, dict(parents=self.merged['parents'] + [{'sha': self.creation}]))]
+        with patch.object(drafts.subprocess, 'run') as write, patch.object(qualification, 'verify'):
+            for record, change in changes:
+                with self.subTest(change=change), patch.dict(record, change):
+                    with self.assertRaises(ValueError):
+                        drafts.inspect(self.client, self.run, self.bot, self.env)
+                    with self.assertRaises(ValueError):
+                        drafts.ready(self.client, self.run, self.bot, 7, TARGET, self.env)
+                    with patch.dict(self.pull, draft=False), self.assertRaises(ValueError):
+                        self.opt_in()
+            write.assert_not_called()
+
     def test_only_the_current_bot_draft_can_be_marked_ready(self):
         with patch.object(qualification, 'verify') as verify:
-            self.assertEqual(drafts.inspect(self.client, self.run, self.bot), (7, TARGET, False))
+            self.assertEqual(drafts.inspect(self.client, self.run, self.bot, self.env), (7, TARGET, False))
             verify.assert_called_once_with(self.client, self.pull, TARGET, self.base, (123, 2))
         with patch.object(drafts.subprocess, 'run') as write:
             for change in (dict(draft=False), dict(state='closed'), dict(head=dict(self.pull['head'], sha=TARGET)),
                            dict(user=dict(type='User', login=self.bot)), dict(user=dict(type='Bot', login='other[bot]'))):
                 with patch.dict(self.pull, change):
-                    self.assertIsNone(drafts.inspect(self.client, self.run, self.bot))
-                    drafts.ready(self.client, self.run, self.bot, 7, TARGET)
+                    self.assertIsNone(drafts.inspect(self.client, self.run, self.bot, self.env))
+                    drafts.ready(self.client, self.run, self.bot, 7, TARGET, self.env)
             for change in (dict(merge_commit_sha=HEAD), dict(mergeable=False), dict(auto_merge={'enabled': True})):
                 with patch.dict(self.pull, change), self.assertRaises(ValueError):
-                    drafts.ready(self.client, self.run, self.bot, 7, TARGET)
+                    drafts.ready(self.client, self.run, self.bot, 7, TARGET, self.env)
             with self.assertRaises(ValueError):
-                drafts.ready(self.client, dict(self.run, run_attempt=1), self.bot, 7, TARGET)
+                drafts.ready(self.client, dict(self.run, run_attempt=1), self.bot, 7, TARGET, self.env)
             write.assert_not_called()
-            result = dict(number=7, headRefOid=HEAD, state='OPEN', isDraft=False)
+            result = dict(id='PR_7', number=7, headRefOid=HEAD, state='OPEN', isDraft=False, **self.graph_merge)
             write.return_value.returncode = 0
             write.return_value.stdout = json.dumps({'data': {'markPullRequestReadyForReview': {'pullRequest': result}}})
-            drafts.ready(self.client, self.run, self.bot, 7, TARGET)
+            drafts.ready(self.client, self.run, self.bot, 7, TARGET, self.env)
             write.assert_called_once()
             self.assertIn('markPullRequestReadyForReview', write.call_args.args[0][4])
+            self.assertIn(drafts.MERGE_STATE, write.call_args.args[0][4])
             self.assertEqual(write.call_args.args[0][-1], 'id=PR_7')
-            write.return_value.stdout = write.return_value.stdout.replace(HEAD, TARGET)
-            with self.assertRaisesRegex(ValueError, 'PR state changed'):
-                drafts.ready(self.client, self.run, self.bot, 7, TARGET)
+            for before, after in ((HEAD, TARGET), (self.base, self.creation), (TARGET, HEAD)):
+                write.return_value.stdout = json.dumps(
+                    {'data': {'markPullRequestReadyForReview': {'pullRequest': result}}}).replace(before, after)
+                with self.assertRaisesRegex(ValueError, 'PR state changed'):
+                    drafts.ready(self.client, self.run, self.bot, 7, TARGET, self.env)
 
     def setup_inputs(self):
         entries = self.api['git/trees/' + '1' * 40 + '?recursive=1']['tree']
@@ -421,22 +468,18 @@ class Qualification(unittest.TestCase):
         self.pull['user']['id'] = 90
         self.pull.update(changed_files=1, commits=1)
         self.run.update(head_branch=self.branch, actor=self.pull['user'])
-        self.commit = dict(sha=HEAD, parents=[{'sha': self.base}], author=self.pull['user'], committer=self.pull['user'],
+        self.commit = dict(sha=HEAD, parents=[{'sha': self.creation}], author=self.pull['user'], committer=self.pull['user'],
                            commit=dict(tree=dict(sha='1' * 40), message='inputs: qualify Finite ' + key[:12]),
                            files=[dict(status='modified', filename='flake.lock',
                                        sha=next(e['sha'] for e in entries if e['path'] == 'flake.lock'))])
         self.api['commits/' + HEAD] = self.commit
-        self.env = dict(APP_SLUG='cl-decider', GITHUB_SHA=self.base, FINITE_REVIEW_APP_ID='5384448',
-                        GITHUB_WORKFLOW_REF=REPO + '/.github/workflows/dakota-ready.yml@refs/heads/main')
-        self.api['branches/main'] = dict(name='main', protected=True, commit=dict(sha=self.base))
         rule = json.loads((ROOT / 'automation/github/policies/main-merge-queue.json').read_text())
         self.api['rulesets/10'] = {**rule, 'id': 10}
         self.api['rules/branches/main'] = [{**r, 'ruleset_id': 10} for r in rule['rules']]
         self.graph = dict(id='PR_7', number=7, state='OPEN', isDraft=False, headRefOid=HEAD,
-                          baseRefName='main', baseRefOid=self.base, isMergeQueueEnabled=True, isInMergeQueue=False,
+                          **self.graph_merge, isMergeQueueEnabled=True, isInMergeQueue=False,
                           viewerCanEnableAutoMerge=True, viewerCanMergeAsAdmin=False, autoMergeRequest=None,
                           repository={'autoMergeAllowed': True})
-        self.enterContext(patch.object(drafts.subprocess, 'check_output', return_value=self.base + '\n'))
 
     def opt_in(self):
         drafts.opt_in(self.client, self.run, self.bot, 7, TARGET, self.env)
@@ -444,11 +487,11 @@ class Qualification(unittest.TestCase):
     def test_auto_merge_uses_only_the_exact_qualified_bot_inventory(self):
         self.setup_inputs()
         with patch.object(qualification, 'verify') as verify:
-            self.assertEqual(drafts.inspect(self.client, self.run, self.bot), (7, TARGET, True))
+            self.assertEqual(drafts.inspect(self.client, self.run, self.bot, self.env), (7, TARGET, True))
             verify.assert_called_once_with(self.client, self.pull, TARGET, self.base, (123, 2))
             verify.side_effect = ValueError('stale evidence')
             with self.assertRaisesRegex(ValueError, 'stale evidence'):
-                drafts.inspect(self.client, self.run, self.bot)
+                drafts.inspect(self.client, self.run, self.bot, self.env)
         self.pull['draft'] = False
         # The installation token cannot inspect the privileged bypass inventory.
         del self.api['rulesets/10']['bypass_actors']
@@ -463,6 +506,10 @@ class Qualification(unittest.TestCase):
             self.assertIn('query=query(', read[4])
             self.assertIn('enablePullRequestAutoMerge', write[4])
             self.assertIn('expectedHeadOid:$head', write[4])
+            for query in (read[4], write[4]):
+                self.assertNotIn('baseRefOid', query)
+                self.assertIn('baseRef { name target { oid } }', query)
+                self.assertIn('potentialMergeCommit { oid }', query)
             self.assertEqual(write[5:], ['-f', 'id=PR_7', '-f', 'head=' + HEAD])
             self.assertNotRegex(write[4], r'enqueuePullRequest|\bmergePullRequest|addPullRequestReview|bypass')
 
@@ -522,8 +569,11 @@ class Qualification(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'admin'):
                     self.opt_in()
                 graphql.assert_called_once_with(drafts.READ, 'PR_7')
-        for field in ('headRefOid', 'baseRefOid', 'baseRefName', 'id'):
-            with patch.object(drafts, 'graphql', return_value={'node': {**self.graph, field: 'other'}}) as graphql:
+        for field, value in (('headRefOid', TARGET), ('id', 'other'), ('baseRef', None),
+                             ('baseRef', {'name': 'main', 'target': {'oid': self.creation}}),
+                             ('baseRef', {'name': 'other', 'target': {'oid': self.base}}),
+                             ('potentialMergeCommit', {'oid': HEAD}), ('potentialMergeCommit', None)):
+            with patch.object(drafts, 'graphql', return_value={'node': {**self.graph, field: value}}) as graphql:
                 with self.subTest(field=field), self.assertRaises(ValueError):
                     self.opt_in()
                 graphql.assert_called_once_with(drafts.READ, 'PR_7')

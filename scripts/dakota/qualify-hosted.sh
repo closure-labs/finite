@@ -5,7 +5,7 @@ trap 'printf "Dakota qualification stopped at line %s (%s)\n" "$LINENO" "$BASH_C
 [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
 case "${GITHUB_REF:-}:${GITHUB_EVENT_NAME:-}" in
 refs/heads/fix/dakota-qualification/*:push | refs/heads/main:workflow_dispatch) ;;
-*) printf 'Finite GNOME qualification requires its same-repository hosted workflow.\n' >&2; exit 2 ;;
+*) printf 'Finite qualification requires its same-repository hosted workflow.\n' >&2; exit 2 ;;
 esac
 case "${1:-}:${2:-}:$#" in
 prepare::1 | package::1 | qualify:determinate:2 | qualify:community:2) ;;
@@ -91,16 +91,10 @@ cp -- "$evidence/iso-update-integrity.json" "$bundle/"
 cmp -- "$pilot/pilot.pem" "$work/update.pem"
 # Scan the verified, unmodified bootc manifest before committing to the ISO
 # build and the four VMs. Keep the scan outside the reusable preparation kit.
-case "$(jq -er .nativeImage sources/dakota.json)" in
-ghcr.io/closure-labs/finite)
-	printf 'security=true\n' >>"$GITHUB_OUTPUT"
-	scanner=$(nix build "${nix_args[@]}" --file lib/ci-tools.nix scanner-tools)
-	PATH="$scanner/bin:$PATH" python3 scripts/ci/dakota_security.py prepare \
-		--archive "$work/base.oci.tar" --output "$RUNNER_TEMP/finite-candidate-security"
-	;;
-ghcr.io/closure-labs/finite-gnome) ;;
-*) printf 'Unknown Finite origin.\n' >&2; exit 1 ;;
-esac
+printf 'security=true\n' >>"$GITHUB_OUTPUT"
+scanner=$(nix build "${nix_args[@]}" --file lib/ci-tools.nix scanner-tools)
+PATH="$scanner/bin:$PATH" python3 scripts/ci/dakota_security.py prepare \
+	--archive "$work/base.oci.tar" --output "$RUNNER_TEMP/finite-candidate-security"
 openssl x509 -in "$pilot/pilot.pem" -outform DER -out "$pilot/pilot.cer"
 # Package once with original modes and links. Only the installed ISO and
 # the independent UKI test runner need these bytes, never a second download.

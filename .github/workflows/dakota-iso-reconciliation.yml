@@ -1,4 +1,4 @@
-name: Publish or withdraw Finite GNOME ISO
+name: Publish or withdraw Finite ISO
 
 on:
   push:
@@ -98,7 +98,7 @@ jobs:
         with:
           client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
           private-key: ${{ secrets.DECIDER_KEY }}
-          reason: Recheck release policy, merge approval and qualification before Finite GNOME publication
+          reason: Recheck release policy, merge approval and qualification before Finite publication
           permissions: |
             actions: read
             administration: read
@@ -194,7 +194,7 @@ jobs:
         with:
           client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
           private-key: ${{ secrets.DECIDER_KEY }}
-          reason: Recheck release policy, merge approval and qualification before Finite GNOME publication
+          reason: Recheck release policy, merge approval and qualification before Finite publication
           permissions: |
             actions: read
             administration: read
@@ -288,7 +288,7 @@ jobs:
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'revoke'))
-    name: Withdraw the approved exact Finite GNOME release
+    name: Withdraw the approved exact Finite release
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     environment: release
@@ -310,7 +310,7 @@ jobs:
         with:
           client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
           private-key: ${{ secrets.DECIDER_KEY }}
-          reason: Recheck the exact approved Finite GNOME withdrawal
+          reason: Recheck the exact approved Finite withdrawal
           permissions: |
             contents: read
             pull-requests: read

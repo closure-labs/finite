@@ -12,13 +12,14 @@ can move after installation.
 
 | Booted image | Security updates and recovery |
 | --- | --- |
-| Finite GNOME pilot, `ghcr.io/closure-labs/finite-gnome@sha256:…` | The [signed origin](docs/dakota-physical-pilot.md#verify-the-gnome-origin) pins a digest. Ordinary `bootc upgrade` stays on that digest. A new pilot requires a [clean ISO installation](docs/gnome-transition.md). Include the pilot tag in reports. |
+| Finite, `ghcr.io/closure-labs/finite@sha256:…` | Check the original stable installation receipt, exact digest and [verified upgrade path](docs/finite-stable-updates.md). Only `stable` designates the canonical release. |
+| Historical GNOME pilot, `ghcr.io/closure-labs/finite-gnome@sha256:…` | The [signed origin](docs/dakota-physical-pilot.md#verify-the-gnome-origin) pins a digest. Ordinary `bootc upgrade` stays on that digest. A new pilot requires a [clean ISO installation](docs/gnome-transition.md). Include the pilot tag in reports. |
 | Vintage, `finite-vintage` or `finite-vintage-dev` in `ghcr.io/closure-labs/finite` | These tags receive no new image fixes. See [Vintage recovery](docs/installation.md#update-your-system). |
 | Native, `finite-native` or `finite-native-dev` in `ghcr.io/closure-labs/finite` | These tags receive no new image fixes. Keep [recovery media](docs/installation.md#existing-native-installations) available. |
 
 The `finite` and `latest` tags in the legacy package refer to Vintage.
 `finite-dev` refers to Vintage Dev. Moving from any legacy channel to Finite
-GNOME requires a [clean ISO installation](docs/gnome-transition.md).
+requires a [clean ISO installation](docs/gnome-transition.md).
 Never use `bootc switch` for that transition.
 
 ## What the audits cover

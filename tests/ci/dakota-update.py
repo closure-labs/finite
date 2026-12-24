@@ -71,6 +71,14 @@ class DakotaUpdate(unittest.TestCase):
         self.assertEqual(lock['xps9350']['kernelSourceSha256'], '5' * 64)
         self.assertEqual(self.refresh(), (pin, lock))
 
+    def test_reintroduced_policy_requires_review_before_refresh(self):
+        for name in ('etc/apparmor.d/bin.ping', 'etc/apparmor.d/tunables/global',
+                     'usr/lib/tmpfiles.d/snapd.conf', 'usr/bin/snap'):
+            self.write(name, b'vendor')
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'AppArmor inputs'):
+                self.refresh()
+            (self.root / name).unlink()
+
     def test_inconsistent_or_replaced_inputs_stop_the_proposal(self):
         for path in (update.CERT, 'usr/bin/bootc', 'usr/lib/os-release', self.kernel + 'initramfs.img'):
             with self.subTest(path=path):

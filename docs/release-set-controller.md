@@ -3,7 +3,7 @@
 **Historical reference.** The hosted Vintage coordinator and all recovery
 dispatches have been retired. Keep this record for interpreting existing
 evidence. Do not rerun a historical publisher. Use the
-[GNOME qualification and release procedure](ci-and-releases.md#finite-gnome-release-path)
+[GNOME qualification and release procedure](ci-and-releases.md#finite-release-path)
 for maintained images.
 
 `scripts/ci/release-set.py prepare --payload payload.json --evidence evidence.json --output release-set.json`

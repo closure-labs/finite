@@ -1,5 +1,5 @@
 #!/usr/bin/bash
-# Install the optional Finite GNOME companion on the qualified Dakota deployment.
+# Install the optional Finite companion on the qualified Dakota deployment.
 set -euo pipefail
 umask 022
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C

@@ -88,6 +88,7 @@ class Selection(unittest.TestCase):
             'experiments/dakota-foundation/uki/10-dakota-uki.toml',
             'experiments/dakota-foundation/uki/Containerfile.xps9350',
             'experiments/dakota-foundation/uki/apparmor.nix',
+            'scripts/dakota/dakota_apparmor.py', 'files/dakota/apparmor/profiles-4.1.8.json',
             'files/dakota/apparmor/10-snap-confine.conf',
             'files/dakota/apparmor/20-foundation-apparmor.toml',
             'files/dakota/apparmor/foundation-dakota-apparmor-verify',

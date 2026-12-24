@@ -17,6 +17,8 @@ import vendor_oci as oci
 import host_importer
 import native_layer
 import branding
+import verified_importer
+import dakota_apparmor
 
 
 def check_fwupd_shim(rootfs):
@@ -76,6 +78,8 @@ def verify(archive, receipt, certificate, scratch, variant):
         kernel, initrd, loader, fwupd, der = boot_inputs(rootfs)
         check_fwupd_shim(rootfs)
         branding.check_root(rootfs, selected)
+        if dakota_apparmor.needs_profiles(selected["osVersion"]):
+            dakota_apparmor.check_root(rootfs)
         if oci.sha256(initrd) != selected["nativeInitrdSha256"]:
             raise ValueError("Type 1 initramfs differs from the pinned Finite image")
         mountpoint = rootfs / "nix"
@@ -95,6 +99,11 @@ def verify(archive, receipt, certificate, scratch, variant):
                        check=True)
         for executable in (kernel, loader, fwupd):
             subprocess.run(["sbverify", "--cert", verification_certificate, executable], check=True)
+        # Only the new base uses this lock. The offline predecessor can have a
+        # different importer. Its signed manifest and boot files are checked above.
+        if variant == "base":
+            lock = json.loads((ROOT / "sources/dakota-uki-verifier.json").read_bytes())
+            verified_importer.check_root(rootfs, pin, lock)
         files = {str(path.relative_to(rootfs)): oci.sha256(path) for path in (kernel, initrd, loader)}
     if oci.sha256(archive) != archive_hash or oci.sha256(bootc) != importer_hash:
         raise ValueError("Dakota archive or importer changed during verification")

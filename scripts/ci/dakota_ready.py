@@ -84,7 +84,34 @@ def immutable_inputs(client, run, bot, pull):
     return preflight.pin(client, tree, 'sources/dakota.json').get('nativeImage') == candidate.FINITE_IMAGE
 
 
-def inspect(client, run, bot):
+def trusted_main(env):
+    main = env['GITHUB_SHA']
+    require(matches(candidate.COMMIT, main)
+            and env['GITHUB_WORKFLOW_REF'] == candidate.REPOSITORY + '/.github/workflows/dakota-ready.yml@refs/heads/main'
+            and subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True, timeout=15).strip() == main,
+            'Readiness requires the exact trusted callback checkout')
+    return main
+
+
+def live_merge(client, pull, target, main):
+    # REST base.sha and GraphQL baseRefOid can still name the creation base
+    # after main advances. The live test merge must join protected callback
+    # main and this exact push, in that order. Never retarget a writer.
+    require(matches(candidate.COMMIT, target) and pull['merge_commit_sha'] == target,
+            'Draft merge changed since qualification verification')
+    commit = client.api('git/commits/' + target)
+    require(commit['sha'] == target and [p['sha'] for p in commit['parents']] == [main, pull['head']['sha']],
+            'Test merge does not join callback main and the exact qualification head')
+    ref = f"pull/{pull['number']}/merge"
+    merge = client.api('git/ref/' + ref)
+    require(merge.get('ref') == 'refs/' + ref and merge['object']['type'] == 'commit'
+            and merge['object']['sha'] == target, 'PR test merge ref changed')
+    branch = client.api('branches/main')
+    require(branch.get('name') == 'main' and branch.get('protected') is True
+            and branch['commit']['sha'] == main, 'Protected main moved after the qualification callback')
+
+
+def inspect(client, run, bot, env):
     query = urlencode(dict(state='open', base='main', head='closure-labs:' + run['head_branch'], per_page=2))
     pulls = client.api('pulls?' + query)
     require(isinstance(pulls, list) and len(pulls) <= 1, 'Ambiguous qualification draft')
@@ -96,11 +123,21 @@ def inspect(client, run, bot):
     if not pull:
         return None
     target = pull['merge_commit_sha']
-    preflight.verify(client, pull, target, pull['base']['sha'], (run['id'], run['run_attempt']))
+    main = trusted_main(env)
+    preflight.verify(client, pull, target, main, (run['id'], run['run_attempt']))
+    live_merge(client, pull, target, main)
     return number, target, immutable_inputs(client, run, bot, pull)
 
 
-def ready(client, run, bot, number, target):
+MERGE_STATE = 'baseRef { name target { oid } } potentialMergeCommit { oid }'
+
+
+def exact_merge(value, main, target):
+    return (value.get('baseRef') == {'name': 'main', 'target': {'oid': main}}
+            and value.get('potentialMergeCommit') == {'oid': target})
+
+
+def ready(client, run, bot, number, target, env):
     # The writer consumes only the verified number and commit. It never reads
     # candidate archives or executes files from the candidate checkout.
     require(type(number) is int and number > 0 and matches(candidate.COMMIT, target),
@@ -110,28 +147,28 @@ def ready(client, run, bot, number, target):
     pull = current_draft(client, number, run, bot)
     if not pull:
         return
-    require(pull['merge_commit_sha'] == target and matches(r'[A-Za-z0-9_=-]+', pull['node_id']),
-            'Draft merge changed since qualification verification')
+    require(matches(r'[A-Za-z0-9_=-]+', pull['node_id']), 'Invalid PR node')
+    main = trusted_main(env)
+    live_merge(client, pull, target, main)
     # This GitHub mutation has no expectedHeadOid. Check both sides of the
     # mutation. The independent merge-group gate always rechecks the live head.
     query = ('mutation($id: ID!) { markPullRequestReadyForReview(input:{pullRequestId:$id}) '
-             '{ pullRequest { number headRefOid state isDraft } } }')
+             '{ pullRequest { id number headRefOid state isDraft ' + MERGE_STATE + ' } } }')
     result = subprocess.run(['gh', 'api', 'graphql', '-f', 'query=' + query, '-f', 'id=' + pull['node_id']],
                             capture_output=True, timeout=60)
     require(result.returncode == 0, 'Could not mark qualification PR ready for human review')
     response = json.loads(result.stdout)
-    require(not response.get('errors') and response['data']['markPullRequestReadyForReview']['pullRequest'] ==
-            {'number': number, 'headRefOid': run['head_sha'], 'state': 'OPEN', 'isDraft': False},
+    require(not response.get('errors'), 'GitHub could not confirm readiness')
+    value = response['data']['markPullRequestReadyForReview']['pullRequest']
+    require(value['id'] == pull['node_id'] and value['number'] == number and value['headRefOid'] == run['head_sha']
+            and value['state'] == 'OPEN' and value['isDraft'] is False and exact_merge(value, main, target),
             'PR state changed while marking it ready. Inspect the current head and requalify before queueing.')
     print(f'PR #{number} is ready for human review at {run["head_sha"]}.')
     return True
 
 
-def protected_queue(client, main, app_id):
+def protected_queue(client, app_id):
     """Native review count is zero. Both integration-bound checks are essential."""
-    branch = client.api('branches/main')
-    require(branch.get('name') == 'main' and branch.get('protected') is True
-            and branch['commit']['sha'] == main, 'Protected main moved after the qualification callback')
     rules = client.api('rules/branches/main')
     queues = [rule for rule in rules if rule['type'] == 'merge_queue']
     require(len(queues) == 1 and matches(r'[1-9][0-9]*', app_id), 'Unknown main queue or review App')
@@ -159,8 +196,8 @@ def protected_queue(client, main, app_id):
             'Required CI or maintainer authority check is missing or bound to another App')
 
 
-STATE = ('id number state isDraft headRefOid baseRefOid baseRefName isInMergeQueue '
-         'autoMergeRequest { enabledBy { login } }')
+STATE = ('id number state isDraft headRefOid isInMergeQueue '
+         'autoMergeRequest { enabledBy { login } } ' + MERGE_STATE)
 READ = ('query($id: ID!) { node(id:$id) { ... on PullRequest { ' + STATE +
         ' isMergeQueueEnabled viewerCanEnableAutoMerge viewerCanMergeAsAdmin repository { autoMergeAllowed } } } }')
 ENABLE = ('mutation($id: ID!, $head: GitObjectID!) { enablePullRequestAutoMerge(input:{'
@@ -182,12 +219,9 @@ def graphql(query, node, head=None):
 
 def opt_in(client, run, bot, number, target, env):
     """This job has no approval or direct merge operation, even on a race."""
-    main, head = env['GITHUB_SHA'], run['head_sha']
+    main, head = trusted_main(env), run['head_sha']
     require(type(number) is int and number > 0 and matches(candidate.COMMIT, target)
-            and matches(candidate.COMMIT, main) and bot == env['APP_SLUG'] + '[bot]'
-            and env['GITHUB_WORKFLOW_REF'] == candidate.REPOSITORY + '/.github/workflows/dakota-ready.yml@refs/heads/main'
-            and subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True, timeout=15).strip() == main,
-            'Queue requires the exact trusted callback checkout and Decider identity')
+            and bot == env['APP_SLUG'] + '[bot]', 'Queue requires an exact target and Decider identity')
     pull = client.api(f'pulls/{number}')
     if pull.get('merged') is True and pull['head']['sha'] == head:
         print('The reviewed head already merged. No action.')
@@ -195,21 +229,22 @@ def opt_in(client, run, bot, number, target, env):
     preflight.check_pull(pull, head, run['head_branch'])
     node = pull['node_id']
     require(pull['number'] == number and matches(r'[A-Za-z0-9_=-]+', node)
-            and pull['base']['sha'] == main and pull['draft'] is False
+            and pull['draft'] is False
             and pull.get('mergeable') is True and pull['merge_commit_sha'] == target,
             'PR changed after qualification verification')
     if pull.get('auto_merge'):
         print('Auto-merge is already requested. Leaving it unchanged.')
         return
     require(immutable_inputs(client, run, bot, pull), 'Only canonical Finite inputs can opt into auto-merge')
-    protected_queue(client, main, env['FINITE_REVIEW_APP_ID'])
+    protected_queue(client, env['FINITE_REVIEW_APP_ID'])
     require(preflight.push(client, head, run['head_branch']) == (run['id'], run['run_attempt']),
             'Qualification changed before auto-merge')
+    live_merge(client, pull, target, main)
 
     def exact(value):
         require(isinstance(value, dict) and value.get('id') == node and value.get('number') == number
                 and value.get('headRefOid') == head and value.get('state') == 'OPEN' and value.get('isDraft') is False
-                and value.get('baseRefName') == 'main' and value.get('baseRefOid') == main,
+                and exact_merge(value, main, target),
                 'PR head or base changed while requesting auto-merge')
         return value
 
@@ -249,7 +284,7 @@ def main():
     bot = os.environ['FINITE_REVIEW_BOT_LOGIN']
     client = preflight.Reader(get_json)
     if sys.argv[1:] == ['verify']:
-        verified = inspect(client, run, bot)
+        verified = inspect(client, run, bot, os.environ)
         if verified:
             number, target, eligible = verified
             with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
@@ -257,7 +292,7 @@ def main():
         else:
             print('No current automated qualification draft for this push.')
     elif sys.argv[1:] == ['ready']:
-        if ready(client, run, bot, int(os.environ['VERIFIED_PR']), os.environ['VERIFIED_TARGET']):
+        if ready(client, run, bot, int(os.environ['VERIFIED_PR']), os.environ['VERIFIED_TARGET'], os.environ):
             with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
                 print('requested=true', file=output)
     elif sys.argv[1:] == ['queue']:

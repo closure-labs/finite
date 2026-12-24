@@ -82,7 +82,9 @@ def check_boot_files(root, lock, work, sealed=False):
         if path.resolve() != path or not path.is_file() or oci.sha256(path) != digest:
             raise ValueError('Boot input differs from the pinned Dakota image: ' + relative)
     import branding
+    import dakota_apparmor
     branding.check_root(root, source_pin())
+    dakota_apparmor.check_root(root)
     path = root / CERT
     production = ROOT / json.loads((ROOT / 'sources/boot-signing.json').read_text())['certificate']
     if (path.resolve() != path or not path.is_file() or path.stat().st_size != production.stat().st_size

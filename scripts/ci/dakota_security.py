@@ -1,5 +1,6 @@
 """Admission checks for the canonical Finite OCI. Never authorize a historical pilot."""
 import argparse
+from base64 import b64decode
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -52,29 +53,47 @@ def dispositions(policy, now):
     return reviewed
 
 
+def location_key(row):
+    if isinstance(row, dict) and matches(candidate.DIGEST, row.get('layerID')) and triage.text(row.get('path')):
+        return row['layerID'], row['path']
+    return None
+
+
 def file_hashes(document):
+    # indexed_packages has authenticated these embedded config bytes against
+    # the pinned manifest. Syft layer IDs are uncompressed OCI diff IDs.
+    config = object_json(b64decode(document['source']['metadata']['config'], validate=True))
+    root = config.get('rootfs')
+    layers = root.get('diff_ids') if isinstance(root, dict) and root.get('type') == 'layers' else None
+    if not isinstance(layers, list) or not layers or not all(matches(candidate.DIGEST, item) for item in layers):
+        return {}
+    trusted = set(layers)
     result = {}
-    for file in document.get('files', []):
-        location = file['location']
-        key = location['layerID'], location['path']
+    for file in document.get('files') or []:
+        key = location_key(file.get('location'))
+        if not key or key[0] not in trusted:
+            continue
         digests = [d['value'] for d in (file.get('digests') or []) if d['algorithm'] == 'sha256']
         require(key not in result and len(digests) <= 1, 'Ambiguous Syft file evidence')
         result[key] = digests[0] if digests else None
     return result
 
 
+def locations(artifact):
+    rows = artifact.get('locations')
+    keys = [location_key(row) for row in rows] if isinstance(rows, list) else []
+    return keys if all(keys) else []
+
+
 def fingerprint(inputs, package, match, files):
-    # A package ID or an advisory ID alone never establishes applicability.
-    locations = package.get('locations')
-    if not locations or not package.get('metadata'):
+    # Compare the two inventories as sets, preserving the original Syft order
+    # in the fingerprint so valid evidence keeps its existing identity.
+    paths = locations(package)
+    if not paths or not package.get('metadata') or set(paths) != set(locations(match['artifact'])):
         return None
-    hashes = []
-    for location in locations:
-        layer, path = location['layerID'], location['path']
-        digest = files.get((layer, path))
-        if not matches(candidate.DIGEST, layer) or not triage.text(path) or not matches(candidate.SHA, digest):
-            return None
-        hashes.append(digest)
+    hashes = [files.get(key) for key in paths]
+    if not all(matches(candidate.SHA, digest) for digest in hashes):
+        return None
     # EPSS and aggregate risk are volatile rankings. A change in actual
     # advisory evidence (including aliases, severity or KEV) invalidates review.
     def advisory(entry):
@@ -92,6 +111,7 @@ def assess(sbom, scan, pin, foundation, policy, now):
     require(sbom['source']['type'] == 'image' and sbom['source']['metadata']['manifestDigest'] == digest,
             'Syft source differs from the canonical Finite origin')
     index = triage.indexed_packages(sbom, digest)
+    require(triage.text(sbom['descriptor'].get('version')), 'Missing Syft version')
     descriptor = scan['descriptor']
     triage.fresh(descriptor['timestamp'], now, 24)
     scanned = datetime.fromisoformat(descriptor['timestamp'])
@@ -104,7 +124,7 @@ def assess(sbom, scan, pin, foundation, policy, now):
     reviewed = dispositions(policy, now)
     packages = {item['id']: item for item in sbom['artifacts']}
     files = file_hashes(sbom)
-    component_inputs = {'pins': inputs, 'syft': sbom['descriptor'].get('version'), 'grype': descriptor['version']}
+    component_inputs = {'pins': inputs, 'syft': sbom['descriptor']['version'], 'grype': descriptor['version']}
     evidence = []
     critical = exploited = 0
     for match in scan['matches'] + scan.get('ignoredMatches', []):

@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import branding
+import dakota_apparmor
 import vendor_oci as oci
 from dakota_uki import check_apparmor
 from native_oci import CONFIG, LAYER, blob_name, descriptor
@@ -104,13 +105,20 @@ def check_live_entry(path):
         raise ValueError("Expected the vendor kernel lockdown setting")
 
 
-def write_layer(tar, files):
+def write_layer(tar, files, *, restore_profiles=False):
     """Install AppArmor, the mount, fwupd shim link and branding."""
     if MOUNT.is_symlink() or not MOUNT.is_file():
         raise ValueError("Expected the reviewed native nix.mount unit")
     # Give composefs the new directories before their children. Preserve
     # the vendor's existing bootc/kargs.d and systemd directory metadata.
-    directories = ["nix", f"{SYSTEM}/apparmor.service.d"]
+    directories = ["nix"]
+    policies = {}
+    if restore_profiles:
+        policies = dakota_apparmor.profiles()
+        directories.extend(sorted({str(parent) for name in policies for parent in PurePosixPath(name).parents
+                                   if str(parent).startswith("etc/apparmor.d")}))
+    else:
+        directories.append(f"{SYSTEM}/apparmor.service.d")
     if "usr/share/finite/branding/finite.png" in files:
         directories.extend(("usr/share/finite", "usr/share/finite/branding"))
     for name in directories:
@@ -133,6 +141,10 @@ def write_layer(tar, files):
     if not all(isinstance(name, str) for name in files):
         raise ValueError("Invalid native branding path")
     security = apparmor_files()
+    if restore_profiles:
+        del security[f"{SYSTEM}/apparmor.service.d/10-snap-confine.conf"]
+        verifier = "usr/libexec/foundation-dakota-apparmor-verify"
+        security[verifier] = dakota_apparmor.verifier(security[verifier].decode()).encode()
     names = {unit, *links, *files, *security}
     if any(str(parent) in names for name in names for parent in PurePosixPath(name).parents):
         raise ValueError("Conflicting native branding paths")
@@ -145,6 +157,8 @@ def write_layer(tar, files):
                 or not isinstance(content, bytes) or not content):
             raise ValueError("Invalid native branding entry")
         add(tar, name, len(content), io.BytesIO(content))
+    for name, content in policies.items():
+        add(tar, name, len(content), io.BytesIO(content))
     for name, content in security.items():
         add(tar, name, len(content), io.BytesIO(content), mode=APPARMOR_FILES[name])
 
@@ -154,7 +168,10 @@ def derive(manifest, config, source_digest, branded_files=None):
     writer = LayerWriter()
     with tarfile.open(fileobj=writer, mode="w|", bufsize=writer.BLOCK, copybufsize=writer.BLOCK,
                       format=tarfile.USTAR_FORMAT) as tar:
-        write_layer(tar, {} if branded_files is None else branded_files)
+        # Use the signed image version, independent of base vs rollback role.
+        version = config["config"]["Labels"].get("org.opencontainers.image.version", "")
+        write_layer(tar, {} if branded_files is None else branded_files,
+                    restore_profiles=bool(version) and dakota_apparmor.needs_profiles(version))
     layer = writer.finish()
     layer_desc = descriptor(layer, LAYER + "+gzip")
     diff_id = "sha256:" + writer.digest.hexdigest()
@@ -190,6 +207,8 @@ def source_and_delta(image, pin, variant, *, derived):
     """Check immutable source identity, then enforce the independent result pin."""
     if variant not in ("base", "update") or pin.get("schema") != 1:
         raise ValueError("Expected a Dakota base or update pin")
+    if pin.get("nativeImage") != "ghcr.io/closure-labs/finite":
+        raise ValueError("Expected the canonical Finite image")
     selected = pin if variant == "base" else pin["update"]
     source = {"mediaType": oci.MANIFEST, "digest": selected["digest"]}
     if image.index["manifests"][0]["digest"] != selected["nativeDigest" if derived else "digest"]:
@@ -205,6 +224,7 @@ def source_and_delta(image, pin, variant, *, derived):
             or vendor["config"]["mediaType"] != CONFIG or config["rootfs"]["type"] != "layers"
             or len(config["rootfs"]["diff_ids"]) != len(vendor["layers"])
             or config.get("os") != "linux" or config.get("architecture") != "amd64"
+            or ("osVersion" in selected and labels.get("org.opencontainers.image.version") != selected["osVersion"])
             or labels.get("containers.bootc") != "1"
             or labels.get("org.opencontainers.image.source") != pin["repository"]
             or labels.get("org.opencontainers.image.revision") != selected["revision"]):

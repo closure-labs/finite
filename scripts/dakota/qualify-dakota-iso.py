@@ -62,7 +62,8 @@ BOOT_STAGES = frozenset((
     "service-started", "observer-started", "secure-boot-verified", "first-boot-services-verified",
     "installed-entry-verified", "encrypted-root-verified", "observer-passed", "nix-first-boot-verified",
     "nix-accounts-ready", "nix-users-verified", "nix-witness-verified",
-    "nix-runtime-check", "nix-daemon-verified", "receipt-ready",
+    "nix-runtime-check", "nix-daemon-verified", "archive-verified", "forward-slot-verified",
+    "forward-slot-cleared", "switch-started", "switch-staged", "receipt-ready",
 ))
 BOOT_STAGE = re.compile(rb"(?m)^FINITE_DAKOTA_BOOT_STAGE ([a-z-]{1,40})\r?$")
 EFI_READER_FAILURE = re.compile(rb"(?m)^FINITE_DAKOTA_BOOT_EFI (unavailable|malformed)\r?$")
@@ -606,6 +607,15 @@ def lifecycle(work, finite):
         (saved / "tpm").rename(state)
 
 
+def forward_guard(stage, base):
+    """Authorize the single disposable fork using the already verified stage receipt."""
+    return json.dumps({
+        "candidate": stage["manifestDigest"], "candidateRoot": stage["rootVerity"],
+        "prior": stage["stagedManifestDigest"], "priorRoot": stage["stagedRootVerity"],
+        "archive": base["archiveSha256"],
+    })
+
+
 def qualify(args, work):
     if ISO["available_mib"]() < MEMORY_MIB + ISO["RESERVE_MIB"]:
         raise RuntimeError("Host lacks memory for the Dakota ISO plus its reserves")
@@ -698,13 +708,15 @@ def qualify(args, work):
         phase_work = boots / phase
         phase_work.mkdir()
         command = qemu("Finite Dakota Qualification", f"finite-dakota-iso-{phase}")
+        extras = {"finite-dakota-observer": (HERE / "qualify-dakota-iso-guest.sh").read_text(),
+                  "finite-dakota-home.gz": (HERE / "qualify-iso-home.sh").read_text(),
+                  "finite-foundation-revision": revision}
+        if phase == "forward-stage":
+            extras["finite-forward-fork"] = forward_guard(receipts["stage"], base)
         command.extend(credentials(
             (HERE / "qualify-iso-phase.sh").read_text(),
             f"/usr/bin/bash %d/finite-dakota-qa {phase} {args.provider} {pin['nativeImage']}",
-            {"finite-dakota-observer": (HERE / "qualify-dakota-iso-guest.sh").read_text(),
-             "finite-dakota-home.gz": (HERE / "qualify-iso-home.sh").read_text(),
-             "finite-foundation-revision": revision},
-            stock_installed=True, graphical=phase == "begin",
+            extras, stock_installed=True, graphical=phase == "begin",
         ))
         if phase == "begin":
             command.extend(console["devices"]())
