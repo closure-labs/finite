@@ -16,7 +16,6 @@ import sys
 import unittest
 import warnings
 import zipfile
-import yaml
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -611,32 +610,6 @@ class Qualification(unittest.TestCase):
         directory_link.symlink_to(self.directory, target_is_directory=True)
         with self.assertRaises(ValueError): diagnostic.write(directory_link / 'new.json', self.profile, self.previous, 'miss')
 
-    def test_predecessor_diagnostics_retained_with_failed_native_phase(self):
-        workflow = yaml.safe_load((ROOT / '.github/workflows/qualification.yml').read_text())
-        retain = next(s for s in workflow['jobs']['phase']['steps'] if s.get('name') == 'Save phase evidence')
-        self.assertEqual(retain['if'], 'always()')
-        self.assertIn('.bluebuild/*-predecessor-reuse.json', retain['with']['path'].splitlines())
-        self.assertIn('--diagnostics ".bluebuild/$PROFILE-predecessor-reuse.json"',
-                      (ROOT / 'scripts/bluebuild/qualify.sh').read_text())
-
-    def test_only_the_installer_phase_can_write_packages(self):
-        workflow = yaml.safe_load((ROOT / '.github/workflows/qualification.yml').read_text())
-        effective = {name: job.get('permissions', workflow['permissions'])
-                     for name, job in workflow['jobs'].items()}
-        self.assertEqual([name for name, permissions in effective.items() if permissions.get('packages') == 'write'],
-                         ['phase'])
-        reader = {'contents': 'read', 'actions': 'read', 'packages': 'read'}
-        for job in ('prepare', 'functional'):
-            self.assertEqual(effective[job], reader)
-
-        publisher = yaml.safe_load((ROOT / '.github/workflows/publication.yml').read_text())['jobs']
-        self.assertEqual(publisher['qualification']['permissions'], {**reader, 'packages': 'write'})
-        workflow_call = workflow.get('on', workflow.get(True))['workflow_call']
-        self.assertEqual(workflow_call['outputs']['evidence']['value'], '${{ jobs.functional.outputs.evidence }}')
-        download = next(step for step in publisher['promote']['steps']
-                        if step.get('name') == 'Download candidate and qualification evidence')
-        self.assertEqual(download['env']['QUALIFICATION_ARTIFACT'], '${{ needs.qualification.outputs.evidence }}')
-
     def test_predecessor_diagnostics_cli_preserves_hit_miss_and_integrity_error(self):
         from contextlib import redirect_stdout, redirect_stderr
         for error, expected, outcome in ((None, 0, 'hit'),
@@ -1138,23 +1111,6 @@ class LazyReuse(unittest.TestCase):
         self.assertEqual(value['sourceRevision'], self.fixture.source)
         r.qualification.desktop.verify(self.output, value)
 
-    def test_workflow_only_reports_reuse_after_full_checker_success(self):
-        workflow = yaml.safe_load((ROOT / '.github/workflows/qualification.yml').read_text())
-        step = next(item for item in workflow['jobs']['prepare']['steps'] if item.get('id') == 'reuse')
-        tool = self.fixture.directory / 'python3'
-        tool.write_text('#!/bin/sh\nexit "$TEST_STATUS"\n')
-        tool.chmod(0o755)
-        output = self.fixture.directory / 'github-output'
-        for status in (0, 2, 3):
-            output.unlink(missing_ok=True)
-            result = subprocess.run(['bash', '-e', '-c', step['run']],
-                env={**os.environ, 'PROFILE': 'finite', 'GITHUB_OUTPUT': str(output),
-                     'TEST_STATUS': str(status), 'PATH': str(tool.parent) + os.pathsep + os.environ['PATH']},
-                check=False, capture_output=True, text=True)
-            self.assertEqual(result.returncode, 2 if status == 2 else 0)
-            self.assertEqual(output.read_text().splitlines(),
-                             ['reused=false', 'reused=true'] if status == 0 else ['reused=false'])
-
     def test_lazy_tools_use_original_smoke_identity_and_pinned_context_interpreter(self):
         before = dict(os.environ)
         env = {**before, 'PATH': '/fixture/bin:' + before['PATH'],
@@ -1280,49 +1236,6 @@ source "$1" "$2"
                 with self.subTest(compression=compression),patch.dict(os.environ,FINITE_INSTALLER_COMPRESSION=compression),self.assertRaises(ValueError):
                     q.context()
 
-    def test_functional_job_is_required_and_preserves_native_producer_contract(self):
-        workflow = yaml.safe_load((ROOT / '.github/workflows/qualification.yml').read_text())
-        functional = workflow['jobs']['functional']
-        self.assertEqual(functional['needs'], ['prepare', 'phase'])
-        self.assertEqual(functional['name'], 'aggregate')
-        self.assertIn("needs.phase.result == 'success'", functional['if'])
-        self.assertNotIn('continue-on-error', functional)
-        step = next(step for step in functional['steps'] if 'collect-qualification.py' in step.get('run', ''))
-        self.assertNotIn('continue-on-error', step)
-        self.assertIn('qualification-context.py aggregate', step['run'])
-        self.assertEqual(workflow['jobs']['phase']['env']['FINITE_SEPARATE_FUNCTIONAL'], True)
-        call = workflow.get('on', workflow.get(True))['workflow_call']
-        self.assertEqual(call['outputs']['evidence']['value'], '${{ jobs.functional.outputs.evidence }}')
-
-    def test_workflow_is_production_only_with_distinct_cache_gates(self):
-        workflow = yaml.safe_load((ROOT / '.github/workflows/qualification.yml').read_text())
-        call = workflow.get('on', workflow.get(True))['workflow_call']
-        for archived in ('validation_only', 'installer_benchmark', 'installer_compression'):
-            self.assertNotIn(archived, call['inputs'])
-        text = (ROOT / '.github/workflows/qualification.yml').read_text()
-        for archived in ('FINITE_VALIDATION_ONLY', 'FINITE_INSTALLER_BENCHMARK', 'FINITE_INSTALLER_COMPRESSION',
-                         'benchmark-controls.py', 'benchmark-image-tools.yml', 'qualification-diagnostic'):
-            self.assertNotIn(archived, text)
-        for name in ('prepare','functional'):
-            setup = next(step for step in workflow['jobs'][name]['steps'] if step.get('uses') == '$/.github/actions/setup-nix')
-            self.assertNotIn('if', setup)
-        retention = next(step for step in workflow['jobs']['functional']['steps'] if step.get('name') == 'Save qualification evidence')
-        self.assertEqual(retention['with']['retention-days'], 90)
-        prepare = workflow['jobs']['prepare']
-        self.assertIn("github.ref == 'refs/heads/main'", prepare['if'])
-        reuse = next(step for step in prepare['steps'] if step.get('id') == 'reuse')
-        self.assertIn("env.FINITE_QUALIFICATION_REUSE == 'true'", reuse['if'])
-        self.assertIn('!inputs.force_qualification', reuse['if'])
-        phase = workflow['jobs']['phase']
-        self.assertIs(phase['strategy']['fail-fast'], False)
-        preserved = next(step for step in phase['steps'] if step.get('name') == 'Preserve pristine qualified candidate ISO for the pilot')
-        self.assertIn("steps.acceptance.outputs.functional_passed == 'true'", preserved['if'])
-        self.assertIn("contains(format(',{0},', env.FINITE_QUALIFIED_ISO_CHANNELS), format(',{0},', inputs.channel))", preserved['if'])
-        for job, prefix in [('phase', 'qualification-phase-'), ('functional', 'qualification-')]:
-            upload = next(step for step in workflow['jobs'][job]['steps']
-                          if step.get('name') == ('Save phase evidence' if job == 'phase' else 'Save qualification evidence'))
-            self.assertTrue(upload['with']['name'].startswith(prefix))
-
 
 class IsoScope(unittest.TestCase):
     def env(self, selector='finite', enabled='true'):
@@ -1411,38 +1324,6 @@ probe() {
                 self.assertEqual(records[0]['stage'], 'predecessor-iso-reuse')
                 self.assertEqual(records[0]['status'], status)
                 self.assertGreaterEqual(records[0]['seconds'], 0)
-
-
-class StageTelemetry(unittest.TestCase):
-    def test_outcome_retains_distinct_phase_timings_in_both_artifact_paths(self):
-        workflow = yaml.safe_load((ROOT / '.github/workflows/qualification.yml').read_text())
-        step = next(s for s in workflow['jobs']['phase']['steps'] if s.get('name') == 'Record phase outcome')
-        for job, name in [('phase', 'Save phase evidence'), ('functional', 'Save qualification evidence')]:
-            upload = next(s for s in workflow['jobs'][job]['steps'] if s.get('name') == name)
-            self.assertIn('.bluebuild/*-stages.jsonl', upload['with']['path'].splitlines())
-        with tempfile.TemporaryDirectory() as temporary:
-            directory = Path(temporary)
-            evidence = directory / '.bluebuild'
-            evidence.mkdir()
-            records = {}
-            for phase, status in [('fresh', 0), ('upgrade', 3)]:
-                record = {'stage': 'iso-generation' if phase == 'fresh' else 'predecessor-iso-reuse',
-                          'seconds': 42, 'status': status}
-                records[phase] = record
-                (evidence / 'bluefin-next-timings.jsonl').write_text(json.dumps(record) + '\n')
-                env = dict(os.environ, PROFILE='bluefin-next', PHASE=phase, OUTCOME='success',
-                           GITHUB_STEP_SUMMARY=str(directory / 'summary'))
-                result = subprocess.run(['bash', '-e', '-c', step['run']], cwd=directory, env=env,
-                                        capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0, result.stderr)
-            for phase, record in records.items():
-                retained = evidence / ('bluefin-next-' + phase + '-stages.jsonl')
-                self.assertEqual(json.loads(retained.read_text()), record)
-            (evidence / 'bluefin-next-timings.jsonl').unlink()
-            env['OUTCOME'] = 'failure'
-            result = subprocess.run(['bash', '-e', '-c', step['run']], cwd=directory, env=env,
-                                    capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class BootBudget(unittest.TestCase):

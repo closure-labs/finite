@@ -1059,6 +1059,9 @@ class DeterministicIdentity(unittest.TestCase):
             shutil.copytree(ROOT / directory, self.root / directory,
                             ignore=shutil.ignore_patterns('payload', '__pycache__', '*.pyc', '*.pyo'))
         shutil.copy2(ROOT / 'cosign.pub', self.root / 'cosign.pub')
+        # Historical identity tests require a producer, absent from current CI.
+        for workflow in ('image', 'publication'):
+            (self.root / '.github/workflows' / (workflow + '.yml')).write_text('fixture\n')
 
     def identity(self, profile='finite'):
         return identity_module.identity(profile, self.root, '/nix/store/fixture.drv')

@@ -145,40 +145,9 @@ class Premerge(unittest.TestCase):
                         {'image': 'ghcr.io/closure-labs/finite@sha256:' + 'b' * 64}):
             with self.assertRaises(ValueError): validate_context({**receipt, **changes}, env)
 
-    def test_diagnostic_image_is_manual_and_has_read_only_permissions(self):
-        build = workflow('build')
-        images = build['jobs']['images']
-        self.assertIn("github.event_name == 'workflow_dispatch'", images['if'])
-        self.assertIn("github.ref != 'refs/heads/main'", images['if'])
-        self.assertIn('inputs.qualify', images['with']['vm_validation'])
-        self.assertIn("github.repository == 'closure-labs/finite'", images['with']['vm_validation'])
-        self.assertIn("startsWith(github.ref, 'refs/heads/')", images['with']['vm_validation'])
-        self.assertNotIn('inputs.target == matrix.channel', images['with']['vm_validation'])
-        for target, channel in (('finite-vintage', 'finite'), ('finite-vintage-dev', 'finite-dev')):
-            self.assertIn(f"(inputs.target == '{target}' && matrix.channel == '{channel}')", images['with']['vm_validation'])
-        self.assertFalse(images['with']['publish'])
-        self.assertNotIn('secrets', images)
-        self.assertEqual(images['permissions'], {'contents': 'read', 'pull-requests': 'read', 'packages': 'read', 'actions': 'read'})
-        image = workflow('image')
-        self.assertNotIn('gnome_wayland', build[True]['workflow_dispatch']['inputs'])
-        self.assertNotIn('gnome_wayland', images['with'])
-        self.assertNotIn('gnome_wayland', image[True]['workflow_call']['inputs'])
-        steps = image['jobs']['build']['steps']
-        diagnostic = next(step for step in steps if step.get('name') == 'Validate diagnostic boundary')
-        self.assertEqual(diagnostic['if'], 'inputs.diagnostic_security')
-        kvm = next(step for step in steps if step.get('name', '').startswith('Verify KVM'))
-        vm = next(step for step in steps if step.get('name', '').startswith('Boot the exact local'))
-        self.assertEqual(kvm['if'], 'inputs.vm_validation && !inputs.publish')
-        self.assertIn('timeout 20s python3 scripts/ci/vm-host.py', kvm['run'])
-        self.assertLess(steps.index(kvm), next(i for i, step in enumerate(steps) if step.get('name') == 'Build with BlueBuild'))
-        self.assertEqual(vm['if'], 'inputs.vm_validation && !inputs.publish')
-        self.assertEqual(vm['run'], 'bash scripts/bluebuild/local-vm.sh "$PROFILE"')
-        self.assertLess(steps.index(vm), next(i for i, step in enumerate(steps) if step.get('name') == 'Save build evidence'))
-
     def test_release_and_health_keep_human_boundaries(self):
         self.assertNotIn('prepare-release', workflow('build')['jobs'])
-        self.assertIn('needs.impact.outputs.proposal == inputs.proposal_hash', workflow('build')['jobs']['release-prepare']['if'])
-        self.assertEqual(workflow('build')['jobs']['release-sign']['environment'], 'release')
+        self.assertFalse(any(name.startswith('release-') for name in workflow('build')['jobs']))
         jobs = workflow('delivery-health')['jobs']
         health = jobs['reconcile']['steps']
         self.assertNotIn('release-next-development', workflow('build')['jobs'])

@@ -34,32 +34,6 @@ def action_allowed(action, selected):
             or any(fnmatch.fnmatchcase(action, pattern) for pattern in selected['patterns_allowed']))
 
 
-def image_timeout(value, event, profile, vm_validation, publish):
-    """Interpret only the reviewed bounded profile expression, never eval YAML."""
-    if (event not in ('pull_request', 'merge_group', 'push', 'schedule', 'workflow_dispatch')
-            or profile not in ('finite', 'finite-dev', 'finite-native', 'finite-native-dev')
-            or type(vm_validation) is not bool or type(publish) is not bool):
-        raise ValueError('Unknown image execution context')
-    if type(value) is int and value > 0:
-        return value
-    if not isinstance(value, str):
-        raise ValueError('Invalid image deadline')
-    match = re.fullmatch(
-        r"\$\{\{ inputs\.vm_validation && !inputs\.publish && "
-        r"\(\(github\.event_name == 'pull_request' && inputs\.profile == 'finite'\) \|\| "
-        r"\(github\.event_name == 'workflow_dispatch' && \(inputs\.profile == 'finite' \|\| "
-        r"inputs\.profile == 'finite-dev'\)\)\) && ([1-9][0-9]*) \|\| ([1-9][0-9]*) \}\}",
-        ' '.join(value.split()),
-    )
-    if not match:
-        raise ValueError('Unreviewed image deadline expression')
-    longer = vm_validation and not publish and (
-        (event == 'pull_request' and profile == 'finite')
-        or (event == 'workflow_dispatch' and profile in ('finite', 'finite-dev'))
-    )
-    return int(match[1] if longer else match[2])
-
-
 class DeliveryPolicy(unittest.TestCase):
     def test_all_external_actions_are_allowed_without_verified_publisher_bypass(self):
         policy = json.loads((ROOT / 'automation/github/repository-security.json').read_text())['actions']
@@ -136,55 +110,6 @@ class DeliveryPolicy(unittest.TestCase):
                      for rule in policy['rules'] if rule['type'] == 'merge_queue')
         self.assertGreaterEqual(queue, critical + 20)
 
-    def test_reusable_builder_accepts_only_active_profile_channel_pairs(self):
-        steps = workflow('image')['jobs']['build']['steps']
-        guard = next(step for step in steps if step.get('name') == 'Validate active image channel')
-        checkout = next(step for step in steps if step.get('uses', '').startswith('actions/checkout@'))
-        self.assertLess(steps.index(guard), steps.index(checkout))
-        self.assertNotIn('if', guard)
-        active = ('finite', 'finite-dev')
-        profiles = (*active, 'finite-native', 'finite-native-dev', '', '*')
-        for profile in profiles:
-            for channel in profiles:
-                with self.subTest(profile=profile, channel=channel):
-                    result = subprocess.run(['bash', '-eu', '-c', guard['run']], capture_output=True,
-                                            env={'PATH': os.environ['PATH'], 'PROFILE': profile, 'CHANNEL': channel})
-                    self.assertEqual(result.returncode == 0, profile in active and profile == channel)
-
-    def test_reusable_attestation_rejects_native_before_checkout(self):
-        steps = workflow('attest-image')['jobs']['attest']['steps']
-        guard = next(step for step in steps if step.get('name') == 'Validate immutable subject and producer artifact')
-        checkout = next(step for step in steps if step.get('uses', '').startswith('actions/checkout@'))
-        self.assertLess(steps.index(guard), steps.index(checkout))
-        self.assertNotIn('if', guard)
-        for profile in ('finite', 'finite-dev', 'finite-native', 'finite-native-dev'):
-            with self.subTest(profile=profile):
-                env = {'PATH': os.environ['PATH'], 'PROFILE': profile, 'DIGEST': 'sha256:' + 'a' * 64,
-                       'EVIDENCE': f'security-{profile}-7-1', 'GITHUB_RUN_ID': '7',
-                       'GITHUB_RUN_ATTEMPT': '1', 'EVIDENCE_ATTEMPT': '1'}
-                result = subprocess.run(['bash', '-eu', '-c', guard['run']], capture_output=True, env=env)
-                self.assertEqual(result.returncode == 0, profile in ('finite', 'finite-dev'))
-
-    def test_profile_deadlines_preserve_approved_caps(self):
-        limit = workflow('image')['jobs']['build']['timeout-minutes']
-        for event in ('pull_request', 'merge_group', 'push', 'schedule', 'workflow_dispatch'):
-            for profile in ('finite', 'finite-dev', 'finite-native', 'finite-native-dev'):
-                for vm in (False, True):
-                    for publish in (False, True):
-                        with self.subTest(event=event, profile=profile, vm=vm, publish=publish):
-                            extended = (event, profile) in {
-                                ('pull_request', 'finite'),
-                                ('workflow_dispatch', 'finite'),
-                                ('workflow_dispatch', 'finite-dev'),
-                            }
-                            expected = 150 if extended and vm and not publish else 120
-                            self.assertEqual(image_timeout(limit, event, profile, vm, publish), expected)
-
-    def test_unknown_deadlines_fail_closed(self):
-        for value in (True, 0, -1, '150', '${{ 150 || 0 }}', '${{ inputs.vm_validation && !inputs.publish && 150 || 120 }}'):
-            with self.subTest(value=value), self.assertRaises(ValueError):
-                image_timeout(value, 'merge_group', 'finite', True, False)
-
     def test_updater_continuation_is_bounded_and_never_substitutes_for_native_checks(self):
         operations = (ROOT / 'lib/ci-applications/dependency-operations.nix').read_text()
         helper = operations.split('queueDependabot =', 1)[0]
@@ -202,66 +127,16 @@ class DeliveryPolicy(unittest.TestCase):
         self.assertNotIn('schedule', events)
         jobs = build['jobs']
         steps = jobs['impact']['steps']
-        self.assertNotIn('reconcile', events['workflow_dispatch']['inputs'])
-        self.assertNotIn('reconcile', json.dumps(jobs['impact']))
+        self.assertIsNone(events['workflow_dispatch'])
+        self.assertNotIn('inputs.', json.dumps(build))
         impact = next(step for step in steps if step.get('id') == 'impact')
-        self.assertEqual(impact['if'], "steps.target.outputs.selected != 'true'")
+        self.assertNotIn('if', impact)
         for key in ('checks', 'nix', 'profiles'):
-            self.assertEqual(jobs['impact']['outputs'][key],
-                             "${{ steps.target.outputs.%s || steps.impact.outputs.%s }}" %
-                             (key, key))
-
-        self.assertNotIn('release', {step.get('id') for step in steps})
-        self.assertNotIn('--build-selection', json.dumps(steps))
-        publish = jobs['publish']['if']
-        self.assertIn("needs.payload.result == 'skipped'", publish)
-        self.assertIn("inputs.resume_run != '' && inputs.resume_digest != ''", publish)
-        self.assertNotIn("needs.payload.result == 'success'", publish)
-        self.assertEqual(jobs['gate']['env']['RESUME_CANDIDATE'],
-                         "${{ inputs.resume_run != '' && inputs.resume_digest != '' }}")
-        checks = {step.get('id'): step for step in jobs['checks']['steps']}
-        self.assertEqual(checks['selection']['if'], "github.event_name == 'workflow_dispatch'")
-        self.assertEqual(checks['selection']['run'], 'python3 scripts/ci/payloads.py')
-        self.assertEqual(checks['selection']['env']['IMPACT'], "${{ toJSON(needs.impact.outputs) }}")
-        self.assertNotIn('native', checks)
-        self.assertNotIn('native_channel', jobs['checks']['outputs'])
-        self.assertNotIn('native_profiles', jobs['impact']['outputs'])
-        self.assertEqual(jobs['gate']['env']['TRUSTED_PUBLICATION'],
-                         "${{ github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && "
-                         "github.event_name == 'workflow_dispatch' }}")
-
-    def test_vintage_release_jobs_require_the_explicit_paired_dispatch(self):
-        jobs = workflow('build')['jobs']
-        self.assertNotIn('prepare-release', jobs)
-        for name in ('release-prepare', 'release-sign', 'release-publish'):
-            with self.subTest(job=name):
-                guard = jobs[name]['if']
-                for check in ("!cancelled()", "github.repository == 'closure-labs/finite'",
-                              "github.ref == 'refs/heads/main'", "github.event_name == 'workflow_dispatch'",
-                              "inputs.target == 'finite-vintage-pair'"):
-                    self.assertIn(check, guard)
-                self.assertNotIn('||', guard)
-                self.assertIn("inputs.proposal_hash != ''", guard)
-                for need in ([jobs[name]['needs']] if isinstance(jobs[name]['needs'], str) else jobs[name]['needs']):
-                    self.assertIn(f"needs.{need}.result == 'success'", guard)
-                origin = 'impact.outputs.proposal' if name == 'release-prepare' else 'release-prepare.outputs.proposal_hash'
-                self.assertIn(f"needs.{origin} == inputs.proposal_hash", guard)
-        self.assertEqual(jobs['release-prepare']['needs'], ['impact', 'gate'])
-
-    def test_obsolete_automatic_recovery_requests_stop_before_selection(self):
-        build = workflow('build')
-        events = build.get('on', build.get(True))
-        inputs = events['workflow_dispatch']['inputs']
-        for obsolete in ('recovery_revision', 'manual_recovery', 'decision_request', 'prepare_run'):
-            self.assertNotIn(obsolete, inputs)
-        steps = build['jobs']['impact']['steps']
+            self.assertEqual(jobs['impact']['outputs'][key], '${{ steps.impact.outputs.%s }}' % key)
+        self.assertNotIn('outputs', jobs['checks'])
         guard = next(step for step in steps if step.get('name') == 'Reject bot build dispatches')
-        target = next(step for step in steps if step.get('id') == 'target')
-        self.assertLess(steps.index(guard), steps.index(target))
+        self.assertLess(steps.index(guard), steps.index(impact))
         self.assertNotIn('if', guard)
-        for key in ('resume_run', 'resume_digest'):
-            self.assertIn(key, inputs)
-            self.assertEqual(target['env'][key.upper()], "${{ inputs." + key + " || '' }}")
         env = {'PATH': os.environ['PATH'], 'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_ACTOR': 'cl-decider[bot]'}
 
         def allowed(**change):

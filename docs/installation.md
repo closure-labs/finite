@@ -61,8 +61,7 @@ Use the [current signing key and registry policy](ci-and-releases.md#image-signi
 before switching channels. The command below stages Finite Vintage. Use
 `finite-vintage-dev` in the image reference to stage Finite Vintage Dev. Switch
 only after the target tag has been published. The `finite` and `finite-dev`
-aliases still point to the respective Vintage channels. Only a retained
-candidate can advance them through [manual recovery](ci-and-releases.md#build-and-validate).
+aliases still point to the respective Vintage channels. Both channels are frozen.
 Daily security audits continue without publishing updates.
 
 ```bash
@@ -91,16 +90,8 @@ installation](gnome-transition.md). Do not use `bootc switch` to convert the sys
 For Finite GNOME, [check the booted digest](../SECURITY.md#identify-your-image)
 and keep the pilot tag with it. Moving to another pilot requires a
 [clean installation from the verified ISO](gnome-transition.md).
-Native tags are frozen.
-
-The following commands apply **only to Vintage**. Use them if a retained
-candidate has been published on your current channel.
-
-```bash
-sudo bootc upgrade
-sudo bootc status
-sudo systemctl reboot
-```
+Vintage and Native tags are frozen. Keep your current recovery media.
+A system update on a frozen channel cannot deliver new image fixes.
 
 Your home directory, personal settings and persistent Nix store carry across
 system updates. Use `finite-home-update --check` to inspect Home Manager updates
@@ -125,11 +116,9 @@ authentication, graphics, camera, suspend/resume and Espanso if you use it.
 
 ## How the installer is built
 
-For a retained Vintage candidate, [Build Finite](https://github.com/closure-labs/finite/actions/workflows/build.yml)
-on protected main verifies the signed image, builds the installer and tests a
-copy in a [Secure Boot VM](development.md#validate-an-iso). Paired release
-recovery requires the approved packet and its original assets. A new
-qualification cannot replace a missing approved asset.
+The hosted Vintage installer builder has been retired. Existing
+receipts refer to the [historical workflow](https://github.com/closure-labs/finite/blob/c1db61e58289333d0b4e943c31f3e83e9733781a/.github/workflows/build.yml).
+Use [GNOME qualification](development.md#validate-an-iso) for current images.
 
 To check an image independently, download the selected profile's evidence
 from the successful build. Set `image_ref` to the digest reference in

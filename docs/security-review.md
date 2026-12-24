@@ -7,12 +7,12 @@ which components and code paths an advisory affects.
 
 ## Find a waiting decision
 
-Vintage and Native are retiring. Their four published channels still receive
-daily audits during the transition. These scans no longer open decision PRs.
+The four [frozen Vintage and Native channels](ci-and-releases.md#vintage-and-native-scope)
+still receive daily audits. These scans no longer open decision PRs.
 Check **Audit published image security** and **Maintainer decision pipeline
-health** for failures. Any retained candidate must still pass its admission
-checks. Missing coverage blocks publication. Closing an obsolete PR does
-not accept its findings.
+health** for failures. Closing an obsolete PR does not accept its findings.
+Use [the GNOME migration guide](gnome-transition.md) to move off a frozen
+channel.
 
 ## Change a decision
 

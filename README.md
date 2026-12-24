@@ -26,10 +26,9 @@ Run `finite-configure` to change roles and optional packages. Edit
 
 ## Existing Vintage and Native installations
 
-Fresh production builds have ended for Vintage and Native, including both
-Dev channels. Daily security audits continue, but they do not deliver fixes.
-Native tags are frozen. Vintage tags can advance only through recovery of
-a retained candidate.
+Vintage and Native releases have ended, including both Dev channels.
+Existing tags are frozen. Daily security audits continue, but they do
+not deliver fixes.
 
 Run `sudo bootc status` to [identify the booted image](SECURITY.md#identify-your-image).
 Keep your working deployment and recovery media. Moving to Finite GNOME

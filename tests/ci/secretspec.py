@@ -155,20 +155,8 @@ class Manifest(unittest.TestCase):
         self.assertFalse((ROOT / '.github/workflows/update-kernel.yml').exists())
         workflows = ROOT / '.github/workflows'
         publisher = yaml.safe_load((workflows / 'build.yml').read_text())
-        self.assertNotIn('MERGE_QUEUE_PAT', json.dumps(publisher.get('env', {})))
-        scoped = []
-        for job_name, job in publisher['jobs'].items():
-            for step in job.get('steps', []):
-                if pat in json.dumps(step):
-                    self.assertEqual(step['env']['RELEASE_PUBLISH_TOKEN'], pat)
-                    self.assertNotIn('COSIGN_PRIVATE_KEY', step['env'])
-                    scoped.append((job_name, step['run']))
-        self.assertEqual(len(scoped), 2)
-        for (job_name, command), phase in zip(scoped, ('stage-publication', 'commit-publication'), strict=True):
-            self.assertEqual(job_name, 'release-publish')
-            self.assertIn('execute-release-set.py ' + phase, command)
-        holders = [name for name, job in publisher['jobs'].items() if pat in json.dumps(job)]
-        self.assertEqual(holders, ['release-publish'])
+        self.assertNotIn('MERGE_QUEUE_PAT', json.dumps(publisher))
+        self.assertNotIn('RELEASE_PUBLISH_TOKEN', json.dumps(publisher))
 
     def test_default_devenv_profile_contains_no_signing_or_github_credentials(self):
         self.assertEqual(set(MANIFEST['profiles']['default']), PUBLIC_OPTIONS)
