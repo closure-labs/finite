@@ -372,9 +372,11 @@ jq -e '
 ```
 
 Use a fresh ISO for this change. Both bootc deployments include the
-Foundation selector `security=apparmor` and loader drop-in. The verifier
-checks the running kernel, active loader, enforce mode and loaded Dakota
-profiles for ping and snap-confine. On the installed system, run
+Foundation selector `security=apparmor`. Both require a running kernel in
+enforce mode, an active loader and the enforcing ping profile. The December
+22 image restores the missing [policy package](../files/dakota/apparmor/NOTICE)
+and rejects Snap. The December 17 rollback still requires the Snap loader
+drop-in and enforcing snap-confine profile. On the installed system, run
 
 ```bash
 sudo /usr/libexec/foundation-dakota-apparmor-verify --verify

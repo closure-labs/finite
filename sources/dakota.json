@@ -10,7 +10,7 @@
   "bootCertificateDerSha256": "b261aa6adf2702563105b6db8234729e4f7ad384a7b5e7f5e32c46c8153b0d7c",
   "certificateIdentity": "https://github.com/projectbluefin/dakota/.github/workflows/publish.yml@refs/heads/testing",
   "issuer": "https://token.actions.githubusercontent.com",
-  "nativeDigest": "sha256:0aac7a9a437080171a3233e022eaada00c6c258a5fc40f79cdc143208c5d6f6d",
+  "nativeDigest": "sha256:0786c9051f104f0bbde1261a6f98f302fa26a8c299310d8fefaf3124954a040a",
   "update": {
     "release": "stable-20261217",
     "digest": "sha256:fb5a075f616aa1b38246cb05c46623c93bccf804a864e5f0fc788d507f228951",

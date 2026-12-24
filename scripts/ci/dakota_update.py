@@ -17,6 +17,7 @@ import dakota_upstream as upstream
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/dakota'))
 import branding
+import dakota_apparmor
 import native_layer
 import vendor_oci as oci
 from verified_importer import check_importer
@@ -109,6 +110,7 @@ def refresh(pin, lock, candidate, image, rootfs, *, reviewed=None):
             or candidate['digest'] in (pin['digest'], pin['update']['digest'])
             or image.index['manifests'][0]['digest'] != candidate['digest']):
         raise ValueError('Stale or inconsistent Dakota proposal inputs')
+    dakota_apparmor.check_vendor(rootfs)
     kernel, = (rootfs / 'usr/lib/modules').glob('*/vmlinuz')
     release = kernel.parent.name
     if not re.fullmatch(r'[1-9][0-9]*\.[0-9]+\.[0-9]+', release):

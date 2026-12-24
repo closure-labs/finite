@@ -348,7 +348,11 @@ journalctl() {
         self.assertIn('native_tag="localhost/finite-dakota-foundation:${digest#sha256:}"', builder)
         self.assertIn('podman build --tag "$native_tag" "$here/native"', builder)
         self.assertIn('--build-arg "ROOT_IMAGE=$native_tag"', builder)
-        self.assertIn('/usr/lib/systemd/system/apparmor.service.d/10-snap-confine.conf', images[1])
+        self.assertNotIn('10-snap-confine.conf', images[1])
+        self.assertIn('COPY policy/etc/apparmor.d/ /etc/apparmor.d/', images[1])
+        self.assertIn('test ! -e /usr/lib/snapd', images[1])
+        self.assertIn('test -s /etc/apparmor.d/bin.ping', images[1])
+        self.assertIn('dakota_apparmor.py', builder)
         self.assertIn('/usr/lib/bootc/kargs.d/20-foundation-apparmor.toml', images[1])
         self.assertNotIn('apparmor', (folder / 'uki/10-dakota-uki.toml').read_text())
         self.assertFalse((folder / 'uki/10-snap-confine.conf').exists())
@@ -372,13 +376,15 @@ journalctl() {
     def test_only_portable_foundation_verifier_can_be_delivered(self):
         verifier = VM['apparmor_verifier'].__wrapped__
         store = '/nix/store/' + 'a' * 32 + '-foundation-dakota-apparmor-verify'
-        script = '#!/nix/store/bash/bin/bash\nexit 0\n'
+        script = '#!/nix/store/bash/bin/bash\nprofiles=(ping /usr/lib/snapd/snap-confine)\nexit 0\n'
         with patch.object(subprocess, 'check_output', return_value=store) as build, \
                 patch.object(Path, 'read_text', return_value=script) as read:
-            self.assertEqual(verifier(), script)
+            self.assertIn('profiles=(ping)\n', verifier())
+            self.assertNotIn('profiles=(ping /usr/lib/snapd/snap-confine)', verifier())
             self.assertEqual(build.call_args.args[0][-2:], [
                 ROOT / 'experiments/dakota-foundation/uki/apparmor.nix', 'verifier'])
-            for invalid in ('', '#!/bin/bash\n', script + '/nix/store/example/bin/cat'):
+            for invalid in ('', '#!/bin/bash\n', script + '/nix/store/example/bin/cat', script * 2,
+                            script.replace('snap-confine', 'unknown')):
                 read.return_value = invalid
                 with self.assertRaises(ValueError):
                     verifier()
@@ -386,6 +392,43 @@ journalctl() {
                 build.return_value = invalid
                 with self.assertRaises(ValueError):
                     verifier()
+
+    def test_snap_free_verifier_preserves_enforcement_and_rejects_partial_snap(self):
+        policy = runpy.run_path(str(ROOT / 'scripts/dakota/dakota_apparmor.py'))
+        source = (ROOT / 'files/dakota/apparmor/foundation-dakota-apparmor-verify').read_text()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            def create(path, contents):
+                target = root / path
+                target.parent.mkdir(exist_ok=True, parents=True)
+                target.write_text(contents)
+                return target
+
+            script = policy['verifier'](source).replace("root=''", f"root='{root}'")
+            def check(expected):
+                result = subprocess.run(['bash', '-c', script, 'verifier', '--verify'], capture_output=True)
+                self.assertEqual(result.returncode, expected, result.stderr)
+
+            create('sys/module/apparmor/parameters/enabled', 'Y')
+            mode = create('sys/module/apparmor/parameters/mode', 'enforce')
+            create('sys/kernel/security/lsm', 'capability,apparmor')
+            create('proc/cmdline', 'quiet security=apparmor')
+            unit = create('usr/bin/systemctl', '#!/bin/bash\nexit 0\n')
+            unit.chmod(0o755)
+            loaded = create('sys/kernel/security/apparmor/profiles', 'ping (enforce)\n')
+            check(0)
+            for path in policy['SNAP'][:3]:
+                entry = create(path, 'partial')
+                check(1)
+                entry.unlink()
+            mode.write_text('complain')
+            check(1)
+            mode.write_text('enforce')
+            loaded.write_text('ping (complain)\n')
+            check(1)
+            loaded.write_text('ping (enforce)\n')
+            unit.unlink()
+            check(1)
 
     def test_enforcement_requires_intact_credential_and_successful_strict_check(self):
         source = VM['GUEST']

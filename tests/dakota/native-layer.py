@@ -27,7 +27,7 @@ def branded_files(kernel):
             f"usr/lib/modules/{kernel}/initramfs.img": bytes(range(256)) * 517}
 
 
-def fixture(revision, kernel):
+def fixture(revision, kernel, *, version=None):
     # A bootable image label and parent directories suffice for a transport
     # test. Neither a kernel nor a private signing key belongs in this fixture.
     buf = io.BytesIO()
@@ -44,6 +44,8 @@ def fixture(revision, kernel):
     desc = descriptor(zipped, LAYER + "+gzip")
     labels = {"containers.bootc": "1", "org.opencontainers.image.revision": revision,
               "org.opencontainers.image.source": "https://github.com/projectbluefin/dakota"}
+    if version is not None:
+        labels["org.opencontainers.image.version"] = version
     config = {"os": "linux", "architecture": "amd64", "config": {"Labels": labels},
               "rootfs": {"type": "layers", "diff_ids": [descriptor(raw, LAYER)["digest"]]},
               "history": [{"created_by": "vendor"}]}
@@ -170,6 +172,85 @@ class NativeLayer(unittest.TestCase):
                     self.assertTrue(link.issym() and link.linkname == "../nix.mount")
                     self.assertTrue(shim.issym())
                     self.assertEqual(shim.linkname, "../../../lib/dakota/secure-boot/shimx64.efi")
+
+    def test_policy_switch_depends_on_vendor_version_and_requires_a_new_pin(self):
+        def layer(version):
+            source = json.loads(self.source[blob_name(self.pin)])
+            config = json.loads(self.source[blob_name(source["config"])])
+            if version is not None:
+                config["config"]["Labels"]["org.opencontainers.image.version"] = version
+            source["config"] = descriptor(encoded(config), CONFIG)
+            digest, added = native.derive(source, config, descriptor(encoded(source), MANIFEST)["digest"],
+                                          branded_files=self.branding)
+            manifest = json.loads(added[blob_name({"digest": digest})])
+            return manifest["layers"][-1]
+
+        # Compare the actual delta, independent of changes to the parent manifest.
+        legacy = layer(None)
+        modern = layer("20261222")
+        self.assertEqual(layer("20261221"), legacy)
+        self.assertNotEqual(legacy, modern)
+        self.assertEqual(layer("20261223"), modern)
+
+        candidate, vendor = fixture(self.pin["revision"], self.pin["kernelRelease"], version="20261222")
+        write(self.archive, vendor)
+        pin = {**self.pin, **candidate}
+        stale = {**pin, "nativeDigest": self.pin["nativeDigest"]}
+        with self.assertRaisesRegex(ValueError, "derivation"):
+            native.build(self.archive, self.output, stale, "base")
+        self.assertFalse(self.output.exists())
+        self.files.return_value = dict(reversed(self.branding.items()))
+        self.assertEqual(native.build(self.archive, self.output, pin, "base"), pin["nativeDigest"])
+        self.assertEqual(native.verify(self.output, pin, "base"), pin["nativeDigest"])
+        with closing(native.oci.Image(self.output)) as image:
+            self.assertEqual(image.manifest["layers"][-1], modern)
+            raw = gzip.decompress(read(self.output)[blob_name(modern)])
+            self.assertEqual(image.config["rootfs"]["diff_ids"][-1], descriptor(raw, LAYER)["digest"])
+        # Even a newly approved policy package must not inherit this image's digest.
+        changed = native.dakota_apparmor.profiles()
+        changed["etc/apparmor.d/bin.ping"] += b"# edited\n"
+        with patch.object(native.dakota_apparmor, "profiles", return_value=changed):
+            with self.assertRaisesRegex(ValueError, "derivation"):
+                native.verify(self.output, pin, "base")
+            self.assertEqual(layer("20261217"), legacy)
+
+    def test_snap_free_layer_installs_the_complete_reviewed_policy(self):
+        candidate, vendor = fixture(self.pin["revision"], self.pin["kernelRelease"], version="20261222")
+        write(self.archive, vendor)
+        native.build(self.archive, self.output, {**self.pin, **candidate}, "base")
+        blobs = read(self.output)
+        manifest = json.loads(blobs[blob_name({"digest": candidate["nativeDigest"]})])
+        profiles = json.loads((native.APPARMOR / "profiles-4.1.8.json").read_bytes())
+        self.assertEqual(len(profiles), 310)
+        self.assertTrue({"bin.ping", "abi/4.0", "tunables/global", "abstractions/base"} <= profiles.keys())
+        expected = {"etc/apparmor.d/" + name: value.encode() for name, value in profiles.items()}
+        with tarfile.open(fileobj=io.BytesIO(blobs[blob_name(manifest["layers"][-1])])) as tar:
+            names = tar.getnames()
+            self.assertEqual(len(names), len(set(names)))
+            self.assertNotIn("usr/lib/systemd/system/apparmor.service.d/10-snap-confine.conf", names)
+            self.assertEqual({m.name for m in tar if m.name.startswith("etc/apparmor.d/") and not m.isdir()},
+                             expected.keys())
+            for member in tar:
+                self.assertEqual((member.uid, member.gid, member.mtime), (0, 0, 0))
+                if member.name in expected:
+                    self.assertTrue(member.isreg() and member.mode == 0o644, member.name)
+                    self.assertEqual(tar.extractfile(member).read(), expected[member.name], member.name)
+                    for parent in Path(member.name).parents:
+                        if parent == Path("etc"):
+                            break
+                        directory = tar.getmember(str(parent))
+                        self.assertTrue(directory.isdir() and directory.mode == 0o755, directory.name)
+                        self.assertLess(directory.offset, member.offset)
+            kargs = tar.getmember("usr/lib/bootc/kargs.d/20-foundation-apparmor.toml")
+            self.assertTrue(kargs.isreg() and kargs.mode == 0o644)
+            self.assertEqual(tomllib.loads(tar.extractfile(kargs).read().decode()), {"kargs": ["security=apparmor"]})
+            verifier = tar.getmember("usr/libexec/foundation-dakota-apparmor-verify")
+            self.assertTrue(verifier.isreg() and verifier.mode == 0o755)
+            script = tar.extractfile(verifier).read()
+            self.assertIn(b"\nprofiles=(ping)\n", script)
+            self.assertNotIn(b"profiles=(ping /usr/lib/snapd/snap-confine)", script)
+            self.assertIn(b"/usr/bin/snap", script)
+            self.assertNotIn(b"/nix/store/", script)
 
     def test_apparmor_inputs_are_required_and_bound_to_the_reviewed_digest(self):
         staged = self.tmp / "apparmor"

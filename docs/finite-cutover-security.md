@@ -13,7 +13,25 @@ cannot be supported, withhold approval and require a vendor fix or stronger
 evidence. A passing scan with the proposed dispositions cannot approve a
 release. A changed candidate must qualify again.
 
-## Verify the evidence
+## Review the AppArmor correction
+
+[Qualification 51492887227](https://github.com/closure-labs/finite/actions/runs/51492887227)
+passed the scan with the original dispositions but failed AppArmor checks.
+The [profile correction](../files/dakota/apparmor/NOTICE) changes the native
+manifest to `sha256:0786c9051f104f0bbde1261a6f98f302fa26a8c299310d8fefaf3124954a040a`.
+The pinned vendor layers, the eight affected files below and the Foundation
+revision are unchanged. The original dispositions are scoped to the earlier
+manifest and cannot authorize this image.
+
+The new entries propose the same analyses and expiration dates for the new
+pin. To reproduce them, verify the earlier run's security ZIP (artifact
+`17732299603`, SHA-256 `b980862cd13c8c84a7fffbcea7d74930523ee990823760cb939a6702b65c8282`).
+Compare every urgent package, file hash, location, advisory and scanner
+version. Recompute each fingerprint with the updated pin scope. Require
+the next qualification to confirm those exact predictions in a fresh scan
+and a maintainer to review the new commit. Any mismatch remains blocking.
+
+## Verify the original evidence
 
 - The [preparation job](https://github.com/closure-labs/finite/actions/runs/51487420855/job/159114793470)
   ran on `1c7f7f169819d5d7e176481359fd6835d009189e`. It verified both vendor
@@ -29,7 +47,7 @@ release. A changed candidate must qualify again.
 - The [gate](../scripts/ci/dakota_security.py) checks the embedded image
   manifest and configuration, package locations, scanner versions and
   freshness of the database and advisory feeds. Replaying the original
-  scan without dispositions blocks all eight. Removing any single proposed
+  scan without dispositions blocks all eight. Removing any single original
   entry blocks its observation. Changing the Foundation pin blocks all eight.
   A fresh qualification, protected queue check and signed public rescan
   remain mandatory.

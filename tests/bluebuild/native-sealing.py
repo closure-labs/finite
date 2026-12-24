@@ -170,6 +170,15 @@ class DakotaProfile(unittest.TestCase):
             with self.subTest(sealed=sealed), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory) / 'root'
                 branding.stage(root)
+                import dakota_apparmor
+                dakota_apparmor.stage(root / 'staged')
+                (root / 'staged/etc').rename(root / 'etc')
+                unit = 'usr/lib/systemd/system/apparmor.service'
+                (root / unit).parent.mkdir(parents=True, exist_ok=True)
+                (root / unit).write_bytes(b'fixture')
+                link = root / 'etc/systemd/system/multi-user.target.wants/apparmor.service'
+                link.parent.mkdir(parents=True)
+                link.symlink_to('/' + unit)
                 expected = (ROOT / json.loads((ROOT / 'sources/boot-signing.json').read_text())['certificate'])
                 for relative in ('usr/bin/bootc', module.CERT, *pin['bootFiles']):
                     path = root / (relative.replace('usr/lib/modules/', 'kernel/') if sealed else relative)
@@ -179,6 +188,11 @@ class DakotaProfile(unittest.TestCase):
                 lock = {**pin, 'bootcSha256': digest, 'bootFiles': dict.fromkeys(pin['bootFiles'], digest)}
                 with patch.object(module.subprocess, 'run'):
                     module.check_boot_files(root, lock, root.parent, sealed=sealed)
+                    profile = root / 'etc/apparmor.d/bin.ping'
+                    profile.write_bytes(b'changed')
+                    with self.assertRaisesRegex(ValueError, 'AppArmor policy'):
+                        module.check_boot_files(root, lock, root.parent, sealed=sealed)
+                    profile.write_bytes(dakota_apparmor.profiles()['etc/apparmor.d/bin.ping'])
                     (root / 'usr/lib/os-release').write_text('PRETTY_NAME="Bluefin"\n')
                     with self.assertRaisesRegex(ValueError, 'os-release'):
                         module.check_boot_files(root, lock, root.parent, sealed=sealed)

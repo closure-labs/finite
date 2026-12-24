@@ -17,6 +17,7 @@ import vendor_oci as oci
 import native_layer
 import branding
 import verified_importer
+import dakota_apparmor
 
 
 def check_fwupd_shim(rootfs):
@@ -77,6 +78,8 @@ def verify(archive, receipt, certificate, scratch, variant):
         kernel, initrd, loader, fwupd, der = boot_inputs(rootfs)
         check_fwupd_shim(rootfs)
         branding.check_root(rootfs, selected)
+        if dakota_apparmor.needs_profiles(selected["osVersion"]):
+            dakota_apparmor.check_root(rootfs)
         if oci.sha256(initrd) != selected["nativeInitrdSha256"]:
             raise ValueError("Type 1 initramfs differs from the pinned Finite image")
         mountpoint = rootfs / "nix"
