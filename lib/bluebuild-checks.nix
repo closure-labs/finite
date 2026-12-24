@@ -193,6 +193,7 @@ in {
     python3 tests/ci/devenv-cache.py
     python3 tests/ci/cache-publish.py
     python3 tests/ci/runtime-cache.py
+    python3 tests/ci/bootc-cache.py
     python3 tests/ci/xinux-cache.py
     python3 tests/ci/prune-ci-caches.py
     python3 tests/ci/delivery-policy.py

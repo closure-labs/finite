@@ -1,7 +1,7 @@
 # Finite binary cache policy
 
 The public substituter is `https://finite-os.cachix.org`. The shared setup
-action applies its pinned public key to every Nix CI job. Three workflows use the
+action applies its pinned public key to every Nix CI job. Four workflows use the
 same upload credential with separate sets of allowed outputs.
 
 ## Build signatures
@@ -66,6 +66,28 @@ paths, realization time and clean substitution time. The avoided build time
 counts only the CLI and library when Nix reported local build timing and CPU
 usage. A warm writer has no fresh compilation measurement. Neither the size
 nor the time is an estimate of total CI savings.
+
+## Host bootc importer
+
+[Cache the Finite bootc importer](../.github/workflows/bootc-cache.yml)
+runs on protected `main` when the importer pins, build or cache code change.
+For a retry or eviction, use **Run workflow** on `main`. The workflow takes
+no path or revision inputs. It selects the same `native-bootc` output from
+`lib/ci-tools.nix` as qualification. The only upload root is the host
+importer, with at most 512 paths and 1 GiB of uncompressed NAR data in
+its closure. The vendor bootc, media and qualification evidence stay
+outside this cache.
+
+The writer runs the qualification binary check before loading credentials.
+On a confirmed miss the upload step rechecks the binary hash, derivation,
+revision, lock and full closure receipt. Only that step receives the
+existing Cachix credential. A fresh runner with builds disabled must
+substitute the exact output, match the receipt and verify the Finite
+signature before checking the importer. The job summaries report
+realization and substitution times separately.
+
+Qualification can still build locally on a miss. Every candidate checks
+the importer against the publication lock and performs both OCI imports.
 
 ## Foundation Software Center
 
