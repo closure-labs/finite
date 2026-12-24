@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import vendor_oci as oci
+import host_importer
 import native_layer
 import branding
 import verified_importer
@@ -58,8 +59,7 @@ def verify(archive, receipt, certificate, scratch, variant):
     selected = pin if variant == "base" else pin["update"]
     archive_hash = oci.sha256(archive)
     manifest = archive_manifest(archive, pin, variant)
-    bootc = Path(shutil.which("bootc") or "/missing-bootc").resolve(strict=True)
-    importer_hash = oci.sha256(bootc)
+    bootc, importer_hash, importer_version = host_importer.checked_bootc()
     with tempfile.TemporaryDirectory(prefix="finite-dakota-type1-", dir=scratch) as temporary:
         work = Path(temporary)
         layout = oci.extract_layout(archive, work / "oci")
@@ -125,7 +125,7 @@ def verify(archive, receipt, certificate, scratch, variant):
             "bootableRootDigest": digest,
             "certificateDerSha256": cert_hash,
             "importerBinarySha256": importer_hash,
-            "importerVersion": subprocess.check_output([bootc, "--version"], text=True).strip(),
+            "importerVersion": importer_version,
             "bootFiles": files,
         }))
 
