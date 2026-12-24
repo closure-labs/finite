@@ -43,6 +43,8 @@ before queueing. A successful check that says no review was required cannot
 authorize publication. Manual runs on `main` provide validation only.
 
 Before setting up Nix, the [queue check](../scripts/ci/dakota_preflight.py)
+compares the candidate’s qualification inputs with the assembled merge
+group, including changes from earlier entries in the queue. It also
 requires one successful qualification push on the exact branch and head.
 If the VMs are still running, wait for packaging to finish and requeue the
 same approved head. After the source checks, the final gate checks the

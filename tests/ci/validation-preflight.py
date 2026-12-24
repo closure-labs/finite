@@ -235,6 +235,45 @@ class Preflight(unittest.TestCase):
                 with self.subTest(row=row), self.assertRaisesRegex(ValueError, 'qualification/ branch'):
                     self.check()
 
+    def test_candidate_queue_rejects_base_only_input_drift_using_existing_tree_reads(self):
+        repo = {'full_name': REPO, 'id': candidate.REPOSITORY_ID}
+        self.pull.update(draft=False, merged=False)
+        self.pull['base']['repo'] = repo
+        self.pull['head'].update(ref='fix/dakota-qualification/test', repo=repo)
+        base = self.pull['base']['sha']
+        env = dict(self.env, GITHUB_EVENT_NAME='merge_group')
+        event = {'merge_group': {'head_sha': TARGET, 'base_ref': 'refs/heads/main', 'base_sha': base,
+                 'head_ref': 'refs/heads/gh-readonly-queue/main/pr-7-' + base}}
+        # The PR touches only scripts/ci/example.py. The speculative queue
+        # includes a different producer input from a preceding PR.
+        original = self.reviewed[0]
+        locked = dict(original, path='flake.lock')
+        guest = dict(original, path='files/dakota/common/test')
+        for before, after in [
+                ([], [guest]), ([locked], []), ([locked], [dict(locked, sha='f' * 40)]),
+                ([guest], [dict(guest, mode='100755')]), ([guest], [dict(guest, path='docs/test')])]:
+            self.reviewed, self.target = [original, *before], [original, *after]
+            self.tree_reads = 0
+            with self.subTest(before=before, after=after), self.assertRaisesRegex(ValueError, 'Qualification inputs changed'):
+                preflight.inspect(event, env, self.api, route_only=True)
+            self.assertEqual(self.tree_reads, 2)
+
+        # A normal maintenance queue entry and concurrent PR checks stay independent.
+        self.assertIsNone(preflight.inspect(self.event, self.env, self.api, route_only=True)['qualification'])
+        self.pull['head']['ref'] = 'maintenance'
+        self.assertIsNone(preflight.inspect(event, env, self.api, route_only=True)['qualification'])
+        self.pull['head']['ref'] = 'fix/dakota-qualification/test'
+        self.reviewed = [original, guest]
+        self.target = [original, guest, dict(original, path='docs/test'),
+                       dict(original, path='lib/bluebuild-checks.nix'),
+                       dict(original, path='lib/check-sources.nix'),
+                       dict(original, path='lib/ci-applications', type='tree', mode='040000')]
+        self.tree_reads = 0
+        result = preflight.inspect(event, env, self.api, route_only=True)
+        self.assertTrue(result['qualification']['required'])
+        self.assertFalse(result['authorizesPublication'])
+        self.assertEqual(self.tree_reads, 2)
+
     def test_ordinary_pr_checks_do_not_wait_and_candidate_queue_cannot_skip_verification(self):
         repo = {'full_name': REPO, 'id': candidate.REPOSITORY_ID}
         self.pull.update(draft=False, merged=False)
