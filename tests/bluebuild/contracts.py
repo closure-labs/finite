@@ -242,17 +242,19 @@ class BlueBuildContracts(unittest.TestCase):
     def test_dakota_updater_has_no_legacy_dispatch_or_queue_credentials(self):
         workflow = read('.github/workflows/update-bluefin.yml')
         self.assertEqual(workflow['permissions'], {'contents': 'read'})
-        self.assertEqual(set(workflow['jobs']), {'dakota', 'dakota-proposal'})
+        self.assertEqual(set(workflow['jobs']), {'dakota', 'dakota-proposal', 'draft'})
         for job in workflow['jobs'].values():
             self.assertIn("github.ref == 'refs/heads/main'", job['if'])
             self.assertIn("github.repository == 'closure-labs/finite'", job['if'])
         self.assertNotIn('actions', workflow['jobs']['dakota'].get('permissions', {}))
         proposal = workflow['jobs']['dakota-proposal']
         self.assertEqual(proposal['permissions']['actions'], 'read')
-        token = next(step for step in proposal['steps'] if step.get('id') == 'dakota-token')
+        self.assertNotIn('secrets.', str(proposal))
+        draft = workflow['jobs']['draft']
+        token = next(step for step in draft['steps'] if step.get('id') == 'dakota-token')
         self.assertEqual(token['uses'], '$/.github/actions/review-app-token')
         self.assertEqual(yaml.safe_load(token['with']['permissions']), {'contents': 'write', 'pull-requests': 'write'})
-        self.assertEqual(proposal['steps'][-1]['env']['GH_TOKEN'], '${{ steps.dakota-token.outputs.token }}')
+        self.assertEqual(draft['steps'][-1]['env']['GH_TOKEN'], '${{ steps.dakota-token.outputs.token }}')
         self.assertNotIn('MERGE_QUEUE', str(workflow))
         health = read('.github/workflows/upstream-health.yml')
         self.assertEqual(health['permissions'], {'contents': 'read', 'actions': 'read'})

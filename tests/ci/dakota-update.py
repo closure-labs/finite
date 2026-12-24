@@ -163,26 +163,27 @@ class DakotaUpdate(unittest.TestCase):
                 attempt(review)
             run.assert_not_called()
 
-    def test_only_changed_digests_can_prepare_a_draft(self):
+    def test_dakota_generation_has_no_write_token_and_a_separate_author(self):
         workflow = yaml.safe_load((ROOT / '.github/workflows/update-bluefin.yml').read_text())
         job = workflow['jobs']['dakota-proposal']
         self.assertEqual(job['needs'], 'dakota')
-        self.assertIn("needs.dakota.outputs.changed == 'true'", job['if'])
         self.assertEqual(job['permissions'], {'actions': 'read', 'contents': 'read', 'pull-requests': 'read'})
-        self.assertNotIn('MERGE_QUEUE', str(job))
-        self.assertNotIn('auto-merge', str(job))
-        steps = job['steps']
-        token = next(i for i, step in enumerate(steps) if step.get('id') == 'dakota-token')
-        prepare = next(i for i, step in enumerate(steps) if 'dakota_update.py' in step.get('run', ''))
-        self.assertLess(prepare, token)
-        self.assertTrue(steps[-1]['run'].endswith('dakota_proposal.py publish'))
-        self.assertEqual(steps[2]['if'], "steps.plan.outputs.blocked_run != ''")
-        self.assertEqual(steps[prepare + 1]['if'], "failure() && steps.refresh.outputs.review_required == 'true'")
-        self.assertEqual(steps[prepare + 1]['with']['retention-days'], 14)
-        for step in steps[3:prepare + 1]:
-            self.assertEqual(step['if'], "steps.plan.outputs.create == 'true'")
-        for step in steps[token:]:
-            self.assertEqual(step['if'], "steps.refresh.outcome == 'success'")
+        self.assertNotIn('secrets.', str(job))
+        self.assertNotIn('MERGE_QUEUE', str(workflow))
+        self.assertNotIn('auto-merge', str(workflow))
+        steps = {step.get('id'): step for step in job['steps']}
+        self.assertEqual(steps['refresh']['if'], "steps.plan.outputs.dakota == 'true'")
+        self.assertEqual(steps['release']['if'], "steps.plan.outputs.foundation == 'true'")
+        self.assertEqual(steps['source']['if'], "steps.plan.outputs.locks == 'true'")
+        diagnostic = next(step for step in job['steps'] if step.get('name') == 'Retain the Dakota trust review request')
+        self.assertEqual(diagnostic['if'], "failure() && steps.refresh.outputs.review_required == 'true'")
+        self.assertEqual(diagnostic['with']['retention-days'], 14)
+        author = workflow['jobs']['draft']
+        self.assertIn("needs.dakota-proposal.outputs.changed == 'true'", author['if'])
+        self.assertEqual(author['needs'], ['dakota', 'dakota-proposal'])
+        self.assertTrue(author['steps'][-1]['run'].endswith('dakota_proposal.py publish'))
+        for step in author['steps'][2:]:
+            self.assertEqual(step['if'], "steps.stage.outputs.branch != ''")
 
 
 if __name__ == '__main__':

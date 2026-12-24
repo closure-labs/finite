@@ -22,12 +22,11 @@ class Savings(unittest.TestCase):
         docs = workflow('build')['jobs']['docs']['steps']
         self.assertTrue(docs[0]['uses'].startswith('actions/checkout@'))
         self.assertEqual([step.get('run') for step in docs[1:]], [command])
-        for name in ('update-flake-lock', 'update-foundation'):
-            steps = next(iter(workflow(name)['jobs'].values()))['steps']
-            validate = next(step for step in steps if step.get('name') == 'Validate generated text')
-            self.assertEqual(validate['run'], command + ' --text-only')
-            self.assertIn(".outputs.changed == 'true'", validate['if'])
-            self.assertNotIn('image-tools', str(steps))
+        steps = workflow('update-bluefin')['jobs']['dakota-proposal']['steps']
+        validate = next(step for step in steps if step.get('name') == 'Validate generated text')
+        self.assertEqual(validate['run'], command + ' --text-only')
+        self.assertEqual(validate['if'], "steps.plan.outputs.create == 'true'")
+        self.assertNotIn('image-tools', str(steps))
 
     def test_repository_checks_cover_git_paths_text_and_links(self):
         with tempfile.TemporaryDirectory() as directory:
