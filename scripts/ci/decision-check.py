@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 from urllib.parse import urlencode
 
 from security_decisions import canonical_hash
@@ -141,7 +142,28 @@ def post_check(repository, sha, conclusion, summary, app_id, api_post=None, *, r
 def validate_proposal_packet(proposal):
     # Loaded only from the trusted main checkout, never from PR contents.
     from decision_controller import validate_proposal_packet as validate
-    return validate(proposal)
+    if proposal.get('kind') != 'security-findings':
+        return validate(proposal)
+
+    # Only findings have an OCI packet. Use a private Docker config for ORAS
+    # and keep the App credential out of the login process.
+    actor, token = os.environ.get('GITHUB_ACTOR'), os.environ.get('REGISTRY_TOKEN')
+    if not actor or not token:
+        raise authority.AuthorityError('Missing security packet registry credentials')
+    previous = os.environ.get('DOCKER_CONFIG')
+    with tempfile.TemporaryDirectory(prefix='finite-decision-') as directory:
+        os.environ['DOCKER_CONFIG'] = directory
+        try:
+            subprocess.run(['oras', 'login', 'ghcr.io', '--username', actor, '--password-stdin'],
+                           input=token, text=True, check=True, timeout=60,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           env={'PATH': os.environ['PATH'], 'HOME': directory, 'DOCKER_CONFIG': directory})
+            return validate(proposal)
+        finally:
+            if previous is None:
+                os.environ.pop('DOCKER_CONFIG', None)
+            else:
+                os.environ['DOCKER_CONFIG'] = previous
 
 
 def check_pr(repository, number, expected_bot, target_sha=None, github=None):
