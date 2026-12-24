@@ -165,16 +165,57 @@ if [[ $phase == stage || $phase == forward-stage ]]; then
   metadata="$mountpoint/update.json"
   checksum=$(jq -er '.archiveSha256 | select(test("^[0-9a-f]{64}$"))' "$metadata")
   printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check >&2
+  boot_stage archive-verified
+  if [[ $phase == forward-stage ]]; then
+    # The stopped VM snapshot still has the candidate as its rollback.
+    # bootc 1.17.6 refuses a switch to an existing composefs root. Only the
+    # disposable fork receives this credential from the verified stage boot.
+    guard="$CREDENTIALS_DIRECTORY/finite-forward-fork"
+    [[ $3 == ghcr.io/closure-labs/finite && -s $guard ]]
+    expected=$(jq -er '.candidateRoot | strings | select(test("^[0-9a-f]{128}$"))' "$guard")
+    [[ $expected =~ ^[0-9a-f]{128}$ ]]
+    check_fork() {
+      local status
+      status=$(bootc status --json)
+      jq -e --slurpfile fork "$guard" --slurpfile media "$metadata" --argjson live "$observed" \
+        --arg slot "$1" --arg image "$2" --arg root "$expected" '
+        def verified($manifest; $root):
+          .pinned == false and .image.imageDigest == $manifest and
+          .composefs.verity == $root and .composefs.bootType == "Bls" and
+          .composefs.bootloader == "systemd" and .composefs.missingVerityAllowed == false;
+        $fork[0] as $f | $media[0] as $m | .status |
+        ($fork | length) == 1 and ($media | length) == 1 and
+        $m.variant == "base" and $m.image == $image and $m.archiveSha256 == $f.archive and
+        $m.manifestDigest == $f.candidate and $m.bootableRootDigest == $f.candidateRoot and
+        $root == $f.candidateRoot and
+        $f.prior != $f.candidate and $f.priorRoot != $f.candidateRoot and
+        $live.manifestDigest == $f.prior and $live.rootVerity == $f.priorRoot and
+        (.booted | verified($f.prior; $f.priorRoot)) and
+        .rollbackQueued == false and .staged == null and
+        ((has("otherDeployments") | not) or .otherDeployments == []) and
+        (if $slot == "present" then
+           (.rollback | verified($f.candidate; $f.candidateRoot))
+         else .rollback == null end)
+      ' <<< "$status" >/dev/null
+    }
+    check_fork present "$3"
+    boot_stage forward-slot-verified
+    timeout 180 bootc delete-deployment "$expected" >&2
+    check_fork absent "$3"
+    boot_stage forward-slot-cleared
+  fi
+  boot_stage switch-started
   timeout 1800 bootc switch --transport oci-archive "$archive" >&2
   status=$(bootc status --json)
   if [[ $phase == forward-stage ]]; then
-    jq -e '.status.rollbackQueued != true' <<< "$status" >/dev/null
+    jq -e '.status.rollbackQueued == false' <<< "$status" >/dev/null
   fi
   staged_manifest=$(jq -er '.status.staged.image.imageDigest' <<< "$status")
   staged_verity=$(jq -er '.status.staged.composefs |
     select(.bootType == "Bls" and .missingVerityAllowed == false) | .verity' <<< "$status")
   [[ $staged_manifest == "$(jq -er .manifestDigest "$metadata")" ]]
   [[ $staged_verity == "$(jq -er .bootableRootDigest "$metadata")" ]]
+  boot_stage switch-staged
   umount "$mountpoint"
   rmdir "$mountpoint"
   trap - EXIT

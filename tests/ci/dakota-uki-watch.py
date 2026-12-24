@@ -339,11 +339,11 @@ class QualifiedImageTests(unittest.TestCase):
         self.assertEqual(inventory['uses'], receipt['uses'])
         self.assertEqual(inventory['with']['path'], '${{ runner.temp }}/finite-dakota-evidence/home-closure.json')
         self.assertEqual(inventory['with']['name'],
-                         'finite-gnome-home-closure-${{ matrix.provider }}-${{ github.run_id }}-${{ github.run_attempt }}')
+                         'finite-home-closure-${{ matrix.provider }}-${{ github.run_id }}-${{ github.run_attempt }}')
         self.assertEqual(inventory['with']['if-no-files-found'], 'error')
         package = pilot['jobs']['package']
         pattern, = [step['with']['pattern'] for step in package['steps'] if 'pattern' in step.get('with', {})]
-        self.assertTrue(pattern.startswith('finite-gnome-{stock,uki}-{community,determinate}-'))
+        self.assertTrue(pattern.startswith('finite-{stock,uki}-{community,determinate}-'))
 
     def test_stock_and_uki_check_pinned_qemu_before_launch(self):
         for workflow, job in [('dakota-pilot', 'stock'), ('dakota-community-nix', 'qualify')]:
@@ -401,7 +401,7 @@ class QualifiedImageTests(unittest.TestCase):
             subprocess.run(['bash', '-ec', stage['run']], env=env, check=True)
             path = upload['with']['path'].replace('${{ runner.temp }}', tmp).replace(
                 '${{ github.run_id }}', '42').replace('${{ github.run_attempt }}', '2')
-            self.assertEqual(Path(path).name, 'finite-gnome-dakota-42-2.iso')
+            self.assertEqual(Path(path).name, 'finite-42-2.iso')
             self.assertTrue(Path(path).samefile(image))
             for invalid in ('', '0' * 64):
                 result = subprocess.run(['bash', '-ec', summary['run']], env=dict(env, ISO_SHA256=invalid))

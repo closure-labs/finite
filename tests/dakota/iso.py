@@ -290,35 +290,89 @@ systemctl() {
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, "builder receipt"):
                 verify({**image, **change}, base, pin, iso, integrity)
 
-    def test_forward_stage_actually_switches_and_rejects_a_queued_rollback(self):
+    def test_forward_switch_clears_only_the_verified_candidate_in_the_fork(self):
         program = (ROOT / "scripts/dakota/qualify-iso-phase.sh").read_text()
         block = program[program.index('  archive="$mountpoint/update.oci.tar"'):program.index('  umount "$mountpoint"')]
         mocks = r"""
-phase=forward-stage
 mountpoint=$1
-timeout() {
-  [[ $* == "1800 bootc switch --transport oci-archive $mountpoint/update.oci.tar" ]]
-  echo switched
-}
+CREDENTIALS_DIRECTORY=$1
+phase=$2
+boot_stage() { echo "$1"; }
 bootc() {
   [[ $* == "status --json" ]]
-  echo "$status"
+  cat "$mountpoint/$slot"
 }
+timeout() {
+  if [[ $* == "180 bootc delete-deployment $expected_id" ]]; then
+    echo removed >&2
+    [[ $fail != remove ]] || return 1
+    slot=after
+  elif [[ $* == "1800 bootc switch --transport oci-archive $mountpoint/update.oci.tar" ]]; then
+    echo switched >&2
+    [[ $fail != switch ]] || return 1
+    slot=staged
+  else
+    echo unexpected >&2
+    return 1
+  fi
+}
+slot=before
 """
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            image = "ghcr.io/closure-labs/finite"
             (root / "update.oci.tar").write_bytes(b"candidate")
             manifest, verity = "sha256:" + "a" * 64, "b" * 128
-            (root / "update.json").write_text(json.dumps(dict(archiveSha256=hashlib.sha256(b"candidate").hexdigest(),
-                                                              manifestDigest=manifest, bootableRootDigest=verity)))
-            for queued, digest in ((False, manifest), (True, manifest), (False, "prior")):
-                status = dict(rollbackQueued=queued, staged=dict(image=dict(imageDigest=digest), composefs=dict(
-                    bootType="Bls", missingVerityAllowed=False, verity=verity)))
-                result = subprocess.run(["bash", "-euo", "pipefail", "-c", mocks + block, "qa", tmp],
-                                        env={**os.environ, "status": json.dumps(dict(status=status))},
-                                        capture_output=True, text=True)
-                self.assertIn("switched", result.stderr.splitlines())
-                self.assertEqual(result.returncode == 0, not queued and digest == manifest)
+            prior, previous = "sha256:" + "c" * 64, "d" * 128
+            media = dict(archiveSha256=hashlib.sha256(b"candidate").hexdigest(), variant="base", image=image,
+                         manifestDigest=manifest, bootableRootDigest=verity)
+            guard = HARNESS["forward_guard"](dict(manifestDigest=manifest, rootVerity=verity,
+                                                  stagedManifestDigest=prior, stagedRootVerity=previous), media)
+            live = dict(manifestDigest=prior, rootVerity=previous)
+
+            def deployment(digest, identity):
+                return dict(pinned=False, image=dict(imageDigest=digest), composefs=dict(
+                    bootloader="systemd", bootType="Bls", missingVerityAllowed=False, verity=identity))
+
+            target, running = deployment(manifest, verity), deployment(prior, previous)
+            after = dict(booted=running, rollbackQueued=False, staged=None, rollback=None)
+            before = dict(after, rollback=target)
+            staged = dict(after, staged=target)
+
+            def run(*, initial=before, cleared=after, final=staged, metadata=media,
+                    credential=guard, current=live, fail="", phase="forward-stage"):
+                (root / "update.json").write_text(json.dumps(metadata))
+                (root / "finite-forward-fork").write_text(credential)
+                for name, value in (("before", initial), ("after", cleared), ("staged", final)):
+                    (root / name).write_text(json.dumps(dict(status=value)))
+                result = subprocess.run(["bash", "-euo", "pipefail", "-c", mocks + block, "qa", tmp, phase, image],
+                                        env={**os.environ, "expected_id": verity, "fail": fail,
+                                             "observed": json.dumps(current)}, capture_output=True, text=True)
+                actions = [line for line in result.stderr.splitlines() if line in ("removed", "switched", "unexpected")]
+                return result.returncode == 0, actions
+
+            self.assertEqual(run(), (True, ["removed", "switched"]))
+            self.assertEqual(run(phase="stage", credential=""), (True, ["switched"]))
+            for changes in (dict(rollback=None), dict(rollback=running), dict(rollback=dict(target, pinned=True)),
+                            dict(rollback=deployment(prior, verity)), dict(rollback=deployment(manifest, previous)),
+                            dict(staged=target), dict(rollbackQueued=True), dict(otherDeployments=[target]),
+                            dict(booted=target), dict(booted=deployment(prior, verity))):
+                with self.subTest(changes=changes):
+                    self.assertEqual(run(initial=dict(before, **changes)), (False, []))
+            for changes in (dict(archiveSha256="f" * 64), dict(variant="update"), dict(image="other"),
+                            dict(manifestDigest=prior), dict(bootableRootDigest=previous)):
+                with self.subTest(changes=changes):
+                    self.assertEqual(run(metadata=dict(media, **changes)), (False, []))
+            self.assertEqual(run(credential=""), (False, []))
+            self.assertEqual(run(credential=guard.replace(verity, "invalid")), (False, []))
+            self.assertEqual(run(current=dict(live, rootVerity=verity)), (False, []))
+            self.assertEqual(run(fail="remove"), (False, ["removed"]))
+            for status in (before, dict(after, booted=target), dict(after, staged=target), dict(after, rollbackQueued=True)):
+                self.assertEqual(run(cleared=status), (False, ["removed"]))
+            self.assertEqual(run(fail="switch"), (False, ["removed", "switched"]))
+            for changes in (dict(rollbackQueued=True), dict(rollbackQueued=None), dict(staged=running),
+                            dict(staged=deployment(manifest, previous))):
+                self.assertEqual(run(final=dict(staged, **changes)), (False, ["removed", "switched"]))
 
     def test_secure_boot_refresh_is_required_on_both_post_switch_boots(self):
         program = (ROOT / "scripts/dakota/qualify-iso-phase.sh").read_text()
@@ -389,12 +443,17 @@ systemctl() {
         observer = (scripts / "qualify-dakota-iso-guest.sh").read_bytes()
         home = (scripts / "qualify-iso-home.sh").read_bytes()
         revision = HARNESS["PROOF"]["foundation_revision"]()
-        command = "/usr/bin/bash %d/finite-dakota-qa forward-rollback determinate ghcr.io/closure-labs/finite"
+        command = "/usr/bin/bash %d/finite-dakota-qa forward-stage determinate ghcr.io/closure-labs/finite"
+        guard = HARNESS["forward_guard"](
+            dict(manifestDigest="sha256:" + "a" * 64, rootVerity="b" * 128,
+                 stagedManifestDigest="sha256:" + "c" * 64, stagedRootVerity="d" * 128),
+            dict(archiveSha256="e" * 64))
         args = HARNESS["credentials"](program.decode(), command,
                                       {"finite-dakota-observer": observer.decode(),
                                        "finite-dakota-home.gz": home.decode(),
-                                       "finite-foundation-revision": revision}, stock_installed=True)
-        self.assertEqual(args[::2], ["-smbios"] * 7)
+                                       "finite-foundation-revision": revision,
+                                       "finite-forward-fork": guard}, stock_installed=True)
+        self.assertEqual(args[::2], ["-smbios"] * 8)
         prefix = "type=11,value=io.systemd.credential.binary:"
         credentials = {}
         for value in args[1::2]:
@@ -418,6 +477,8 @@ systemctl() {
         self.assertEqual(gzip.decompress(credentials["finite-dakota-home.gz"]), home)
         self.assertLess(sum(len(value) for value in args[1::2]), 64 * 1024)
         self.assertEqual(credentials["finite-foundation-revision"], revision.encode())
+        self.assertEqual(credentials["finite-forward-fork"], guard.encode())
+        self.assertIn(b"LoadCredential=finite-forward-fork\n", credentials[unit_id])
         self.assertIn(b"LoadCredential=finite-dakota-home.gz\n", credentials[unit_id])
         self.assertIn(b"LoadCredential=finite-foundation-revision\n", credentials[unit_id])
         with self.assertRaisesRegex(ValueError, "SMBIOS"):
@@ -434,6 +495,7 @@ systemctl() {
             name, encoded = value.split("binary:", 1)[1].split("=", 1)
             credentials[name] = base64.b64decode(encoded, validate=True)
         self.assertEqual(credentials["finite-foundation-revision"], revision.encode())
+        self.assertNotIn("finite-forward-fork", credentials)
         self.assertEqual(credentials["finite-dakota-qa"],
                          (ROOT / "scripts/dakota/qualify-iso-home.sh").read_bytes())
         self.assertEqual(credentials["finite-home-store"], (ROOT / "scripts/dakota/home-store.py").read_bytes())

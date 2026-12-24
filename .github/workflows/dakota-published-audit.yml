@@ -1,4 +1,4 @@
-name: Verify published Finite GNOME integrity
+name: Verify published Finite integrity
 
 on:
   schedule:

@@ -27,7 +27,7 @@ if [[ $# == 4 ]]; then
     camera_inputs+=(scripts/dakota/xps9350-webcam/softisp/ov02c10.yaml sources/dakota-uki-verifier.json)
 fi
 git -C "$repo" diff --quiet HEAD -- experiments/dakota-foundation "${camera_inputs[@]}" \
-    scripts/dakota/branding.py files/dakota/branding/ files/system/usr/share/finite/finite-logo.png \
+    scripts/dakota/branding.py scripts/dakota/dakota_apparmor.py files/dakota/apparmor/ files/dakota/branding/ files/system/usr/share/finite/finite-logo.png \
     .tack/ lib/project-policy.nix sources/{foundation,boot-signing,dakota,dakota-determinate-successor,dakota-community-nix}.json \
     flake.nix flake.lock scripts/dakota/provisioning-payload.nix lib/{native,community}-nix-backport.nix \
     patches/nix/ "$certificate" || {
@@ -37,16 +37,14 @@ git -C "$repo" diff --quiet HEAD -- experiments/dakota-foundation "${camera_inpu
 # Both UKI roots use the same display identity as the installed pilot. A
 # caller may use umask 077 for its signing key, so stage public paths separately.
 (umask 022 && python3 "$repo/scripts/dakota/branding.py" stage "$context/branding")
-# Stage only the two files exported by the pinned Foundation aspect. Keep
-# the base image directory modes and do not copy a Nix closure into /usr.
+# Add the missing policy without the obsolete Snap loader dependency.
+(umask 022 && python3 "$repo/scripts/dakota/dakota_apparmor.py" "$context/policy")
 overlay=$(nix build --impure --no-update-lock-file --no-write-lock-file --no-link --print-out-paths \
     --file "$here/uki/apparmor.nix" overlay)
 [[ $overlay =~ ^/nix/store/[a-z0-9]{32}-foundation-dakota-apparmor$ ]]
-for file in "$overlay/usr/lib/bootc/kargs.d/20-foundation-apparmor.toml" \
-    "$overlay/usr/lib/systemd/system/apparmor.service.d/10-snap-confine.conf"; do
-    [[ -f $file && -s $file && ! -L $file ]]
-    install -m 0644 "$file" "$context/"
-done
+file="$overlay/usr/lib/bootc/kargs.d/20-foundation-apparmor.toml"
+[[ -f $file && -s $file && ! -L $file ]]
+install -m 0644 "$file" "$context/"
 cp "$repo/$certificate" "$context/finite-boot.pem"
 actual=$(openssl x509 -in "$context/finite-boot.pem" -outform DER | sha256sum)
 [[ ${actual%% *} == "$(jq -er .certificateDerSha256 "$identity")" ]]

@@ -8,14 +8,16 @@ Actions ZIPs in memory without extracting files or contacting GitHub.
 
 ## Save the evidence
 
-Choose a successful **Qualify Finite GNOME** run in `closure-labs/finite`.
+Choose a successful **Qualify Finite** run in `closure-labs/finite`.
 Verify the workflow, repository, run ID, attempt and head SHA on GitHub.
 Record the `rev` in `sources/foundation.json` at that head. Use one complete
 attempt. A partial retry that reuses jobs from an earlier attempt is unsupported.
 
 Within seven days, download the following **original ZIPs** into a directory
 named `qualification`. Keep each filename in the form
-`finite-gnome-NAME-RUN-ATTEMPT.zip`, substituting these six names for `NAME`.
+`finite-NAME-RUN-ATTEMPT.zip`. Historical pilots used
+`finite-gnome-NAME-RUN-ATTEMPT.zip`. Keep all six under the same prefix.
+Substitute these six names for `NAME`.
 
 - `preparation` and `qualification`
 - `stock-community` and `stock-determinate`
@@ -27,7 +29,9 @@ as a JSON array in `trusted/artifacts.json`. Keep `name`, `id`, `size_in_bytes`,
 `digest` and `workflow_run`. Preserve that metadata separately. A digest
 supplied only by the sender of the ZIPs cannot establish their origin.
 
-Use GitHub CLI and jq from a trusted checkout. The example selects the
+Use GitHub CLI and jq from a trusted checkout matching the qualification
+inputs. For new runs set the prefix in the jq expression to `finite-`
+and use the current run, head and Foundation revision. This historical example selects the
 [qualification for #832](https://github.com/closure-labs/finite/actions/runs/50965123044).
 For the [December 21 pilot](https://github.com/closure-labs/finite/releases/tag/finite-gnome-pilot-50771938360-1),
 use [run 50771938360](https://github.com/closure-labs/finite/actions/runs/50771938360)

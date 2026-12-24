@@ -1,10 +1,12 @@
 """Test that Type #1 receipts require the intended boot files and VM observations."""
 import io
+import json
 from pathlib import Path
 import runpy
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 EVIDENCE = runpy.run_path(str(ROOT / "scripts/dakota/type1-evidence.py"))
@@ -15,6 +17,39 @@ from native_oci import CONFIG, descriptor, encoded
 
 
 class Type1BootTests(unittest.TestCase):
+    def test_qualify_only_the_exact_base_importer_in_isolation(self):
+        verifier = EVIDENCE["verified_importer"]
+        pin = json.loads((ROOT / "sources/dakota.json").read_text())
+        lock = json.loads((ROOT / "sources/dakota-uki-verifier.json").read_text())
+        with tempfile.TemporaryDirectory() as temp, patch.object(verifier.subprocess, "run") as run:
+            root = Path(temp).resolve()
+            path = root / "usr/bin/bootc"
+            path.parent.mkdir(parents=True)
+            binary = root / "other"
+            binary.write_bytes(b"fixture")
+            path.symlink_to(binary)
+            with self.assertRaisesRegex(ValueError, "regular"):
+                verifier.check_root(root, pin, lock)
+            path.unlink()
+            binary.rename(path)
+            with self.assertRaisesRegex(ValueError, "hash"):
+                verifier.check_root(root, pin, lock)
+            lock["bootcSha256"] = OCI.sha256(path)
+            for key in ("sourceImage", "sourceDigest", "sourceRevision", "architecture", "kernelRelease"):
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, "lock"):
+                    verifier.check_root(root, pin, {**lock, key: "changed"})
+            run.assert_not_called()
+            run.return_value.returncode = 0
+            run.return_value.stdout = b"bootc 0.0.0"
+            with self.assertRaisesRegex(ValueError, "version"):
+                verifier.check_root(root, pin, lock)
+            run.return_value.stdout = lock["bootcVersion"].encode()
+            verifier.check_root(root, pin, lock)
+            command = run.call_args.args[0]
+            self.assertEqual(command[-4:], ["--rootfs", str(root), "/usr/bin/bootc", "--version"])
+            self.assertTrue({"--network=none", "--read-only", "--cap-drop=all",
+                             "--security-opt=no-new-privileges"} <= set(command))
+
     def test_fwupd_requires_the_unpacked_dakota_shim(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

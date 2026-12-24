@@ -12,6 +12,9 @@ share=$tools/share/finite
 cmp "$share/foundation-source.json" "$share/home-manager-template/foundation.json"
 check_foundation_pin "$share/home-manager-template" sources/foundation.json "$(jq -er .rev sources/foundation.json)"
 jq -e '.foundations | has("bluefin-gnomeos")' "$share/home-profile-catalog.json" >/dev/null
+# Finite is the image identity. Its installed session still needs the
+# GNOME OS preset instead of the older Bluefin compatibility profile.
+jq -e '. == {profile:"finite", foundation:"bluefin-gnomeos", hardware:"generic-x86_64"}' "$share/profile.json" >/dev/null
 for program in foundation foundation-configure finite-configure nh yq zenity; do
     [[ -x $tools/bin/$program ]]
 done

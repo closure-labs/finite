@@ -2,7 +2,7 @@ name: Request review of the qualified Finite candidate
 
 on:
   workflow_run: # zizmor: ignore[dangerous-triggers] Only protected main code, candidate archives checked in a read-only job.
-    workflows: [Qualify Finite GNOME]
+    workflows: [Qualify Finite]
     branches: ['fix/dakota-qualification/**']
     types: [completed]
 

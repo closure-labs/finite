@@ -39,12 +39,17 @@ The [stock Type 1 installer](../../../docs/dakota-physical-pilot.md#check-apparm
 uses the same selector in the bootc entries for both deployments. It tests
 the installed desktop separately from this UKI trial.
 
-Dakota supplies the profiles and enables `apparmor.service`. The pinned
-Foundation `home/apparmor` Den aspect supplies the kernel argument, a loader
-drop-in and a verifier through [apparmor.nix](apparmor.nix). The drop-in
-runs the vendor tmpfiles rule for the snap-confine include directory before
-the first policy load. Finite independently checks the kernel arguments
-before signing and on the finished UKI.
+Dakota enables `apparmor.service`. The pinned Foundation `home/apparmor`
+aspect supplies the kernel argument and verification script through
+[apparmor.nix](apparmor.nix). Dakota dropped the common policy package
+with Snap in December 2026. Finite restores the matching [AppArmor 4.1.8
+policy](../../../files/dakota/apparmor/NOTICE) for both the UKI and the
+stock installer. The [adapter](../../../scripts/dakota/dakota_apparmor.py)
+expects a Snap-free root and requires the enforcing ping profile. It fails
+on a changed Foundation profile declaration or a partial Snap installation.
+The older Type 1 rollback retains its original Snap profile, verifier and
+loader drop-in. Finite checks the kernel arguments before signing and on
+the finished UKI.
 
 The `bluefin-gnomeos` Home Manager hook reports the module and loader
 status as an ordinary user. Qualification runs Foundation's stricter
@@ -61,7 +66,7 @@ nix build --impure --no-link --print-out-paths --no-update-lock-file --no-write-
   --file experiments/dakota-foundation/uki/apparmor.nix check overlay verifier
 ```
 
-After boot, verify the selection, loader and two enforcing profiles.
+After boot, verify the selection, loader and enforcing ping profile.
 
 ```sh
 cat /proc/cmdline
@@ -69,7 +74,6 @@ cat /sys/kernel/security/lsm
 systemctl is-active apparmor.service
 sudo cat /sys/module/apparmor/parameters/mode
 sudo grep -Fx 'ping (enforce)' /sys/kernel/security/apparmor/profiles
-sudo grep -Fx '/usr/lib/snapd/snap-confine (enforce)' /sys/kernel/security/apparmor/profiles
 ```
 
 Expect one `security=apparmor` argument, `apparmor` in the active module

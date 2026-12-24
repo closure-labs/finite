@@ -1,6 +1,6 @@
 # Dell XPS 13 9350 webcam
 
-The Finite GNOME ISO includes the Intel CVS bridge and patched libcamera for
+The Finite ISO includes the Intel CVS bridge and patched libcamera for
 the Lunar Lake Dell XPS 13 9350. The bridge exposes the OV02C10 sensor to the
 IPU7. WirePlumber publishes **Built-in Front Camera** for all users.
 

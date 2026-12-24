@@ -32,7 +32,8 @@ MEMBERS = {
 def archives(args):
     rows = decode_json(bounded_file(args.artifacts, MAX_EVIDENCE))
     require(isinstance(rows, list) and len(rows) == len(MEMBERS), 'Expected six GitHub artifact records')
-    names = {f'finite-gnome-{key}-{args.run}-{args.attempt}': key for key in MEMBERS}
+    prefix = 'finite-gnome' if rows[0]['name'].startswith('finite-gnome-') else 'finite'
+    names = {f'{prefix}-{key}-{args.run}-{args.attempt}': key for key in MEMBERS}
     files, ids = {}, set()
     run = rows[0]['workflow_run']
     require(type(run['id']) is int and run['id'] == args.run and run['head_sha'] == args.revision
