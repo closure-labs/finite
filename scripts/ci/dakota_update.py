@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / 'scripts/dakota'))
 import branding
 import native_layer
 import vendor_oci as oci
+from verified_importer import check_importer
 
 SOURCE = 'sources/dakota.json'
 VERIFIER = 'sources/dakota-uki-verifier.json'
@@ -66,21 +67,6 @@ def reviewed_importer(candidate):
             or not re.fullmatch(r'bootc [0-9]+\.[0-9]+\.[0-9]+', version)):
         raise ValueError('Expected an exact reviewed Dakota digest, bootc SHA-256 and version on protected main')
     return {'bootcSha256': binary, 'bootcVersion': version}
-
-
-def check_importer(rootfs, reviewed, measured):
-    if measured != reviewed['bootcSha256']:
-        raise ValueError('Reviewed bootc hash differs from the signed image')
-    # Only execute explicitly selected bytes. The rootless container gets the
-    # unpacked vendor tree, no workspace mounts, host proxy or network.
-    result = subprocess.run([
-        'podman', 'run', '--rm', '--network=none', '--http-proxy=false',
-        '--cap-drop=all', '--read-only', '--security-opt=no-new-privileges',
-        '--rootfs', str(rootfs), '/usr/bin/bootc', '--version',
-    ], stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
-        env={name: os.environ[name] for name in ('HOME', 'PATH', 'XDG_RUNTIME_DIR', 'USER') if name in os.environ})
-    if result.returncode or result.stdout.strip() != reviewed['bootcVersion'].encode():
-        raise ValueError('Isolated Dakota bootc version check failed')
 
 
 def kernel_source(release):

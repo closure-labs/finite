@@ -173,7 +173,7 @@ DAKOTA_PILOT_ONLY = {
     'scripts/dakota/qualify-iso-install.py',
     'scripts/dakota/qualify-iso-phase.sh',
     'scripts/dakota/runtime-payload.sh',
-    'scripts/dakota/type1-evidence.py',
+    'scripts/dakota/type1-evidence.py', 'scripts/dakota/verified_importer.py',
     'scripts/dakota/upstream.sh',
     'scripts/dakota/vendor_oci.py',
     'sources/dakota-determinate-successor.json',
