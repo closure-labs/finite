@@ -90,7 +90,7 @@ class NativeOriginTests(unittest.TestCase):
         elif command[0] == 'cosign':
             self.assertIn('qualification=720/2/37', command)
             self.assertIn('vendor=' + PIN['digest'], command)
-            self.assertEqual(command[-1], origin.IMAGE + '@' + DIGEST)
+            self.assertEqual(command[-1], getattr(self, 'expected_image', origin.IMAGE) + '@' + DIGEST)
             if command[1] == 'verify':
                 self.assertEqual(env, self.public)
                 self.assertIn('https://github.com/closure-labs/finite/.github/workflows/dakota-native-origin.yml@refs/heads/main', command)
@@ -108,6 +108,29 @@ class NativeOriginTests(unittest.TestCase):
 
     def stable_writes(self):
         return [c for c in self.commands if c[:2] == ['skopeo', 'copy'] and c[-1].endswith(':stable')]
+
+    def test_renamed_candidate_does_not_move_either_stable_alias(self):
+        self.expected_image = origin.FINITE_IMAGE
+        pin = {**PIN, 'nativeImage': self.expected_image}
+        self.producer.return_value = (object(), {'dakota.json': pin})
+        origin.promote(self.client, IDS, REVISION, pin, self.work, self.public)
+        self.assertTrue(self.signed)
+        self.assertEqual(self.producer.call_count, 2)
+        self.assertFalse(self.stable_writes())
+        expected = 'docker://' + self.expected_image + ':candidate-' + DIGEST[7:]
+        self.assertEqual([c[-1] for c in self.commands if c[:2] == ['skopeo', 'copy']], [expected])
+        self.assertEqual([c[-1] for c in self.commands if c[:2] == ['skopeo', 'inspect']], [expected, expected])
+        origin.verify_origin(pin, IDS, self.public)
+        self.assertIn('docker://' + self.expected_image + ':stable', self.commands[-2])
+
+    def test_candidate_read_rejects_legacy_and_unbound_destinations(self):
+        with self.assertRaises(ValueError):
+            origin.verify_candidate(PIN, IDS, self.public)
+        for tag, image in [('latest', origin.FINITE_IMAGE), ('stable', 'untrusted'),
+                           ('candidate-' + '0' * 64, origin.FINITE_IMAGE)]:
+            with self.assertRaises(ValueError):
+                origin.verify_public_manifest(tag, DIGEST, self.public, image=image)
+        self.assertEqual(self.commands, [])
 
     def test_protected_identity(self):
         with patch.object(origin.subprocess, 'check_output', return_value=REVISION) as check:

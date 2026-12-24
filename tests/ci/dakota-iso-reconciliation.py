@@ -103,12 +103,17 @@ class DakotaIsoReconciliation(unittest.TestCase):
                 worker.propose(TAG, BOT, client)
         branch.assert_not_called()
 
-    def test_only_explicit_dispatch_can_propose_or_request_hardware(self):
+    def test_only_explicit_dispatch_can_propose_and_only_audited_rc_can_request_hardware(self):
         workflow = yaml.safe_load((ROOT / worker.WORKFLOW).read_text())
         jobs = workflow['jobs']
         self.assertTrue({'publish', 'hardware', 'propose', 'revoke'} <= set(jobs))
         self.assertNotIn('hardware-review', jobs)
-        for job in ('hardware', 'propose'):
+        self.assertEqual(jobs['hardware']['needs'], 'inspect')
+        self.assertIn("needs.inspect.result == 'success'", jobs['hardware']['if'])
+        self.assertIn("endsWith(needs.inspect.outputs.tag, '-rc.1')", jobs['hardware']['if'])
+        self.assertIn("inputs.operation == 'hardware'", jobs['inspect']['if'])
+        self.assertIn('needs.inspect.outputs.release_id', str(jobs['hardware']))
+        for job in ('propose',):
             condition = jobs[job]['if']
             self.assertIn("github.event_name == 'workflow_dispatch'", condition)
             self.assertIn("inputs.operation == '" + job + "'", condition)

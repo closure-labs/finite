@@ -33,6 +33,8 @@ def download(asset, directory, public, deadline):
 
 
 def verify_receipts(publication, pin, foundation, media, qualification):
+    require(publication.get('nativeImage', transport.PILOT_IMAGE) == pin.get('nativeImage'),
+            'Installer origin differs from the publication')
     revision = foundation.get('rev')
     require(matches(COMMIT, revision), 'Invalid qualified Foundation revision')
     providers.validate_foundation_media(media, revision)
@@ -59,7 +61,8 @@ def verify_receipts(publication, pin, foundation, media, qualification):
             and isinstance(results, dict) and results.keys() == set(providers.PROVIDERS),
             'GNOME qualification lacks both providers for the exact ISO and embedded payload')
     # Historical public receipts remain bound to the attested asset hashes.
-    schema = providers.recorded_schema(results, (3, 4, providers.STOCK_SCHEMA))
+    allowed = (providers.FORWARD_SCHEMA,) if publication['schema'] == 3 else (3, 4, providers.STOCK_SCHEMA)
+    schema = providers.recorded_schema(results, allowed)
     for provider, targets in results.items():
         require(isinstance(targets, dict) and targets.keys() == set(providers.TARGETS),
                 'GNOME qualification requires stock and UKI evidence')
@@ -78,7 +81,7 @@ def verify_receipts(publication, pin, foundation, media, qualification):
         stock = targets['stock'].get('result')
         providers.validate_stock(stock, provider, iso, kit, revision, schema=schema)
         for phase, boot in stock['bootTests'].items():
-            source = pin['update'] if phase == 'updated' else pin
+            source = pin['update'] if phase in providers.PRIOR_PHASES else pin
             require(boot.get('manifestDigest') == source['nativeDigest']
                     and all(boot.get(key) is True for key in ('secureBoot', 'shimValidated', 'mokEnrolled'))
                     and boot.get('missingVerityAllowed') is False
@@ -90,7 +93,7 @@ def verify_receipts(publication, pin, foundation, media, qualification):
 
 def verify_installer(publication, pin, foundation, public):
     transport.validate_publication(publication)
-    require(publication['schema'] == 2, 'Installer audit requires a schema 2 pilot with embedded Nix')
+    require(publication['schema'] in (2, 3), 'Installer audit requires schema 2 or 3 with embedded Nix')
     assets = publication['assets']
     require(publication['isoSize'] <= MAX_PILOT
             and all(item['size'] <= MAX_EVIDENCE for item in assets if item['name'] in transport.SUPPORT_ASSETS),
@@ -110,5 +113,5 @@ def verify_installer(publication, pin, foundation, public):
         verify_receipts(publication, pin, foundation,
                         object_json((directory / 'iso-integrity.json').read_bytes()),
                         object_json((directory / 'dakota-iso-qualification.json').read_bytes()))
-    return (f'- Verified all {len(transport.asset_names(publication["isoSize"])[0])} public installer parts, '
+    return (f'- Verified all {len(transport.asset_names(publication["isoSize"], schema=publication["schema"])[0])} public installer parts, '
             f'ISO SHA-256 `{publication["isoSha256"]}` and both providers at Foundation `{foundation["rev"]}`\n')

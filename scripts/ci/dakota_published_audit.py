@@ -4,6 +4,7 @@ import hashlib
 import json
 import subprocess
 import os
+import re
 from pathlib import Path
 import tempfile
 
@@ -13,7 +14,8 @@ import dakota_release_attestation as attestation
 import dakota_triage as triage
 import dakota_vendor_inventory as vendor
 from dakota_release_candidate import REPOSITORY, object_json, require, stamp
-from dakota_release_transport import live_publication, positive, release_identity
+from dakota_release_transport import (PILOT_IMAGE, live_publication, positive, release_channel,
+                                      release_identity, version)
 from release_set import GitHubClient
 
 
@@ -22,9 +24,11 @@ PIN_LIMIT = 64 * 1024
 MAX_PAGES = 10
 
 
-def latest_pilot(client):
+def latest_pilot(client, channel=None, *, allow_missing=False, preceding=None):
     """GitHub orders releases by creation, which can precede publication by days."""
-    pilots, seen, tags = [], set(), set()
+    releases = {key: [] for key in ('stable', 'rc', 'pilot')}
+    require(channel is None or channel in releases, 'Unknown release channel')
+    seen, tags = set(), set()
     for page in range(1, MAX_PAGES + 1):
         batch = client.api(f'releases?per_page=100&page={page}')
         require(isinstance(batch, list) and len(batch) <= 100, 'Invalid GitHub release page')
@@ -34,21 +38,37 @@ def latest_pilot(client):
                     'Missing or repeated GitHub release identity')
             seen.add(item['id'])
             tag = item['tag_name']
-            if item['draft'] or not tag.startswith('finite-gnome-pilot-'):
+            if item['draft'] or not (tag.startswith('finite-gnome-pilot-') or re.match(r'v[0-9]{4}\.', tag)):
                 continue
             require(attestation.TAG.fullmatch(tag) and tag not in tags, 'Invalid or duplicate Finite GNOME pilot tag')
             tags.add(tag)
             release_identity(item, tag)
             require(item.get('immutable') is True, 'Public Finite GNOME pilot is mutable')
-            pilots.append((stamp(item.get('published_at')), tag, item['id']))
+            releases[release_channel(tag)].append((stamp(item.get('published_at')), tag, item['id']))
         if len(batch) < 100:
             break
     else:
         raise ValueError('Cannot establish the latest pilot within the release pagination bound')
-    require(pilots, 'No published Finite GNOME pilot')
-    pilots.sort(reverse=True)
-    require(len(pilots) == 1 or pilots[0][0] != pilots[1][0], 'Ambiguous latest Finite GNOME publication time')
-    return pilots[0]
+    # Explicit requests never fall back to a different channel. Until stable
+    # exists, the first cutover RC takes precedence over historical pilots.
+    group = channel or next((key for key, values in releases.items() if values), 'pilot')
+    selected = releases[group]
+    if preceding is not None:
+        require(group == 'stable' and selected, 'No published stable to activate')
+        selected.sort(reverse=True)
+        require(selected[0][1:] == preceding and all(row[0] < selected[0][0]
+                and version(row[1]) < version(preceding[0]) for row in selected[1:]),
+                'Activation must select the unique newest stable')
+        selected = selected[1:]
+    if allow_missing and not selected:
+        return None
+    require(selected, 'No published Finite release for ' + group)
+    selected.sort(reverse=True)
+    require(len(selected) == 1 or selected[0][0] != selected[1][0], 'Ambiguous latest Finite publication time')
+    if group != 'pilot':
+        require(version(selected[0][1]) == max(version(tag) for _, tag, _ in selected),
+                'Latest Finite publication regresses in version')
+    return selected[0]
 
 
 def qualified_source(client, publication, path):
@@ -76,6 +96,7 @@ def qualified_pin(client, publication):
             and pin.get('image') == 'ghcr.io/projectbluefin/dakota'
             and pin.get('repository') == 'https://github.com/projectbluefin/dakota'
             and pin.get('release') == publication['baseRelease']
+            and pin['nativeImage'] == publication.get('nativeImage', PILOT_IMAGE)
             and pin['nativeDigest'] == publication['baseManifest']
             and isinstance(pin.get('update'), dict)
             and pin['update'].get('nativeDigest') == publication['updateManifest'],
@@ -93,7 +114,7 @@ def read_inventory_file(path):
 def inventory(pin, publication, public, output):
     """Catalog the signed origin only. No ISO, installed Nix store or release decisions."""
     digest = pin['nativeDigest']
-    reference = f'{origin.IMAGE}@{digest}'
+    reference = f'{pin["nativeImage"]}@{digest}'
     output.mkdir(mode=0o700)
     native = output / 'sbom.syft.json'
     spdx = output / 'sbom.spdx.json'
@@ -123,8 +144,15 @@ def inventory(pin, publication, public, output):
     return count, report
 
 
-def audit(client, *, output=None, verify_iso=False, vendor_output=None):
-    selected = latest_pilot(client)
+def audit(client, *, output=None, verify_iso=False, vendor_output=None, tag=None, release_id=None):
+    # During the post-publication check the stable alias must still point to
+    # the previous release. A scheduled check must verify the stable alias.
+    channel = release_channel(tag) if tag is not None else None
+    require(channel != 'pilot', 'An exact candidate audit requires a Finite release')
+    selected = latest_pilot(client, channel)
+    require((tag is None and release_id is None)
+            or (positive(release_id) and selected[1:] == (tag, release_id)), 'Requested release is superseded or unbound')
+    candidate = tag is not None or release_channel(selected[1]) == 'rc'
     published, tag, release_id = selected
     publication = attestation.read_attested_publication(client, tag)
     require(publication is not None and publication['releaseId'] == release_id and publication['tag'] == tag,
@@ -133,7 +161,10 @@ def audit(client, *, output=None, verify_iso=False, vendor_output=None):
     ids = publication['producerRun'], publication['producerAttempt'], publication['qualificationPr']
     with tempfile.TemporaryDirectory(prefix='finite-gnome-audit-') as directory:
         public = origin.isolated_environment(Path(directory) / 'public')
-        origin.verify_origin(pin, ids, public)
+        if candidate:
+            origin.verify_candidate(pin, ids, public)
+        else:
+            origin.verify_origin(pin, ids, public)
         note = ''
         if verify_iso:
             foundation = qualified_source(client, publication, 'sources/foundation.json')
@@ -160,14 +191,21 @@ def audit(client, *, output=None, verify_iso=False, vendor_output=None):
         # Recheck tag target, complete asset inventory and publication ordering
         # after signature verification, then reread the anonymous registry alias.
         live_publication(client, publication)
-        require(latest_pilot(client) == selected, 'Latest Finite GNOME pilot changed during verification')
-        origin.verify_public_manifest('stable', pin['nativeDigest'], public)
-    return (f'### Finite GNOME published integrity verified\n\n'
+        require(latest_pilot(client, channel) == selected, 'Latest Finite release changed during verification')
+        alias = 'stable'
+        if candidate:
+            origin.verify_candidate(pin, ids, public)
+            alias = 'candidate-' + pin['nativeDigest'].removeprefix('sha256:')
+        elif publication.get('schema') == 3:
+            origin.verify_origin(pin, ids, public)
+        else:
+            origin.verify_public_manifest('stable', pin['nativeDigest'], public)
+    return (f'### Finite published integrity verified\n\n'
             f'[{tag}](https://github.com/{REPOSITORY}/releases/tag/{tag}) published {published.isoformat()}\n\n'
             f'- Qualification [run {ids[0]}, attempt {ids[1]}](https://github.com/{REPOSITORY}/actions/runs/{ids[0]}/attempts/{ids[1]}) '
             f'from PR #{ids[2]} at `{publication["qualificationMerge"]}`\n'
             f'- Attested release receipt and immutable GitHub asset inventory verified\n'
-            f'- Anonymous `{origin.IMAGE}:stable` and qualification signature verified at `{pin["nativeDigest"]}`\n'
+            f'- Anonymous `{pin["nativeImage"]}:{alias}` and qualification signature verified at `{pin["nativeDigest"]}`\n'
             f'- Dakota `{pin["release"]}` with signed vendor digest `{pin["digest"]}`\n'
             f'- Qualified update manifest `{publication["updateManifest"]}`\n' + note)
 
@@ -188,7 +226,14 @@ def main():
     verify_iso = os.environ.get('GNOME_VERIFY_ISO', 'false')
     require(verify_iso == 'false' or (verify_iso == 'true' and os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch'),
             'Installer verification requires an explicit manual request')
-    summary = audit(GitHubClient(REPOSITORY), output=output, verify_iso=verify_iso == 'true', vendor_output=vendor_output)
+    tag = os.environ.get('FINITE_AUDIT_TAG') or None
+    identifier = os.environ.get('FINITE_AUDIT_RELEASE_ID') or None
+    require(not daily or (tag is None and identifier is None), 'A scheduled inventory cannot target a candidate')
+    require((tag is None and identifier is None)
+            or (tag and identifier and re.fullmatch(r'[1-9][0-9]{0,19}', identifier)),
+            'Candidate verification requires an exact release tag and numeric release ID')
+    summary = audit(GitHubClient(REPOSITORY), output=output, verify_iso=verify_iso == 'true',
+                    vendor_output=vendor_output, tag=tag, release_id=int(identifier) if identifier else None)
     print(summary)
     with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as output:
         output.write(summary)

@@ -421,7 +421,7 @@ emit_home_closure() {
 if [[ ${BASH_SOURCE[0]} != "$0" ]]; then return; fi
 umask 077
 phase=${1:?expected installed Dakota qualification phase}
-[[ $# == 1 && $phase =~ ^(begin|tpm|recovery|stage|updated|rolled-back|desktop)$ ]]
+[[ $# == 1 && $phase =~ ^(begin|tpm|recovery|stage|updated|rolled-back|forward-stage|forward-boot|forward-rollback|desktop)$ ]]
 step=identity
 trap 'printf "Dakota Foundation %s failed during %s at line %s\n" "$phase" "$step" "$LINENO" >&2' ERR
 [[ $EUID == 0 && $(systemd-detect-virt --vm) =~ ^(qemu|kvm)$ ]]

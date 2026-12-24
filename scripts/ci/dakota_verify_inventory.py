@@ -13,11 +13,10 @@ import dakota_triage as triage
 import dakota_vendor_inventory as vendor
 from dakota_release_attestation import RECEIPT_LIMIT
 from dakota_release_candidate import COMMIT, DIGEST, matches, object_json, require
-from dakota_release_transport import publication_bytes
+from dakota_release_transport import PILOT_IMAGE as IMAGE, publication_bytes
 from release_set import canonical
 
 
-IMAGE = 'ghcr.io/closure-labs/finite-gnome'
 REPORT_LIMIT = 128 * 1024**2
 FILES = {
     'origin': {'inventory.json': 1024**2, 'sbom.syft.json': REPORT_LIMIT,
@@ -60,9 +59,9 @@ def evidence(path, digest, kind):
     return documents, hashes
 
 
-def verify_spdx(document, digest, packages):
+def verify_spdx(document, digest, packages, image):
     require(document.get('SPDXID') == 'SPDXRef-DOCUMENT' and document.get('spdxVersion') == 'SPDX-2.3'
-            and document.get('name') == IMAGE and isinstance(document.get('packages'), list)
+            and document.get('name') == image and isinstance(document.get('packages'), list)
             and isinstance(document.get('relationships'), list), 'Unexpected GNOME SPDX document')
     roots, indexed = [], {}
     for item in document['packages']:
@@ -77,21 +76,21 @@ def verify_spdx(document, digest, packages):
     require(indexed == {key: (name, version) for key, (_, name, version) in packages.items()},
             'SPDX packages differ from the Syft inventory')
     described = [edge for edge in document['relationships'] if edge.get('relationshipType') == 'DESCRIBES']
-    require(len(roots) == 1 and roots[0].get('name') == IMAGE and roots[0].get('versionInfo') == digest
+    require(len(roots) == 1 and roots[0].get('name') == image and roots[0].get('versionInfo') == digest
             and roots[0].get('checksums') == [{'algorithm': 'SHA256', 'checksumValue': digest[7:]}]
             and described == [{'spdxElementId': 'SPDXRef-DOCUMENT', 'relationshipType': 'DESCRIBES',
                                'relatedSpdxElement': roots[0]['SPDXID']}], 'SPDX describes a different image')
 
 
-def verify_origin(files, hashes, digest, binding):
+def verify_origin(files, hashes, digest, binding, image):
     receipt = files['inventory.json']
     hashes.pop('inventory.json')
     native = files['sbom.syft.json']
     source = native['source']
-    require(source['type'] == 'image' and source['name'] == IMAGE and source['version'] == digest
+    require(source['type'] == 'image' and source['name'] == image and source['version'] == digest
             and source['metadata']['manifestDigest'] == digest, 'Syft source differs from the pilot')
     packages = triage.indexed_packages(native, digest)
-    verify_spdx(files['sbom.spdx.json'], digest, packages)
+    verify_spdx(files['sbom.spdx.json'], digest, packages, image)
     scan = files['vulnerabilities.json']
     # Historical evidence must have had fresh feeds at scan time. This is not
     # a new scan, and later advisories are outside its coverage.
@@ -100,11 +99,11 @@ def verify_origin(files, hashes, digest, binding):
             'Invalid archived GNOME scan time')
     report = triage.summarize(scan, digest, packages, scanned)
     # Initial schema 2 receipts predate the distribution and CPE breakdown.
-    if 'distroIdentified' not in receipt['triage']:
+    if image == IMAGE and 'distroIdentified' not in receipt['triage']:
         report.pop('distroIdentified')
         for group in ('matches', 'ignoredMatches'):
             report[group].pop('cpeOnly')
-    expected = {**binding, 'schema': 2, 'image': IMAGE + '@' + digest,
+    expected = {**binding, 'schema': 2, 'image': image + '@' + digest,
                 'packages': len(packages), 'sha256': hashes, 'triage': report}
     require(canonical(receipt) == canonical(expected), 'GNOME inventory receipt differs from its pilot or evidence')
     return {'scope': 'origin-packages', 'packages': len(packages), 'scannedAt': report['scannedAt'],
@@ -152,8 +151,10 @@ def verify(kind, archive, digest, publication, *, critical=False):
     require(publication_bytes(pilot) == raw, 'Expected the canonical authenticated pilot receipt')
     binding = {'release': pilot['tag'], 'qualificationMerge': pilot['qualificationMerge']}
     files, hashes = evidence(archive, digest, kind)
-    check = verify_origin if kind == 'origin' else verify_vendor
-    details = check(files, hashes, pilot['baseManifest'], binding)
+    if kind == 'origin':
+        details = verify_origin(files, hashes, pilot['baseManifest'], binding, pilot.get('nativeImage', IMAGE))
+    else:
+        details = verify_vendor(files, hashes, pilot['baseManifest'], binding)
     if critical:
         details['criticalSummary'] = critical_summary(files['vulnerabilities.json'])
     return {**binding, **details, 'nativeDigest': pilot['baseManifest'], 'artifactDigest': digest,
@@ -165,7 +166,7 @@ def main():
     parser.add_argument('kind', choices=FILES)
     parser.add_argument('archive', type=Path)
     parser.add_argument('--digest', required=True, help='Independent sha256: digest from the trusted audit run')
-    parser.add_argument('--publication', type=Path, required=True, help='Already authenticated finite-gnome-publication.json')
+    parser.add_argument('--publication', type=Path, required=True, help='Already authenticated Finite publication receipt')
     parser.add_argument('--critical-summary', action='store_true',
                         help='Count active critical matches by advisory and distinct package ID (origin only)')
     args = parser.parse_args()

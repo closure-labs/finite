@@ -6,6 +6,9 @@ from pathlib import Path
 import re
 
 STOCK_SCHEMA = 5
+FORWARD_SCHEMA = 6
+FORWARD_PHASES = ('forward-stage', 'forward-boot', 'forward-rollback')
+PRIOR_PHASES = ('updated', 'forward-stage', 'forward-rollback')
 PROVIDERS = ('determinate', 'community')
 TARGETS = ('stock', 'uki')
 PHASES = ('begin', 'tpm', 'recovery', 'stage', 'updated', 'rolled-back')
@@ -45,7 +48,7 @@ def validate_foundation(receipt, revision, activated, phase, *, stock_schema=STO
         probes = {'enforcing'}
         if activated:
             probes.update(('nixpkgs', 'flatpak', 'homebrew'))
-            if stock_schema == STOCK_SCHEMA:
+            if stock_schema >= STOCK_SCHEMA:
                 probes.update(('flatpakLaunch', 'homebrewInstall'))
         if (not isinstance(policy, dict) or policy.keys() != probes | {'denials'}
                 or any(policy[name] is not True for name in probes)
@@ -67,12 +70,56 @@ def recorded_schema(results, allowed):
     return schema
 
 
+def validate_transition(boot, phase, base, update):
+    # The installed ISO calls the earlier image "update". A real forward
+    # switch must stage the base while the earlier deployment is booted.
+    target = {'stage': update, 'forward-stage': base}.get(phase, {})
+    rollback = {'updated': base, 'rolled-back': update,
+                'forward-boot': update, 'forward-rollback': base}.get(phase, {})
+    if (boot.get('stagedManifestDigest') != target.get('manifestDigest', '')
+            or boot.get('stagedRootVerity') != target.get('bootableRootDigest', '')
+            or boot.get('rollbackRootVerity') != rollback.get('bootableRootDigest', '')
+            or boot.get('rollbackQueued') is not (phase in ('updated', 'forward-boot'))):
+        raise ValueError('Dakota staged update or rollback proof differs: ' + phase)
+
+
+def validate_forward(boots):
+    def identity(phase):
+        boot = boots[phase]
+        manifest, root = boot.get('manifestDigest'), boot.get('rootVerity')
+        if (not isinstance(manifest, str) or not re.fullmatch(r'sha256:[0-9a-f]{64}', manifest)
+                or not isinstance(root, str) or not re.fullmatch(r'[0-9a-f]{128}', root)):
+            raise ValueError('Invalid deployment identity in ' + phase)
+        return {'manifestDigest': manifest, 'bootableRootDigest': root}
+
+    base, update = identity('begin'), identity('updated')
+    if any(base[key] == update[key] for key in base):
+        raise ValueError('Expected distinct forward deployments')
+    first = boots['begin']
+    for phase, boot in boots.items():
+        reference = update if phase in PRIOR_PHASES else base
+        if (boot.get('phase') != phase or identity(phase) != reference
+                or not all(boot.get(key) is True for key in ('secureBoot', 'shimValidated', 'mokEnrolled'))
+                or boot.get('missingVerityAllowed') is not False
+                or boot.get('tpmPresent') is not (phase != 'recovery')
+                or boot.get('tpmTokenVerified') is not (phase != 'recovery')
+                or boot.get('tpmPCRs') != [7]
+                or boot.get('bootType') != 'Bls' or boot.get('bootloader') != 'systemd'
+                or any(not isinstance(boot.get(key), str) or not re.fullmatch(UUID, boot[key])
+                       or boot[key] != first[key] for key in ('espPartUUID', 'luksUUID'))
+                or not boot['nix'].get('witness') or boot['nix']['witness'] != first['nix']['witness']
+                or boot['nix'].get('daemonActive') is not True or boot['nix'].get('ordinaryUsers') != 2):
+            raise ValueError('Forward deployment, integrity or persistent state differs in ' + phase)
+        validate_transition(boot, phase, base, update)
+
+
 def validate_stock(stock, provider, iso, kit, revision, *, schema=STOCK_SCHEMA):
-    if type(schema) is not int or schema not in (3, 4, STOCK_SCHEMA):
+    if type(schema) is not int or schema not in (3, 4, STOCK_SCHEMA, FORWARD_SCHEMA):
         raise ValueError('Unsupported stock qualification schema')
+    phases = PHASES + FORWARD_PHASES if schema == FORWARD_SCHEMA else PHASES
     if (not isinstance(stock, dict) or stock.get('isoSha256') != iso or not isinstance(stock.get('bootTests'), dict)
-            or stock['bootTests'].keys() != set(PHASES)):
-        raise ValueError(f'{provider} stock qualification lacks the exact ISO and six boot receipts')
+            or stock['bootTests'].keys() != set(phases)):
+        raise ValueError(f'{provider} stock qualification lacks the exact ISO and required boot receipts')
     if (stock.keys() != {'schema', 'isoSha256', 'bootTests', 'updateTransport', 'desktop', 'graphical'}
             or type(stock['schema']) is not int or stock['schema'] != schema
             or stock['updateTransport'] != 'verified-local-oci-archive'):
@@ -93,6 +140,8 @@ def validate_stock(stock, provider, iso, kit, revision, *, schema=STOCK_SCHEMA):
             raise ValueError(f'{provider} stock boot identity differs in {phase}')
         ids.add(boot['bootID'])
         validate_foundation(boot['nix'].get('foundation'), revision, False, phase, stock_schema=schema)
+    if schema == FORWARD_SCHEMA:
+        validate_forward(stock['bootTests'])
     # A seeded offline installation is not proof that a fresh desktop login activated it.
     desktop = stock.get('desktop')
     if (not isinstance(desktop, dict) or desktop.keys() != {'bootID', 'provider', 'isoSha256', 'foundation'}
@@ -115,8 +164,10 @@ def validate(receipt, checkpoint, attempt, *, historical_closures=False, expecte
             or receipt['schema'] != 2 or receipt['kitSha256'] != kit or receipt['isoSha256'] != iso
             or not isinstance(receipt['providers'], dict) or receipt['providers'].keys() != set(PROVIDERS)):
         raise ValueError('Expected both Nix providers on the exact prepared ISO and provisioning kit')
-    schema = (recorded_schema(receipt['providers'], (4, STOCK_SCHEMA))
-              if historical_closures else STOCK_SCHEMA)
+    schema = FORWARD_SCHEMA if 'base.oci.tar' in files else STOCK_SCHEMA
+    if historical_closures and schema == STOCK_SCHEMA:
+        schema = recorded_schema(receipt['providers'], (4, STOCK_SCHEMA))
+    seen_boots = set()
     for provider, targets in receipt['providers'].items():
         if not isinstance(targets, dict) or targets.keys() != set(TARGETS):
             raise ValueError('Both stock and UKI qualification receipts are required')
@@ -131,7 +182,13 @@ def validate(receipt, checkpoint, attempt, *, historical_closures=False, expecte
                 raise ValueError(f'{provider} {target} qualification used a different kit, run, attempt or revision')
         if any(targets['uki'][check] is not True for check in UKI_CHECKS):
             raise ValueError(f'{provider} UKI AppArmor, isolation, GC, switch or download qualification failed')
-        validate_stock(targets['stock']['result'], provider, iso, kit, revision, schema=schema)
+        stock = targets['stock']['result']
+        validate_stock(stock, provider, iso, kit, revision, schema=schema)
+        if schema == FORWARD_SCHEMA:
+            ids = {boot['bootID'] for boot in stock['bootTests'].values()} | {stock['desktop']['bootID']}
+            if ids & seen_boots:
+                raise ValueError('Finite providers reused an installed boot')
+            seen_boots.update(ids)
 
 
 def validate_base_shims(receipt, verifier):
@@ -140,11 +197,11 @@ def validate_base_shims(receipt, verifier):
         raise ValueError('Invalid Dakota shim pin')
     for provider in PROVIDERS:
         boots = receipt['providers'][provider]['stock']['result']['bootTests']
-        for phase in PHASES:
-            # Only the offline switch boots a different image with its own shim.
-            if phase == 'updated':
+        for phase, boot in boots.items():
+            # The prior image carries its own shim.
+            if phase in PRIOR_PHASES:
                 continue
-            files = boots[phase].get('bootFiles')
+            files = boot.get('bootFiles')
             if not isinstance(files, dict) or files.get('shimSha256') != expected:
                 raise ValueError(f'{provider} booted shim differs from the Dakota base pin in {phase}')
 

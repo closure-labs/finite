@@ -22,7 +22,7 @@ on:
         description: Merged PR containing the exact qualified Dakota revision
         type: string
       release_tag:
-        description: Exact public tag to test (hardware) or propose for withdrawal (propose)
+        description: Exact CalVer tag to publish or public tag for hardware or withdrawal
         type: string
       pull_request:
         description: Exact merged withdrawal PR for recovery
@@ -39,8 +39,11 @@ jobs:
   publish:
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
-      github.event_name == 'workflow_dispatch' && inputs.operation == 'publish'
+      github.ref_protected && github.event_name == 'workflow_dispatch' && inputs.operation == 'publish'
     name: Publish the exact qualified Dakota ISO
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      RECEIPT_NAME: ${{ inputs.release_tag != '' && 'finite-publication.json' || 'finite-gnome-publication.json' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     environment: release
@@ -53,6 +56,7 @@ jobs:
       id-token: write
     outputs:
       tag: ${{ steps.published.outputs.tag }}
+      release_id: ${{ steps.published.outputs.release_id }}
     steps:
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
@@ -63,6 +67,9 @@ jobs:
       - uses: $/.github/actions/setup-nix
         with:
           job-profile: controller
+      - uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
+        with:
+          skip-if-available: "80G"
       - name: Verify qualification and stage the exact public assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -73,14 +80,18 @@ jobs:
           [[ $QUALIFICATION_RUN =~ ^[1-9][0-9]*$ && $QUALIFICATION_ATTEMPT =~ ^[1-9][0-9]*$ && $QUALIFICATION_PR =~ ^[1-9][0-9]*$ ]]
           nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_native_origin.py verify \
             --run "$QUALIFICATION_RUN" --attempt "$QUALIFICATION_ATTEMPT" --pr "$QUALIFICATION_PR"
+          if [[ -n $RELEASE_TAG ]]; then
+            nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_security.py signed \
+              --run "$QUALIFICATION_RUN" --attempt "$QUALIFICATION_ATTEMPT" --pr "$QUALIFICATION_PR" --output "$RUNNER_TEMP/finite-rescan"
+          fi
           assets=$(mktemp -d "$RUNNER_TEMP/finite-gnome-release.XXXXXXXX")
           nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_release_attestation.py stage \
             --run "$QUALIFICATION_RUN" --attempt "$QUALIFICATION_ATTEMPT" --pr "$QUALIFICATION_PR" \
-            --assets "$assets/media" --receipt "$RUNNER_TEMP/finite-gnome-publication.json"
+            --assets "$assets/media" --tag "$RELEASE_TAG" --receipt "$RUNNER_TEMP/$RECEIPT_NAME"
       - name: Attest the exact publication receipt from protected main
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
-          subject-path: ${{ runner.temp }}/finite-gnome-publication.json
+          subject-path: ${{ runner.temp }}/${{ env.RECEIPT_NAME }}
       - name: Mint read-only release policy and qualification token
         uses: $/.github/actions/review-app-token
         id: policy-token
@@ -93,23 +104,121 @@ jobs:
             administration: read
             checks: read
             contents: read
+            issues: read
+            members: read
             pull-requests: read
-      - name: Verify receipt provenance and publish the immutable prerelease
+      - name: Verify receipt provenance and publish the immutable release
         id: published
         env:
           GH_TOKEN: ${{ github.token }}
+          FINITE_DAKOTA_ATTESTATION_TOKEN: ${{ github.token }}
           FINITE_DAKOTA_SETTINGS_TOKEN: ${{ steps.policy-token.outputs.token }}
           QUALIFICATION_RUN: ${{ inputs.qualification_run }}
           QUALIFICATION_ATTEMPT: ${{ inputs.qualification_attempt }}
           QUALIFICATION_PR: ${{ inputs.qualification_pr }}
         run: |
           nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_release_attestation.py publish \
-            --receipt "$RUNNER_TEMP/finite-gnome-publication.json"
+            --tag "$RELEASE_TAG" --receipt "$RUNNER_TEMP/$RECEIPT_NAME"
+
+  inspect:
+    needs: publish
+    if: >-
+      !cancelled() && github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.event_name == 'workflow_dispatch' &&
+      ((needs.publish.result == 'success' && startsWith(needs.publish.outputs.tag, 'v')) ||
+      (inputs.operation == 'hardware' && endsWith(inputs.release_tag, '-rc.1')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    permissions:
+      contents: read
+      attestations: read
+    outputs:
+      scanned_at: ${{ steps.inspected.outputs.scanned_at }}
+      tag: ${{ steps.inspected.outputs.tag }}
+      release_id: ${{ steps.inspected.outputs.release_id }}
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: controller
+      - uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
+        with:
+          skip-if-available: "80G"
+      - name: Verify the exact public ISO, signed origin and both inventories
+        id: inspected
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.publish.outputs.tag || inputs.release_tag }}
+          RELEASE_ID: ${{ needs.publish.outputs.release_id }}
+        run: nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_delivery.py inspect
+      - name: Retain the verified public inventory
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: finite-public-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/finite-inventory
+            ${{ runner.temp }}/finite-vendor
+          if-no-files-found: error
+          retention-days: 14
+
+  activate:
+    needs: [publish, inspect]
+    if: >-
+      github.ref_protected && inputs.operation == 'publish' && !endsWith(needs.inspect.outputs.tag, '-rc.1')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: write
+      packages: write
+      actions: read
+      attestations: read
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: controller
+      - name: Mint read-only release policy and qualification token
+        uses: $/.github/actions/review-app-token
+        id: policy-token
+        with:
+          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
+          private-key: ${{ secrets.DECIDER_KEY }}
+          reason: Recheck release policy, merge approval and qualification before Finite GNOME publication
+          permissions: |
+            actions: read
+            administration: read
+            checks: read
+            contents: read
+            issues: read
+            members: read
+            pull-requests: read
+      - name: Recheck authority and move stable by verified digest before changing Latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FINITE_DAKOTA_ATTESTATION_TOKEN: ${{ github.token }}
+          FINITE_DAKOTA_SETTINGS_TOKEN: ${{ steps.policy-token.outputs.token }}
+          SCANNED_AT: ${{ needs.inspect.outputs.scanned_at }}
+          RELEASE_TAG: ${{ needs.inspect.outputs.tag }}
+          RELEASE_ID: ${{ needs.inspect.outputs.release_id }}
+        run: nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_delivery.py activate
 
   hardware:
+    needs: inspect
     if: >-
-      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
-      github.ref_protected && github.event_name == 'workflow_dispatch' && inputs.operation == 'hardware'
+      !cancelled() && needs.inspect.result == 'success' && github.repository == 'closure-labs/finite' &&
+      github.ref == 'refs/heads/main' && github.ref_protected && github.event_name == 'workflow_dispatch' &&
+      endsWith(needs.inspect.outputs.tag, '-rc.1')
     name: Open the exact cutover RC hardware issue
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -130,7 +239,8 @@ jobs:
       - name: Request testing of the authenticated public RC
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_TAG: ${{ needs.inspect.outputs.tag }}
+          RELEASE_ID: ${{ needs.inspect.outputs.release_id }}
         run: |
           nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_hardware.py --tag "$RELEASE_TAG"
 

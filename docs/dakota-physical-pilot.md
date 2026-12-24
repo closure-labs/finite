@@ -193,7 +193,7 @@ invalid attachment fails this manual check. Daily origin scans can still run.
 
 ## Download, verify, and install Dakota
 
-Use Linux with Python 3.11 or newer and a current GitHub CLI signed in to
+Use Linux with Python 3.11 or newer, Cosign, Skopeo and a current GitHub CLI signed in to
 GitHub.com with attestation support. From the root of a trusted checkout of
 [Finite on main](https://github.com/closure-labs/finite/tree/main), run the
 following commands in Bash. Keep this terminal open.
@@ -203,9 +203,42 @@ verifier="$PWD/scripts/ci/dakota_verify_download.py"
 python3 "$verifier"
 ```
 
-This prints the newest immutable pilot URL by publication time. Discovery
-alone does not verify any files. The **Latest** badge can point to a legacy
-image and older pilots can still have open hardware checks.
+The verifier selects stable first, then the newest RC, then the last GNOME
+pilot. GitHub Latest can still point to an older Dev build during cutover.
+For a physical test, require the RC URL in the hardware issue. To verify
+the first public stable build, replace `rc` with `stable` below.
+
+### Finite RC and stable downloads
+
+Run these commands in the same Bash terminal. Start in a fresh empty
+directory. Save the three JSON files and SHA256SUMS from the selected
+release, verify them, then download every numbered part from that URL.
+
+```bash
+(
+  set -eu
+  channel=rc
+  url=$(python3 "$verifier" --channel "$channel")
+  echo "$url"
+  tag=${url##*/}
+  gh release download "$tag" --repo closure-labs/finite \
+    --pattern finite-publication.json --pattern dakota-iso-qualification.json \
+    --pattern iso-integrity.json --pattern SHA256SUMS
+  python3 "$verifier" --channel "$channel" --receipts .
+  gh release download "$tag" --repo closure-labs/finite --pattern 'finite.iso.part*'
+  export LC_ALL=C
+  cat finite.iso.part[0-9][0-9] > finite.iso
+  sha256sum --check SHA256SUMS
+  python3 "$verifier" --channel "$channel" --receipts . --iso finite.iso
+)
+```
+
+Stop if the signature, attestation, origin, provider, release URL or ISO
+check fails. Compare the full ISO digest with the physical test issue
+before writing the image. Continue with the [installation steps](#check-the-image-and-choose-a-provider)
+after the final check. The legacy file names below apply only to pilots.
+
+### Historical GNOME pilots
 
 In a new, empty download directory, save `SHA256SUMS`, `iso-integrity.json`,
 `dakota-iso-qualification.json` and `finite-gnome-publication.json` from
@@ -533,16 +566,35 @@ The ISO boots the Finite derivative of the [pinned Dakota stable image](../sourc
 Hosted qualification stages the previous Finite derivative from an
 offline OCI archive with `bootc switch`. The `updated` phase checks that
 distinct deployment. Rollback restores the exact release shipped on the ISO.
-This exercises deployment changes in both directions without installing a
-testing image or requiring a downgrade on physical hardware. The stock jobs
-check that first boot provisions the selected provider without a second
+For a Finite image, each provider also runs a forward update trial. Once
+the previous deployment is staged and the VM has shut down, CI snapshots
+the disk, firmware and TPM. The `forward-stage` boot runs the previous
+deployment and invokes `bootc switch` against the exact candidate archive
+sealed during preparation. The `forward-boot` boot must start the candidate
+and queue rollback. The `forward-rollback` boot must return to the previous
+deployment. CI restores the snapshot before the original `updated` and
+`rolled-back` checks. Stock receipt schema 6 requires all nine offline
+boots, distinct boot IDs and the same encrypted disk and Nix witness.
+
+After the initial cutover, promotion checks both provider trials against
+the authenticated stable release and its measured boot files. An image
+upgrade must start with that exact stable manifest. An installer refresh
+must keep the image and rollback pins. Changes to bootc, its importer or
+the boot certificate require separate compatibility review.
+
+These trials use the new installer and its embedded Nix and Foundation
+payload. They exercise offline switches, rollback and state persistence.
+They do not exercise a registry download in the guest, migration from a
+previous installer’s user configuration or a physical machine upgrade.
+
+The stock jobs check that first boot provisions the selected provider without a second
 disk for Nix. The host verifies the blank VM target and live ISO, then drives
 the actual GTK installer on a private QEMU display. CI requires Initial Setup
 to take the seat before live logout, creates the account during migration,
 checks the recovery page and uses the restart button. A separate guest
 observer verifies the embedded payloads and enrollment request. On every
 installed boot, CI checks the attached images,
-formats and access modes through QEMU's monitor. Only the staging boot
+formats and access modes through QEMU's monitor. Only the staging boots
 may attach the read-only update drive. The guest verifies that the EFI
 partition and encrypted root share the writable install target.
 

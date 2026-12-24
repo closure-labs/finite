@@ -111,6 +111,18 @@ class VendorTests(unittest.TestCase):
         self.assertEqual(report['versions'], {'linux': '7.3.9'})
         self.assertEqual((report['packages'], report['elements'], report['sources']), (5, 3, 2))
 
+    def test_vendor_evidence_follows_the_exact_finite_tag_and_image(self):
+        image = vendor.FINITE_IMAGE
+        with patch.dict(PILOT, schema=3, channel='rc', tag='v2026.12.24.1-rc.1', nativeImage=image):
+            with self.assertRaises(ValueError):
+                self.verify({**PIN, 'nativeImage': image + '-gnome'})
+            with patch.dict(PILOT, channel='stable'), self.assertRaises(ValueError):
+                self.verify({**PIN, 'nativeImage': image})
+            self.assertFalse(self.calls)
+            report = self.verify({**PIN, 'nativeImage': image})
+            self.assertEqual(report['release'], PILOT['tag'])
+            self.assertFalse(report['authorizesPublication'])
+
     def test_untrusted_pin_never_selects_another_registry_or_signer(self):
         for field in PIN:
             with self.subTest(field=field), self.assertRaises(ValueError):

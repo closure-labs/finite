@@ -1,0 +1,62 @@
+# Finite release operations
+
+The first canonical release uses a fresh installation. Old GNOME pilots,
+Classic, Vintage, Dev and Native installations are outside the upgrade path.
+The existing GNOME publication stays available during preparation.
+
+## Release a reviewed candidate
+
+1. Start from an immutable `fix/dakota-qualification/` proposal. Wait for the
+   security check, both stock VM providers and both Foundation UKI jobs.
+   Check the exact SHA, boot trust, input changes and qualification receipts.
+2. An eligible Super Admin submits a GitHub **Comment** review on the head
+   with `/decider approve <40-character SHA>`. Enqueue the approved candidate.
+   The queue checks the exact push and the assembled input tree again.
+3. Once the canonical image pin is on main, [Deliver reviewed Finite](../.github/workflows/finite-delivery.yml)
+   recognizes the merge. The signer reconstructs the verified digest,
+   signs it with the qualification identity and checks anonymous access.
+   The publication workflow rechecks the signed image, security findings,
+   release policy and current human approval. It publishes immutable ISO
+   parts and an attested `finite-publication.json` without moving Latest.
+4. A separate read-only job downloads every public part, checks the ISO and
+   provider receipts and verifies the signed upstream and deployed inventories.
+   A critical or known-exploited finding without matching reviewed evidence,
+   an expired scan or an unavailable feed stops promotion.
+5. For the first release, use the [physical checklist](dakota-physical-pilot.md#record-the-result)
+   in the issue opened for the exact `vYYYY.MM.DD.N-rc.1` prerelease. The
+   eligible tester posts the prescribed pass or fail line as an unedited
+   comment. A pass triggers fresh verification of the same ISO and origin.
+   The stable release drops the RC suffix and must contain identical payloads.
+6. For later releases the signed previous stable and new qualification must
+   prove a direct compatible hop, including forward boot and rollback in
+   both installed guests. A matching image can also receive installer-only
+   changes. A new boot trust or importer identity needs separate review.
+   After public verification, activation moves `ghcr.io/closure-labs/finite:stable`
+   by digest, verifies anonymous access and updates GitHub Latest last.
+
+## Recover without changing the candidate
+
+Use **Re-run failed jobs** on the failed publication for a partial draft.
+After correcting a temporary API or registry failure, retry the same
+workflow run. Confirm the workflow SHA, attempt, exact PR and release before
+retrying. Re-run the full public inspection if its scan is stale. A retry
+can recover the alias after a failed Latest update. Stop on unexpected tag
+ownership, expired producer artifacts, new qualification inputs, a withdrawn
+decision or a changed predecessor. Requalify changed inputs on a fresh head.
+
+Use the following only for missed events. Give the coordinator one selector.
+It reads live GitHub records and can never replace an approval or a test.
+
+```bash
+gh workflow run finite-delivery.yml --ref main -f qualification_pr="$merged_pr"
+```
+
+After an eligible hardware pass, recover the first promotion with the exact RC.
+
+```bash
+gh workflow run finite-delivery.yml --ref main -f release_tag="$verified_rc"
+```
+
+Wait for a scheduled inventory of the active, published replacement before
+withdrawing any historical release or registry reference. Manual inspection
+and historical pilot scans cannot satisfy that requirement.
