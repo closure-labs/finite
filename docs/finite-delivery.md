@@ -60,3 +60,14 @@ gh workflow run finite-delivery.yml --ref main -f release_tag="$verified_rc"
 Wait for a scheduled inventory of the active, published replacement before
 withdrawing any historical release or registry reference. Manual inspection
 and historical pilot scans cannot satisfy that requirement.
+
+## Maintain installed systems and retire old media
+
+For a compatible stable release, follow the [installed update and rollback
+procedure](finite-stable-updates.md). Keep the original stable installer
+receipt and stage only the verified direct successor by digest.
+
+Use the [legacy inventory procedure](legacy-withdrawal.md) to check release
+IDs and shared registry tags. The report cannot authorize removal. Keep the
+legacy media available until the hardware pass, public stable verification
+and scheduled inventory all cover the same replacement.
