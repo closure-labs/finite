@@ -54,12 +54,9 @@ Review each PR against the evidence from its own producer. A public audit
 cannot approve a candidate, even with identical findings. Pending reviews
 grant no authority. See the [original incident](ci-cd-audit.md#why-the-reviews-repeat).
 
-After a Vintage candidate approval merges, check whether the candidate still
-needs publication. To recover it, run **Build Finite** from current `main`
-with one Vintage target, the original `resume_run` and exact `resume_digest`.
-If a fresh paired snapshot is required, leave that candidate blocked.
-Older workflow attempts use the old review policy. Follow the
-[recovery requirements](ci-and-releases.md#build-and-validate).
+Approving a historical candidate cannot restart a retired publisher.
+Retain the signed evidence and report unexpected changes to legacy tags.
+See the [current scope](ci-and-releases.md#vintage-and-native-scope).
 
 ## Check a remediation
 
@@ -67,10 +64,9 @@ For the published GNOME pilot, run [Verify published Finite GNOME integrity](../
 on `main` with `inventory` enabled to scan the signed origin. For Home Manager
 changes, compare the [installed closures from both qualification guests](gnome-closure-verification.md).
 
-Native Stable and Native Dev retain daily public audits. Native production
-has ended, and approving a finding cannot restart it. For an unpublished Vintage
-image, run **Build Finite** on the fix branch with `diagnostic_security` enabled
-and select one Vintage target. This diagnostic grants no publication approval.
+Vintage and Native retain daily public audits. Approval of a finding
+does not produce a patched image. Use [the GNOME migration guide](gnome-transition.md)
+to move off a frozen channel.
 
 ## Find a waiting decision
 

@@ -900,19 +900,6 @@ class Costs(unittest.TestCase):
         with self.assertRaises(ValueError):
             cost_receipts.join(report, [artifact], self.scanner_reader(value))
 
-    def test_compact_scanner_upload_is_failure_safe_and_contains_only_timings(self):
-        import yaml
-        workflow = yaml.safe_load((ROOT / '.github/workflows/publication.yml').read_text())
-        steps = workflow['jobs']['security']['steps']
-        upload = next(s for s in steps if s.get('name') == 'Retain bounded scanner costs including failures')
-        self.assertEqual(upload['if'], 'always()')
-        self.assertEqual(upload['with']['path'], '.bluebuild/security-${{ inputs.profile }}/phase-timings.json')
-        self.assertEqual(upload['with']['if-no-files-found'], 'ignore')
-        self.assertEqual(upload['with']['retention-days'], 14)
-        legacy = next(s for s in steps if s.get('name') == 'Retain scanner evidence including failures')
-        self.assertEqual(legacy['with']['retention-days'], 90)
-        self.assertEqual(legacy['with']['path'], '.bluebuild/security-${{ inputs.profile }}/')
-
     def source_reuse(self):
         self.run.update(event='push', head_branch='main')
         self.job['name'] = 'Nix and runtime contracts'

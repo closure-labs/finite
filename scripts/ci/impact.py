@@ -75,7 +75,6 @@ QUALIFICATION_ONLY = {
     'scripts/bluebuild/security-run.sh', 'scripts/bluebuild/audit-published.sh',
     'scripts/bluebuild/publication.py',
     '.github/workflows/publication.yml', '.github/workflows/image-security.yml',
-    'scripts/ci/release-selection.py',
     'scripts/ci/applicability-evidence.py',
     'scripts/ci/native-evidence-summary.py',
     'scripts/ci/diagnose-built-candidate.sh', 'scripts/ci/rpm-file-evidence.py',
@@ -343,6 +342,9 @@ def main():
     except (KeyError, ValueError, OSError, subprocess.CalledProcessError) as error:
         print(f'::warning::Change detection unavailable; running full validation ({type(error).__name__}).')
         plan = product_plan([])
+    if os.environ.get('GITHUB_EVENT_NAME') == 'workflow_dispatch':
+        # A manual source run cannot select or recover an image.
+        plan = {'checks': True, 'nix': False, 'profiles': []}
     selected = plan['profiles']
     plan['profiles'] = [profile for profile in selected if profile in PROFILES]
     with open(os.environ['GITHUB_OUTPUT'], 'a') as output:

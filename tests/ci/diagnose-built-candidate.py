@@ -9,7 +9,6 @@ import subprocess
 import tempfile
 import unittest
 
-import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'scripts/ci/diagnose-built-candidate.sh'
@@ -20,20 +19,9 @@ BASE_DIGEST = 'sha256:' + 'd' * 64
 
 
 class BranchDiagnostics(unittest.TestCase):
-    def test_branch_scan_is_opt_in_and_uses_read_only_unpublished_image_build(self):
-        workflow = yaml.safe_load((ROOT / '.github/workflows/build.yml').read_text())
-        self.assertIs(workflow[True]['workflow_dispatch']['inputs']['diagnostic_security']['default'], False)
-        scan = workflow['jobs']['images']
-        self.assertIn("github.event_name == 'workflow_dispatch'", scan['if'])
-        self.assertIn("github.ref != 'refs/heads/main'", scan['if'])
-        self.assertEqual(scan['uses'], '$/.github/workflows/image.yml')
-        self.assertEqual(set(scan['permissions'].values()), {'read'})
-        self.assertIs(scan['with']['publish'], False)
-        self.assertEqual(scan['with']['diagnostic_security'], '${{ inputs.diagnostic_security || false }}')
-        self.assertNotIn('secrets', scan)
-        image = yaml.safe_load((ROOT / '.github/workflows/image.yml').read_text())
-        step = next(step for step in image['jobs']['build']['steps'] if SCRIPT.name in step.get('run', ''))
-        self.assertEqual(step['if'], 'inputs.diagnostic_security && !inputs.publish')
+    def test_branch_diagnostics_have_no_hosted_legacy_builder(self):
+        for workflow in (ROOT / '.github/workflows').glob('*.yml'):
+            self.assertNotIn(SCRIPT.name, workflow.read_text())
 
 
 class DiagnoseBuiltCandidate(unittest.TestCase):

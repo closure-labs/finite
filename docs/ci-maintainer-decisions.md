@@ -1,11 +1,7 @@
 # CI and publication implementation
 
-[Vintage recovery](ci-and-releases.md#build-and-validate) requires a retained
-candidate. Recovery does not incorporate newer DNF or BlueBuild inputs.
-Publication still requires healthy scans, signed Bluefin provenance, Cosign
-signatures, and fresh-install and upgrade/rollback qualification. Scheduled
-audits continue for published images, including Native Stable and Native Dev
-after the end of Native production. GNOME uses its own
+[Vintage and Native publishing has ended](ci-and-releases.md#vintage-and-native-scope).
+Scheduled audits continue for published images. GNOME uses its own
 [qualification workflow](dakota-physical-pilot.md).
 
 Full native SPDX SBOMs are retained as immutable OCI referrers. A signed
@@ -151,7 +147,7 @@ minimumRpmPackages, requiredProviders, and coverageProbePackage. Remove obsolete
 AI review/exception fields when constructing that cutover policy. Activation must
 fail closed if the App, baseline, or verifier is unavailable.
 
-Operators can request recovery of an approved candidate after a fresh review.
+Candidate recovery is retired.
 The six-hourly health check maintains one issue for an
 audit missing more than 36 hours or a human decision pending more than 72 hours.
 Neither timeout approves nor rejects risk. All diagnostic/cache benchmarks remain

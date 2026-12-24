@@ -79,19 +79,6 @@ from both providers with the [signed origin inventory](gnome-inventory.md).
 Check [physical hardware](dakota-physical-pilot.md#record-the-result)
 separately after a [clean installation](gnome-transition.md).
 
-### Unpublished Vintage validation
-
-Use **Build Finite** on a validation branch with one Vintage target and
-`qualify=true`. For example, if your branch is `qualification/foundation`,
-run the following command.
-
-```bash
-gh workflow run build.yml --ref qualification/foundation -f target=finite-vintage-dev -f qualify=true
-```
-
-The hosted runner builds the selected image, installs it in a disposable
-Secure Boot VM and retains receipts in the `image-*` artifact. Check
-`vm-local-fresh/initialized-home.json` for the installed Foundation
-revision and content hash. These results cover branch validation only.
-Protected main can [recover a retained Vintage candidate](ci-and-releases.md#build-and-validate)
-by exact run and digest. Native builds have ended.
+Hosted branch validation of Vintage and Native images has ended.
+[Build Finite](../.github/workflows/build.yml) remains available for
+source-only checks on a branch.

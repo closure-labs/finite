@@ -13,7 +13,7 @@ can move after installation.
 | Booted image | Security updates and recovery |
 | --- | --- |
 | Finite GNOME pilot, `ghcr.io/closure-labs/finite-gnome@sha256:…` | The [signed origin](docs/dakota-physical-pilot.md#verify-the-gnome-origin) pins a digest. Ordinary `bootc upgrade` stays on that digest. A new pilot requires a [clean ISO installation](docs/gnome-transition.md). Include the pilot tag in reports. |
-| Vintage, `finite-vintage` or `finite-vintage-dev` in `ghcr.io/closure-labs/finite` | Fresh production builds have ended. Only a retained candidate can advance these tags. See [Vintage recovery](docs/installation.md#update-your-system). |
+| Vintage, `finite-vintage` or `finite-vintage-dev` in `ghcr.io/closure-labs/finite` | These tags receive no new image fixes. See [Vintage recovery](docs/installation.md#update-your-system). |
 | Native, `finite-native` or `finite-native-dev` in `ghcr.io/closure-labs/finite` | These tags receive no new image fixes. Keep [recovery media](docs/installation.md#existing-native-installations) available. |
 
 The `finite` and `latest` tags in the legacy package refer to Vintage.
@@ -32,8 +32,8 @@ VMs. Local customizations can change the packages on your system.
 Daily audits of the four legacy channels check their published digests.
 CL Decider routes findings for [human review](docs/security-review.md).
 An eligible Super Admin must approve the exact decision PR commit.
-[Signature verification and boot qualification](docs/ci-and-releases.md#image-vulnerability-gate)
-remain separate publication requirements.
+The [audit process](docs/ci-and-releases.md#image-vulnerability-gate)
+cannot restart publication on a frozen channel.
 
 Neither a successful scan nor a review installs a patch. Finite is a personal
 desktop project. Response and patch timing depend on maintainer availability.

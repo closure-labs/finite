@@ -400,7 +400,7 @@ At the audited revision a case-insensitive literal search found 24 files for
 `finite-gnome`, 166 for `finite-native`, 26 for `finite-vintage` and 161 for
 `dakota`, with 327 distinct paths including history and fixtures. Reproduce
 the line inventory with `git grep -inIE 'finite-(gnome|native|vintage)|dakota' 7ecbd919`.
-Review semantic aliases in the [selector](../scripts/ci/release-selection.py),
+Review semantic aliases in the [selector](https://github.com/closure-labs/finite/blob/c1db61e58289333d0b4e943c31f3e83e9733781a/scripts/ci/release-selection.py),
 [registry mapping](../scripts/ci/image_identity.py), [recipes](../recipes),
 [installed update tools](../files/system/usr/bin) and [release policy](ci-and-releases.md)
 before retiring any path. Downstream private deployments cannot be counted here.

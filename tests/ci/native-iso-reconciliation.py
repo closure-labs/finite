@@ -61,14 +61,11 @@ class NativeIsoReconciliation(unittest.TestCase):
         self.assertIn("github.event.workflow_run.event == 'workflow_dispatch'", guard)
         excluded = re.findall(r"github\.event\.workflow_run\.display_title != '([^']+)'", guard)
         build = yaml.safe_load((Path(__file__).resolve().parents[2] / '.github/workflows/build.yml').read_text())
-        targets = build[True]['workflow_dispatch']['inputs']['target']['options']
-        self.assertEqual(build['run-name'], "Build Finite${{ inputs.target && format(' [target:{0}]', inputs.target) || '' }}")
-        # Retried historical Vintage and Native Dev builds never generated stable media.
-        retired = {'finite', 'finite-dev', 'finite-native-dev'}
-        self.assertTrue(retired.isdisjoint(targets))
-        self.assertIn('finite-vintage-pair', targets)
-        self.assertNotIn('finite-native', targets)
-        nonproducers = set(targets) | retired
+        self.assertIsNone(build[True]['workflow_dispatch'])
+        self.assertIn('Build Finite [target:checks-only]', build['run-name'])
+        # Historical non-producers still must not create withdrawal requests.
+        nonproducers = {'checks-only', 'finite', 'finite-dev', 'finite-native-dev',
+                        'finite-vintage', 'finite-vintage-dev', 'finite-vintage-pair'}
         self.assertEqual(set(excluded), {f'Build Finite [target:{target}]' for target in nonproducers})
         self.assertEqual(guard.count('display_title'), len(excluded))
         self.assertIn("github.event.workflow_run.head_branch == 'main'", guard)

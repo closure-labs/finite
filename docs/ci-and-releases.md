@@ -24,11 +24,16 @@ Read [installed closure measurements](gnome-closure-verification.md) alongside
 
 ## Vintage and Native scope
 
-The manual BlueBuild targets below use the separate `ghcr.io/closure-labs/finite`
-repository. Standard profiles follow Bluefin Classic and Dev profiles follow
-Bluefin DX. Their paired release, image signing and Fedora vulnerability
-policies apply to those legacy channels. The [CI audit](ci-cd-audit.md)
-explains why public audits and candidate scans have separate approval histories.
+Hosted builds, branch diagnostics, candidate recovery and release
+publication have ended for Bluefin Classic and DX, including Vintage,
+Native and both Dev channels. The [former workflow](https://github.com/closure-labs/finite/blob/c1db61e58289333d0b4e943c31f3e83e9733781a/.github/workflows/build.yml)
+documents historical receipts. Do not rerun old publishers. Their workflow
+definitions and permissions come from the original revision.
+
+Daily security audits of existing images continue until registry retirement.
+[Verify or withdraw an existing Native Stable ISO](native-stable-promotion.md)
+through its separate administrative workflow. Moving to GNOME requires a
+[clean installation](gnome-transition.md).
 
 For human findings decisions, start with [security review](security-review.md).
 [Implementation status](ci-maintainer-decisions.md#bootstrap-and-cutover) tracks
@@ -63,47 +68,10 @@ the selected Nix/runtime contracts. A documentation-only change can skip the
 Nix aggregate. Missing comparison data selects full validation. Renames include
 both paths.
 
-**Fresh Vintage production has ended.** Pushes to main still check source
-changes, including recipe edits, versions and decisions. On main, Build Finite
-can recover an existing candidate or release. A bare image target fails before
-payload staging or publication. For unpublished work, select one Vintage
-channel on a [validation branch](development.md#validate-an-iso).
-
-Native production has ended. Build Finite rejects `finite-native` and
-`finite-native-dev`. It no longer builds or seals Native images, uploads
-encrypted or public Native ISOs, or updates either Native tag. Daily security
-audits continue on all four published channels. Maintainers can still
-[verify or withdraw a published Native Stable ISO](native-stable-promotion.md).
-Moving to GNOME requires a [clean installation](gnome-transition.md).
-
-| Manual action on protected main | Result |
-| --- | --- |
-| **Build Finite**, default `checks-only` | Run source checks without selecting any image or preparing a release |
-| One Vintage target with `resume_run` and `resume_digest` | Requalify a retained candidate from a trusted main run |
-| `finite-vintage-pair` with `proposal_hash` | [Publish the reviewed pair](#publish-a-release) or resume it with `packet_ref` |
-
-Use `finite-vintage` for the Standard profile and `finite-vintage-dev` for
-Developer. The `finite` and `finite-dev` names in historical evidence and
-registry aliases remain unchanged. Build Finite rejects bot dispatches and
-the retired `reconcile` input. [Inspect drift locally](#manual-classic-and-dx-pins).
-Use [Qualify Finite GNOME](../.github/workflows/dakota-pilot.yml) for GNOME.
-
-To recover a reviewed Vintage candidate, check for a completed publication,
-an active publisher or a newer pending candidate review before starting work.
-Wait for an active publisher to finish. On current `main`, select a single
-Vintage target and supply both the original **Build Finite** run ID in
-`resume_run` and its exact `sha256:` image digest in `resume_digest`. Use the
-digest in the original image evidence. Tags and artifact hashes are invalid.
-
-The [resume verifier](../scripts/bluebuild/publication.py) checks the origin,
-source ancestry, current build inputs and image identity. If the original
-image evidence has expired or inputs changed, stop. Disregard any historical
-message suggesting a full build on main. A missing reusable
-scan may trigger a new scan of the same digest. If security review requires
-a new paired snapshot, the candidate stays blocked.
-Every publication still requires current security evidence, applicable human
-decisions and successful qualification. A public audit cannot authorize a
-candidate.
+A manual **Build Finite** run always checks source. It accepts no release
+inputs and rejects bot dispatches. No build job has a registry writer,
+signing key or release environment. To qualify GNOME, use the
+[dedicated workflow](../.github/workflows/dakota-pilot.yml).
 
 Governed workflow, signing, policy and tooling updates require an eligible
 submitter as well as human review. Official Dependabot remains the author of
@@ -227,10 +195,8 @@ timeout and three download attempts. The stall timeout measures inactivity,
 not total transfer duration. Verbose Nix output reports fetch and evaluation
 activity during checks; test and evaluation failures remain fatal.
 
-The premerge and main source checks retain the affected product plan for
-recipe, shared filesystem, boot and Nix inputs. Only an explicit validation
-branch dispatch selects a new image for assembly. Main recovery uses a
-retained candidate by digest and skips the shared build payload.
+Source checks may report affected legacy profiles. The report never starts
+image assembly, qualification or publication.
 
 Hosted checks evaluate the aggregate derivation in one process, then build that
 exact derivation in a separate process. This releases the Home Manager evaluation
@@ -244,65 +210,9 @@ jobs and verifies that other jobs were explicitly skipped. Failures,
 cancellations and missing selection outputs block merging. Merge-queue checks
 use the queue's base and proposed merge revisions.
 
-| Run | Registry permissions | Signing |
-| --- | --- | --- |
-| Pull request or merge group | Read-only validation | No signing |
-| Unpublished branch validation | Read | No signing |
-| Isolated main signer | Write | Environment-scoped `COSIGN_PRIVATE_KEY`, after security gate |
-
-Branch validation uses Docker and BlueBuild CLI v0.9.42 from the digest in
-`sources/bluebuild-cli.json` after signature verification. The Nix CI shell
-supplies the supporting tools. The former main producer pushed unsigned
-candidate tags. Recovery reads the immutable image from the recorded run.
-
-The builder's `default-load=true` setting makes validation images available for
-inspection. The final-image step runs after the build and checks the
-Nix seed, packages, profile, signing policy, kernel, matching initramfs with
-LUKS/FIDO2 support, and `bootc container lint`.
-Publication resolves the candidate once and verifies its immutable digest,
-exact approved base digest and source revision. An independent inventory and
-vulnerability scan must pass before a separate fresh job signs that digest.
-Encrypted Secure Boot VM qualification follows signing. Promotion rechecks scan
-evidence and the live signature, then copies that
-same manifest to the profile's channel tags with `--preserve-digests`, and
-confirms each destination digest. Signatures remain valid because candidate and
-channel tags share the same repository and image digest. Scanner and VM jobs
-work from that same digest. Legacy Cosign signing
-serializes by subject digest. Final promotion takes the profile's public lock
-and rereads the primary channel and aliases. It accepts the recorded predecessor
-and alias states or the exact qualified digest. A retry retains successful writes
-and verifies every tag before recording success. GitHub serializes these workflow
-writers, while each registry tag update is atomic on its own. Registry write
-tokens remain broader than tag-scoped permissions.
-
-Each profile's build artifact contains its image reference, labels, generated
-Containerfile and publication plan. Separate artifacts record native Syft and
-SPDX inventories, raw Grype results, policy decisions, qualification and promotion. The final image's base-digest label
-records the actual Bluefin input. Its source revision identifies the Finite
-commit that was built.
-
-Every candidate publication requires successful boot qualification of its exact
-digest, including encrypted-root fresh install, upgrade and rollback where a
-predecessor exists. Fresh and upgrade scenarios run on separate runners and
-aggregate their bound receipts before promotion. An optional pilot reuses
-identical authenticated qualification for at most 24 hours, preserving its
-original time; new digests require new tests. Missing or failed acceptance blocks
-promotion. The `qualify` dispatch input bypasses reuse.
-The reuse lookup authenticates producer metadata and archive bytes before checking
-static candidate, predecessor, source/build and complete installer/test input
-identities. A definite mismatch falls back to fresh qualification without
-installing VM context tools. A possible match still provisions and smoke-checks
-the pinned tools, constructs the actual firmware/package context and runs the
-complete existing acceptance verifier. The filter cannot authorize reuse, and
-it does not replace or shorten the bounded artifact lookup. Aggregation and
-promotion still recheck reused evidence; predecessor ISO eligibility is unchanged.
-See [workstation qualification](workstation-qualification.md) for enforcement,
-upstream kernel/module preservation and durable release bundles.
-
-The OSTree tags are `finite-vintage` and `finite-vintage-dev`. Standard also
-uses `finite` and `latest`, and Developer uses `finite-dev`. Recovering a
-candidate does not pull in new upstream fixes. See the
-[upstream preservation contract](upstream-kernel-variants.md).
+Historical build inputs, qualification receipts and OCI evidence retain the
+original profile names. See the [workstation qualification record](workstation-qualification.md)
+and [upstream preservation contract](upstream-kernel-variants.md).
 
 ## Bluefin updates and recovery
 
@@ -315,54 +225,10 @@ audits of published Vintage and Native images continue independently.
 
 ### Manual Classic and DX pins
 
-On a branch from current main, inspect the configured Classic and DX
-references and their immutable Linux amd64 digests. For a multi-platform
-index the resolver selects the unique Linux amd64 child. If a new digest
-has no publisher signature, observation reports it and verifies the
-existing pin. Observation leaves all recipes unchanged.
-
-```bash
-nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py observe
-```
-
-To prepare a reviewed pin change, resolve both references again and
-authenticate both upstream signatures. A failed lookup or signature check
-stops the update before any recipe edit. A changed Classic or DX base
-updates the matching Vintage and Native recipes together.
-
-```bash
-nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py update
-nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py verify --include-native
-git diff -- recipes/
-```
-
-Review the exact recipe changes in a PR through the protected queue.
-Recipe pins, the resolver, the updater workflow and trust policy remain
-release inputs for in-flight Vintage qualifications.
-Recipe edits alone leave all four published tags unchanged. A changed pin
-can make a retained candidate ineligible. To inspect Vintage delivery
-against approved inputs and public aliases locally,
-run the following read-only check.
-
-```bash
-nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py reconcile
-```
-
-The local report lists drifted profiles in `profiles`. An empty list means
-all Vintage tags match the expected inputs. The check only reads the registry and prints the report.
-
-Registry reads use four attempts at most, each bounded to 30 seconds, with 2, 4
-and 8-second retry delays for transient errors. Authentication failures, invalid
-metadata and exhausted retries fail explicitly. Only GHCR's `manifest unknown`
-response denotes a missing public tag; a generic 404 or outage is an error.
-
-The read-only Classic pilot compares the current Standard input with the
-authenticated upstream `stable` candidate. It records historical channel
-evidence only. Fresh Vintage and Native production has ended.
-
-```bash
-nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py stable-pilot
-```
+These inputs remain available for inspection of historical evidence.
+The [former updater procedure](https://github.com/closure-labs/finite/blob/c1db61e58289333d0b4e943c31f3e83e9733781a/docs/ci-and-releases.md#manual-classic-and-dx-pins)
+describes the original Classic and DX references. A recipe change cannot
+restart a legacy release. Use the signed Dakota resolver for GNOME.
 
 ### Finite GNOME qualification
 
@@ -414,36 +280,9 @@ on the exact candidate in qualification.
 
 GNOME uses keyless signing. [Verify the workflow identity, issuer, qualification and vendor digest](dakota-physical-pilot.md#verify-the-gnome-origin).
 
-Vintage and Native use the `cosign.pub` trust key and container policy below.
-For retained Vintage work, keep the private key in the two protected,
-main-only environments. A repository-wide copy of the key is unnecessary.
-
-| Credential | Where the signing jobs get it |
-| --- | --- |
-| `COSIGN_PRIVATE_KEY` | The image signer uses `image-signing`. The release asset signer uses `release`. |
-| `COSIGN_PASSWORD` | Optional. Both [SecretSpec profiles](../secretspec.toml) default to an empty passphrase. Leave this secret unset when the key uses an empty passphrase. |
-
-[Build Finite](../.github/workflows/build.yml) must
-[pass both names explicitly](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-inputs-and-secrets-in-a-reusable-workflow)
-to the [reusable image workflow](../.github/workflows/publication.yml),
-even when the key exists only in the environment. The release signer
-reads both names directly in Build Finite. Each job maps them to its
-signing step. A password reference in YAML does not mean that a password
-secret exists.
-
-Only a key with a nonempty passphrase needs a matching password secret.
-Use the protected signing environments for that secret. An existing
-repository or organization secret can also supply it to both jobs.
-An environment secret with the same name takes precedence for that job.
-
-If signing fails, check secret names, repository access and environment
-scopes without printing values. A required mapping can still supply an
-empty value. Both signers derive the public key and compare it with
-`cosign.pub`. The image signer checks before registry login. The release
-signer checks before signing either channel's manifest and still verifies
-both signed bundles afterward. If derivation
-fails, verify the intended passphrase settings before rotating keys.
-An absent optional password alone is no reason to change a working key.
+Previously published Vintage and Native images use the legacy `cosign.pub`
+trust key. Retain the public key for verification. Build Finite no longer
+reads a private signing key or password.
 
 Verify a published digest from a trusted checkout.
 
@@ -460,52 +299,14 @@ with these files:
 | `/etc/containers/policy.json` | `sigstoreSigned` policy with `matchRepository` identity |
 | `/etc/containers/registries.d/closure-labs-finite.yaml` | Enables Sigstore attachments for the repository |
 
-When preparing an existing workstation for a new key, verify the published
-image with the reviewed public key, install that key, and update the Finite
-entry in the container policy and registry configuration. Preserve the
-existing policies for other registries. Then use
-`bootc switch --enforce-container-sigpolicy` and review the staged deployment
-before rebooting.
-
-Generate replacement key pairs in a private directory outside the source
-checkout. Upload the private half with
-`gh secret set COSIGN_PRIVATE_KEY --repo closure-labs/finite --env image-signing < cosign.key`
-and repeat with `--env release`. Coordinate any shared password change
-with both signing jobs. Commit only the public half. Validate the resulting
-image and host policy as part of key rotation.
-
 ## Publish a release
 
-For GNOME use the [pilot procedure](#finite-gnome-release-path). The paired
-procedure below applies to Vintage only.
-
-The remaining release path uses previously qualified Vintage products.
-Keep the recorded version and source revision. A stable pair uses numeric
-`MAJOR.MINOR.PATCH` and a development prerelease uses `MAJOR.MINOR.PATCH-dev`.
-Publication and health checks leave `VERSION` and `CHANGELOG.md` unchanged.
-
-1. Check the merged release decision, existing tags, drafts and public
-   assets. If the pair is complete, stop. For partial releases, use
-   [the original packet](release-set-controller.md#approved-publication-and-recovery).
-2. Verify both products, qualification evidence, scan decisions and claimed
-   hardware results against that proposal. Stop if the decision or evidence
-   is unavailable. Build Finite no longer creates new Vintage proposals.
-3. Dispatch **Build Finite** on main with `target=finite-vintage-pair` and
-   `proposal_hash` set to the merged decision's full 64-character hash.
-   The protected signer and publisher recheck live authority. Preserve the
-   journal and immutable product references for any subsequent recovery.
-
-Prereleases set GitHub's `prerelease` flag and explicitly disable `make_latest`
-through the [GitHub release API](https://docs.github.com/en/rest/releases/releases#create-a-release).
-They retain the stable publisher's live human authority, security admission,
-signatures, immutable assets and recovery journal. Each development version
-identifies one immutable pair. Subsequent development commits leave those
-tags and assets in place. The six-hourly observer and manual health dispatch
-report publisher status and any recovery needs.
-
-The earlier stable-pair prerequisite still applies to a retained prerelease.
-A partial release, reserved tag or visible draft requires reconciliation.
-The existing payload, tags and version reservation retain their original identity.
+Use the [GNOME procedure](#finite-gnome-release-path). Build Finite
+cannot requalify a historical image, publish an approved Vintage pair,
+resume a partial release or replace existing assets. Report incomplete
+legacy assets for investigation and preserve their original digests and
+[approval history](release-set-controller.md). Do not retarget historical
+tags or retry an old writer.
 
 ## Maintain dependencies and repository policy
 
@@ -526,7 +327,7 @@ Foundation release proposals use repository-scoped Decider tokens for PR
 creation. Remaining legacy updater/queue operations read the GitHub secret
 `MERGE_QUEUE_PAT` (including an organization secret granted to this repository).
 Workflows map it to SecretSpec's internal `MERGE_QUEUE_TOKEN` key, so existing
-local pass entries keep their names. Release publishing uses the same mapping.
+local pass entries keep their names.
 
 The checked-in policy at `automation/github/repository-security.json` describes
 the action allowlist, SHA pinning, default read-only token and repository
@@ -629,7 +430,7 @@ ruleset=$(jq -er '.main.ruleset_id' automation/github/repository-security.json) 
 
 Use **Qualify Finite GNOME** on `main` for an isolated validation and
 **Verify published Finite GNOME integrity** for read-only public checks.
-Validate unpublished Vintage images on a branch. Measure current job costs with
+Measure current job costs with
 [Observe workflow costs](../.github/workflows/workflow-costs.yml).
 
 ## SecretSpec and local tasks
@@ -637,28 +438,11 @@ Validate unpublished Vintage images on a branch. Measure current job costs with
 `secretspec.toml` declares credentials, signing keys, six CI pilot switches and the
 `FINITE_QUALIFIED_ISO_CHANNELS` selector. The selector defaults to `finite`;
 use comma-separated supported channel names or `all` for a broader rollout.
-Preservation, predecessor ISO reuse and pruning apply only to selected
-channels while the preservation switch is enabled. ISO pruning runs after
-successful **Build Finite** dispatches on `main`. It skips `checks-only`
-and historical Native runs.
-To retry, dispatch [Maintain trusted CI caches](../.github/workflows/cache-maintenance.yml)
+The selector applies only to retained legacy ISO archives. Current
+source-only dispatches skip ISO pruning. If maintenance is needed, dispatch
+[Maintain trusted CI caches](../.github/workflows/cache-maintenance.yml)
 on `main`. Pruning requires two newer verified generations of the same profile.
 
-For an approved Vintage pair, follow
-[packet recovery](release-set-controller.md#approved-publication-and-recovery).
-Two separate qualification runs cannot replace the original pair.
-Predecessor ISO lookup excludes only the diagnostic local image entry point and
-the predecessor artifact reader from its input comparison. All other input
-contents and modes must match. Restored bytes still require authenticated
-producer/archive identities, checksums, the original installer binding, an
-unchanged installation tag, current signature verification and a new upgrade
-and rollback VM run. Full qualification receipt reuse retains the complete
-context comparison. See the [October 23 predecessor audit](ci-predecessor-2026-10-23.md).
-An optional predecessor archive transfer gets one ten-minute attempt. A timeout
-of that exact GET reconstructs the installer for the same signed predecessor
-through the existing fallback before upgrade/rollback acceptance. Authorization,
-integrity and unrelated errors remain terminal. Exact release asset retrieval
-keeps its existing strict policy. See the [ISO transfer audit](iso-transport-2026-10-23.md).
 GitHub Actions supplies backend values through the `github-actions` environment
 provider; signing and authority tasks use the encrypted `local = "pass://"`
 provider locally. Cachix uses devenv’s built-in SecretSpec requirement with
@@ -741,22 +525,11 @@ Dependabot discovers remote action pins in both the Nix and Cosign composite
 action directories. These boundaries do not change update authorship, review
 eligibility, required checks or protected-branch approval policy.
 
-The standalone `release-publishing` scope resolves the trusted repository token
-into `GH_TOKEN` only for the controlled tag/draft child. It needs repository
-contents write and workflows write for a frozen source whose workflow files
-differ from current main. Signing keys and the original token variable are
-absent from that child. Local use resolves the same profile through pass; it
-never resolves during ordinary shell startup. Use the [paired publication
-recovery procedure](release-set-controller.md#upload-and-publication-recovery)
-for current releases.
-
 Populate a task-specific pass entry interactively, then run its task:
 
 ```bash
 secretspec set GH_TOKEN --profile repository-read --provider pass
-secretspec set COSIGN_PRIVATE_KEY --profile image-signing --provider pass
 secretspec set MERGE_QUEUE_TOKEN --profile updater --provider pass
-secretspec set MERGE_QUEUE_TOKEN --profile release-publishing --provider pass
 
 devenv tasks run ci:cache:options
 devenv tasks run ci:cache:writer:prepare
@@ -916,19 +689,12 @@ The Fedora inventory gate applies to Vintage and Native. Dakota uses the
 Native Syft inventory and Grype results bind each scan to an immutable image
 and profile. The checked policy requires a substantial RPM inventory, verified
 Fedora release identity, current Fedora/KEV coverage and a healthy scanner.
-Databases and feeds must be at most 48 hours old; publication evidence must be
-at most 24 hours old. Signing and promotion verify current evidence again.
+Databases and feeds must be at most 48 hours old. New or worsened audit
+findings follow the [security review guide](security-review.md). Accepting
+findings cannot authorize a retired publication path.
 
-In `maintainer-decision` mode, publication also requires authenticated human
-acceptance of the findings. New or worsened risk opens a decision PR for a
-Super Admin; covered findings continue unattended. The
-[security review guide](security-review.md) explains approval, and the
-[rollout status](ci-maintainer-decisions.md#bootstrap-and-cutover) identifies the
-activation boundary. Technical verification failures stop publication.
-
-**Audit published image security** rescans all four published channels daily and can
+**Audit published image security** rescans the legacy channels daily and can
 run manually. CL Decider monitors audit health and maintains a recovery issue.
-The paired publisher also rescans both approved digests before publication.
 
 The health check scheduled every six hours also watches the [daily GNOME audit](dakota-physical-pilot.md#check-the-published-gnome-origin).
 It reports a failed or missing scheduled audit, skipped verification or
@@ -945,39 +711,12 @@ runs and rerun the affected audit after resolving the cause. Manual checks
 cannot replace scheduled inventory. The monitor never downloads the archive
 or requests a review of GNOME package matches.
 
-Bluefin base updates and candidate builds verify immutable base digests using
-`sources/bluefin.pub` and its reviewed fingerprint policy. Publisher key rotation
-requires review of both files. Cosign signatures bind the exact image used by
-bootc's container-signature policy. Full SPDX inventories are retained as OCI
-referrers, with their hash and size bound in the signed
-[SBOM reference](automation/sbom-reference-v1.md).
-
-
 ## Main advancing during publication
 
 GNOME compares the reviewed qualification inputs through promotion and ISO
-publication. The following ancestry rules apply to manual BlueBuild products.
-
-Promotion retains the exact qualified revision and digest. A newer main revision
-is acceptable only when GitHub proves it descends from that revision and the
-[complete comparison](../scripts/bluebuild/publication.py) lists fewer than
-300 files. Allowed paths are `README.md`, `CHANGELOG.md`, `.great_cto/tasks.md`,
-files under `docs/`, `scripts/ci/bluefin-pr-identity.py` and
-`tests/automation/bluefin-upstream.py`. Renames must pass on both paths.
-Incomplete comparisons, unknown file statuses, divergent history and API
-failures cannot authorize promotion.
-The main reference is checked again after the comparison, and the public channel
-must still match the predecessor recorded before qualification.
-
-Image, signing, policy, workflow and VM harness changes still require qualification
-at the new revision. Sequence those merges after active publication finishes to
-avoid discarding completed work. In particular, a successful diagnostic run does
-not replace the production qualification record.
-
-Only unpublished branch builds stage a locked Vintage payload. The main
-recovery path checks the retained image and its source before proceeding.
-See [shared image payloads](shared-image-payload.md) for earlier artifact
-formats and provenance.
+publication. Merge changes to those inputs only after the current
+publication finishes. A diagnostic run cannot replace the exact
+[qualification record](#finite-gnome-release-path).
 
 ## Delivery resilience and release readiness
 
@@ -990,12 +729,6 @@ Flatpak and install, link and run a local Homebrew formula. See
 [desktop test coverage](application-sources.md#what-the-iso-tests-cover)
 and [AppArmor after installation](dakota-physical-pilot.md#check-apparmor-after-installation)
 before relying on a particular app or formula.
-
-Only retained Vintage candidates use the protected SELinux qualification
-path described here. Check the signed candidate under Secure Boot with
-encrypted storage, Nix and Home Manager. Preserve any required predecessor
-upgrade and rollback evidence for those candidates. Diagnostic branch
-builds cannot supply production release evidence.
 
 **Delivery and decision pipeline health** runs every six hours and on demand.
 Its read-only publisher monitor and its separate issue reporter run independently.
@@ -1022,23 +755,9 @@ decision PR. If the protected push skipped all three publication jobs, the
 monitor checks subsequent manual pair runs. It verifies the publisher's
 identity artifact, all three jobs, both public inventories and source tags.
 Ambiguous history or an expired identity leaves the publisher unverified.
-Inspect the original run before requesting any recovery. A monitoring
-failure alone is no reason to republish immutable assets.
-
-The retired `prepare_run` option required both qualified ISOs from a single
-producer at the current main revision. Fresh paired builds have ended.
-An unprepared version is informational. Drafts, partial releases and
-reserved tags still require investigation and recovery of the approved
-products. Never replace tags or assets under the same version.
-
-Human review of the exact paired proposal supplies the release approval. The
-main-only `release` environment scopes signing keys without a second manual
-reviewer. Merging the proposal records the decision. The publisher starts
-only on explicit dispatch. Its journal, immutable packet, fresh admission checks and
-partial-publication recovery remain in force. The [former per-channel workflows](https://github.com/closure-labs/finite/tree/c85a069ecf06b943d751332540e7e5f7aa1155d8/.github/workflows)
-are available in Git history.
-Manual publication uses **Build Finite** on main with `target=finite-vintage-pair` and the approved
-`proposal_hash`. Supply `packet_ref` to recover the immutable signed packet.
+Treat the publisher records as historical evidence. Report any unexpected
+tag or asset change and preserve the original receipt. A monitoring failure
+does not authorize rerunning a legacy workflow.
 
 GitHub authority, controller, release-journal and health metadata reads allow
 three attempts with 30-second attempt limits and a 45-second total budget.
@@ -1089,13 +808,3 @@ provider receipt. Complete both publication steps before the first required
 artifact expires. A [Home Manager comparison](gnome-closure-verification.md)
 needs a single complete attempt even when the publisher can authenticate
 separate successful attempts.
-
-For retained Vintage candidates, qualification aggregation authenticates
-each successful phase's original attempt. GitHub can copy a completed job
-into a retry with a new check-run ID. The corresponding artifact retains
-its original attempt suffix. The collector
-requires one exact successful execution and its original immutable archive,
-then stages all required phase files before aggregation. A newly failed phase
-cannot use an older successful result. Original phase and pristine-ISO producer
-identities remain recorded and are independently checked during recovery.
-See the [observed retry failure and repair](ci-qualification-retry-2026-10-26.md).

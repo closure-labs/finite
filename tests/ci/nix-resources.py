@@ -50,10 +50,7 @@ class Resources(unittest.TestCase):
     def test_gnome_qualification_retains_bounded_nix_and_vm_setup(self):
         workflows = ROOT / '.github/workflows'
         self.assertFalse((workflows / 'native-qualification-inputs.yml').exists())
-        image = yaml.safe_load((workflows / 'image.yml').read_text())
-        self.assertNotIn('runtime_artifact_id', image[True]['workflow_call']['inputs'])
-        for step in image['jobs']['build']['steps']:
-            self.assertNotIn('stage-bootc-runtime.py', step.get('run', ''))
+        self.assertFalse((workflows / 'image.yml').exists())
         pilot = yaml.safe_load((workflows / 'dakota-pilot.yml').read_text())
         for name in ('prepare', 'stock'):
             steps = pilot['jobs'][name]['steps']

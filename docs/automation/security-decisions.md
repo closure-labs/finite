@@ -152,10 +152,8 @@ needs no additional build or review request.
 
 The decision workflow has read-only Actions access on every trigger.
 It can collect evidence, replay missed public audits and propose decisions.
-Recovery requires a separate [manual Build Finite dispatch](../ci-and-releases.md)
-from current main. A retained Vintage candidate requires its original build
-run and exact digest. The publisher verifies fresh scan health and live
-candidate authority independently of the operator's request.
+Legacy builds and publisher recovery are [retired](../ci-and-releases.md#vintage-and-native-scope).
+Decisions continue to document audit findings.
 
 ## Proposing rejection or revocation
 

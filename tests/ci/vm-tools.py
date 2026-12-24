@@ -9,7 +9,6 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/ci'))
@@ -86,14 +85,6 @@ class Tools(unittest.TestCase):
             context = qualification.context()
         self.assertEqual(json.loads(context['packages']), value)
         self.assertEqual(str(sha.call_args_list[0].args[0]), '/fixture/fw/OVMF_CODE_4M.secboot.fd')
-
-    def test_workflows_share_tools(self):
-        for name in ('image', 'qualification'):
-            value = yaml.safe_load((ROOT / '.github/workflows' / (name + '.yml')).read_text())
-            uses = [step.get('uses') for job in value['jobs'].values() for step in job.get('steps', [])]
-            self.assertIn('$/.github/actions/setup-vm-tools', uses)
-            self.assertIn('$/.github/actions/setup-nix', uses)
-            self.assertNotIn('apt-get install', (ROOT / '.github/workflows' / (name + '.yml')).read_text())
 
 
 if __name__ == '__main__':

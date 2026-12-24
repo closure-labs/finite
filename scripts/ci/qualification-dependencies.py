@@ -38,7 +38,7 @@ sources/installer-security.json .github/actions/setup-cosign/action.yml
 .github/actions/setup-cosign/download/.curlrc
 ''')
 assign(('iso-generation', 'vm-acceptance', 'host-controller'), '''
-.github/workflows/qualification.yml scripts/bluebuild/qualify.sh
+scripts/bluebuild/qualify.sh
 scripts/bluebuild/qualification-preflight.py
 ''')
 assign(('image', 'iso-generation', 'vm-acceptance', 'policy'), '''

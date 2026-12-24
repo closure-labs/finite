@@ -56,75 +56,6 @@ class Toolchain(unittest.TestCase):
         # Only the shared setup-nix action installs Nix; the benchmark installer is archived.
         self.assertEqual(installers, 1)
 
-    def test_publication_record_gate_precedes_reuse_and_both_vm_phases(self):
-        publication = yaml.safe_load((ROOT / '.github/workflows/publication.yml').read_text())['jobs']
-        self.assertNotIn('preflight', publication)
-        qualification = publication['qualification']
-        self.assertEqual(qualification['needs'], ['build', 'sign'])
-        self.assertEqual(qualification['with']['build_evidence'], '${{ needs.build.outputs.evidence }}')
-        self.assertEqual(publication['sign']['needs'], ['security', 'attest'])
-        self.assertEqual(publication['promote']['needs'], ['build', 'security', 'sign', 'qualification'])
-        jobs = yaml.safe_load((ROOT / '.github/workflows/qualification.yml').read_text())['jobs']
-        steps = jobs['prepare']['steps']
-        gate = next(s for s in steps if s.get('name') == 'Reject obsolete publication before reuse or VM work')
-        self.assertNotIn('if', gate)
-        self.assertLess(steps.index(gate), next(i for i, s in enumerate(steps) if s.get('id') == 'reuse'))
-        reuse = next(s for s in steps if s.get('id') == 'reuse')
-        self.assertIn('--prepare-context', reuse['run'])
-        self.assertNotIn('$/.github/actions/setup-vm-tools', [s.get('uses') for s in steps])
-        self.assertEqual(jobs['phase']['needs'], 'prepare')
-        # Exercise missing/mismatched artifacts, interrupted download, and a
-        # rejected publication record. Each must prevent downstream VM work.
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for tool in ('gh', 'nix'):
-                script = root / tool
-                script.write_text('#!/bin/sh\nprintf "%s\\n" "' + tool + '" >>"$CALLS"\nexit "$' + tool.upper() + '_STATUS"\n')
-                script.chmod(0o755)
-            env = {**os.environ, 'PATH': str(root) + os.pathsep + os.environ['PATH'],
-                   'CALLS': str(root / 'calls'), 'GH_STATUS': '0', 'NIX_STATUS': '0',
-                   'PROFILE': 'finite', 'GITHUB_RUN_ID': '123', 'GITHUB_RUN_ATTEMPT': '2',
-                   'GITHUB_REPOSITORY': 'closure-labs/finite'}
-            for artifact, gh_status, nix_status, expected in (
-                ('', '0', '0', []), ('image-finite-123-1', '0', '0', []),
-                ('image-finite-123-2', '1', '0', ['gh']),
-                ('image-finite-123-2', '0', '1', ['gh', 'nix']),
-                ('image-finite-123-2', '0', '0', ['gh', 'nix'])):
-                with self.subTest(artifact=artifact, gh=gh_status, nix=nix_status):
-                    (root / 'calls').unlink(missing_ok=True)
-                    result = subprocess.run(['bash', '-c', gate['run']], cwd=root,
-                        env={**env, 'IMAGE_ARTIFACT': artifact, 'GH_STATUS': gh_status, 'NIX_STATUS': nix_status},
-                        capture_output=True, text=True)
-                    self.assertEqual(result.returncode == 0,
-                                     artifact == 'image-finite-123-2' and gh_status == nix_status == '0')
-                    self.assertEqual((root / 'calls').read_text().splitlines() if (root / 'calls').exists() else [], expected)
-
-    def test_scanner_profile_is_optional_and_requires_actual_native_tools(self):
-        workflow = yaml.safe_load((ROOT / '.github/workflows/image.yml').read_text())
-        step = next(s for s in workflow['jobs']['build']['steps']
-                    if 'scanner-tools --no-link' in s.get('run', ''))
-        self.assertEqual(step['if'], 'inputs.diagnostic_security')
-        self.assertNotIn('nix develop', step['run'])
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            host, tools = root / 'host', root / 'tools'
-            host.mkdir()
-            (tools / 'bin').mkdir(parents=True)
-            shell = shutil.which('bash')
-            (host / 'nix').write_text('#!' + shell + '\nprintf "%s\\n" "$TEST_TOOLS"\n')
-            (host / 'nix').chmod(0o755)
-            for tool in ('python3', 'umoci', 'syft', 'grype'):
-                p = tools / 'bin' / tool
-                p.write_text('#!' + shell + '\nexit 0\n')
-                p.chmod(0o755)
-            env = {**os.environ, 'PATH': str(host) + os.pathsep + os.environ['PATH'],
-                   'TEST_TOOLS': str(tools), 'GITHUB_PATH': str(root / 'path')}
-            run = lambda: subprocess.run([shell, '-euo', 'pipefail', '-c', step['run']],
-                                         env=env, capture_output=True, text=True)
-            self.assertEqual(run().returncode, 0)
-            (tools / 'bin/umoci').unlink()
-            self.assertNotEqual(run().returncode, 0)
-
     def test_registry_jobs_and_secret_mapping_use_the_lightweight_entry(self):
         for path in [ROOT / '.github/actions/setup-nix/action.yml',
                      *sorted((ROOT / '.github/workflows').glob('*.yml'))]:
@@ -152,54 +83,12 @@ class Toolchain(unittest.TestCase):
         self.assertIn('nix build --accept-flake-config .#ci-update-locks', workflow)
         self.assertNotIn('ci-update-locks =', entry)
 
-    def test_image_tools_are_realized_once_without_development_shells(self):
-        workflow = yaml.safe_load((ROOT / '.github/workflows/image.yml').read_text())
-        steps = workflow['jobs']['build']['steps']
-        preparations = [step for step in steps if 'image-tools --no-link' in step.get('run', '')]
-        self.assertEqual(len(preparations), 1)
-        prepare_index = steps.index(preparations[0])
-        self.assertLess(prepare_index, next(i for i, step in enumerate(steps) if step.get('id') == 'prepare'))
-        self.assertFalse(any('nix develop' in step.get('run', '') for step in steps))
+    def test_image_tools_share_the_reviewed_package_set(self):
         packages = (ROOT / 'lib/ci-shells.nix').read_text()
         self.assertIn('packages = ciPackages;', packages)
         self.assertIn('paths = ciPackages;', packages)
         self.assertIn('pathsToLink = ["/bin"];', packages)
         self.assertIn('[bash coreutils cosign file git gh jq ripgrep skopeo]', packages)
-
-    def test_tool_path_preserves_host_nix_and_installed_bluebuild(self):
-        workflow = yaml.safe_load((ROOT / '.github/workflows/image.yml').read_text())
-        step = next(s for s in workflow['jobs']['build']['steps']
-                    if 'image-tools --no-link' in s.get('run', ''))
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            host = root / 'host'
-            tools = root / 'tools'
-            host.mkdir()
-            (tools / 'bin').mkdir(parents=True)
-            path_file = root / 'github-path'
-            shell = shutil.which('bash')
-            for path, body in [(host / 'nix', 'printf "%s\\n" "$TEST_TOOLS"'),
-                               (host / 'bluebuild', 'exit 0'),
-                               (tools / 'bin/python3', 'exit 0')]:
-                path.write_text('#!' + shell + '\n' + body + '\n')
-                path.chmod(0o755)
-            env = {**os.environ, 'PATH': str(host) + os.pathsep + os.environ['PATH'],
-                   'TEST_TOOLS': str(tools), 'GITHUB_PATH': str(path_file)}
-            result = subprocess.run([shell, '-euo', 'pipefail', '-c', step['run']], env=env,
-                                    capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(path_file.read_text().splitlines(), [str(tools / 'bin')])
-            env['PATH'] = str(tools / 'bin') + os.pathsep + env['PATH']
-            for command in ('nix', 'bluebuild'):
-                self.assertEqual(shutil.which(command, path=env['PATH']), str(host / command))
-            # An accidentally exported replacement client/CLI must fail setup.
-            for command in ('nix', 'bluebuild'):
-                shadow = tools / 'bin' / command
-                shadow.write_text('unexpected bundled client')
-                result = subprocess.run([shell, '-euo', 'pipefail', '-c', step['run']], env=env,
-                                        capture_output=True, text=True)
-                self.assertNotEqual(result.returncode, 0)
-                shadow.unlink()
 
     def test_store_cache_preserves_sources_and_only_full_checks_save(self):
         action = yaml.safe_load((ROOT / '.github/actions/setup-nix/action.yml').read_text())

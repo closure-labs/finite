@@ -4,11 +4,8 @@ from copy import deepcopy
 import hashlib
 import importlib.util
 import json
-import os
 from pathlib import Path
-import shutil
 import tempfile
-import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -224,61 +221,6 @@ class Subject(unittest.TestCase):
         for current, resume in [('not-a-revision', ''), ('a' * 40, '123;true')]:
             with self.assertRaises(ValueError):
                 subject.generate_provenance(receipt, current, resume)
-
-    def test_reuse_verifies_exact_image_original_source_and_required_provenance_identity(self):
-        import yaml
-        document = yaml.safe_load((ROOT / '.github/workflows/attest-image.yml').read_text())
-        steps = document['jobs']['attest']['steps']
-        original = next(step for step in steps if step.get('name') == 'Verify original build provenance for reused immutable image')
-        fresh = next(step for step in steps if step.get('name') == 'Attest build provenance')
-        self.assertEqual(original['if'], "steps.verified.outputs.generate_provenance != 'true'")
-        self.assertEqual(fresh['if'], "steps.verified.outputs.generate_provenance == 'true'")
-        self.assertEqual(original['env']['GH_TOKEN'], '${{ github.token }}')
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            gh = root / 'gh'
-            interpreter = '#!' + shutil.which('bash') + '\n'
-            gh.write_text(interpreter + 'printf "%s\\n" "$@" > "$CAPTURE"\nexit "$VERIFY_STATUS"\n')
-            gh.chmod(0o700)
-            nix = root / 'nix'
-            nix.write_text(interpreter + 'while [[ $1 != --command ]]; do shift; done\nshift\nexec "$@"\n')
-            nix.chmod(0o700)
-            capture = root / 'arguments'
-            env = dict(os.environ, PATH=str(root) + ':' + os.environ['PATH'], DIGEST=self.digest,
-                       ORIGINAL_REVISION='a' * 40, CAPTURE=str(capture), VERIFY_STATUS='0')
-            subprocess.run(['bash', '-e', '-c', original['run']], env=env, check=True)
-            self.assertEqual(capture.read_text().splitlines(), ['attestation', 'verify', 'oci://' + self.image,
-                '--repo', 'closure-labs/finite', '--signer-workflow', 'closure-labs/finite/.github/workflows/attest-image.yml',
-                '--source-digest', 'a' * 40, '--source-ref', 'refs/heads/main', '--deny-self-hosted-runners',
-                '--predicate-type', 'https://slsa.dev/provenance/v1'])
-            env['VERIFY_STATUS'] = '1'
-            self.assertNotEqual(subprocess.run(['bash', '-e', '-c', original['run']], env=env).returncode, 0)
-        publish = next(step for step in steps if '--publish-reference' in step.get('run', ''))
-        self.assertLess(steps.index(original), steps.index(publish))
-        self.assertIn('nix develop --file lib/ci-tools.nix shell --command gh', original['run'])
-        self.assertIn('nix shell --file lib/ci-tools.nix oras --command python3', publish['run'])
-        binding = next(step for step in steps if step.get('id') == 'verified')
-        self.assertIn('--current-revision "$GITHUB_SHA" --resume-run "$RESUME_RUN"', binding['run'])
-        self.assertIn('> .bluebuild/attestation-subject.json', binding['run'])
-        self.assertEqual(binding['env']['RESUME_RUN'], '${{ inputs.resume_run }}')
-        publication = yaml.safe_load((ROOT / '.github/workflows/publication.yml').read_text())
-        self.assertEqual(publication['jobs']['attest']['with']['resume_run'], '${{ inputs.resume_run }}')
-
-    def test_workflow_checks_subject_before_registry_login_or_attestation(self):
-        import yaml
-        document = yaml.safe_load((ROOT / '.github/workflows/attest-image.yml').read_text())
-        steps = document['jobs']['attest']['steps']
-        check = next(i for i, step in enumerate(steps) if 'verify-attestation-subject.py --directory' in step.get('run', ''))
-        credentials = next(i for i, step in enumerate(steps) if 'docker login' in step.get('run', ''))
-        attest = next(i for i, step in enumerate(steps) if step.get('uses', '').startswith('actions/attest@'))
-        self.assertLess(check, credentials)
-        self.assertLess(check, attest)
-        publish = next(i for i, step in enumerate(steps) if '--publish-reference' in step.get('run', ''))
-        self.assertLess(publish, attest)
-        sbom_attest = steps[-2]['with']
-        self.assertEqual(sbom_attest['predicate-type'], subject.PREDICATE_TYPE)
-        self.assertEqual(sbom_attest['predicate-path'], '.bluebuild/sbom-attestation/sbom-reference.json')
-        self.assertNotIn('sbom-path', sbom_attest)
 
 
 if __name__ == '__main__':

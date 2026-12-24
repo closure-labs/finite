@@ -64,7 +64,7 @@ data loss matter even when the project has only one primary user.
 
 Evidence: [.github/workflows/release.yml](https://github.com/closure-labs/finite/blob/953d13fbe22b1507c19efd6a9558a9e4bcc373d4/archive/workflows/release.yml),
 lines 52-65, and
-[.github/workflows/publication.yml](../.github/workflows/publication.yml).
+[.github/workflows/publication.yml](https://github.com/closure-labs/finite/blob/c1db61e58289333d0b4e943c31f3e83e9733781a/.github/workflows/publication.yml).
 SBOM generation and Grype exist only in the manually dispatched draft-release
 workflow. The scan has `continue-on-error: true` and no `--fail-on` threshold.
 Daily public-channel promotion checks signatures, identity and boot acceptance,
