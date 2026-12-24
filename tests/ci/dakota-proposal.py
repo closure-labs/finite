@@ -111,6 +111,47 @@ class DakotaProposal(unittest.TestCase):
                 worker.main()
         self.assertEqual((self.posts, self.pushes), ([], []))
 
+    def test_trust_review_key_changes_only_with_candidate_or_proposal_inputs(self):
+        name = worker.review_name(CANDIDATE)
+        self.assertRegex(name, r'^dakota-pin-review-[0-9a-f]{64}$')
+        Path('unrelated.txt').write_text('unrelated change\n')
+        self.assertEqual(worker.review_name(CANDIDATE), name)
+        self.assertNotEqual(worker.review_name(dict(CANDIDATE, digest='sha256:' + 'a' * 64)), name)
+        Path(PATHS[1]).write_text('changed trust pin\n')
+        self.assertNotEqual(worker.review_name(CANDIDATE), name)
+
+    def test_only_a_live_diagnostic_from_the_protected_update_workflow_defers_work(self):
+        name = worker.review_name(CANDIDATE)
+        origin = dict(id=91, head_branch='main', head_sha=self.base, repository_id=1293375784,
+                      head_repository_id=1293375784)
+        entry = dict(name=name, expired=False, size_in_bytes=856, workflow_run=origin)
+        run = dict(id=91, head_branch='main', head_sha=self.base, status='completed', conclusion='failure',
+                   path='.github/workflows/update-bluefin.yml', event='schedule')
+        for item, job in [(entry, run), (entry, dict(run, event='workflow_dispatch')),
+                          (dict(entry, name='other'), run), (dict(entry, expired=True), run),
+                          (dict(entry, workflow_run=dict(origin, head_repository_id=1)), run),
+                          (dict(entry, size_in_bytes=0), run), (entry, dict(run, path='other.yml')),
+                          (entry, dict(run, head_sha='e' * 40)), (entry, dict(run, event='pull_request')),
+                          (entry, dict(run, conclusion='success'))]:
+            with (self.subTest(entry=item, run=job), patch.object(worker, 'get_json', side_effect=[
+                    {'artifacts': [item]}, job])):
+                expected = 91 if item == entry and job in (run, dict(run, event='workflow_dispatch')) else None
+                self.assertEqual(worker.blocked_run(name), expected)
+
+    def test_schedule_deduplicates_a_blocked_digest_and_dispatch_can_remeasure(self):
+        output = Path('plan.txt')
+        with (patch.object(sys, 'argv', ['dakota_proposal.py', 'plan']),
+              patch.dict(os.environ, GITHUB_OUTPUT=str(output)),
+              patch.object(worker, 'blocked_run', return_value=94) as prior):
+            worker.main()
+            self.assertEqual(output.read_text(), 'blocked_run=94\n')
+            output.write_text('')
+            os.environ['GITHUB_EVENT_NAME'] = 'workflow_dispatch'
+            worker.main()
+            prior.assert_called_once()
+            self.assertEqual(output.read_text(), f'review_name={worker.review_name(CANDIDATE)}\ncreate=true\n')
+        self.assertEqual((self.posts, self.pushes), ([], []))
+
     def test_ambiguous_or_foreign_history_never_writes(self):
         foreign = deepcopy(self.pull)
         foreign['head']['repo']['full_name'] = 'other/fork'
@@ -146,6 +187,20 @@ class DakotaProposal(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'authenticated observation'):
             worker.main()
         self.assertEqual((self.posts, self.pushes), ([], []))
+
+    def test_explicit_importer_change_is_visible_on_the_draft(self):
+        measured = 'c' * 64
+        with patch.dict(os.environ, GITHUB_EVENT_NAME='workflow_dispatch', DAKOTA_REVIEWED_BOOTC=measured):
+            lock = dict(bootcSha256=measured, bootcVersion='bootc 1.17.6', sourceDigest=CANDIDATE['digest'])
+            Path(PATHS[1]).write_text(json.dumps(dict(lock, bootcSha256='b' * 64)))
+            with self.assertRaisesRegex(ValueError, 'Generated importer'):
+                worker.main()
+            self.assertEqual((self.posts, self.pushes), ([], []))
+            Path(PATHS[1]).write_text(json.dumps(lock))
+            worker.main()
+        self.assertIs(self.posts[0]['draft'], True)
+        self.assertIn(measured, self.posts[0]['body'])
+        self.assertIn('bootc 1.17.6', self.posts[0]['body'])
 
     def test_unexpected_tracked_diff_is_rejected(self):
         Path('unrelated.txt').write_text('unreviewed change\n')

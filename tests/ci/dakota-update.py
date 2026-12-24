@@ -2,6 +2,7 @@
 from contextlib import ExitStack
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -90,12 +91,84 @@ class DakotaUpdate(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'regular Dakota input'):
             self.refresh()
 
+    def test_importer_drift_emits_measurement_without_executing_or_repinning(self):
+        self.write('usr/bin/bootc', b'different')
+        target = self.root / 'dakota-review.json'
+        with (patch.object(update.subprocess, 'run') as command,
+              patch.dict(os.environ, RUNNER_TEMP=str(self.root), GITHUB_OUTPUT=str(self.root / 'out'),
+                         GITHUB_STEP_SUMMARY=str(self.root / 'summary'))):
+            with self.assertRaises(update.PinReviewRequired) as error:
+                self.refresh()
+            error.exception.report(self.candidate)
+        command.assert_not_called()
+        self.verify.assert_not_called()
+        report = json.loads(target.read_text())
+        self.assertIs(report['authorizesUpdate'], False)
+        self.assertEqual(report['pinnedSha256'], self.lock['bootcSha256'])
+        self.assertEqual(report['measuredSha256'], hashlib.sha256(b'different').hexdigest())
+        self.assertEqual(report['candidate'], self.candidate)
+        self.assertEqual((self.root / 'out').read_text(), 'review_required=true\n')
+        self.assertIn(self.candidate['digest'], (self.root / 'summary').read_text())
+
+    def test_review_is_bound_to_one_protected_manual_dispatch_and_signed_candidate(self):
+        env = dict(GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_REF='refs/heads/main', GITHUB_REF_PROTECTED='true',
+                   GITHUB_WORKFLOW_REF='closure-labs/finite/.github/workflows/update-bluefin.yml@refs/heads/main',
+                   DAKOTA_REVIEWED_IMAGE=self.candidate['digest'], DAKOTA_REVIEWED_BOOTC='a' * 64,
+                   DAKOTA_REVIEWED_VERSION='bootc 1.17.6')
+        with patch.dict(os.environ, clear=True):
+            self.assertIsNone(update.reviewed_importer(self.candidate))
+        with patch.dict(os.environ, env):
+            self.assertEqual(update.reviewed_importer(self.candidate),
+                             dict(bootcSha256='a' * 64, bootcVersion='bootc 1.17.6'))
+            for key, value in [('GITHUB_REF', 'refs/heads/branch'), ('GITHUB_REF_PROTECTED', 'false'),
+                               ('GITHUB_WORKFLOW_REF', 'other'),
+                               ('GITHUB_EVENT_NAME', 'schedule'), ('DAKOTA_REVIEWED_IMAGE', self.pin['digest']),
+                               ('DAKOTA_REVIEWED_BOOTC', ''), ('DAKOTA_REVIEWED_BOOTC', 'f' * 63),
+                               ('DAKOTA_REVIEWED_VERSION', 'bootc 1.17.6\n')]:
+                with self.subTest(field=key), patch.dict(os.environ, {key: value}), self.assertRaises(ValueError):
+                    update.reviewed_importer(self.candidate)
+
+    def test_changed_importer_needs_exact_bytes_and_isolated_version(self):
+        self.write('usr/bin/bootc', b'new bootc')
+        review = {'bootcSha256': hashlib.sha256(b'new bootc').hexdigest(), 'bootcVersion': 'bootc 1.17.6'}
+
+        def attempt(values):
+            return update.refresh(self.pin, self.lock, self.candidate, self.image, self.root, reviewed=values)
+
+        with patch.object(update.subprocess, 'run') as run:
+            with self.assertRaisesRegex(ValueError, 'hash'):
+                attempt(dict(review, bootcSha256='f' * 64))
+            run.assert_not_called()
+            run.return_value = SimpleNamespace(returncode=0, stdout=b'bootc 1.17.7\n')
+            with self.assertRaisesRegex(ValueError, 'version'):
+                attempt(review)
+            run.return_value = SimpleNamespace(returncode=125, stdout=b'bootc 1.17.6\n')
+            with self.assertRaisesRegex(ValueError, 'version'):
+                attempt(review)
+            self.verify.assert_not_called()
+            run.return_value = SimpleNamespace(returncode=0, stdout=b'bootc 1.17.6\n')
+            pin, lock = attempt(review)
+            self.assertEqual({k: lock[k] for k in review}, review)
+            self.assertNotEqual(lock['bootcSha256'], self.lock['bootcSha256'])
+            self.assertEqual(pin['update']['nativeDigest'], self.pin['nativeDigest'])
+            command = run.call_args.args[0]
+            self.assertEqual(command[-4:], ['--rootfs', str(self.root), '/usr/bin/bootc', '--version'])
+            self.assertTrue({'--network=none', '--cap-drop=all', '--security-opt=no-new-privileges',
+                             '--http-proxy=false', '--read-only'} <= set(command))
+            self.assertFalse({'--volume', '--privileged', '--env'} & set(command))
+            self.assertLessEqual(set(run.call_args.kwargs['env']), {'HOME', 'PATH', 'XDG_RUNTIME_DIR', 'USER'})
+            run.reset_mock()
+            self.write(update.CERT, b'rotated')
+            with self.assertRaisesRegex(update.PinReviewRequired, 'Secure Boot certificate'):
+                attempt(review)
+            run.assert_not_called()
+
     def test_only_changed_digests_can_prepare_a_draft(self):
         workflow = yaml.safe_load((ROOT / '.github/workflows/update-bluefin.yml').read_text())
         job = workflow['jobs']['dakota-proposal']
         self.assertEqual(job['needs'], 'dakota')
         self.assertIn("needs.dakota.outputs.changed == 'true'", job['if'])
-        self.assertEqual(job['permissions'], {'contents': 'read', 'pull-requests': 'read'})
+        self.assertEqual(job['permissions'], {'actions': 'read', 'contents': 'read', 'pull-requests': 'read'})
         self.assertNotIn('MERGE_QUEUE', str(job))
         self.assertNotIn('auto-merge', str(job))
         steps = job['steps']
@@ -103,8 +176,13 @@ class DakotaUpdate(unittest.TestCase):
         prepare = next(i for i, step in enumerate(steps) if 'dakota_update.py' in step.get('run', ''))
         self.assertLess(prepare, token)
         self.assertTrue(steps[-1]['run'].endswith('dakota_proposal.py publish'))
-        for step in steps[2:]:
+        self.assertEqual(steps[2]['if'], "steps.plan.outputs.blocked_run != ''")
+        self.assertEqual(steps[prepare + 1]['if'], "failure() && steps.refresh.outputs.review_required == 'true'")
+        self.assertEqual(steps[prepare + 1]['with']['retention-days'], 14)
+        for step in steps[3:prepare + 1]:
             self.assertEqual(step['if'], "steps.plan.outputs.create == 'true'")
+        for step in steps[token:]:
+            self.assertEqual(step['if'], "steps.refresh.outcome == 'success'")
 
 
 if __name__ == '__main__':

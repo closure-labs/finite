@@ -246,8 +246,9 @@ class BlueBuildContracts(unittest.TestCase):
         for job in workflow['jobs'].values():
             self.assertIn("github.ref == 'refs/heads/main'", job['if'])
             self.assertIn("github.repository == 'closure-labs/finite'", job['if'])
-            self.assertNotIn('actions', job.get('permissions', {}))
+        self.assertNotIn('actions', workflow['jobs']['dakota'].get('permissions', {}))
         proposal = workflow['jobs']['dakota-proposal']
+        self.assertEqual(proposal['permissions']['actions'], 'read')
         token = next(step for step in proposal['steps'] if step.get('id') == 'dakota-token')
         self.assertEqual(token['uses'], '$/.github/actions/review-app-token')
         self.assertEqual(yaml.safe_load(token['with']['permissions']), {'contents': 'write', 'pull-requests': 'write'})

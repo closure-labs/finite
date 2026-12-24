@@ -1,5 +1,6 @@
 """Open a single draft per Dakota manifest, without updating any existing branch."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -47,6 +48,36 @@ def should_create(branch, revision):
     return True
 
 
+def review_name(candidate):
+    # New image or trust inputs get a new observation even before an old
+    # review expires. Unrelated merges must not restart large downloads.
+    key = hashlib.sha256(json.dumps(candidate, sort_keys=True).encode())
+    for path in PATHS:
+        key.update(hashlib.sha256(Path(path).read_bytes()).digest())
+    return 'dakota-pin-review-' + key.hexdigest()
+
+
+def blocked_run(name):
+    """A diagnostic can defer a scheduled download. It never authorizes a change."""
+    history = get_json(f'{API}/actions/artifacts?name={name}&per_page=100')
+    for entry in history['artifacts']:
+        origin = entry.get('workflow_run') or {}
+        run_id = origin.get('id')
+        if (entry.get('name') != name or entry.get('expired') is not False
+                or type(entry.get('size_in_bytes')) is not int or entry['size_in_bytes'] <= 0
+                or origin.get('head_branch') != 'main' or not REVISION.fullmatch(origin.get('head_sha', ''))
+                or type(run_id) is not int or run_id <= 0
+                or origin.get('repository_id') != 1293375784 or origin.get('head_repository_id') != 1293375784):
+            continue
+        run = get_json(f'{API}/actions/runs/{run_id}')
+        if (run.get('id') == run_id and run.get('path') == '.github/workflows/update-bluefin.yml'
+                and run.get('head_branch') == 'main' and run.get('head_sha') == origin['head_sha']
+                and run.get('event') in ('schedule', 'workflow_dispatch')
+                and run.get('status') == 'completed' and run.get('conclusion') == 'failure'):
+            return run_id
+    return None
+
+
 def same_proposal(existing, ref, revision):
     """Resume a lone push even if unrelated main changes landed in the meantime."""
     head = existing['object']['sha']
@@ -75,6 +106,14 @@ def publish(candidate, branch, revision):
     pin = json.loads(Path(PATHS[0]).read_text())
     if any(pin.get(key) != value for key, value in candidate.items()):
         raise ValueError('Generated pins differ from the authenticated observation')
+    review = ''
+    if measured := os.environ.get('DAKOTA_REVIEWED_BOOTC'):
+        lock = json.loads(Path(PATHS[1]).read_text())
+        if (lock['bootcSha256'] != measured or not re.fullmatch(r'[0-9a-f]{64}', measured)
+                or lock['sourceDigest'] != candidate['digest']):
+            raise ValueError('Generated importer differs from the requested review')
+        review = (f"**Importer changed** to `{lock['bootcVersion']}` with SHA-256 `{measured}`. "
+                  "Review the exact binary change and isolated version check before approval.\n\n")
     identity = runpy.run_path(str(Path(__file__).with_name('bluefin-pr-identity.py')))
     bot = identity['bot_identity'](os.environ['APP_SLUG'], os.environ['EXPECTED_BOT'])
     git('add', '--', *PATHS)
@@ -92,7 +131,7 @@ def publish(candidate, branch, revision):
     body = (f"Update Finite GNOME to [Dakota {candidate['release']}]({WEB}/releases/tag/{candidate['release']}) "
             f"with kernel `{pin['kernelRelease']}`. The offline switch test uses `{pin['update']['release']}`.\n\n"
             f"Verified upstream image `{IMAGE}@{candidate['digest']}`\n\n"
-            "Keep this draft out of the merge queue until **Qualify Finite GNOME** passes on the exact head. "
+            f"{review}Keep this draft out of the merge queue until **Qualify Finite GNOME** passes on the exact head. "
             "Review the boot and driver pins and obtain human approval before merging.")
     response = subprocess.check_output(['gh', 'api', API + '/pulls', '--method', 'POST', '--input', '-'],
                                        input=json.dumps(dict(head=branch, base='main', draft=True,
@@ -115,8 +154,14 @@ def main():
     if not should_create(branch, revision):
         return
     if args.command == 'plan':
+        name = review_name(candidate)
+        blocked = blocked_run(name) if os.environ['GITHUB_EVENT_NAME'] == 'schedule' else None
         with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-            print('create=true', file=output)
+            if blocked:
+                print(f'blocked_run={blocked}', file=output)
+            else:
+                print(f'review_name={name}', file=output)
+                print('create=true', file=output)
     else:
         publish(candidate, branch, revision)
 
