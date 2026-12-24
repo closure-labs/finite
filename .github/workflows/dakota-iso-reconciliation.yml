@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Publish a qualified pilot, recover its hardware PR, or retry an approved withdrawal
+        description: Publish an ISO, request cutover testing, propose withdrawal, or retry approved withdrawal
         type: choice
-        options: [publish, propose, revoke]
+        options: [publish, hardware, propose, revoke]
         required: true
       qualification_run:
         description: Exact successful Dakota qualification workflow run ID for publication
@@ -22,10 +22,10 @@ on:
         description: Merged PR containing the exact qualified Dakota revision
         type: string
       release_tag:
-        description: Dedicated Finite GNOME release tag for recovering a hardware PR
+        description: Exact public tag to test (hardware) or propose for withdrawal (propose)
         type: string
       pull_request:
-        description: Exact merged hardware decision PR for withdrawal recovery
+        description: Exact merged withdrawal PR for recovery
         type: string
 
 permissions: {}
@@ -106,13 +106,39 @@ jobs:
           nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_release_attestation.py publish \
             --receipt "$RUNNER_TEMP/finite-gnome-publication.json"
 
-  hardware-review:
-    needs: publish
+  hardware:
     if: >-
-      !cancelled() && github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
-      github.event_name == 'workflow_dispatch' &&
-      (needs.publish.result == 'success' || inputs.operation == 'propose')
-    name: Open the post-publication hardware check PR
+      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.event_name == 'workflow_dispatch' && inputs.operation == 'hardware'
+    name: Open the exact cutover RC hardware issue
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      attestations: read
+      issues: write
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: controller
+      - name: Request testing of the authenticated public RC
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_hardware.py --tag "$RELEASE_TAG"
+
+  propose:
+    if: >-
+      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.event_name == 'workflow_dispatch' && inputs.operation == 'propose'
+    name: Request withdrawal of one exact published ISO
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -133,18 +159,18 @@ jobs:
         with:
           client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
           private-key: ${{ secrets.DECIDER_KEY }}
-          reason: Open the exact Finite GNOME hardware and withdrawal proposal
+          reason: Open the exact requested ISO withdrawal proposal
           permissions: |
             contents: write
             pull-requests: write
             administration: read
-      - name: Open the hardware check against the attested public release
+      - name: Propose withdrawal of the attested public release
         env:
           GH_TOKEN: ${{ steps.review-token.outputs.token }}
           FINITE_DAKOTA_ATTESTATION_TOKEN: ${{ github.token }}
           FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
           FINITE_REVIEW_APP_ID: ${{ vars.FINITE_REVIEW_APP_ID }}
-          RELEASE_TAG: ${{ needs.publish.outputs.tag || inputs.release_tag }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_iso_reconciliation.py propose --tag "$RELEASE_TAG"
 
