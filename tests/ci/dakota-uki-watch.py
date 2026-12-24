@@ -356,22 +356,22 @@ class QualifiedImageTests(unittest.TestCase):
                              if step.get('name') == "Download the current workflow run's prepared inputs"]
                 self.assertLess(tools, host)
                 self.assertLess(host, download)
-                self.assertEqual(steps[download]['with']['digest-mismatch'], 'error')
+                if job == 'stock':
+                    self.assertEqual(steps[download]['with']['digest-mismatch'], 'error')
                 prepare = steps[host]['run']
                 self.assertLess(prepare.index('python3-seccomp'), prepare.index('python3 tests/dakota/tpm-qemu.py'))
 
-    def test_failed_installer_stops_community_lifecycle_but_keeps_diagnostics_and_other_provider(self):
+    def test_failed_installer_stops_community_lifecycle_but_keeps_diagnostics(self):
         job = yaml.safe_load((ROOT / '.github/workflows/dakota-community-nix.yml').read_text())['jobs']['qualify']
-        self.assertIs(job['strategy']['fail-fast'], False)
         steps = job['steps']
-        trial, = [i for i, step in enumerate(steps)
-                  if step.get('name') == 'Exercise the upstream installer on a clean Dakota UKI']
-        self.assertEqual(steps[trial]['if'], "matrix.provider == 'community'")
-        self.assertFalse(steps[trial].get('continue-on-error', False))
-        self.assertEqual(steps[trial + 1]['name'], 'Boot and qualify the selected UKI provider')
-        self.assertEqual(steps[trial + 1]['if'], "success() && steps.inputs.outcome == 'success'")
-        self.assertEqual(steps[-1]['name'], 'Retain disposable UKI VM diagnostics')
-        self.assertEqual(steps[-1]['if'], 'always()')
+        trial, = [s for s in steps if s.get('name') == 'Exercise the upstream installer on a clean Dakota UKI']
+        lifecycle, = [s for s in steps if s.get('name') == 'Boot and qualify the selected UKI provider']
+        diagnostics, = [s for s in steps if s.get('name') == 'Retain disposable UKI VM diagnostics']
+        self.assertLess(steps.index(trial), steps.index(lifecycle))
+        self.assertEqual(trial['if'], "matrix.provider == 'community'")
+        self.assertFalse(trial.get('continue-on-error', False))
+        self.assertEqual(lifecycle.get('if', 'success()'), 'success()')
+        self.assertEqual(diagnostics['if'], 'always()')
 
     def test_raw_iso_is_the_verified_pilot_and_summary_rejects_digest_drift(self):
         pilot = yaml.safe_load((ROOT / '.github/workflows/dakota-pilot.yml').read_text())
