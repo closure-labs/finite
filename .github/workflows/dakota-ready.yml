@@ -1,0 +1,60 @@
+name: Request review of the qualified Finite candidate
+
+on:
+  workflow_run: # zizmor: ignore[dangerous-triggers] Only protected main code, candidate archives checked in a read-only job.
+    workflows: [Qualify Finite GNOME]
+    branches: ['fix/dakota-qualification/**']
+    types: [completed]
+
+permissions: {}
+env:
+  FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
+
+jobs:
+  verify:
+    if: >-
+      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id &&
+      github.event.workflow_run.workflow_id == 447967996 &&
+      github.event.workflow_run.path == '.github/workflows/dakota-pilot.yml' &&
+      github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      number: ${{ steps.check.outputs.number }}
+      target: ${{ steps.check.outputs.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check the qualification receipts and proposed merge on trusted main
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/dakota_ready.py verify
+
+  ready:
+    needs: verify
+    if: needs.verify.outputs.number != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Recheck the current automated draft and request human review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED_PR: ${{ needs.verify.outputs.number }}
+          VERIFIED_TARGET: ${{ needs.verify.outputs.target }}
+        run: python3 scripts/ci/dakota_ready.py ready
