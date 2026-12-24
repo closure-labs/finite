@@ -77,12 +77,15 @@ jobs:
           QUALIFICATION_ATTEMPT: ${{ inputs.qualification_attempt }}
           QUALIFICATION_PR: ${{ inputs.qualification_pr }}
         run: |
-          [[ $QUALIFICATION_RUN =~ ^[1-9][0-9]*$ && $QUALIFICATION_ATTEMPT =~ ^[1-9][0-9]*$ && $QUALIFICATION_PR =~ ^[1-9][0-9]*$ ]]
-          nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_native_origin.py verify \
-            --run "$QUALIFICATION_RUN" --attempt "$QUALIFICATION_ATTEMPT" --pr "$QUALIFICATION_PR"
+          [[ $QUALIFICATION_RUN =~ ^[1-9][0-9]{0,19}$ && $QUALIFICATION_PR =~ ^[1-9][0-9]{0,19}$ ]]
+          [[ $QUALIFICATION_ATTEMPT =~ ^[1-9][0-9]{0,2}$ ]]
           if [[ -n $RELEASE_TAG ]]; then
+            # The signed scan verifies the exact candidate manifest and signature before Syft.
             nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_security.py signed \
               --run "$QUALIFICATION_RUN" --attempt "$QUALIFICATION_ATTEMPT" --pr "$QUALIFICATION_PR" --output "$RUNNER_TEMP/finite-rescan"
+          else
+            nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_native_origin.py verify \
+              --run "$QUALIFICATION_RUN" --attempt "$QUALIFICATION_ATTEMPT" --pr "$QUALIFICATION_PR"
           fi
           assets=$(mktemp -d "$RUNNER_TEMP/finite-gnome-release.XXXXXXXX")
           nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_release_attestation.py stage \
