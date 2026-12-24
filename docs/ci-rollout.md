@@ -22,7 +22,7 @@ the initial Next pilot.
 The [original setup](https://github.com/closure-labs/finite/blob/7a99806012da98e471b8c9ea4c4909d87b474c21/docs/ci-rollout.md#initial-main-rollout)
 used the retired `finite-next` channel to test pristine ISO preservation.
 Its channel selection and standalone ISO fallback are historical. For current
-media, follow the [GNOME release path](ci-and-releases.md#finite-gnome-release-path)
+media, follow the [GNOME release path](ci-and-releases.md#finite-release-path)
 or the [legacy installation guide](installation.md#how-the-installer-is-built).
 
 The initial main run, [38626712683](https://github.com/closure-labs/finite/actions/runs/38626712683),

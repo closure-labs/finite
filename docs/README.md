@@ -1,10 +1,11 @@
 # Finite documentation
 
-## Install and use Finite GNOME
+## Install and use Finite
 
 - [Prepare for a clean installation](gnome-transition.md)
-- [Verify the pilot ISO and install with either Nix provider](dakota-physical-pilot.md#download-verify-and-install-dakota)
+- [Verify the Finite ISO and install with either Nix provider](dakota-physical-pilot.md#download-verify-and-install-dakota)
 - [Activate the desktop and check Nix](dakota-physical-pilot.md#first-desktop-login)
+- [Stage a verified stable update](finite-stable-updates.md)
 - [Customize Home Manager](configuration.md#your-personal-configuration)
 - [Test Flatpak and Homebrew offline](application-sources.md#launch-an-isolated-flatpak-offline)
 - [Recover a failed activation](troubleshooting.md#finite-gnome-nix-recovery)
@@ -13,7 +14,8 @@
 ## Develop and maintain
 
 - [Change recipes, modules, or automation](development.md)
-- [Build, sign, and publish releases](ci-and-releases.md)
+- [Build, sign, and publish releases](finite-delivery.md)
+- [Inventory old releases before withdrawal](legacy-withdrawal.md)
 - [Review security findings](security-review.md)
 - [Configure CL Decider and reviewer access](maintainer-decision-app.md)
 - [See the project roadmap](roadmap.md)
@@ -26,10 +28,8 @@
 
 ## Vintage and Native references
 
-Native production has ended. Vintage retains [recovery on main](ci-and-releases.md#build-and-validate)
-and unpublished validation on branches. All four signed public images
-still receive daily audits. Moving to
-GNOME requires a [clean ISO installation](gnome-transition.md).
+Vintage, Native and both Dev publishers have retired. Daily audits continue
+while historical releases remain online. Moving to Finite requires a [clean ISO installation](gnome-transition.md).
 
 - [Legacy installation and recovery](installation.md)
 - [Verify or withdraw a published Native Stable ISO](native-stable-promotion.md)

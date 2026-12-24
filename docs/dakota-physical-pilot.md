@@ -1,6 +1,6 @@
-# Finite GNOME physical pilot
+# Finite hardware qualification
 
-The Finite GNOME ISO includes **Determinate Nix, community Nix and Foundation**.
+The Finite ISO includes **Determinate Nix, community Nix and Foundation**.
 The first installed boot sets up the selected Nix provider and Foundation
 tools offline. Each regular account gets an editable Home Manager flake.
 **Connect to the internet at first desktop login** so Foundation can download
@@ -8,7 +8,7 @@ the packages for your desktop. The verified ISO is the only installation
 media you need.
 
 Use a spare x86-64-v3 UEFI machine with TPM 2.0, a blank test disk, and trusted
-rescue media. Use the newest published Finite GNOME prerelease.
+rescue media. Use only the exact Finite RC linked from the hardware issue.
 [Download and verify the image](#download-verify-and-install-dakota) before
 booting it. Moving from a previous installer, Vintage or Native requires
 [a clean installation from the ISO](gnome-transition.md). Back up the target
@@ -20,7 +20,7 @@ The [upstream workflow](ci-and-releases.md#bluefin-updates-and-recovery)
 opens a draft for each new verified Dakota image. For manual changes, push
 a branch named `fix/dakota-qualification/<topic>` in this repository and
 open a draft PR against `main`. **Keep it out of the
-merge queue until Qualify Finite GNOME succeeds on the exact PR head.**
+merge queue until Qualify Finite succeeds on the exact PR head.**
 Each new push cancels the previous qualification on that branch. Other
 branches and manual validation on `main` run independently.
 
@@ -59,33 +59,11 @@ Even a retry checks those inputs against the reviewed head, the publisher
 checkout and current protected `main`. Unrelated merges can proceed.
 
 The qualification workflow retains the ISO and evidence for seven days.
-The packaging job summary lists the run and attempt to use. After the
-protected merge, use both workflows on `main` in this order. Give each the
-same `qualification_run`, `qualification_attempt` and `qualification_pr`.
-
-1. Run **Promote the qualified Finite GNOME bootc origin**. It verifies the
-   qualification and reconstructs the exact manifest from the verified
-   Dakota base. The protected release job signs the Finite digest and checks
-   public access before and after updating the `stable` alias. On first use
-   a package administrator may need to make `ghcr.io/closure-labs/finite-gnome`
-   public and rerun the failed job. Do not publish an ISO with a private
-   or unsigned origin.
-2. Run **Publish or withdraw Finite GNOME ISO** with `operation=publish`.
-   Publication checks the signed origin against the same qualification.
-
-The publisher verifies the hosted receipts, splits the original ISO and
-attests the publication receipt. Before exposing the draft it rechecks
-the merge and approval, current qualification inputs, exact artifacts, signed
-origin, release immutability and draft assets. If protected main moves during
-this final check, the draft stays private. Retry the failed job after the
-merge settles. A change to qualification inputs requires a fresh run and
-review. Use **Re-run failed jobs** on the original publication run to resume
-its draft. Publishing an ISO does not open a withdrawal PR.
-
-For the first Finite release candidate, use `operation=hardware` on protected
-`main` with its exact `release_tag` to open or recover the
-[physical test issue](#record-the-result). It requires an authenticated
-Finite RC. Earlier GNOME pilot tags cannot satisfy the cutover check.
+After merge, [automatic delivery](finite-delivery.md) signs the candidate,
+authenticates the release and verifies all public installer bytes.
+The verified first RC opens one hardware issue. Recover a missing issue
+with `operation=hardware` on protected `main` and the exact RC tag.
+The workflow repeats the public checks before opening the issue.
 
 If an installer must be withdrawn, request `operation=propose` with the exact
 public `release_tag`. This opens a withdrawal PR or reopens the original
@@ -96,7 +74,7 @@ approved proposal withdraws that release and preserves the Git tag. To retry
 an interrupted withdrawal, use `operation=revoke` with the merged
 `pull_request` number.
 
-The workflow also retains `finite-gnome-validation-inputs-<run>-<attempt>` for
+The workflow also retains `finite-validation-inputs-<run>-<attempt>` for
 three days after preparation. Its receipt identifies the exact ISO, update
 archive, and embedded Nix payload. The ISO metadata records the Foundation
 revision and archive digest. The separate Foundation UKI jobs use an internal
@@ -110,12 +88,12 @@ contains a later qualification attempt.
 
 ## Check the published GNOME origin
 
-[Verify published Finite GNOME integrity](../.github/workflows/dakota-published-audit.yml)
+[Verify published Finite integrity](../.github/workflows/dakota-published-audit.yml)
 runs daily at 10:23 UTC and on request from protected `main`. It checks the
-most recently published public pilot, including its GitHub attestation, tag
+current release, including its GitHub attestation, tag
 target and immutable asset inventory. It reads the Dakota pin at the
 qualification merge so a newer candidate on `main` cannot change the expected
-digest. It verifies anonymous access to `ghcr.io/closure-labs/finite-gnome:stable`
+digest. For a stable release it verifies anonymous access to `ghcr.io/closure-labs/finite:stable`
 and the Cosign signature binding that digest to the vendor and qualification.
 
 The check fails if the pilot is missing, its publication time is ambiguous,
@@ -132,7 +110,7 @@ ZIP and its independent digest](gnome-inventory.md).
 
 ### Verify the permanent GNOME installer
 
-Select **verify_iso** on **Verify published Finite GNOME integrity** or run
+Select **verify_iso** on **Verify published Finite integrity** or run
 `gh workflow run dakota-published-audit.yml --ref main -f verify_iso=true`.
 This optional check downloads the public ISO parts and supporting files for
 the newest pilot with embedded Nix. It checks each asset against the attested
@@ -148,7 +126,7 @@ check. Verify your own download before writing installation media.
 ### Triage packages in the public GNOME origin
 
 The scheduled job updates the package evidence daily. To rescan after an
-advisory, select **inventory** on **Verify published Finite GNOME integrity** or run
+advisory, select **inventory** on **Verify published Finite integrity** or run
 `gh workflow run dakota-published-audit.yml --ref main -f inventory=true`.
 Syft catalogs the merged filesystem by signed digest. The job validates
 the embedded manifest and configuration, updates Grype once in an isolated
@@ -240,57 +218,19 @@ after the final check. The legacy file names below apply only to pilots.
 
 ### Historical GNOME pilots
 
-In a new, empty download directory, save `SHA256SUMS`, `iso-integrity.json`,
-`dakota-iso-qualification.json` and `finite-gnome-publication.json` from
-that URL. Change to the download directory in the same terminal. Verify
-the receipts **before** using the checksum manifest.
-
-```bash
-python3 "$verifier" --receipts .
-```
-
-The verifier requires provenance from the hosted publication workflow on
-`main` at the exact publisher commit. It checks the signed hashes, qualified
-Dakota and Foundation pins, both Nix providers, stock AppArmor evidence and
-UKI results. It checks the live release and its assets again before returning.
-**Stop on any failure.** If your network blocks temporary storage redirects,
-add `--inline-provenance` to both verification commands to retrieve the
-signed bundle from GitHub's API. The same signature checks apply.
-
-### Option 1. Download one ISO
-
-Sign in to GitHub and follow the qualification run link in the release notes.
-The final job uploads `finite-gnome-dakota-<run>-<attempt>.iso` and links it
-in the run summary for seven days after qualification. Save the file as
-`finite-gnome-dakota.iso` beside the receipts. Continue to
-[check the complete ISO](#check-the-image-and-choose-a-provider).
-
-### Option 2. Reassemble the permanent release parts
-
-GitHub requires each release asset to be under 2 GiB. Download all numbered
-ISO parts from the same prerelease, then verify the parts, the combined image
-and both receipts.
-
-```bash
-export LC_ALL=C
-cat finite-gnome-dakota.iso.part[0-9][0-9] > finite-gnome-dakota.iso
-sha256sum --check SHA256SUMS
-```
+Use `--channel pilot` to verify an archived pilot that is still public.
+Use the [pilot download instructions](https://github.com/closure-labs/finite/blob/c1db61e58289333d0b4e943c31f3e83e9733781a/docs/dakota-physical-pilot.md#download-verify-and-install-dakota)
+for its original filenames. Use the current verifier with `--channel pilot`
+at each step. Older pilots cannot qualify the renamed release.
 
 ### Check the image and choose a provider
 
-Run this final check after either download method. It reads the complete ISO
-and compares its size and SHA-256 with the authenticated publication receipt.
-It also checks that the release is still current.
-
-```bash
-python3 "$verifier" --receipts . --iso finite-gnome-dakota.iso
-```
-
-**Continue only if the command succeeds and prints `Verified ISO SHA-256`
-and the expected release URL.** If the pilot has changed, start again in
-an empty directory. These checks do not authorize publication or establish
-that your hardware will work.
+**Continue only if the final command succeeds and prints `Verified ISO SHA-256`
+and the expected release URL.** If the release changed, restart in an empty
+directory. The verifier checks the GitHub attestation at the publisher
+revision, signed origin, qualified providers, live asset inventory and ISO
+digest. Save the original stable `finite-publication.json` separately for
+future upgrades. Keep backups away from the installation disk.
 
 Write the verified ISO to the installation media and choose **Finite Live**
 or **Finite Live (basic graphics)**. The Finite fin appears at the bottom
@@ -481,7 +421,7 @@ The installed bootc origin pins an immutable manifest. Ordinary
 origin while shipping different installer payloads. Keep the release tag
 and ISO checksum alongside the booted digest from `sudo bootc status`.
 
-After [authenticating the receipts](#download-verify-and-install-dakota),
+For a canonical Finite release, after [authenticating the receipts](#download-verify-and-install-dakota),
 run this read-only check in the download directory with Bash, jq and Cosign.
 It verifies the Finite signature for the exact origin, qualification and
 upstream digest. It leaves the installed system unchanged.
@@ -489,11 +429,11 @@ upstream digest. It leaves the installed system unchanged.
 ```bash
 (
   set -euo pipefail
-  receipt=finite-gnome-publication.json
+  receipt=finite-publication.json
   digest=$(jq -er '.baseManifest | select(test("^sha256:[0-9a-f]{64}$"))' "$receipt")
   evidence=$(jq -er '[.producerRun, .producerAttempt, .qualificationPr] | join("/")' "$receipt")
   vendor=$(jq -er '.upstream.baseDigest | select(test("^sha256:[0-9a-f]{64}$"))' iso-integrity.json)
-  image="ghcr.io/closure-labs/finite-gnome@$digest"
+  image="ghcr.io/closure-labs/finite@$digest"
   cosign verify --certificate-identity https://github.com/closure-labs/finite/.github/workflows/dakota-native-origin.yml@refs/heads/main \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
     -a "qualification=$evidence" -a "vendor=$vendor" "$image"
@@ -634,7 +574,7 @@ Each stock guest checks the files in the activated Home Manager generation
 and all its dependencies against the Nix store's registered archive hashes.
 This read-only check includes locally built outputs. Cache signature
 requirements for new substitutions remain in force. For seven days, download
-`finite-gnome-home-closure-PROVIDER-RUN-ATTEMPT` from **Qualify Finite GNOME**.
+`finite-home-closure-PROVIDER-RUN-ATTEMPT` from **Qualify Finite**.
 Check the SHA-256 of the matching `stock-qualification.json` against
 `stockQualificationSha256` in `home-closure.json` and compare provider, ISO
 digest, desktop boot ID and source revision. Use the

@@ -432,7 +432,7 @@ class DakotaCandidate(unittest.TestCase):
             uploads = {'stock': add_job(workflow['stock'], 20, provider),
                        'uki': add_job(uki, 20, provider, workflow['uki']['name'] + ' / ')}
             for target, record in targets.items():
-                name = f'finite-gnome-{target}-{provider}-{ORIGIN.run}-1'
+                name = f'finite-{target}-{provider}-{ORIGIN.run}-1'
                 artifacts.append(dict(id=len(artifacts) + 1, name=name, expired=False, size_in_bytes=400,
                                       digest='sha256:' + 'a' * 64, workflow_run=origin, created_at=uploads[target],
                                       expires_at='2099-01-01T00:00:00Z'))
@@ -515,7 +515,7 @@ class DakotaCandidate(unittest.TestCase):
         with patch.object(candidate, 'verify_merge', return_value=(self.pins, candidate.stamp(times[45]))):
             self.client.api.side_effect = [run, pull, dict(total_count=1, jobs=[job]),
                                            dict(total_count=len(artifacts), artifacts=artifacts)]
-            self.assertEqual(candidate.verify_producer(*args)[-1]['name'], f'finite-gnome-dakota-{ORIGIN.run}-1.iso')
+            self.assertEqual(candidate.verify_producer(*args)[-1]['name'], f'finite-{ORIGIN.run}-1.iso')
             next(step for step in steps if step['name'] == 'Verify and link the complete qualified ISO')['conclusion'] = 'skipped'
             self.client.api.side_effect = [run, pull, dict(total_count=1, jobs=[job])]
             with self.assertRaisesRegex(ValueError, 'Verify and link'):
@@ -622,7 +622,7 @@ class StableUpdate(unittest.TestCase):
         self.raw = zip_bytes(fixture(image=candidate.FINITE_IMAGE)[2])
         self.digest = 'sha256:' + hashlib.sha256(self.raw).hexdigest()
         self.now.update(evidenceArtifactId=5, evidenceArtifactDigest=self.digest)
-        self.metadata = dict(id=5, name='finite-gnome-qualification-987-1', digest=self.digest,
+        self.metadata = dict(id=5, name='finite-qualification-987-1', digest=self.digest,
                              size_in_bytes=len(self.raw), expired=False)
         self.api = {'actions/artifacts/5': self.metadata,
                     'compare/' + self.old['qualificationMerge'] + '...' + self.now['qualificationMerge']:

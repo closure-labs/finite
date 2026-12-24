@@ -1,4 +1,4 @@
-name: Promote the qualified Finite GNOME bootc origin
+name: Promote the qualified Finite bootc origin
 
 on:
   workflow_dispatch:

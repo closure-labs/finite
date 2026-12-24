@@ -13,7 +13,7 @@ cannot accept it.
    digest with the signed Dakota resolution. The `dakota-pin-review-*`
    artifact contains only diagnostic metadata. If needed, run **Update
    Dakota upstream** on `main` with empty inputs to measure the files again.
-2. Independently verify the stable image using the [signed resolver](ci-and-releases.md#finite-gnome-qualification).
+2. Independently verify the stable image using the [signed resolver](ci-and-releases.md#finite-qualification).
    On a disposable host, copy that exact manifest with `skopeo copy
    --preserve-digests`, unpack the OCI layout with `umoci raw unpack --rootless`
    and hash the regular file `usr/bin/bootc` without following links. Check

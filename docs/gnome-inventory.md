@@ -1,4 +1,4 @@
-# Verify a Finite GNOME inventory offline
+# Verify a Finite inventory offline
 
 Use this check to compare a saved Actions artifact with an authenticated
 [GNOME pilot](dakota-physical-pilot.md#check-the-published-gnome-origin).
@@ -13,13 +13,14 @@ use the [guest closure verifier](gnome-closure-verification.md).
 
 ## Collect the trusted inputs while online
 
-Choose a successful **Verify published Finite GNOME integrity** run on
+Choose a successful **Verify published Finite integrity** run on
 protected `main`. Record the run ID, attempt, pilot tag and artifact name from
 that run. Select `origin` for `gnome-inventory-RUN-ATTEMPT` or `vendor` for
 `gnome-vendor-RUN-ATTEMPT`. Only manual runs with **vendor_inventory**
 produce the latter. Download before the 14-day retention period ends.
 
-Authenticate `finite-gnome-publication.json` for that exact pilot using the
+Authenticate `finite-publication.json` for that release or
+`finite-gnome-publication.json` for a historical pilot using the
 [pilot guide](dakota-physical-pilot.md#download-verify-and-install-dakota).
 Save those exact bytes with the trusted metadata. Get the ZIP digest
 independently from GitHub. A checksum computed from the downloaded ZIP

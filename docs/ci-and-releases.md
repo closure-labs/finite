@@ -1,20 +1,28 @@
 # CI and releases
 
-## Finite GNOME release path
+## Finite release path
 
-Use a [clean ISO installation](gnome-transition.md). The GNOME pilot has its
-own registry package, `ghcr.io/closure-labs/finite-gnome`, and its own
-prerelease tags. GitHub's **Latest** badge can select an older Vintage product.
+Finite is the GNOME desktop based on signed Dakota. Use a
+[clean ISO installation](gnome-transition.md) for cutover. Compatible
+subsequent builds support [verified updates](finite-stable-updates.md).
+The canonical download is `finite.iso` and the signed stable origin is
+`ghcr.io/closure-labs/finite:stable`. Keep the original installation receipt.
 
-| Stage | What to verify |
-| --- | --- |
-| [Qualify Finite GNOME](../.github/workflows/dakota-pilot.yml) | Push a governed change to `fix/dakota-qualification/<topic>` and open a draft against `main`. Wait for preparation, both installed Nix providers, both UKI trials, the community installer and final packaging on that head. |
-| Review and merge | Obtain the eligible human review for the exact head. Check that **Maintainer decision authority** verified that review. Enqueue only after qualification succeeds. A manual validation on main cannot authorize publication. |
-| [Promote the origin](../.github/workflows/dakota-native-origin.yml) | After merge, provide the qualification run, attempt and PR. Verify public access and the keyless Cosign signature on the exact reconstructed digest. |
-| [Publish the ISO](../.github/workflows/dakota-iso-reconciliation.yml) | Use `operation=publish` with the same three identifiers. Verify the attested receipt and release assets. Record [cutover hardware tests](dakota-physical-pilot.md#record-the-result) on the RC issue. Only an explicit withdrawal request opens a withdrawal PR. |
-| [Audit the release](../.github/workflows/dakota-published-audit.yml) | The scheduled job checks the signed origin and scans packages. Request `verify_iso` and `vendor_inventory` for the installer parts and signed upstream inventory. |
+1. [Qualify Finite](../.github/workflows/dakota-pilot.yml) checks the exact
+   signed inputs, security findings, both installed Nix providers, UKI
+   trials, the community installer and final packaging. Each push to
+   `fix/dakota-qualification/<topic>` needs its own successful run.
+2. Check the eligible human approval of the exact head. The merge queue
+   verifies the candidate against the assembled inputs.
+3. [Deliver reviewed Finite](../.github/workflows/finite-delivery.yml)
+   starts from the protected merge. The origin workflow signs the candidate
+   and the ISO publisher authenticates the complete public release.
+   The first stable release requires [physical acceptance](dakota-physical-pilot.md#record-the-result).
+4. Check [daily inventory](../.github/workflows/dakota-published-audit.yml)
+   separately. The scheduled job verifies the active alias. An explicit
+   withdrawal proposal requires its own human decision.
 
-Follow the [publication and retry procedure](dakota-physical-pilot.md#qualify-and-publish-an-image).
+Follow the [publication and retry procedure](finite-delivery.md).
 Keep [qualification inputs](../scripts/ci/dakota_release_candidate.py) unchanged
 through both publication steps. An unrelated documentation merge can proceed.
 The VM retry window is shorter than the publication window. Check
@@ -261,7 +269,7 @@ The [former updater procedure](https://github.com/closure-labs/finite/blob/c1db6
 describes the original Classic and DX references. A recipe change cannot
 restart a legacy release. Use the signed Dakota resolver for GNOME.
 
-### Finite GNOME qualification
+### Finite qualification
 
 **Resolve Dakota stable** maps the latest [Dakota release](https://github.com/projectbluefin/dakota/releases/latest)
 to its source commit and requires that commit's image and
@@ -342,7 +350,7 @@ with these files:
 
 ## Publish a release
 
-Use the [GNOME procedure](#finite-gnome-release-path). Build Finite
+Use the [GNOME procedure](#finite-release-path). Build Finite
 cannot requalify a historical image, publish an approved Vintage pair,
 resume a partial release or replace existing assets. Report incomplete
 legacy assets for investigation and preserve their original digests and
@@ -468,8 +476,8 @@ ruleset=$(jq -er '.main.ruleset_id' automation/github/repository-security.json) 
 
 ## Hosted diagnostic checks
 
-Use **Qualify Finite GNOME** on `main` for an isolated validation and
-**Verify published Finite GNOME integrity** for read-only public checks.
+Use **Qualify Finite** on `main` for an isolated validation and
+**Verify published Finite integrity** for read-only public checks.
 Measure current job costs with
 [Observe workflow costs](../.github/workflows/workflow-costs.yml).
 
@@ -727,7 +735,7 @@ or requests a review of GNOME package matches.
 GNOME compares the reviewed qualification inputs through promotion and ISO
 publication. Merge changes to those inputs only after the current
 publication finishes. A diagnostic run cannot replace the exact
-[qualification record](#finite-gnome-release-path).
+[qualification record](#finite-release-path).
 
 ## Delivery resilience and release readiness
 
@@ -807,7 +815,7 @@ bad download is still rejected by the unchanged upstream verification.
 
 For GNOME, check each artifact's `expires_at` on the original run. The
 [qualification workflow](../.github/workflows/dakota-pilot.yml) retains
-`finite-gnome-validation-inputs-<run>-<attempt>` for **three days**.
+`finite-validation-inputs-<run>-<attempt>` for **three days**.
 The stock guests, UKI trials and packaging all need that exact upload.
 Use **Re-run failed jobs** while the inputs remain available. After they
 expire, start a full qualification before merging. A retry after merge

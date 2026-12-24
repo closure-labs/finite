@@ -1,4 +1,4 @@
-"""Derive a complete Finite GNOME proposal from a freshly authenticated Dakota image."""
+"""Derive a complete Finite proposal from a freshly authenticated Dakota image."""
 import argparse
 from contextlib import closing
 import hashlib

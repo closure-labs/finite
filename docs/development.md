@@ -1,14 +1,14 @@
 # Develop Finite
 
-Finite GNOME uses Bluefin Dakota. The installer includes both Nix providers
-and the pinned Foundation tools. Start with the [GNOME release path](ci-and-releases.md#finite-gnome-release-path).
+Finite uses Bluefin Dakota. The installer includes both Nix providers
+and the pinned Foundation tools. Start with the [GNOME release path](ci-and-releases.md#finite-release-path).
 BlueBuild recipes apply to [legacy images](#unpublished-vintage-validation).
 
 ## Choose where to make a change
 
 | Change | Start here |
 | --- | --- |
-| Dakota stable image and boot pins | [Upstream resolution](ci-and-releases.md#finite-gnome-qualification), [source pin](../sources/dakota.json) and [boot files](../sources/dakota-uki-verifier.json) |
+| Dakota stable image and boot pins | [Upstream resolution](ci-and-releases.md#finite-qualification), [source pin](../sources/dakota.json) and [boot files](../sources/dakota-uki-verifier.json) |
 | Finite branding and the signed origin | [Branding](../scripts/dakota/branding.py), [image layer](../scripts/dakota/native_layer.py) and [promotion](../.github/workflows/dakota-native-origin.yml) |
 | Installer and provider selection | [ISO builder](../scripts/dakota/build-dakota-iso.sh), [installer](../scripts/dakota/iso-installer.py) and [installed files](../files/dakota/iso/) |
 | Home Manager tools and first login | [Home tools](../scripts/dakota/home-tools.nix), [first boot](../files/dakota/iso/first-boot.py) and [account setup](../files/dakota/iso/home-first-login) |
@@ -69,7 +69,7 @@ change roles with `finite-configure` on the same GNOME installation.
 For a publishable GNOME change, push `fix/dakota-qualification/<topic>`
 and open a draft against `main`. Confirm the PR includes a
 [governed change](../scripts/ci/governed_tree.py). Keep it out of the
-queue until **Qualify Finite GNOME** passes on the exact head. A manual
+queue until **Qualify Finite** passes on the exact head. A manual
 run on main can validate changes but cannot authorize publication.
 Follow the [qualification and publication procedure](dakota-physical-pilot.md#qualify-and-publish-an-image)
 for review, merge and the two publication steps.

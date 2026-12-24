@@ -61,7 +61,7 @@ class GuestEvidence(unittest.TestCase):
     def pack(self):
         rows = []
         for key, files in self.files.items():
-            name = f'finite-gnome-{key}-{self.args.run}-{self.args.attempt}'
+            name = f'finite-{key}-{self.args.run}-{self.args.attempt}'
             raw = FIXTURE['zip_bytes'](files)
             (self.directory / (name + '.zip')).write_bytes(raw)
             run = dict(id=self.args.run, head_sha=self.args.revision, head_branch=ORIGIN.branch,
@@ -73,6 +73,17 @@ class GuestEvidence(unittest.TestCase):
     def verify(self, rows=None):
         self.args.artifacts.write_bytes(encode(self.pack() if rows is None else rows))
         return verifier.verify(self.args)
+
+    def test_historical_downloads_require_a_single_naming_contract(self):
+        rows = self.pack()
+        for row in rows:
+            name = row['name']
+            row['name'] = name.replace('finite-', 'finite-gnome-', 1)
+            (self.directory / (name + '.zip')).rename(self.directory / (row['name'] + '.zip'))
+        self.verify(rows)
+        rows[-1]['name'] = rows[-1]['name'].replace('finite-gnome-', 'finite-', 1)
+        with self.assertRaises(ValueError):
+            self.verify(rows)
 
     def add_store(self, provider, store):
         files = self.files['home-closure-' + provider]

@@ -1,4 +1,4 @@
-name: Qualify Finite GNOME
+name: Qualify Finite
 on:
   push:
     branches:
@@ -102,7 +102,7 @@ jobs:
         id: retain
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: finite-gnome-validation-inputs-${{ github.run_id }}-${{ github.run_attempt }}
+          name: finite-validation-inputs-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/finite-dakota-prepared/
           if-no-files-found: error
           retention-days: 3
@@ -111,7 +111,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: finite-gnome-preparation-${{ github.run_id }}-${{ github.run_attempt }}
+          name: finite-preparation-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/finite-dakota-evidence/
           if-no-files-found: warn
           retention-days: 7
@@ -167,14 +167,14 @@ jobs:
       - name: Retain stock qualification evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: finite-gnome-stock-${{ matrix.provider }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: finite-stock-${{ matrix.provider }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/finite-dakota-evidence/stock-qualification.json
           if-no-files-found: error
           retention-days: 7
       - name: Retain the installed VM Home Manager closure inventory
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: finite-gnome-home-closure-${{ matrix.provider }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: finite-home-closure-${{ matrix.provider }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/finite-dakota-evidence/home-closure.json
           if-no-files-found: error
           retention-days: 7
@@ -214,7 +214,7 @@ jobs:
       - name: Download provider receipts from this run
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          pattern: 'finite-gnome-{stock,uki}-{community,determinate}-${{ github.run_id }}-*'
+          pattern: 'finite-{stock,uki}-{community,determinate}-${{ github.run_id }}-*'
           digest-mismatch: error
           path: ${{ runner.temp }}/finite-dakota-receipts/
       - name: Bind the four provider receipts to the prepared kit
@@ -225,14 +225,14 @@ jobs:
       - name: Retain qualification evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: finite-gnome-qualification-${{ github.run_id }}-${{ github.run_attempt }}
+          name: finite-qualification-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/finite-dakota-evidence/
           if-no-files-found: error
           retention-days: 7
       - name: 'Retain the Dakota-signed Type #1 physical pilot kit'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: finite-gnome-physical-pilot-${{ github.run_id }}-${{ github.run_attempt }}
+          name: finite-physical-pilot-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/finite-dakota-pilot/
           if-no-files-found: error
           retention-days: 7
@@ -243,12 +243,12 @@ jobs:
         run: |
           image="$RUNNER_TEMP/finite-dakota-pilot/iso/dakota-live.iso"
           [[ -f $image && ! -L $image ]]
-          ln -T -- "$image" "$RUNNER_TEMP/finite-gnome-dakota-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.iso"
+          ln -T -- "$image" "$RUNNER_TEMP/finite-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.iso"
       - name: Retain the complete qualified ISO
         id: complete-iso
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: ${{ runner.temp }}/finite-gnome-dakota-${{ github.run_id }}-${{ github.run_attempt }}.iso
+          path: ${{ runner.temp }}/finite-${{ github.run_id }}-${{ github.run_attempt }}.iso
           archive: false
           if-no-files-found: error
           retention-days: 7
@@ -261,22 +261,22 @@ jobs:
           jq -e --arg sha "$ISO_SHA256" '.isoSha256 == $sha' \
             "$RUNNER_TEMP/finite-dakota-evidence/dakota-iso-qualification.json" >/dev/null
           {
-            echo '### Finite GNOME qualification image'
+            echo '### Finite qualification image'
             printf '[Download the complete Dakota ISO](%s) (GitHub sign-in required, available for seven days).\n\n' "$ISO_URL"
             printf 'SHA-256 %s\n\n' "$ISO_SHA256"
-            echo 'This CI download precedes the signed publication receipt. Use the immutable prerelease for attested distribution.'
+            echo 'This CI download precedes the signed publication receipt. Use the immutable release for attested distribution.'
           } >>"$GITHUB_STEP_SUMMARY"
       - name: Record the ISO publication inputs
         if: github.event_name == 'push'
         run: |
           {
-            echo '### GNOME publication order'
+            echo '### Finite publication order'
             echo "Wait for this run to succeed before queueing the reviewed PR for $GITHUB_SHA."
-            echo 'After the merge, run both workflows on protected main with the same inputs.'
+            echo 'Delivery starts automatically on the protected merge. Verify these inputs in the workflow history.'
             echo "Use qualification_run=$GITHUB_RUN_ID, qualification_attempt=$GITHUB_RUN_ATTEMPT and the merged PR number for qualification_pr."
             echo
-            echo '1. Run **Promote the qualified Finite GNOME bootc origin** and wait for signed promotion to succeed.'
-            echo '2. Run **Publish or withdraw Finite GNOME ISO** with operation=publish.'
+            echo '1. **Promote the qualified Finite bootc origin** signs and verifies the candidate digest.'
+            echo '2. **Publish or withdraw Finite ISO** runs with operation=publish, then verifies public assets before activation.'
             echo
             echo 'Use the cutover issue for physical results. Merging a separate withdrawal PR withdraws the ISO.'
           } >>"$GITHUB_STEP_SUMMARY"

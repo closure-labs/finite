@@ -295,9 +295,9 @@ def verify_package(client, origin, run):
             'Dakota upload and successful qualification order differs')
     artifacts = inventory(client, f'actions/runs/{run_id}/artifacts', 'artifacts')
     return ((window, artifacts),
-            native_artifact(artifacts, origin, f'finite-gnome-physical-pilot-{run_id}-{attempt}', pilot, MAX_PILOT),
-            native_artifact(artifacts, origin, f'finite-gnome-qualification-{run_id}-{attempt}', evidence, MAX_EVIDENCE),
-            native_artifact(artifacts, origin, f'finite-gnome-dakota-{run_id}-{attempt}.iso', image, MAX_PILOT))
+            native_artifact(artifacts, origin, f'finite-physical-pilot-{run_id}-{attempt}', pilot, MAX_PILOT),
+            native_artifact(artifacts, origin, f'finite-qualification-{run_id}-{attempt}', evidence, MAX_EVIDENCE),
+            native_artifact(artifacts, origin, f'finite-{run_id}-{attempt}.iso', image, MAX_PILOT))
 
 
 def verify_qualifiers(client, origin, context, prep_attempt, qualification, *, security_inputs=None):
@@ -342,7 +342,7 @@ def verify_qualifiers(client, origin, context, prep_attempt, qualification, *, s
             if target == 'uki' and provider == 'community':
                 installer = step_window(vm, 'Exercise the upstream installer on a clean Dakota UKI')
                 require(restored[1] <= installer[0] <= installer[1] <= qualified[0], 'Upstream installer trial timing differs')
-            name = f'finite-gnome-{target}-{provider}-{origin.run}-{attempt}'
+            name = f'finite-{target}-{provider}-{origin.run}-{attempt}'
             artifact = native_artifact(artifacts, origin, name, upload, MAX_EVIDENCE)
             filename = f'{target}-qualification.json'
             with archive(artifact, MAX_EVIDENCE, 120, {filename}) as bundle:
@@ -592,7 +592,7 @@ def current_proof(reader, publication):
     artifact = reader.api(f'actions/artifacts/{key}')
     require(artifact.get('id') == key and artifact.get('expired') is False
             and artifact.get('digest') == publication['evidenceArtifactDigest']
-            and artifact.get('name') == f"finite-gnome-qualification-{publication['producerRun']}-{publication['producerAttempt']}",
+            and artifact.get('name') == f"finite-qualification-{publication['producerRun']}-{publication['producerAttempt']}",
             'Finite qualification artifact changed at promotion')
     with archive(artifact, MAX_EVIDENCE, 120, EVIDENCE_FILES, environment=reader.env) as bundle:
         return small(bundle, 'dakota-iso-qualification.json')

@@ -1,8 +1,8 @@
-# Prepare for a clean Finite GNOME installation
+# Prepare for a clean Finite installation
 
 **A new ISO installation is required.** Vintage, Native and earlier pilot
 setups do not provide a supported in-place transition. Do not point a
-legacy tag at `ghcr.io/closure-labs/finite-gnome` or use `bootc switch` to
+legacy tag at `ghcr.io/closure-labs/finite:stable` or use `bootc switch` to
 convert a machine. The ISO installs the Nix provider, initial Foundation
 configuration and boot services together.
 
@@ -29,7 +29,7 @@ the target. Disconnect other drives, including the backup, before installing.
 
 ## Start with the new desktop
 
-1. [Authenticate the pilot media](dakota-physical-pilot.md#download-verify-and-install-dakota).
+1. [Authenticate the Finite media](dakota-physical-pilot.md#download-verify-and-install-dakota).
    Choose a provider during installation. Keep Secure Boot and encryption on.
 2. [Complete first login](dakota-physical-pilot.md#first-desktop-login) with
    a network connection. Confirm the active Home Manager generation before

@@ -208,7 +208,7 @@ def validate_base_shims(receipt, verifier):
 
 def latest(root, target, provider, checkpoint, attempt):
     # A partial retry reuses successful jobs, but never proof from a prior preparation.
-    stem = f'finite-gnome-{target}-{provider}-{checkpoint["runId"]}-'
+    stem = f'finite-{target}-{provider}-{checkpoint["runId"]}-'
     for number in range(attempt, int(checkpoint['runAttempt']) - 1, -1):
         directory = root / f'{stem}{number}'
         if not directory.exists():
