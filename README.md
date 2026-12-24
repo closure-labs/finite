@@ -16,7 +16,8 @@ installation. The GitHub **Latest** badge can point to a legacy image.
    If stable is unavailable, wait for publication. Authorized cutover
    testers use `--channel rc` and the URL in the hardware issue.
 2. [Verify the receipt, ISO and checksums](docs/dakota-physical-pilot.md#download-verify-and-install-dakota).
-   Keep Secure Boot enabled. Store your recovery key separately.
+   Keep Secure Boot enabled. Save the original stable `finite-publication.json`
+   for future updates. Store your recovery key separately.
 3. [Sign in to GNOME](docs/dakota-physical-pilot.md#first-desktop-login) with
    network access and wait for Home Manager to activate. Then
    [verify the Nix daemon and generation](docs/dakota-physical-pilot.md#verify-nix-after-installation).

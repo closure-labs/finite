@@ -82,4 +82,5 @@ from the successful build. Set `image_ref` to the digest reference in
 cosign verify --new-bundle-format=false --key cosign.pub "$image_ref"
 ```
 
-Use the [signed release checksums](#get-an-iso) to verify the installer itself.
+This key applies to historical images. For the current installer, use the
+[attested Finite receipts and checksums](dakota-physical-pilot.md#finite-rc-and-stable-downloads).

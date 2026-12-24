@@ -96,7 +96,7 @@ qualification merge so a newer candidate on `main` cannot change the expected
 digest. For a stable release it verifies anonymous access to `ghcr.io/closure-labs/finite:stable`
 and the Cosign signature binding that digest to the vendor and qualification.
 
-The check fails if the pilot is missing, its publication time is ambiguous,
+The check fails if the release is missing, its publication time is ambiguous,
 or the release or registry alias changes during verification. If a promotion
 is in progress, wait for both publication steps to finish and rerun the
 check. Otherwise compare the release receipt, the qualified source pin and
@@ -113,7 +113,7 @@ ZIP and its independent digest](gnome-inventory.md).
 Select **verify_iso** on **Verify published Finite integrity** or run
 `gh workflow run dakota-published-audit.yml --ref main -f verify_iso=true`.
 This optional check downloads the public ISO parts and supporting files for
-the newest pilot with embedded Nix. It checks each asset against the attested
+the selected release with embedded Nix. It checks each asset against the attested
 inventory, verifies `SHA256SUMS` and computes the whole ISO digest in part
 order. It checks that the public receipts identify the qualified installer,
 the same embedded payload and successful desktop activation for both providers
@@ -159,7 +159,7 @@ Download `gnome-vendor-RUN-ATTEMPT` within 14 days. The job locates the
 SPDX attachment on the exact qualified Dakota digest. It verifies the
 publisher identity, Sigstore signature, manifest subject, layer hash and
 source revision. It rejects ambiguous attachments and incomplete graphs.
-Check the pilot tag, qualification merge and Finite digest in
+Check the release tag, qualification merge and Finite digest in
 `vendor-inventory.json` against the job summary. Keep the receipt with
 `vendor.spdx.json`.
 
@@ -214,7 +214,9 @@ release, verify them, then download every numbered part from that URL.
 Stop if the signature, attestation, origin, provider, release URL or ISO
 check fails. Compare the full ISO digest with the physical test issue
 before writing the image. Continue with the [installation steps](#check-the-image-and-choose-a-provider)
-after the final check. The legacy file names below apply only to pilots.
+after the final check. For a stable installation, keep the original verified
+`finite-publication.json` off the target disk. You will need it for
+[future updates](finite-stable-updates.md).
 
 ### Historical GNOME pilots
 
@@ -402,7 +404,7 @@ no entries, or it finds relevant denials, reported audit loss or a backlog
 limit warning. Unreported gaps can go undetected.
 These checks do not prove that every application is confined or that a
 Flathub download, graphical portal or third-party formula works. Test your
-chosen app and formula on the pilot. Keep AppArmor and Nix sandboxing
+chosen app and formula on the installed system. Keep AppArmor and Nix sandboxing
 enabled. For a failure, inspect both journal sources locally.
 
 ```bash
