@@ -130,6 +130,7 @@ in {
     python3 tests/ci/dakota-verify-inventory.py
     python3 tests/ci/dakota-security.py
     python3 tests/ci/dakota-verify-download.py
+    python3 tests/ci/finite-stable-update.py
     python3 tests/ci/dakota-verify-closures.py
     python3 tests/dakota/native-layer.py
     python3 tests/dakota/branding.py
