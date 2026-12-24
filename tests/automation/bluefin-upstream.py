@@ -123,7 +123,9 @@ class BluefinTests(unittest.TestCase):
     def test_upstream_schedule_and_dispatch_only_check_gnome(self):
         workflow = yaml.safe_load((ROOT / '.github/workflows/update-bluefin.yml').read_text())
         events = workflow.get('on', workflow.get(True))
-        self.assertEqual(events, {'schedule': [{'cron': '43 */4 * * *'}], 'workflow_dispatch': None})
+        self.assertEqual(events['schedule'], [{'cron': '43 */4 * * *'}])
+        self.assertEqual(set(events['workflow_dispatch']['inputs']),
+                         {'reviewed_image_digest', 'reviewed_bootc_sha256', 'reviewed_bootc_version'})
         jobs = workflow['jobs']
         self.assertEqual(set(jobs), {'dakota', 'dakota-proposal'})
         protected = "github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main'"
@@ -403,12 +405,19 @@ class BluefinTests(unittest.TestCase):
         return {'name': resolver['name'], 'conclusion': 'success', 'completed_at': completed_at,
                 'html_url': 'https://github.com/dakota', 'steps': [{'name': check['name'], 'conclusion': 'success'}]}
 
-    def test_freshness_accepts_signed_dakota_without_legacy_or_proposal_success(self):
+    def proposal(self, conclusion='skipped', *, blocked=False):
+        workflow = yaml.safe_load((ROOT / '.github/workflows/update-bluefin.yml').read_text())
+        job = workflow['jobs']['dakota-proposal']
+        step = next(s for s in job['steps'] if 'blocked_run' in s.get('if', ''))
+        return {'name': job['name'], 'conclusion': conclusion,
+                'steps': [{'name': step['name'], 'conclusion': 'success' if blocked else 'skipped'}]}
+
+    def test_freshness_accepts_current_and_successfully_proposed_updates(self):
         now = datetime(2026, 9, 7, 12, tzinfo=timezone.utc)
-        run = {'id': 12, 'created_at': '2026-09-07T10:00:00Z', 'conclusion': 'failure'}
+        run = {'id': 12, 'created_at': '2026-09-07T10:00:00Z', 'status': 'completed', 'conclusion': 'success'}
         dakota = self.dakota_resolution()
         legacy = {'name': 'Resolve Bluefin upstream', 'conclusion': 'skipped'}
-        for jobs in ([dakota], [legacy, dakota], [dict(legacy, conclusion='failure'), dakota]):
+        for jobs in ([dakota, dict(self.proposal(), steps=None)], [legacy, dakota, self.proposal('success')]):
             with self.subTest(jobs=jobs), patch.object(upstream, 'github', side_effect=[
                     {'workflow_runs': [run, dict(run, id=11)]}, {'jobs': jobs}]) as api:
                 self.assertEqual(upstream.freshness(now), {'dakota_last_success': dakota['completed_at'],
@@ -418,21 +427,38 @@ class BluefinTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 upstream.freshness(now)
 
+    def test_freshness_surfaces_blocked_or_failed_proposals_even_after_a_signed_poll(self):
+        now = datetime(2026, 9, 7, 12, tzinfo=timezone.utc)
+        run = {'id': 12, 'created_at': '2026-09-07T10:00:00Z', 'status': 'completed', 'conclusion': 'success'}
+        dakota = self.dakota_resolution()
+        for jobs in ([], [self.proposal(), self.proposal()], [self.proposal('failure')],
+                     [self.proposal('cancelled')], [self.proposal('success', blocked=True)],
+                     [dict(self.proposal('success'), steps=[])],
+                     [dict(self.proposal('success'), steps=self.proposal('success')['steps'] * 2)]):
+            with (self.subTest(jobs=jobs), patch.object(upstream, 'github', side_effect=[
+                    {'workflow_runs': [run, dict(run, id=11)]}, {'jobs': [dakota, *jobs]}]) as api,
+                  self.assertRaisesRegex(RuntimeError, 'proposal|trust review')):
+                upstream.freshness(now)
+            self.assertEqual(api.call_count, 2)
+
     def test_freshness_skips_unverified_dakota_and_uses_an_earlier_signed_poll(self):
         now = datetime(2026, 9, 7, 12, tzinfo=timezone.utc)
-        run = {'id': 12, 'created_at': '2026-09-07T10:00:00Z'}
+        run = {'id': 12, 'created_at': '2026-09-07T10:00:00Z', 'status': 'completed', 'conclusion': 'success'}
         later = {**run, 'id': 13, 'created_at': '2026-09-07T11:00:00Z'}
         dakota = self.dakota_resolution()
+        with patch.object(upstream, 'github', side_effect=[
+                {'workflow_runs': [dict(later, status='in_progress'), run]}, {'jobs': [dakota, self.proposal()]}]):
+            self.assertEqual(upstream.freshness(now)['dakota_last_success'], dakota['completed_at'])
         check, = dakota['steps']
         for steps in ([], [dict(check, conclusion='skipped')], [dict(check, conclusion='failure')], [check, check]):
             unverified = dict(dakota, steps=steps, completed_at='2026-09-07T11:05:00Z')
             with self.subTest(steps=steps), patch.object(upstream, 'github', side_effect=[
-                    {'workflow_runs': [later, run]}, {'jobs': [unverified]}, {'jobs': [dakota]}]):
+                    {'workflow_runs': [later, run]}, {'jobs': [unverified]}, {'jobs': [dakota, self.proposal()]}]):
                 self.assertEqual(upstream.freshness(now)['dakota_last_success'], dakota['completed_at'])
 
     def test_freshness_requires_a_successful_in_window_dakota_resolution(self):
         now = datetime(2026, 9, 7, 12, tzinfo=timezone.utc)
-        run = {'id': 12, 'created_at': '2026-09-06T11:55:00Z', 'conclusion': 'success'}
+        run = {'id': 12, 'created_at': '2026-09-06T11:55:00Z', 'status': 'completed', 'conclusion': 'success'}
         classic = {'name': 'Resolve Bluefin upstream', 'conclusion': 'success', 'completed_at': '2026-09-06T12:00:00Z',
                    'html_url': 'https://github.com/classic', 'steps': [
                        {'name': 'Confirm both configured Bluefin signatures', 'conclusion': 'success'}]}
@@ -446,7 +472,7 @@ class BluefinTests(unittest.TestCase):
                     {'workflow_runs': [run]}, {'jobs': [classic, *jobs]}]):
                 with self.assertRaisesRegex(RuntimeError, 'No check verified Dakota stable'):
                     upstream.freshness(now)
-        with patch.object(upstream, 'github', side_effect=[{'workflow_runs': [run]}, {'jobs': [classic, dakota]}]):
+        with patch.object(upstream, 'github', side_effect=[{'workflow_runs': [run]}, {'jobs': [classic, dakota, self.proposal()]}]):
             self.assertEqual(upstream.freshness(now)['dakota_last_success'], '2026-09-06T12:00:00Z')
 
     def prepare(self, publish=True):

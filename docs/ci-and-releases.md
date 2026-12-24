@@ -386,7 +386,8 @@ For a new digest, a separate job checks for a previous proposal before
 downloading any layers. It verifies the release again, reconstructs the
 Finite image and initrd, and refreshes the UKI, kernel and camera inputs.
 The previous base becomes the offline switch target. A changed Secure Boot
-certificate or bootc importer stops automation for a separate trust review.
+certificate or bootc importer stops automation for a
+[separate trust review](dakota-importer-review.md).
 
 The Decider App pushes a new `fix/dakota-qualification/stable-<digest>`
 branch, triggering **Qualify Finite GNOME**, and opens a [draft PR](dakota-physical-pilot.md#qualify-and-publish-an-image).
@@ -397,8 +398,9 @@ the merge queue until qualification succeeds and a human approves the exact head
 
 [Dakota upstream check freshness](https://github.com/closure-labs/finite/actions/workflows/upstream-health.yml)
 is scheduled daily at 07:11 UTC. It requires a successful **Resolve Dakota
-stable** job and signed image comparison in the last 24 hours. A successful
-resolution counts even if the draft proposal fails.
+stable** job and signed image comparison in the last 24 hours. It also
+checks the proposal from that poll. A failed proposal or pending trust
+review keeps the monitor red even when the signed comparison succeeds.
 GitHub can delay scheduled workflows. This monitor exposes stale checks when
 it runs but cannot guarantee alerts during a platform-wide Actions outage.
 

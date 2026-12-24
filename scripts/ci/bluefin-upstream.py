@@ -268,10 +268,11 @@ def github(path):
 def freshness(now=None):
     now = now or datetime.now(timezone.utc)
     cutoff = now - timedelta(hours=24)
-    # A signed resolution is valid even when its proposal fails.
+    # A signed resolution alone cannot establish that the update was proposed.
     runs = github('actions/workflows/update-bluefin.yml/runs?branch=main&per_page=30')['workflow_runs']
     for run in runs:
-        if datetime.fromisoformat(run['created_at'].replace('Z', '+00:00')) < cutoff - timedelta(hours=1):
+        if (run.get('status') != 'completed'
+                or datetime.fromisoformat(run['created_at'].replace('Z', '+00:00')) < cutoff - timedelta(hours=2)):
             continue
         jobs = github(f"actions/runs/{run['id']}/jobs?filter=latest&per_page=100")['jobs']
         for job in jobs:
@@ -283,6 +284,19 @@ def freshness(now=None):
                 continue
             checked = datetime.fromisoformat(job['completed_at'].replace('Z', '+00:00'))
             if cutoff <= checked <= now:
+                proposals = [item for item in jobs if item['name'] == 'Propose a Finite GNOME qualification']
+                if len(proposals) != 1:
+                    raise RuntimeError('Missing or ambiguous Dakota proposal job')
+                proposal, = proposals
+                link = f"https://github.com/{PROJECT}/actions/runs/{run['id']}"
+                if run['conclusion'] != 'success' or proposal['conclusion'] not in ('success', 'skipped'):
+                    raise RuntimeError('Dakota stable resolved but its proposal did not succeed. Inspect ' + link)
+                review = [step['conclusion'] for step in proposal.get('steps') or []
+                          if step['name'] == 'Report pending Dakota trust review']
+                if review == ['success']:
+                    raise RuntimeError('Dakota stable is waiting for trust review. Inspect ' + link)
+                if proposal['conclusion'] == 'success' and review != ['skipped']:
+                    raise RuntimeError('Missing or ambiguous Dakota trust review status. Inspect ' + link)
                 return {'dakota_last_success': job['completed_at'], 'dakota_url': job['html_url']}
     raise RuntimeError('No check verified Dakota stable in the last 24 hours; inspect Update Dakota upstream')
 
