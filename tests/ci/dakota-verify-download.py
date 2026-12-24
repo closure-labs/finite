@@ -183,7 +183,14 @@ class DownloadTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Mixed release'):
             self.verify(channel='rc')
         legacy.unlink()
-        self.assertEqual(self.verify(channel='rc', iso=self.iso), self.publication)
+        with patch.object(download.audit.origin, 'verify_candidate', create=True) as signed:
+            signed.side_effect = ValueError('candidate signature differs')
+            with self.assertRaisesRegex(ValueError, 'signature differs'):
+                self.verify(channel='rc', iso=self.iso)
+            signed.side_effect = None
+            self.assertEqual(self.verify(channel='rc', iso=self.iso), self.publication)
+            self.assertEqual(signed.call_count, 2)
+            self.assertNotIn('GH_TOKEN', signed.call_args.args[2])
         self.latest.assert_called_once_with(self.client, 'rc')
         self.write_files(schema=4)
         with self.assertRaisesRegex(ValueError, 'AppArmor'):

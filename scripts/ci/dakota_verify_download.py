@@ -48,22 +48,25 @@ def selected_release(client, channel):
     return audit.latest_pilot(client) if channel is None else audit.latest_pilot(client, channel)
 
 
-def verified_stable_origin(publication, pin):
+def verified_release_origin(publication, pin):
     """Do not direct users to a public draft successor before the stable alias moves."""
     ids = publication['producerRun'], publication['producerAttempt'], publication['qualificationPr']
     with tempfile.TemporaryDirectory() as tmp:
         public = audit.origin.isolated_environment(Path(tmp) / 'public')
-        audit.origin.verify_origin(pin, ids, public)
+        if publication['channel'] == 'rc':
+            audit.origin.verify_candidate(pin, ids, public)
+        else:
+            audit.origin.verify_origin(pin, ids, public)
 
 
 def discover(client, selected, channel):
-    if transport.release_channel(selected[1]) == 'stable':
+    if transport.release_channel(selected[1]) in ('rc', 'stable'):
         publication = attestation.read_attested_publication(client, selected[1])
         require(publication and (publication['tag'], publication['releaseId']) == selected[1:],
-                'Selected stable release disappeared or changed')
-        verified_stable_origin(publication, audit.qualified_pin(client, publication))
+                'Selected Finite release disappeared or changed')
+        verified_release_origin(publication, audit.qualified_pin(client, publication))
         transport.live_publication(client, publication)
-        require(selected_release(client, channel) == selected, 'Stable release changed during discovery')
+        require(selected_release(client, channel) == selected, 'Finite release changed during discovery')
 
 
 def verify(client, selected, directory, iso=None, inline=False, *, channel=None):
@@ -88,8 +91,8 @@ def verify(client, selected, directory, iso=None, inline=False, *, channel=None)
     if iso is not None:
         require(not iso.is_symlink() and iso.is_file() and iso.stat().st_size == publication['isoSize'] <= MAX_PILOT
                 and sha256(iso) == publication['isoSha256'], 'ISO differs from the attested release')
-    if publication.get('channel') == 'stable':
-        verified_stable_origin(publication, pin)
+    if publication.get('channel') in ('rc', 'stable'):
+        verified_release_origin(publication, pin)
     # Reject a withdrawn or superseded release even if it was valid when
     # downloaded. Check every asset ID, size and digest as well as the tag.
     transport.live_publication(client, publication)
