@@ -55,6 +55,19 @@ def pin(client, tree, path):
     return candidate.object_json(raw)
 
 
+def require_current_inputs(reviewed, queued):
+    """Fail fast on base drift using the two complete governed-tree snapshots."""
+    def inputs(entries):
+        # Match checkout_tree's file scope. Directory hashes can change
+        # solely because an excluded source-check definition changed.
+        return {path: entry for path, entry in entries.items() if entry[0] != 'tree'
+                and (path in candidate.INPUTS
+                     or (path.startswith(candidate.INPUT_ROOTS) and path not in candidate.NON_PRODUCER_LIB))}
+
+    require(inputs(reviewed) == inputs(queued),
+            'Qualification inputs changed on the base. Rebase and qualify the new head.')
+
+
 def verify(client, pull, target, parent, expected=None):
     revision, branch = pull['head']['sha'], pull['head']['ref']
     check_pull(pull, revision, branch)

@@ -53,11 +53,19 @@ def inspect(event, env, api=get_json, *, route_only=False):
                              + str(author.get('login')) + '. Adopt the update in a PR submitted by '
                              + expected_bot + ', a Maintainer or a Super Admin, then review its current head. '
                              'Approval or auto-merge on the original PR cannot change its submitter.')
-    sensitive = compare(api, repository, target, head, paths)
+    group = event['merge_group'] if reference else None
     qualification = None
-    if repository == 'closure-labs/finite':
+    check_trees = None
+    if repository == 'closure-labs/finite' and route_only:
+        from dakota_preflight import require_current_inputs, route
+        qualification = route(api, pull, paths, group, route_only=True)
+        if qualification:
+            check_trees = require_current_inputs
+    sensitive = compare(api, repository, target, head, paths, check_trees=check_trees)
+    if repository == 'closure-labs/finite' and not route_only:
+        # The final gate independently reads the exact commits and receipts.
         from dakota_preflight import route
-        qualification = route(api, pull, paths, event['merge_group'] if reference else None, route_only=route_only)
+        qualification = route(api, pull, paths, group)
     latest = api(endpoint)
     if (inventory_snapshot(latest, repository, number) != snapshot
             or latest['head'].get('ref') != pull['head'].get('ref')):
