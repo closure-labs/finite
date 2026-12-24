@@ -1,0 +1,78 @@
+name: Cache the Finite camera library
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/libcamera-cache.yml
+      - flake.lock
+      - lib/mk-pkgs.nix
+      - lib/project-policy.nix
+      - scripts/ci/devenv_cache.py
+      - scripts/ci/libcamera-cache.py
+      - scripts/ci/runtime-cache.py
+      - scripts/dakota/xps9350-webcam/ci-libcamera.nix
+      - scripts/dakota/xps9350-webcam/patches/libcamera-0.8.0-stop.patch
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: finite-libcamera-cache
+  cancel-in-progress: false
+env:
+  FINITE_CI_VARS: ${{ toJSON(vars) }}
+  RUNTIME_PROVIDER: libcamera
+
+jobs:
+  cache:
+    if: >-
+      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.ref_protected &&
+      ((github.event_name == 'push' && github.sha == github.event.after) || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs:
+      digest: ${{ steps.prepare.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: image
+          resource-mode: native-qualification
+          cache-mode: none
+      - name: Check the locked camera library and its single-file output
+        id: prepare
+        run: python3 scripts/ci/libcamera-cache.py prepare
+      - name: Prepare the locked uploader without credentials
+        if: steps.prepare.outputs.miss == 'true'
+        run: | # zizmor: ignore[github-env]
+          devenv=$(nix build --accept-flake-config .#devenv --no-update-lock-file --no-write-lock-file --no-link --print-out-paths)
+          [[ $devenv =~ ^/nix/store/[a-z0-9]{32}-devenv[^/[:space:]]*$ ]]
+          cachix=$(nix-store --query --requisites "$devenv" | grep -E '^/nix/store/[a-z0-9]{32}-cachix-[0-9.]+-bin$')
+          test -x "$devenv/bin/devenv"
+          test -x "$cachix/bin/cachix"
+          printf '%s\n' "$devenv/bin" >>"$GITHUB_PATH"
+      - name: Upload only the checked library on a cache miss
+        if: steps.prepare.outputs.miss == 'true'
+        env:
+          LIBCAMERA_DIGEST: ${{ steps.prepare.outputs.digest }}
+          FINITE_CACHIX_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        run: python3 scripts/ci/libcamera-cache.py push
+
+  verify:
+    needs: cache
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-nix
+        with:
+          job-profile: controller
+          cache-mode: none
+      - name: Require a signed substitution on a clean runner with builds disabled
+        env:
+          LIBCAMERA_DIGEST: ${{ needs.cache.outputs.digest }}
+        run: python3 scripts/ci/libcamera-cache.py verify
