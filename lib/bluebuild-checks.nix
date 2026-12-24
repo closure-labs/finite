@@ -152,6 +152,7 @@ in {
     bash tests/dakota/community-payload.sh
     python3 tests/ci/dakota-iso-reconciliation.py
     python3 tests/ci/dakota-delivery.py
+    python3 tests/ci/legacy-withdrawal.py
     python3 tests/ci/validation-preflight.py
     python3 tests/ci/foundation-diagnostics.py
     python3 tests/ci/workflow-costs.py
