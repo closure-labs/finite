@@ -408,8 +408,12 @@ class DakotaCandidate(unittest.TestCase):
                     'created_at': '2026-12-10T16:00:02Z', 'expires_at': '2099-01-01T00:00:00Z'}
         window = (datetime(2026, 12, 10, 16, 0, 0, tzinfo=timezone.utc), datetime(2026, 12, 10, 16, 0, 2, tzinfo=timezone.utc))
         self.assertIs(candidate.native_artifact([artifact], ORIGIN, 'evidence', window, 4), artifact)
-        with self.assertRaisesRegex(ValueError, 'exact successful native upload'):
-            candidate.native_artifact([{**artifact, 'created_at': '2026-12-10T16:00:03Z'}], ORIGIN, 'evidence', window, 4)
+        for fields in (dict(created_at='2026-12-10T16:00:03Z'), dict(expired=True), dict(size_in_bytes=0),
+                       dict(expires_at='2000-01-01T00:00:00Z'), dict(workflow_run=dict(origin, id=55))):
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, 'exact successful native upload'):
+                candidate.native_artifact([{**artifact, **fields}], ORIGIN, 'evidence', window, 4)
+        with self.assertRaisesRegex(ValueError, 'ambiguous'):
+            candidate.native_artifact([artifact, artifact], ORIGIN, 'evidence', window, 4)
 
     def test_package_must_upload_and_verify_the_raw_image_in_the_qualified_attempt(self):
         package = yaml.safe_load((ROOT / candidate.WORKFLOW).read_text())['jobs']['package']

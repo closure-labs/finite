@@ -77,6 +77,7 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
+      qualification: ${{ steps.preflight.outputs.qualification }}
       proposal: ${{ steps.target.outputs.proposal }}
       checks: ${{ steps.target.outputs.checks || steps.impact.outputs.checks }}
       nix: ${{ steps.target.outputs.nix || steps.impact.outputs.nix }}
@@ -87,11 +88,12 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Reject stale governed validation trees
+        id: preflight
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         env:
           GH_TOKEN: ${{ github.token }}
           FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
-        run: python3 scripts/ci/validation-preflight.py
+        run: python3 scripts/ci/validation-preflight.py --route-only
       - name: Reject bot build dispatches
         run: |
           if [[ $GITHUB_EVENT_NAME == workflow_dispatch && $GITHUB_ACTOR == *'[bot]' ]]; then
@@ -303,6 +305,10 @@ jobs:
     needs: [impact, docs, checks, payload, images, publish, repository-secrets]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
     env:
       NEEDS: ${{ toJSON(needs) }}
       TRUSTED_PUBLICATION: ${{ github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}
@@ -312,6 +318,14 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 scripts/ci/gate.py
+      # Only the merge queue reads qualification artifacts. Recheck the live PR
+      # and the assembled tree after source checks. Missing routing fails closed.
+      - name: Verify the successful qualification push for the queued candidate
+        if: github.event_name == 'merge_group' && needs.impact.outputs.qualification != 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
+        run: python3 scripts/ci/validation-preflight.py --verify-qualification
 
   release-prepare:
     name: Publish release / prepare
