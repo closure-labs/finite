@@ -11,6 +11,8 @@ import subprocess
 import sys
 import zipfile
 
+import yaml
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'ci'))
 
 spec = importlib.util.spec_from_file_location('bluefin_upstream', Path(__file__).resolve().parents[1] / 'ci/bluefin-upstream.py')
@@ -194,7 +196,7 @@ def resume(profile, run_id, digest, root=upstream.ROOT):
             for job in page['jobs']]
     artifacts = [entry for page in github(f'actions/runs/{run_id}/artifacts?per_page=100', True)
                  for entry in page['artifacts']]
-    native = upstream.yaml.safe_load((root / 'recipes' / (profile + '.yml')).read_text()).get('labels', {}).get('io.finite.boot-architecture') == 'native-composefs'
+    native = yaml.safe_load((root / 'recipes' / (profile + '.yml')).read_text()).get('labels', {}).get('io.finite.boot-architecture') == 'native-composefs'
     artifact, job_id = origin_metadata(run, jobs, artifacts, profile, run_id, native=native)
     source_revision = run['head_sha']
     head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True, timeout=30).strip()
@@ -475,7 +477,7 @@ def promote(profile, root=upstream.ROOT):
         raise ValueError('Verified image must belong to the Finite repository')
     expected = upstream.digest(image.removeprefix(prefix))
     source_revision = record.get('sourceRevision', record['revision'])
-    native = upstream.yaml.safe_load((root / 'recipes' / (profile + '.yml')).read_text()).get('labels', {}).get('io.finite.boot-architecture') == 'native-composefs'
+    native = yaml.safe_load((root / 'recipes' / (profile + '.yml')).read_text()).get('labels', {}).get('io.finite.boot-architecture') == 'native-composefs'
     if native:
         receipt_path = evidence / f'{profile}-native-seal.json'
         if receipt_path.is_symlink() or not receipt_path.is_file() or not 0 < receipt_path.stat().st_size <= 4 * 1024**2:

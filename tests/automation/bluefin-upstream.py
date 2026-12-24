@@ -448,6 +448,34 @@ class BluefinTests(unittest.TestCase):
                     {'jobs': [dakota, dict(draft, conclusion=outcome), self.proposal('success')]}, {'jobs': [dakota]}]):
                 self.assertEqual(upstream.freshness(now, require_daily=True)['dakota_last_success'], dakota['completed_at'])
 
+    def test_morning_discovery_and_previous_daily_batch_are_both_current(self):
+        now = datetime(2026, 12, 24, 7, 11, tzinfo=timezone.utc)
+        daily = dict(id=12, created_at='2026-12-23T09:47:00Z', status='completed', conclusion='success',
+                     display_title='Daily Finite candidate', event='schedule')
+        poll = dict(daily, id=13, created_at='2026-12-24T04:43:00Z', display_title='Signed Dakota discovery')
+        resolution = self.dakota_resolution('2026-12-24T04:45:00Z')
+        draft = dict(name='Open the Finite qualification draft', conclusion='skipped')
+        with patch.object(upstream, 'github', side_effect=[
+                {'workflow_runs': [poll, daily]}, {'jobs': [resolution]},
+                {'jobs': [self.proposal('success'), draft]}]):
+            self.assertEqual(upstream.freshness(now, require_daily=True)['dakota_last_success'],
+                             resolution['completed_at'])
+
+    def test_freshness_needs_only_system_python_and_gh(self):
+        flow = yaml.safe_load((ROOT / '.github/workflows/upstream-health.yml').read_text())
+        steps = flow['jobs']['freshness']['steps']
+        self.assertFalse(any('setup-nix' in step.get('uses', '') for step in steps))
+        gh = self.root / 'gh'
+        gh.write_text('#!' + shutil.which('bash') + '\n' +
+                      """printf 'HTTP/2 200\\n\\n{"workflow_runs":[]}\\n'\n""")
+        gh.chmod(0o755)
+        command = steps[-1]['run'].split()
+        self.assertEqual(command[0], 'python3')
+        result = subprocess.run([shutil.which('python3'), '-S', *command[1:]], cwd=ROOT,
+                                env={'PATH': str(self.root)}, capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('No check verified Dakota stable', result.stderr)
+
     def test_freshness_skips_unverified_dakota_and_uses_an_earlier_signed_poll(self):
         now = datetime(2026, 9, 7, 12, tzinfo=timezone.utc)
         run = {'id': 12, 'created_at': '2026-09-07T10:00:00Z', 'status': 'completed', 'conclusion': 'success'}
@@ -582,7 +610,7 @@ class BluefinTests(unittest.TestCase):
 
     def test_candidate_preparation_never_exposes_channel_tags(self):
         self.prepare()
-        recipe = upstream.yaml.safe_load((self.root / 'recipes/finite.yml').read_text())
+        recipe = yaml.safe_load((self.root / 'recipes/finite.yml').read_text())
         self.assertEqual(recipe['alt-tags'], ['candidate-finite'])
         self.assertEqual(recipe['image-version'], self.approved['finite']['channel'] + '@' + self.approved['finite']['digest'])
         record = json.loads((self.root / '.bluebuild/finite-publication.json').read_text())
@@ -642,7 +670,7 @@ class BluefinTests(unittest.TestCase):
         self.prepare(False)
         after = self.snapshot()
         self.assertEqual(before['finite-dev.yml'], after['finite-dev.yml'])
-        self.assertEqual(upstream.yaml.safe_load(after['finite.yml'])['alt-tags'], ['finite-vintage', 'finite', 'latest'])
+        self.assertEqual(yaml.safe_load(after['finite.yml'])['alt-tags'], ['finite-vintage', 'finite', 'latest'])
         with self.assertRaises(ValueError), patch.object(publication.subprocess, 'run') as run:
             publication.promote('finite', self.root)
         run.assert_not_called()

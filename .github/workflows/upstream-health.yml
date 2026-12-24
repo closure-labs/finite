@@ -5,10 +5,6 @@ on:
     - cron: "11 7 * * *"
   workflow_dispatch:
 
-# Bootstrap public options; setup-nix resolves them through SecretSpec.
-env:
-  FINITE_CI_VARS: ${{ toJSON(vars) }}
-
 permissions:
   contents: read
   actions: read
@@ -22,10 +18,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: $/.github/actions/setup-nix
-        with:
-          job-profile: controller
       - name: Require a signed Dakota resolution and check proposal health
         env:
           GH_TOKEN: ${{ github.token }}
-        run: nix develop --file lib/ci-tools.nix shell --command python3 scripts/ci/bluefin-upstream.py freshness
+        run: python3 -E -s -B scripts/ci/bluefin-upstream.py freshness
