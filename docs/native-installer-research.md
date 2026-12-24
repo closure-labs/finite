@@ -325,7 +325,7 @@ partitioning.
   [`iso.sh`](../scripts/bluebuild/iso.sh),
   [`prepare-installer.sh`](../scripts/bluebuild/prepare-installer.sh),
   [`files/installer/`](../files/installer/Containerfile) and
-  [`qualification.yml`](../.github/workflows/qualification.yml). None of it is reusable for
+  [`qualification.yml`](https://github.com/closure-labs/finite/blob/c1db61e58289333d0b4e943c31f3e83e9733781a/.github/workflows/qualification.yml). None of it is reusable for
   native media beyond the Cosign verification and provenance patterns.
 
 ## Continuation status

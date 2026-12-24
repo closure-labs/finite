@@ -161,9 +161,9 @@ class Selection(unittest.TestCase):
         shipped = 'files/system/etc/example'
         self.assertEqual(set(impact.product_plan([shipped], {shipped})['profiles']), common)
 
-    def test_retired_native_producers_cannot_issue_new_image_identities(self):
+    def test_retired_legacy_producers_cannot_issue_new_image_identities(self):
         # Archived producer definitions are tested in image-identity.py.
-        for profile in image_identity.NATIVE_PRODUCTS:
+        for profile in image_identity.PRODUCTS:
             with self.subTest(profile=profile), self.assertRaisesRegex(ValueError, 'producer definitions'):
                 image_identity.identity(profile, ROOT, '/nix/store/test-payload.drv')
 
@@ -434,315 +434,111 @@ class HostControllerSelection(unittest.TestCase):
     def test_controller_gate_requires_successful_source_and_docs(self):
         needs = Gate().needs(True, [])
         needs['impact']['outputs']['vm'] = 'false'
-        self.assertEqual(gate.failures(needs, False, 'merge_group'), [])
+        self.assertEqual(gate.failures(needs, 'merge_group'), [])
         for job in ('impact', 'docs', 'checks'):
             for status in ('failure', 'cancelled', 'skipped'):
                 bad = copy.deepcopy(needs)
                 bad[job]['result'] = status
-                self.assertTrue(gate.failures(bad, False, 'merge_group'))
+                self.assertTrue(gate.failures(bad, 'merge_group'))
         for job in ('images', 'publish'):
             bad = copy.deepcopy(needs)
-            bad[job]['result'] = 'success'
-            self.assertTrue(gate.failures(bad, False, 'merge_group'))
+            bad[job] = {'result': 'success'}
+            self.assertTrue(gate.failures(bad, 'merge_group'))
         bad = copy.deepcopy(needs)
         bad['impact']['outputs']['checks'] = 'invalid'
-        self.assertTrue(gate.failures(bad, False, 'merge_group'))
-
-
-class ManualImageMatrix(unittest.TestCase):
-    def invoke(self, event='workflow_dispatch', **overrides):
-        plan = {'checks': 'true', 'nix': 'false', 'profiles': '[]', 'proposal': '', **overrides}
-        with tempfile.TemporaryDirectory() as directory:
-            output = Path(directory) / 'output'
-            env = dict(os.environ, GITHUB_EVENT_NAME=event, IMPACT=json.dumps(plan),
-                       GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(Path(directory) / 'summary'))
-            # Manual dispatch has no comparison revision. Selection needs only the validated plan.
-            env.pop('GITHUB_EVENT_PATH', None)
-            env.pop('GITHUB_SHA', None)
-            result = subprocess.run([sys.executable, '-B', str(ROOT / 'scripts/ci/payloads.py')],
-                                    env=env, capture_output=True, text=True)
-            return result, output.read_text() if output.exists() else ''
-
-    def test_checks_only_or_one_exact_vintage_profile(self):
-        for profiles in ([], ['finite'], ['finite-dev']):
-            with self.subTest(profiles=profiles):
-                result, output = self.invoke(profiles=json.dumps(profiles))
-                self.assertEqual(result.returncode, 0, result.stderr)
-                values = dict(line.split('=', 1) for line in output.splitlines())
-                self.assertEqual(values['images'], str(bool(profiles)).lower())
-                rows = [{'profile': profile, 'channel': profile} for profile in profiles]
-                self.assertEqual(json.loads(values['matrix']), {'include': rows})
-
-    def assert_rejected(self, **options):
-        result, output = self.invoke(**options)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('Refusing to expand', result.stderr)
-        self.assertEqual(output, '')
-
-    def test_automatic_events_cannot_emit_an_image_matrix(self):
-        for event in ('push', 'pull_request', 'merge_group', 'schedule'):
-            with self.subTest(event=event):
-                self.assert_rejected(event=event, profiles='["finite"]')
-                self.assert_rejected(event=event, nix='true')
-
-    def test_reject_invalid_or_ambiguous_manual_plans_before_writing_outputs(self):
-        for changes in ({'checks': 'false'}, {'proposal': 'a' * 64}, {'nix': 'true'}, {'nix': '0'},
-                        {'checks': None}, {'nix': None}, {'profiles': None},
-                        {'profiles': 'invalid'}, {'profiles': '"finite"'}, {'profiles': '[{}]'},
-                        {'profiles': '["finite","finite-dev"]'}, {'profiles': '["finite","finite"]'},
-                        {'profiles': '["bluefin-next"]'}, {'native_profiles': '['}):
-            with self.subTest(changes=changes):
-                self.assert_rejected(**changes)
-        for profile in image_identity.NATIVE_PRODUCTS:
-            for field in ('native_profiles', 'profiles'):
-                with self.subTest(profile=profile, field=field):
-                    self.assert_rejected(**{field: json.dumps([profile])})
+        self.assertTrue(gate.failures(bad, 'merge_group'))
 
 
 class Gate(unittest.TestCase):
-    def needs(self, checks, selected, publish=False):
-        matrix = {'include': [{'profile': profile, 'channel': impact.PROFILES[profile]} for profile in selected]}
+    def needs(self, checks, selected):
         return {
-            'impact': {'result': 'success', 'outputs': {'checks': str(checks).lower(), 'nix': 'false', 'profiles': json.dumps(selected)}},
+            'impact': {'result': 'success', 'outputs': {'checks': str(checks).lower(), 'nix': 'false',
+                                                        'profiles': json.dumps(selected)}},
             'docs': {'result': 'success'},
-            'repository-secrets': {'result': 'skipped' if publish else 'success'},
-            'checks': {'result': 'success' if checks else 'skipped', 'outputs': {'images': str(bool(selected)).lower(), 'matrix': json.dumps(matrix)} if checks and publish else {}},
-            'payload': {'result': 'skipped'},
-            'images': {'result': 'skipped'},
-            'publish': {'result': 'success' if selected and publish else 'skipped'},
+            'repository-secrets': {'result': 'success'},
+            'checks': {'result': 'success' if checks else 'skipped'},
         }
 
-    def test_automatic_checks_and_manual_checks_without_fresh_publication(self):
-        for checks, selected in [(False, []), (True, []), (True, ['finite']), (True, sorted(impact.PROFILES))]:
-            self.assertEqual(gate.failures(self.needs(checks, selected), False, 'merge_group'), [])
-            main = self.needs(checks, selected, True)
-            if selected:
-                main['payload']['result'] = 'success'
-                self.assertTrue(gate.failures(main, True, 'workflow_dispatch'))
-            else:
-                self.assertEqual(gate.failures(main, True, 'workflow_dispatch'), [])
-
-    def test_resume_cannot_select_the_pair_or_add_an_undeclared_profile(self):
-        for selected, explicit in ((sorted(impact.PROFILES), sorted(impact.PROFILES)), (['finite'], [])):
-            needs = self.needs(True, selected, True)
-            needs['impact']['outputs']['profiles'] = json.dumps(explicit)
-            self.assertTrue(gate.failures(needs, True, 'workflow_dispatch', True))
+    def test_source_checks_do_not_produce_images(self):
+        for event in ('pull_request', 'merge_group', 'push', 'workflow_dispatch'):
+            for checks, selected in [(False, []), (True, []), (True, ['finite']), (True, sorted(impact.PROFILES))]:
+                needs = self.needs(checks, selected)
+                if event in ('push', 'workflow_dispatch'):
+                    needs['repository-secrets']['result'] = 'skipped'
+                if event == 'workflow_dispatch' and (not checks or selected):
+                    self.assertTrue(gate.failures(needs, event))
+                    continue
+                self.assertEqual(gate.failures(needs, event), [])
+                for job in ('payload', 'images', 'publish', 'release-prepare', 'release-sign', 'release-publish'):
+                    self.assertTrue(gate.failures({**needs, job: {'result': 'success'}}, event))
+                for output in ('matrix', 'images', 'native_channel'):
+                    needs['checks']['outputs'] = {output: 'unexpected'}
+                    self.assertTrue(gate.failures(needs, event))
 
     def test_failed_cancelled_or_unexpectedly_skipped_jobs_block(self):
-        for publish in (False, True):
-            good = self.needs(True, ['finite'], publish)
-            event = 'workflow_dispatch' if publish else 'merge_group'
-            self.assertEqual(gate.failures(good, publish, event, publish), [])
-            for job in ('impact', 'docs', 'checks', *(('publish',) if publish else ())):
+        for event in ('pull_request', 'merge_group', 'push', 'workflow_dispatch'):
+            good = self.needs(True, [])
+            if event in ('push', 'workflow_dispatch'):
+                good['repository-secrets']['result'] = 'skipped'
+            self.assertEqual(gate.failures(good, event), [])
+            for job in ('impact', 'docs', 'checks'):
                 for result in ('failure', 'cancelled', 'skipped'):
                     needs = copy.deepcopy(good)
                     needs[job]['result'] = result
-                    self.assertTrue(gate.failures(needs, publish, event, publish), (job, result))
-        needs = self.needs(False, [])
-        needs['impact']['outputs'] = {}
-        self.assertTrue(gate.failures(needs, False, 'merge_group'))
-        needs = self.needs(False, [])
-        needs['publish']['result'] = 'success'
-        self.assertTrue(gate.failures(needs, False, 'merge_group'))
+                    self.assertTrue(gate.failures(needs, event), (job, result))
+            for key in ('checks', 'nix', 'profiles'):
+                needs = copy.deepcopy(good)
+                del needs['impact']['outputs'][key]
+                self.assertTrue(gate.failures(needs, event))
+        for event in ('schedule', 'workflow_run', 'pull_request_review', ''):
+            self.assertTrue(gate.failures(self.needs(True, []), event))
 
     def test_prerequisite_failure_has_no_cascading_selection_errors(self):
         needs = self.needs(True, ['finite'])
         needs['docs']['result'] = 'failure'
         needs['checks'] = {'result': 'skipped', 'outputs': {}}
-        self.assertEqual(gate.failures(needs, False, 'merge_group'), ['docs: expected success, got failure'])
+        self.assertEqual(gate.failures(needs, 'merge_group'), ['docs: expected success, got failure'])
         needs['docs']['result'] = 'success'
         needs['checks']['result'] = 'failure'
-        self.assertEqual(gate.failures(needs, False, 'merge_group'), ['checks: expected success, got failure'])
+        self.assertEqual(gate.failures(needs, 'merge_group'), ['checks: expected success, got failure'])
 
-    def test_automatic_source_validation_forbids_image_selection_and_execution(self):
-        for event in ('pull_request', 'merge_group', 'push'):
-            for selected in ([], ['finite'], sorted(impact.PROFILES)):
-                needs = self.needs(True, selected)
-                needs['impact']['outputs'].update(nix='true', native_profiles='["finite-native-dev"]')
-                if event == 'push':
-                    needs['repository-secrets']['result'] = 'skipped'
-                needs['checks']['outputs'] = {'images': '', 'matrix': '', 'native_channel': ''}
-                self.assertEqual(gate.failures(needs, False, event), [])
-                self.assertTrue(gate.failures(needs, True, event))
-                for key, value in (('images', 'true'), ('matrix', '{"include":[]}'), ('native_channel', 'finite-native-dev')):
-                    bad = copy.deepcopy(needs)
-                    bad['checks']['outputs'][key] = value
-                    self.assertTrue(gate.failures(bad, False, event))
-                for job, result in (('checks', 'skipped'), ('payload', 'success'), ('images', 'success'), ('publish', 'success')):
-                    bad = copy.deepcopy(needs)
-                    bad[job]['result'] = result
-                    self.assertTrue(gate.failures(bad, False, event))
-
-    def test_native_dispatches_fail_even_on_protected_main(self):
-        for profile in image_identity.NATIVE_PRODUCTS:
-            for output in ('channel', 'impact', 'matrix'):
-                with self.subTest(profile=profile, output=output):
-                    needs = self.needs(True, [], publish=True)
-                    selection = needs['checks']['outputs']
-                    if output == 'channel':
-                        selection['native_channel'] = profile
-                    elif output == 'impact':
-                        needs['impact']['outputs']['native_profiles'] = json.dumps([profile])
-                    else:
-                        selection['matrix'] = json.dumps({'include': [{'profile': profile, 'channel': profile}]})
-                        selection['images'] = 'true'
-                        needs['payload']['result'] = needs['publish']['result'] = 'success'
-                    self.assertTrue(gate.failures(needs, True, 'workflow_dispatch'))
-
-    def test_unknown_events_and_premerge_publication_fail_closed(self):
-        for event in ('', 'pull_request_target', 'workflow_run', 'schedule', 'unknown'):
-            self.assertTrue(gate.failures(self.needs(False, []), False, event))
-        for event in ('pull_request', 'merge_group'):
-            self.assertTrue(gate.failures(self.needs(True, sorted(impact.PROFILES), True), True, event))
-
-    def test_missing_payload_or_unselected_extra_payload_blocks(self):
-        for selected in ([], ['finite'], sorted(impact.PROFILES)):
-            needs = self.needs(True, selected)
-            needs.pop('payload')
-            self.assertTrue(gate.failures(needs, False, 'merge_group'))
-        needs = self.needs(True, [])
-        for result in ('success', 'failure', 'cancelled'):
-            needs['payload']['result'] = result
-            self.assertTrue(gate.failures(needs, False, 'merge_group'))
-
-    def test_resume_skips_only_payload_and_still_requires_successful_publication(self):
-        needs = self.needs(True, ['finite'], True)
-        self.assertEqual(gate.failures(needs, True, 'workflow_dispatch', True), [])
-        for job in ('impact', 'docs', 'checks', 'publish'):
-            for result in ('failure', 'cancelled', 'skipped'):
-                bad = copy.deepcopy(needs); bad[job]['result'] = result
-                self.assertTrue(gate.failures(bad, True, 'workflow_dispatch', True))
-        for result in ('success', 'failure', 'cancelled'):
-            bad = copy.deepcopy(needs); bad['payload']['result'] = result
-            self.assertTrue(gate.failures(bad, True, 'workflow_dispatch', True))
-        for event in ('push', 'schedule', 'pull_request', 'merge_group'):
-            self.assertTrue(gate.failures(needs, True, event, True))
-        self.assertTrue(gate.failures(needs, False, 'workflow_dispatch', True))
-        self.assertTrue(gate.failures(self.needs(False, [], True), True, 'workflow_dispatch', True))
-        for malformed in ('true', 1, None):
-            self.assertTrue(gate.failures(needs, True, 'workflow_dispatch', malformed))
-
-    def test_updater_authentication_and_preflight(self):
+    def test_one_immutable_qualification_draft_replaces_both_mutable_updaters(self):
         import yaml
-        for name in ['update-flake-lock', 'update-foundation']:
-            workflow = yaml.safe_load((ROOT / f'.github/workflows/{name}.yml').read_text())
-            self.assertEqual(workflow['permissions'], {'contents': 'read'})
-            steps = workflow['jobs']['update']['steps']
-            names = [step.get('name') for step in steps]
-            self.assertLess(names.index('Validate generated text'), names.index('Open or update pull request'))
-            self.assertGreaterEqual(workflow['jobs']['update']['timeout-minutes'], 210)
-
-    def lock_identity(self, user, *, slug='cl-decider', expected='cl-decider[bot]', fail=False, workflow='update-flake-lock'):
-        import yaml
-        steps = yaml.safe_load((ROOT / f'.github/workflows/{workflow}.yml').read_text())['jobs']['update']['steps']
-        step = next(step for step in steps if step.get('id') == 'pr-identity')
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            gh = root / 'gh'
-            gh.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >"$FIXTURE_ARGS"\nprintf "%s" "$FIXTURE_USER"\nexit "$FIXTURE_STATUS"\n')
-            gh.chmod(0o755)
-            output, args = root / 'output', root / 'args'
-            result = subprocess.run(['bash', '-e', '-c', step['run']], capture_output=True, text=True,
-                                    env={**os.environ, 'PATH': str(root) + os.pathsep + os.environ['PATH'],
-                                         'APP_SLUG': slug, 'EXPECTED_BOT': expected,
-                                         'GH_TOKEN': 'fixture-app-token', 'GITHUB_OUTPUT': str(output),
-                                         'FIXTURE_ARGS': str(args), 'FIXTURE_USER': json.dumps(user),
-                                         'FIXTURE_STATUS': '1' if fail else '0'})
-            return result, output.read_text() if output.exists() else '', args.read_text() if args.exists() else ''
-
-    def test_lock_refresh_uses_scoped_app_for_creation_and_preserves_queue_auth(self):
-        import yaml
-        workflow = yaml.safe_load((ROOT / '.github/workflows/update-flake-lock.yml').read_text())
-        steps = workflow['jobs']['update']['steps']
-        token = next(step for step in steps if step.get('id') == 'lock-pr-token')
-        self.assertEqual(token['if'], "steps.source.outputs.changed == 'true'")
+        workflows = ROOT / '.github/workflows'
+        for removed in ['update-flake-lock.yml', 'update-foundation.yml']:
+            self.assertFalse((workflows / removed).exists())
+        workflow = yaml.safe_load((workflows / 'update-bluefin.yml').read_text())
+        jobs = workflow['jobs']
+        self.assertEqual(workflow['permissions'], {'contents': 'read'})
+        for job in jobs.values():
+            self.assertIn("github.ref == 'refs/heads/main' && github.ref_protected", job['if'])
+        prepare = jobs['dakota-proposal']
+        self.assertGreaterEqual(prepare['timeout-minutes'], 270)
+        self.assertNotIn('secrets.', str(prepare))
+        steps = prepare['steps']
+        ids = [step.get('id') for step in steps]
+        self.assertLess(ids.index('updater-tools'), ids.index('refresh'))
+        self.assertLess(ids.index('refresh'), ids.index('release'))
+        self.assertLess(ids.index('release'), ids.index('source'))
+        self.assertLess(ids.index('source'), ids.index('batch'))
+        self.assertEqual(steps[ids.index('release')]['env']['FOUNDATION_VERSION'], '${{ inputs.version }}')
+        self.assertIn('args+=("--version=$FOUNDATION_VERSION")', steps[ids.index('release')]['run'])
+        for step in steps[ids.index('release'):]:
+            self.assertNotRegex(step.get('run', ''), r'\bnix (?:shell|build|develop|eval|run)\b')
+        author = jobs['draft']['steps']
+        self.assertEqual(author[0]['with'], {'ref': '${{ github.sha }}', 'persist-credentials': False})
+        self.assertEqual(author[1]['uses'], '$/.github/actions/setup-nix')
+        self.assertEqual(author[1]['with'], {'job-profile': 'controller', 'cache-mode': 'none'})
+        self.assertEqual(author[2]['id'], 'stage')
+        token = author[3]
+        self.assertEqual(token['if'], "steps.stage.outputs.branch != ''")
         self.assertEqual(token['uses'], '$/.github/actions/review-app-token')
-        self.assertEqual(token['with']['permissions'].split(), ['contents:', 'write', 'pull-requests:', 'write'])
-        create = next(step for step in steps if step.get('id') == 'update')
-        self.assertEqual(create['with']['token'], '${{ steps.lock-pr-token.outputs.token }}')
-        self.assertEqual(create['with']['branch'], 'automation/decider-weekly-flake-input-refresh')
-        self.assertEqual(create['with']['author'], '${{ steps.pr-identity.outputs.name }} <${{ steps.pr-identity.outputs.email }}>')
-        self.assertEqual(create['with']['committer'], create['with']['author'])
-        self.assertEqual(create['with']['add-paths'].splitlines(), ['flake.lock', 'devenv.lock'])
-        validate = next(step for step in steps if step.get('name') == 'Validate and enable auto-merge')
-        self.assertEqual(validate['env']['EXPECTED_AUTHOR'], '${{ steps.pr-identity.outputs.pr-author }}')
-        self.assertEqual(validate['env']['EXPECTED_BRANCH'], create['with']['branch'])
-        self.assertEqual(validate['env']['GH_TOKEN'], '${{ env.MERGE_QUEUE_TOKEN }}')
-        names = [step.get('name') for step in steps]
-        self.assertLess(names.index('Validate generated text'), names.index('Create short-lived Decider PR token'))
-        self.assertLess(names.index('Create short-lived Decider PR token'), names.index('Open or update pull request'))
-
-    def test_live_decider_identity_produces_bot_commit_and_app_pr_author(self):
-        result, output, args = self.lock_identity({'id': 344936881, 'login': 'cl-decider[bot]', 'type': 'Bot'})
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(output, 'name=cl-decider[bot]\nemail=344936881+cl-decider[bot]@users.noreply.github.com\npr-author=app/cl-decider\n')
-        self.assertEqual(args.splitlines(), ['api', 'users/cl-decider[bot]'])
-
-    def test_foundation_update_uses_fresh_scoped_bot_auth_after_validation(self):
-        import yaml
-        workflow = yaml.safe_load((ROOT / '.github/workflows/update-foundation.yml').read_text())
-        job = workflow['jobs']['update']
-        self.assertIn("github.ref == 'refs/heads/main'", job['if'])
-        self.assertIn("github.repository == 'closure-labs/finite'", job['if'])
-        steps = job['steps']
-        token = next(step for step in steps if step.get('id') == 'foundation-pr-token')
-        self.assertEqual(token['if'], "steps.release.outputs.changed == 'true'")
-        self.assertEqual(token['uses'], '$/.github/actions/review-app-token')
-        self.assertEqual(token['with']['permissions'].split(), ['contents:', 'write', 'pull-requests:', 'write'])
-        create = next(step for step in steps if step.get('id') == 'update')
-        self.assertEqual(create['with']['token'], '${{ steps.foundation-pr-token.outputs.token }}')
-        self.assertEqual(create['with']['author'], '${{ steps.pr-identity.outputs.name }} <${{ steps.pr-identity.outputs.email }}>')
-        self.assertEqual(create['with']['committer'], create['with']['author'])
-        self.assertEqual(create['with']['add-paths'].splitlines(), ['.tack/pins.toml', '.tack/pins.lock.json', 'sources/foundation.json'])
-        self.assertIn("'qualified-release-branch' && 'automation/foundation-release-line'", create['with']['branch'])
-        self.assertIn("steps.release.outputs.status == 'qualified-release' && format", create['with']['title'])
-        self.assertIn("'automation/foundation-version' || 'automation/foundation-release'", create['with']['branch'])
-        resolve = next(step for step in steps if step.get('id') == 'release')
-        self.assertEqual(resolve['env']['FOUNDATION_VERSION'], '${{ inputs.version }}')
-        self.assertIn('args+=("--version=$FOUNDATION_VERSION")', resolve['run'])
-        self.assertNotIn('MERGE_QUEUE', json.dumps(workflow))
-        names = [step.get('name') for step in steps]
-        self.assertLess(names.index('Validate generated text'), names.index('Create short-lived Decider PR token'))
-        self.assertLess(names.index('Create short-lived Decider PR token'), names.index('Open or update pull request'))
-
-    def test_foundation_identity_rejects_personal_auth_and_wrong_app(self):
-        bot = {'id': 344936881, 'login': 'cl-decider[bot]', 'type': 'Bot'}
-        result, output, _ = self.lock_identity(bot, workflow='update-foundation')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('name=cl-decider[bot]\n', output)
-        for user, options in (({'id': 1, 'login': 'declarative-dale', 'type': 'User'}, {}),
-                              ({**bot, 'id': True}, {}), (bot, {'slug': 'other-app'}), (bot, {'fail': True})):
-            with self.subTest(user=user, options=options):
-                result, output, _ = self.lock_identity(user, workflow='update-foundation', **options)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(output, '')
-
-    def test_personal_or_malformed_bot_metadata_cannot_create_pr_identity(self):
-        for user in ({'id': 1, 'login': 'declarative-dale', 'type': 'User'},
-                     {'id': 1, 'login': 'cl-decider[bot]', 'type': 'User'},
-                     {'id': True, 'login': 'cl-decider[bot]', 'type': 'Bot'},
-                     {'id': 0, 'login': 'cl-decider[bot]', 'type': 'Bot'}):
-            with self.subTest(user=user):
-                result, output, _ = self.lock_identity(user)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(output, '')
-
-    def test_wrong_app_or_lookup_failure_never_falls_back_to_personal_auth(self):
-        for options in ({'slug': 'other-app'}, {'slug': 'invalid/slug'}, {'expected': ''}):
-            with self.subTest(options=options):
-                result, output, args = self.lock_identity({}, **options)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual((output, args), ('', ''))
-        result, output, _ = self.lock_identity({}, fail=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(output, '')
-
-    def test_missing_matrix_and_omitted_explicit_image_block(self):
-        needs = self.needs(True, ['finite'], publish=True)
-        self.assertEqual(gate.failures(needs, True, 'workflow_dispatch', True), [])
-        for outputs in ({}, {'images': 'false', 'matrix': '{"include":[]}'}):
-            needs['checks']['outputs'] = outputs
-            self.assertTrue(gate.failures(needs, True, 'workflow_dispatch', True))
+        self.assertEqual(yaml.safe_load(token['with']['permissions']), {'contents': 'write', 'pull-requests': 'write'})
+        self.assertEqual(author[4]['env']['GH_TOKEN'], '${{ steps.dakota-token.outputs.token }}')
+        self.assertEqual(author[4]['env']['EXPECTED_BRANCH'], '${{ steps.stage.outputs.branch }}')
+        self.assertNotIn('MERGE_QUEUE', str(workflow))
+        self.assertNotIn('nix ', str(author))
+        self.assertNotIn('auto-merge', str(workflow))
 
 
 if __name__ == '__main__':

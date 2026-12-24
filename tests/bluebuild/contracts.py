@@ -28,28 +28,7 @@ def modules(recipe, seen=()):
             yield module
 
 class BlueBuildContracts(unittest.TestCase):
-    def test_obsolete_publication_stops_before_expensive_setup_without_gating_prs(self):
-        image = read('.github/workflows/image.yml')['jobs']['build']['steps']
-        security = read('.github/workflows/publication.yml')['jobs']['security']['steps']
-        payload = read('.github/workflows/build.yml')['jobs']['payload']
-        self.assertIn("github.ref != 'refs/heads/main'", payload['if'])
-        self.assertFalse(any('qualification-preflight.py' in step.get('run', '') for step in payload['steps']))
-        for steps, name, expensive in (
-                (image, 'Stop obsolete publication before image setup', 'Make room for the image build'),
-                (security, 'Stop obsolete publication before security setup', 'Reuse authenticated publisher evidence from this build')):
-            index = next(i for i, step in enumerate(steps) if step.get('name') == name)
-            self.assertEqual(steps[index - 1]['uses'], '$/.github/actions/setup-nix')
-            self.assertEqual(steps[index]['run'], 'python3 scripts/bluebuild/qualification-preflight.py --revision "$GITHUB_SHA"')
-            self.assertNotIn('continue-on-error', steps[index])
-            self.assertEqual(steps[index]['env']['GH_TOKEN'], '${{ github.token }}')
-            self.assertLess(index, next(i for i, step in enumerate(steps) if step.get('name') == expensive))
-        self.assertEqual(next(step for step in image if step.get('name', '').startswith('Stop obsolete'))['if'], 'inputs.publish')
-        for steps, name, expensive in (
-                (image, 'Recheck publication after image preparation', 'Build with BlueBuild'),
-                (security, 'Recheck publication before inventory and scanning', 'Make room for the immutable image inventory')):
-            index = next(i for i, step in enumerate(steps) if step.get('name') == name)
-            self.assertEqual(steps[index]['run'], 'python3 scripts/bluebuild/qualification-preflight.py --revision "$GITHUB_SHA"')
-            self.assertEqual(steps[index + 1]['name'], expensive)
+    def test_source_checks_retain_observations_even_on_failure(self):
         checks = read('.github/workflows/build.yml')['jobs']['checks']['steps']
         retain = checks[-1]
         self.assertEqual(retain['if'], 'always()')
@@ -112,147 +91,22 @@ class BlueBuildContracts(unittest.TestCase):
         self.assertEqual((settings / 'disabled.preset').read_text(), 'disable kiri.service\n')
         self.assertEqual((settings / 'group.conf').read_text(), 'g kiri -\n')
 
-    def test_only_vintage_profiles_can_reach_bluebuild_publication(self):
-        workflow = read('.github/workflows/build.yml')
-        self.assertEqual(workflow['env']['FINITE_CI_VARS'], '${{ toJSON(vars) }}')
-        self.assertNotIn('native-root', workflow['jobs'])
-        publication = read('.github/workflows/publication.yml')['jobs']['build']
-        self.assertEqual(publication['uses'], '$/.github/workflows/image.yml')
-        self.assertIs(publication['with']['publish'], True)
-        for name in ('artifact_id', 'sha256', 'revision', 'run', 'attempt'):
-            key = 'payload_' + name
-            self.assertNotIn(key, publication['with'])
-            self.assertNotIn(key, workflow['jobs']['publish']['with'])
-            self.assertEqual(workflow['jobs']['images']['with'][key], '${{ needs.payload.outputs.' + name + ' }}')
-        # A manual paired release always uses the two Vintage channels.
-        import sys
-        sys.path.insert(0, str(ROOT / 'scripts/ci'))
-        import impact
-        self.assertEqual(set(impact.PROFILES), {'finite', 'finite-dev'})
-
-    def test_publication_is_guarded_and_gate_includes_failures(self):
-        workflow = read('.github/workflows/build.yml')
-        images = workflow['jobs']['images']
-        self.assertFalse(images['strategy']['fail-fast'])
-        self.assertIn('needs.checks.outputs.matrix', images['strategy']['matrix'])
-        self.assertEqual(images['permissions']['packages'], 'read')
-        self.assertNotIn('secrets', images)
-        self.assertFalse(images['with']['publish'])
-        publish = workflow['jobs']['publish']
-        trust = publish['if']
-        for required in ['closure-labs/finite', "github.ref == 'refs/heads/main'", "github.event_name == 'workflow_dispatch'"]:
-            self.assertIn(required, trust)
-        self.assertIn("github.event_name == 'workflow_dispatch'", images['if'])
-        self.assertIn("github.ref != 'refs/heads/main'", images['if'])
-        self.assertEqual(publish['strategy'], images['strategy'])
-        self.assertEqual(publish['uses'], '$/.github/workflows/publication.yml')
-        self.assertEqual(publish['permissions']['packages'], 'write')
-        reusable = read('.github/workflows/image.yml')
-        build = reusable['jobs']['build']
-        self.assertNotIn('permissions', build)  # inherits the caller's token scope
-        steps = build['steps']
-        self.assertFalse(any(s.get('uses', '').startswith('blue-build/') for s in steps))
-        action = next(s for s in steps if s.get('name') == 'Build with BlueBuild')
-        self.assertNotIn('nix develop', action['run'])
-        tools = next(step for step in reusable['jobs']['build']['steps']
-                     if 'image-tools --no-link' in step.get('run', ''))
-        self.assertIn('echo "$tools/bin" >>"$GITHUB_PATH"', tools['run'])
-        self.assertIn('scripts/bluebuild/build.sh "$PROFILE" "$PUBLISH"', action['run'])
-        self.assertEqual(action['env']['PUBLISH'], '${{ inputs.publish }}')
-        self.assertEqual(action['env']['BB_PASSWORD'], '${{ github.token }}')
-        self.assertNotIn('COSIGN_PRIVATE_KEY', action['env'])
-        self.assertEqual(publish['secrets'], {'COSIGN_PRIVATE_KEY': '${{ secrets.COSIGN_PRIVATE_KEY }}',
-                                             'COSIGN_PASSWORD': '${{ secrets.COSIGN_PASSWORD }}',
-                                             'DECIDER_KEY': '${{ secrets.DECIDER_KEY }}',
-                                             'DECIDER_CLIENT': '${{ secrets.DECIDER_CLIENT }}'})
-        builder = next(s for s in steps if s.get('uses', '').startswith('docker/setup-buildx-action@'))
-        self.assertEqual(builder['with']['name'], 'bluebuild')
-        self.assertEqual(builder['with']['driver-opts'], 'default-load=true')
-        names = [s.get('name', '') for s in steps]
-        self.assertLess(names.index('Prepare candidate publication'), names.index('Build with BlueBuild'))
-        self.assertLess(names.index('Install the verified locked BlueBuild CLI'), names.index('Build with BlueBuild'))
-        self.assertIn('Verify assembled image', names)
-        publication = read('.github/workflows/publication.yml')
-        self.assertNotIn('secrets', publication['jobs']['build'])
-        self.assertNotIn('secrets', publication['jobs']['qualification'])
-        promotion = publication['jobs']['promote']
-        self.assertEqual(promotion['needs'], ['build', 'security', 'sign', 'qualification'])
-        self.assertIn("needs.build.result == 'success'", promotion['if'])
-        self.assertIn('!cancelled()', promotion['if'])
-        self.assertEqual(publication['jobs']['qualification']['needs'], ['build', 'sign'])
-        self.assertNotIn('preflight', publication['jobs'])
-        qualification = read('.github/workflows/qualification.yml')
-        preparation = qualification['jobs']['prepare']['steps']
-        preflight = next(s for s in preparation
-                         if s.get('name') == 'Reject obsolete publication before reuse or VM work')
-        self.assertNotIn('if', preflight)
-        self.assertIn('publication-current.py', preflight['run'])
-        self.assertIn('--record', preflight['run'])
-        self.assertLess(preparation.index(preflight),
-                        next(i for i, s in enumerate(preparation) if s.get('id') == 'reuse'))
-        self.assertEqual(publication['jobs']['qualification']['with']['build_evidence'],
-                         '${{ needs.build.outputs.evidence }}')
-        acceptance = next(s for s in qualification['jobs']['phase']['steps']
-                          if s.get('id') == 'acceptance')
-        self.assertNotIn('continue-on-error', acceptance)
-        self.assertEqual(qualification['jobs']['phase']['needs'], 'prepare')
-        self.assertIs(qualification['jobs']['phase']['strategy']['fail-fast'], False)
-        inputs = qualification.get('on', qualification.get(True))['workflow_call']['inputs']
-        production = publication['jobs']['qualification']['with']
-        for archived in ('validation_only', 'installer_benchmark', 'installer_compression'):
-            self.assertNotIn(archived, inputs)
-            self.assertNotIn(archived, production)
-        self.assertEqual(qualification['jobs']['functional']['needs'], ['prepare', 'phase'])
-        self.assertIn("needs.phase.result == 'success'", qualification['jobs']['functional']['if'])
-        self.assertIn("needs.prepare.outputs.reused == 'true'", qualification['jobs']['functional']['if'])
-        self.assertEqual(promotion['env']['FINITE_QUALIFICATION_MODE'], 'enforce')
-        self.assertEqual(build['env']['FINITE_QUALIFICATION_MODE'], 'enforce')
-        gate = workflow['jobs']['gate']
-        self.assertEqual(gate['name'], "${{ github.event_name == 'pull_request_review' && 'Review event (no source gate)' || 'CI gate' }}")
-        self.assertEqual(gate['if'], "always() && github.event_name != 'pull_request_review'")
-        self.assertEqual(set(gate['needs']), {'impact', 'docs', 'checks', 'payload', 'images', 'publish', 'repository-secrets'})
-
-    def test_vintage_resume_cannot_write_packages(self):
-        publication = read('.github/workflows/publication.yml')
-        reader = {'contents': 'read', 'packages': 'read', 'actions': 'read'}
-        jobs = publication['jobs']
-        self.assertEqual(publication['permissions'], reader)
-        self.assertEqual(jobs['build']['permissions'], reader)
-        self.assertEqual(jobs['security']['permissions'], reader)
-        self.assertEqual(jobs['promote']['permissions'], {**reader, 'packages': 'write'})
-        writers = {name for name, job in jobs.items()
-                   if job.get('permissions', publication['permissions']).get('packages') == 'write'}
-        self.assertEqual(writers, {'attest', 'sign', 'qualification', 'promote'})
-
-    def test_legacy_writer_locks_do_not_serialize_immutable_qualification(self):
-        caller = read('.github/workflows/build.yml')
-        jobs = read('.github/workflows/publication.yml')['jobs']
-        self.assertNotIn('concurrency', caller['jobs']['publish'])
-        for job, group in (
-                ('build', 'finite-image-candidate-${{ inputs.channel }}'),
-                ('sign', 'finite-image-signature-${{ needs.security.outputs.digest }}'),
-                ('promote', 'finite-image-publication-${{ inputs.channel }}')):
-            with self.subTest(job=job):
-                self.assertEqual(jobs[job]['concurrency']['group'], group)
-                self.assertIs(jobs[job]['concurrency']['cancel-in-progress'], False)
-        for job in ('security', 'attest', 'qualification'):
-            self.assertNotIn('concurrency', jobs[job])
-        self.assertIs(caller['jobs']['release-publish']['concurrency']['cancel-in-progress'], False)
-
     def test_dakota_updater_has_no_legacy_dispatch_or_queue_credentials(self):
         workflow = read('.github/workflows/update-bluefin.yml')
         self.assertEqual(workflow['permissions'], {'contents': 'read'})
-        self.assertEqual(set(workflow['jobs']), {'dakota', 'dakota-proposal'})
+        self.assertEqual(set(workflow['jobs']), {'dakota', 'dakota-proposal', 'draft'})
         for job in workflow['jobs'].values():
             self.assertIn("github.ref == 'refs/heads/main'", job['if'])
             self.assertIn("github.repository == 'closure-labs/finite'", job['if'])
         self.assertNotIn('actions', workflow['jobs']['dakota'].get('permissions', {}))
         proposal = workflow['jobs']['dakota-proposal']
         self.assertEqual(proposal['permissions']['actions'], 'read')
-        token = next(step for step in proposal['steps'] if step.get('id') == 'dakota-token')
+        self.assertNotIn('secrets.', str(proposal))
+        draft = workflow['jobs']['draft']
+        token = next(step for step in draft['steps'] if step.get('id') == 'dakota-token')
         self.assertEqual(token['uses'], '$/.github/actions/review-app-token')
         self.assertEqual(yaml.safe_load(token['with']['permissions']), {'contents': 'write', 'pull-requests': 'write'})
-        self.assertEqual(proposal['steps'][-1]['env']['GH_TOKEN'], '${{ steps.dakota-token.outputs.token }}')
+        self.assertEqual(draft['steps'][-1]['env']['GH_TOKEN'], '${{ steps.dakota-token.outputs.token }}')
         self.assertNotIn('MERGE_QUEUE', str(workflow))
         health = read('.github/workflows/upstream-health.yml')
         self.assertEqual(health['permissions'], {'contents': 'read', 'actions': 'read'})

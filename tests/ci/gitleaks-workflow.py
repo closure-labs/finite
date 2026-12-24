@@ -457,30 +457,31 @@ class NativeGateTests(unittest.TestCase):
     def needs(self):
         return {'repository-secrets': {'result': 'success'},
                 'impact': {'result': 'success', 'outputs': {'checks': 'false', 'nix': 'false', 'profiles': '[]'}},
-                'docs': {'result': 'success'}, 'checks': {'result': 'skipped'},
-                'payload': {'result': 'skipped'},
-                'images': {'result': 'skipped'}, 'publish': {'result': 'skipped'}}
+                'docs': {'result': 'success'}, 'checks': {'result': 'skipped'}}
 
     def test_scan_required_even_for_docs_and_no_images(self):
         for event in ('pull_request', 'merge_group'):
-            self.assertEqual(gate.failures(self.needs(), False, event), [])
+            self.assertEqual(gate.failures(self.needs(), event), [])
             for state in ('failure', 'cancelled', 'skipped', 'pending', None):
                 needs = self.needs(); needs['repository-secrets']['result'] = state
-                errors = gate.failures(needs, False, event)
+                errors = gate.failures(needs, event)
                 self.assertEqual(errors, ['Repository scan did not produce the required native job result'])
             needs = self.needs(); del needs['repository-secrets']
             needs['history'] = {'result': 'success'}
             needs['savedScan'] = {'result': 'success', 'head': 'old'}
-            self.assertTrue(gate.failures(needs, False, event))
+            self.assertTrue(gate.failures(needs, event))
 
     def test_history_is_not_a_premerge_or_publication_scan_receipt(self):
         for event in ('push', 'workflow_dispatch'):
-            needs = self.needs(); needs['repository-secrets']['result'] = 'skipped'
-            self.assertEqual(gate.failures(needs, False, event), [])
+            needs = self.needs()
+            needs['repository-secrets']['result'] = 'skipped'
+            needs['impact']['outputs']['checks'] = 'true'
+            needs['checks']['result'] = 'success'
+            self.assertEqual(gate.failures(needs, event), [])
             needs['repository-secrets']['result'] = 'success'
-            self.assertTrue(gate.failures(needs, False, event))
+            self.assertTrue(gate.failures(needs, event))
         for event in ('workflow_run', 'pull_request_target', '', 'forged'):
-            self.assertTrue(gate.failures(self.needs(), False, event))
+            self.assertTrue(gate.failures(self.needs(), event))
 
     def test_native_same_run_dependency_and_real_job_name(self):
         jobs = workflow()['jobs']

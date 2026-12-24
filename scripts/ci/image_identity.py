@@ -90,6 +90,8 @@ def identity(profile, root, payload=None):
     if profile not in PRODUCTS:
         raise ValueError('Unsupported image profile')
     root = Path(root)
+    if not (root / '.github/workflows/image.yml').is_file():
+        raise ValueError('Missing legacy image producer definitions')
     if payload is None:
         payload = subprocess.check_output(
             ['nix', 'eval', '--impure', '--accept-flake-config', '--no-update-lock-file',

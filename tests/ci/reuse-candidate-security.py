@@ -397,14 +397,6 @@ class Reuse(unittest.TestCase):
                 with self.assertRaises(ValueError): reuse.inspect_candidate(IMAGE)
                 inspect.assert_not_called()
 
-    def test_bounded_reuse_unit_receives_actor_without_credential_command_arguments(self):
-        workflow = (ROOT / '.github/workflows/publication.yml').read_text()
-        self.assertIn('--preserve-env=GH_TOKEN,REGISTRY_TOKEN,GITHUB_ACTOR,GITHUB_ACTIONS', workflow)
-        self.assertIn('--setenv=GH_TOKEN --setenv=REGISTRY_TOKEN --setenv=GITHUB_ACTOR', workflow)
-        self.assertNotIn('--setenv="GH_TOKEN=', workflow)
-        self.assertIn('--uid="$(id -u)" --gid="$(id -g)"', workflow)
-        self.assertIn('--property=MemoryMax=2G --property=MemorySwapMax=0', workflow)
-
     def test_existing_or_symlinked_output_is_never_reused(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

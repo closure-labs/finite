@@ -265,16 +265,51 @@ def github(path):
     return get_metadata('repos/' + PROJECT + '/' + path)
 
 
-def freshness(now=None):
+def check_proposal(run, jobs):
+    link = f"https://github.com/{PROJECT}/actions/runs/{run['id']}"
+    proposals = [item for item in jobs if item['name'] == 'Prepare the Finite qualification inputs']
+    if len(proposals) != 1:
+        raise RuntimeError('Missing or ambiguous Finite proposal job')
+    proposal, = proposals
+    drafts = [item['conclusion'] for item in jobs if item['name'] == 'Open the Finite qualification draft']
+    if (run['conclusion'] != 'success' or proposal['conclusion'] != 'success'
+            or drafts not in (['success'], ['skipped'])):
+        raise RuntimeError('Finite proposal did not succeed. Inspect ' + link)
+    plan = [step['conclusion'] for step in proposal.get('steps') or []
+            if step['name'] == 'Check the cutover, active qualification and pending trust reviews']
+    if plan != ['success']:
+        raise RuntimeError('Missing or failed Finite proposal planning step. Inspect ' + link)
+    review = [step['conclusion'] for step in proposal.get('steps') or []
+              if step['name'] == 'Report pending Dakota trust review']
+    if review == ['success']:
+        raise RuntimeError('Dakota stable is waiting for trust review. Inspect ' + link)
+    if review != ['skipped']:
+        raise RuntimeError('Missing or ambiguous Dakota trust review status. Inspect ' + link)
+
+
+def freshness(now=None, *, require_daily=False):
     now = now or datetime.now(timezone.utc)
     cutoff = now - timedelta(hours=24)
-    # A signed resolution alone cannot establish that the update was proposed.
     runs = github('actions/workflows/update-bluefin.yml/runs?branch=main&per_page=30')['workflow_runs']
+    signed = None
+    daily = None
     for run in runs:
-        if (run.get('status') != 'completed'
-                or datetime.fromisoformat(run['created_at'].replace('Z', '+00:00')) < cutoff - timedelta(hours=2)):
+        if run.get('status') != 'completed':
+            continue
+        created = datetime.fromisoformat(run['created_at'].replace('Z', '+00:00'))
+        if not now - timedelta(hours=36) <= created <= now:
+            continue
+        scheduled = run.get('event') == 'schedule' and run.get('display_title') == 'Daily Finite candidate'
+        expedited = run.get('event') == 'workflow_dispatch' and run.get('display_title') == 'Expedited Finite candidate'
+        if signed and not scheduled:
             continue
         jobs = github(f"actions/runs/{run['id']}/jobs?filter=latest&per_page=100")['jobs']
+        if (scheduled and not daily) or expedited:
+            check_proposal(run, jobs)
+            if scheduled:
+                daily = run['id']
+        if require_daily and (run.get('event') != 'schedule' or run.get('display_title') != 'Signed Dakota discovery'):
+            continue
         for job in jobs:
             if job['name'] != 'Resolve Dakota stable' or job['conclusion'] != 'success':
                 continue
@@ -283,21 +318,12 @@ def freshness(now=None):
             if checks != ['success']:
                 continue
             checked = datetime.fromisoformat(job['completed_at'].replace('Z', '+00:00'))
-            if cutoff <= checked <= now:
-                proposals = [item for item in jobs if item['name'] == 'Propose a Finite GNOME qualification']
-                if len(proposals) != 1:
-                    raise RuntimeError('Missing or ambiguous Dakota proposal job')
-                proposal, = proposals
-                link = f"https://github.com/{PROJECT}/actions/runs/{run['id']}"
-                if run['conclusion'] != 'success' or proposal['conclusion'] not in ('success', 'skipped'):
-                    raise RuntimeError('Dakota stable resolved but its proposal did not succeed. Inspect ' + link)
-                review = [step['conclusion'] for step in proposal.get('steps') or []
-                          if step['name'] == 'Report pending Dakota trust review']
-                if review == ['success']:
-                    raise RuntimeError('Dakota stable is waiting for trust review. Inspect ' + link)
-                if proposal['conclusion'] == 'success' and review != ['skipped']:
-                    raise RuntimeError('Missing or ambiguous Dakota trust review status. Inspect ' + link)
-                return {'dakota_last_success': job['completed_at'], 'dakota_url': job['html_url']}
+            if not signed and cutoff <= checked <= now:
+                signed = {'dakota_last_success': job['completed_at'], 'dakota_url': job['html_url']}
+        if signed and (daily or not require_daily):
+            return signed
+    if signed:
+        raise RuntimeError('No completed scheduled Finite batch in 36 hours. Inspect Update Dakota upstream.')
     raise RuntimeError('No check verified Dakota stable in the last 24 hours; inspect Update Dakota upstream')
 
 
@@ -316,6 +342,9 @@ def main():
     elif args.command == 'dakota':
         import dakota_upstream
         result = dakota_upstream.observe(ROOT, inspect)
+    elif args.command == 'freshness':
+        from dakota_proposal import enabled
+        result = freshness(require_daily=enabled())
     elif args.command == 'stable-pilot':
         result = stable_pilot()
     else:

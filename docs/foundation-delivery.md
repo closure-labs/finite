@@ -9,7 +9,7 @@ Finite's remaining Nix tools.
 
 ## Finite's acceptance policy
 
-The [scheduled updater](../.github/workflows/update-foundation.yml) selects the
+The [scheduled updater](../.github/workflows/update-bluefin.yml) selects the
 exact tip of the configured maintenance branch, including commits ahead
 of its latest tag. It requires a successful
 `CI gate` in the latest attempt of Foundation's canonical
@@ -36,10 +36,10 @@ records the branch and CI attempt in the receipt. A tagged proposal records the
 exact tag URL, release ID, and tag-push CI attempt. The hashed Foundation tree
 includes the lock for its Home Manager dependencies.
 
-The workflow opens or refreshes a proposal with the scoped Decider identity
-after upstream validation. Scheduled release-line proposals and explicit version
-proposals have separate automation branches. Finite requires maintainer approval
-and the protected merge queue. This workflow stops at PR creation.
+The [daily candidate](ci-and-releases.md#daily-finite-candidate) combines
+these inputs with verified Dakota changes and Monday's general Nix locks.
+The Decider App opens one immutable qualification draft for the selected
+inputs. Finite requires maintainer approval and the protected merge queue.
 
 ## Check and propose an update
 
@@ -55,7 +55,7 @@ Replace `vX.Y.Z` with the released version.
 
 ```bash
 nix shell --file lib/ci-tools.nix ci-foundation-update -c finite-update-foundation --check --version vX.Y.Z
-gh workflow run update-foundation.yml -R closure-labs/finite --ref main -f version=vX.Y.Z
+gh workflow run update-bluefin.yml -R closure-labs/finite --ref main -f scope=foundation -f version=vX.Y.Z
 ```
 
 Omit `--check` when preparing the files in a local checkout. To switch the
@@ -78,14 +78,13 @@ the same bounded retry budget.
 
 ## Qualify a GNOME ISO
 
-A successful Foundation CI run covers the source. The updater branches
-use the `automation/` prefix. Only a push to `fix/dakota-qualification/<topic>`
-runs [Qualify Finite GNOME](../.github/workflows/dakota-pilot.yml) with
-a revision eligible for publication. When preparing an ISO, include the
-reviewed pin in a [governed qualification change](dakota-physical-pilot.md#qualify-and-publish-an-image).
-Keep the PR in draft until both providers and final packaging pass.
-Merging any new pin changes the qualification inputs. Finish publication
-of an earlier candidate before merging if you still intend to ship it.
+Foundation validates its source. The daily updater pushes the exact
+qualified pin on a `fix/dakota-qualification/inputs-<hash>` branch to start
+[installed ISO qualification](../.github/workflows/dakota-pilot.yml).
+A Foundation-only update also requires both providers and packaging.
+Wait for the protected review checks and follow the [publication
+procedure](dakota-physical-pilot.md#qualify-and-publish-an-image).
+Finish an earlier publication before merging a new pin.
 
 The [exporter](../scripts/dakota/export-foundation.sh) compares the Home
 Manager template with the selected Foundation revision and exports the
@@ -98,8 +97,8 @@ set of files.
 ## Installed Home Manager configurations
 
 First login seeds an editable personal flake from the installed tools.
-Activation can download packages. Updating the OS leaves existing personal
-configurations in place. The [personal updater](configuration.md#update-foundation)
+Activation can download packages. Back up personal modules before a
+[clean ISO installation](gnome-transition.md). The [personal updater](configuration.md#update-foundation)
 uses the account's own channel and lock. Its revision can differ from the
 one shipped on the ISO. Compare the exact commit and content hash when
 investigating a package issue, even if both report the same version.

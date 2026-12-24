@@ -133,11 +133,9 @@ class DownloadTests(unittest.TestCase):
             ('dakota-uki-candidate.yml', 'prepare'),
             ('dakota-uki-candidate.yml', 'sign'),
             ('desktop-security-evidence.yml', 'evidence'),
-            ('publication.yml', 'sign'),
-            ('qualification.yml', 'phase'),
         ])
         for workflow, job, step in calls:
-            if workflow in ('desktop-security-evidence.yml', 'publication.yml'):
+            if workflow == 'desktop-security-evidence.yml':
                 with self.subTest(workflow=workflow, job=job):
                     self.assertEqual(step['with']['cosign-release'], release)
 

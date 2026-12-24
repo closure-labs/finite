@@ -10,7 +10,6 @@ import sys
 import tempfile
 import unittest
 
-import yaml
 
 SCRIPT = Path(__file__).resolve().parents[2] / 'scripts/bluebuild/iso.sh'
 DIGEST = 'sha256:' + 'a' * 64
@@ -54,12 +53,9 @@ elif name=='docker':
 '''
 
 class IsoBoundary(unittest.TestCase):
-    def test_production_qualification_owns_media_and_vm_execution(self):
+    def test_local_qualification_has_no_hosted_entry_point(self):
         root = SCRIPT.parents[2]
-        workflow = yaml.safe_load((root / '.github/workflows/qualification.yml').read_text())
-        self.assertEqual(set(workflow.get('on', workflow.get(True))), {'workflow_call'})
-        phase = workflow['jobs']['phase']['steps']
-        self.assertTrue(any('bash scripts/bluebuild/qualify.sh' in step.get('run', '') for step in phase))
+        self.assertFalse((root / '.github/workflows/qualification.yml').exists())
         qualify = (root / 'scripts/bluebuild/qualify.sh').read_text()
         self.assertIn('bash scripts/bluebuild/iso.sh', qualify)
         self.assertIn('bash scripts/bluebuild/vm-acceptance.sh', qualify)

@@ -34,6 +34,7 @@ string such as `bootc 1.17.6`.
 
 ```bash
 gh workflow run update-bluefin.yml --repo closure-labs/finite --ref main \
+  -f scope=dakota \
   -f reviewed_image_digest="${image_digest:?}" \
   -f reviewed_bootc_sha256="${bootc_sha256:?}" \
   -f reviewed_bootc_version="${bootc_version:?}"
@@ -47,7 +48,8 @@ camera and boot inputs on the resulting PR. Require [full qualification,
 human review and protected merge](dakota-physical-pilot.md#qualify-and-publish-an-image).
 The dispatch grants no approval or publication authority.
 
-Scheduled polls still verify Dakota stable. For 14 days a live review
+Four-hour polls still verify Dakota stable. Only the daily batch and
+manual dispatches can propose new pins. For 14 days a live review
 artifact from a failed updater run suppresses repeated layer downloads for
 the same candidate and pin files. A new candidate, changed inputs or a
 fresh manual dispatch allows a new measurement. Existing open or closed

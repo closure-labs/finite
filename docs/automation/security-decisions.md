@@ -119,9 +119,9 @@ PR and merge-group required checks must execute trusted default-branch verificat
 Legacy audits provide monitoring while the old images remain published.
 The controller has no completion callback or periodic replay. Delayed
 callbacks that load current main skip all collection before obtaining App
-or registry credentials. Existing acceptance and revocation records still
-govern retained products. A fresh or worsened exposure without coverage
-blocks publication.
+or registry credentials. The existing acceptance and revocation records remain available.
+The [legacy publication paths](../ci-and-releases.md#vintage-and-native-scope)
+have been retired.
 
 ## Proposing a revocation
 

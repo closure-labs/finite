@@ -1,5 +1,11 @@
 # Two-image release coordinator integration
 
+**Historical reference.** The hosted Vintage coordinator and all recovery
+dispatches have been retired. Keep this record for interpreting existing
+evidence. Do not rerun a historical publisher. Use the
+[GNOME qualification and release procedure](ci-and-releases.md#finite-gnome-release-path)
+for maintained images.
+
 `scripts/ci/release-set.py prepare --payload payload.json --evidence evidence.json --output release-set.json`
 validates and prints the SHA-256 approval identity. There is deliberately no
 standalone execution CLI: a supplied digest is not proof of maintainer approval.
@@ -80,9 +86,8 @@ evidence outside the immutable release proposal envelope.
 
 ## Approved publication and recovery
 
-**Build Finite** routes its prepare, sign and publish jobs using the merged proposal’s
-canonical hash. For manual publication or recovery, dispatch **Build Finite** on
-main with `target=finite-vintage-pair` and the full hash in `proposal_hash`. Preparation reauthenticates that proposal,
+The former **Build Finite** workflow routed its prepare, sign and publish
+jobs using the merged proposal’s canonical hash. The historical protocol
 resolves exactly one initial packet reference from its originating bot PR body,
 fetches by OCI digest, checks the successful trusted release-set producer, and
 checks every approved product hash. The PR body is a discovery aid, never authority.

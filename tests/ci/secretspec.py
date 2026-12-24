@@ -139,7 +139,7 @@ class Manifest(unittest.TestCase):
         for path in (ROOT / '.github/workflows').glob('*.yml'):
             with self.subTest(workflow=path.name):
                 self.assertNotIn('secrets.MERGE_QUEUE_TOKEN', path.read_text())
-        for name in ('update-flake-lock', 'queue-dependabot'):
+        for name in ('queue-dependabot',):
             data = yaml.safe_load((ROOT / '.github/workflows' / (name + '.yml')).read_text())
             steps = [step for job in data['jobs'].values() for step in job['steps']]
             setups = [step for step in steps if step.get('uses') == '$/.github/actions/setup-nix'
@@ -149,29 +149,14 @@ class Manifest(unittest.TestCase):
                 mapping = next(step for step in steps if step.get('id') == 'queue-credentials')
                 self.assertEqual(mapping['env']['GITHUB_ACTIONS_MERGE_QUEUE_TOKEN'], pat)
                 self.assertEqual([step for step in steps if pat in json.dumps(step)], [mapping])
-        foundation = (ROOT / '.github/workflows/update-foundation.yml').read_text()
-        self.assertNotIn('MERGE_QUEUE_PAT', foundation)
-        self.assertNotIn('MERGE_QUEUE_TOKEN', foundation)
         dakota = (ROOT / '.github/workflows/update-bluefin.yml').read_text()
         self.assertNotIn('MERGE_QUEUE_PAT', dakota)
         self.assertNotIn('MERGE_QUEUE_TOKEN', dakota)
         self.assertFalse((ROOT / '.github/workflows/update-kernel.yml').exists())
         workflows = ROOT / '.github/workflows'
         publisher = yaml.safe_load((workflows / 'build.yml').read_text())
-        self.assertNotIn('MERGE_QUEUE_PAT', json.dumps(publisher.get('env', {})))
-        scoped = []
-        for job_name, job in publisher['jobs'].items():
-            for step in job.get('steps', []):
-                if pat in json.dumps(step):
-                    self.assertEqual(step['env']['RELEASE_PUBLISH_TOKEN'], pat)
-                    self.assertNotIn('COSIGN_PRIVATE_KEY', step['env'])
-                    scoped.append((job_name, step['run']))
-        self.assertEqual(len(scoped), 2)
-        for (job_name, command), phase in zip(scoped, ('stage-publication', 'commit-publication'), strict=True):
-            self.assertEqual(job_name, 'release-publish')
-            self.assertIn('execute-release-set.py ' + phase, command)
-        holders = [name for name, job in publisher['jobs'].items() if pat in json.dumps(job)]
-        self.assertEqual(holders, ['release-publish'])
+        self.assertNotIn('MERGE_QUEUE_PAT', json.dumps(publisher))
+        self.assertNotIn('RELEASE_PUBLISH_TOKEN', json.dumps(publisher))
 
     def test_default_devenv_profile_contains_no_signing_or_github_credentials(self):
         self.assertEqual(set(MANIFEST['profiles']['default']), PUBLIC_OPTIONS)
@@ -521,19 +506,20 @@ class LocalCache(unittest.TestCase):
 
 
 class UpdaterBoundaries(unittest.TestCase):
-    QUEUE_WORKFLOWS = ('update-flake-lock', 'queue-dependabot')
+    QUEUE_WORKFLOWS = ('queue-dependabot',)
     WORKFLOWS = (*QUEUE_WORKFLOWS, 'update-determinate-nix')
     GUARD = "github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main'"
     TOOL_NAMES = {
         'ci-update-locks': 'finite-update-locks', 'ci-lock-validate': 'finite-ci-validate-locks',
         'ci-source-update': 'finite-source-update',
-        'ci-trusted-update': 'finite-trusted-update', 'ci-queue-dependabot': 'finite-queue-dependabot',
+        'ci-foundation-update': 'finite-update-foundation', 'ci-queue-dependabot': 'finite-queue-dependabot',
         'ci-github-actions-secrets': 'finite-github-actions-secrets',
     }
 
     def workflow(self, name):
         document = yaml.safe_load((ROOT / '.github/workflows' / (name + '.yml')).read_text())
-        return document, next(iter(document['jobs'].values()))
+        job = document['jobs']['dakota-proposal'] if name == 'update-bluefin' else next(iter(document['jobs'].values()))
+        return document, job
 
     def test_native_bootc_updates_stay_local(self):
         workflows = ROOT / '.github/workflows'
@@ -589,23 +575,6 @@ class UpdaterBoundaries(unittest.TestCase):
                 first_credential = min(index for index, step in enumerate(steps) if 'secrets.' in json.dumps(step))
                 for step in steps[first_credential:]:
                     self.assertNotRegex(step.get('run', ''), r'\bnix (?:shell|build|develop|eval|run)\b')
-                if name == 'update-flake-lock':
-                    source = next(step for step in steps if step.get('id') == 'source')
-                    validate = next(step for step in steps if step.get('name') == 'Validate generated text')
-                    changed = "steps." + source['id'] + ".outputs.changed == 'true'"
-                    self.assertLess(steps.index(prepare), steps.index(source))
-                    self.assertLess(steps.index(source), steps.index(validate))
-                    self.assertLess(steps.index(validate), first_credential)
-                    self.assertEqual(validate['if'], changed)
-                    self.assertNotIn('image-tools', prepare['run'])
-                    self.assertNotIn('env', validate)
-                    self.assertEqual(validate['run'], 'python3 -I scripts/ci/repository-check.py --text-only')
-                    lock_validation = next(step for step in steps if step.get('name') == 'Validate synchronized locks')
-                    self.assertEqual(lock_validation['if'], changed)
-                    self.assertIn('steps.updater-tools.outputs.validate', lock_validation['env']['VALIDATE_TOOL'])
-                    self.assertLess(steps.index(lock_validation), first_credential)
-                    self.assertIn("steps.update.outputs.pull-request-number != ''", mapping['if'])
-                    self.assertIn("steps.update.outputs.pull-request-operation != 'closed'", mapping['if'])
                 # No always()/failure() escape: public validation failure skips mapping.
                 self.assertNotIn('always(', mapping.get('if', ''))
                 self.assertNotIn('failure(', mapping.get('if', ''))
@@ -633,12 +602,12 @@ class UpdaterBoundaries(unittest.TestCase):
             result = subprocess.run(['bash', '-euo', 'pipefail', '-c', step['run']],
                 cwd=directory, env={**os.environ, 'RUNNER_TEMP': str(directory),
                      'PATH': str(directory) + os.pathsep + os.environ['PATH'],
-                     'GITHUB_OUTPUT': str(output), 'FIXTURE_NAMES': json.dumps(self.TOOL_NAMES), 'FIXTURE_MODE': mode},
+                     'GITHUB_OUTPUT': str(output), 'FIXTURE_NAMES': json.dumps(self.TOOL_NAMES), 'FOUNDATION': 'true', 'LOCKS': 'true', 'FIXTURE_MODE': mode},
                 capture_output=True, text=True, timeout=30)
             return result, output.read_text() if output.exists() else ''
 
     def test_only_valid_immutable_tool_paths_are_exported_and_failures_stop_preparation(self):
-        for name in self.WORKFLOWS:
+        for name in (*self.WORKFLOWS, 'update-bluefin'):
             for mode in ('valid', 'failed-build', 'relative', 'empty', 'multiple', 'wrong-package'):
                 with self.subTest(workflow=name, mode=mode):
                     result, output = self.run_preparation(name, mode)
@@ -647,7 +616,7 @@ class UpdaterBoundaries(unittest.TestCase):
                         values = dict(line.split('=', 1) for line in output.splitlines())
                         expected = {
                             'queue-dependabot': {'queue', 'mapper'},
-                            'update-flake-lock': {'update', 'queue', 'mapper', 'validate'},
+                            'update-bluefin': {'update', 'foundation', 'validate'},
                             'update-determinate-nix': {'update'},
                         }[name]
                         self.assertEqual(set(values), expected)
