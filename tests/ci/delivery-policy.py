@@ -50,6 +50,15 @@ class DeliveryPolicy(unittest.TestCase):
                     self.assertRegex(action, r'@[0-9a-f]{40}$')
                     self.assertTrue(action_allowed(action, selected), action)
 
+    def test_upstream_worker_and_checkout_share_one_reviewed_revision(self):
+        caller = workflow('upstream-watch')['jobs']['watch']
+        path = 'closure-labs/.github/.github/workflows/upstream-worker.yml'
+        revision = caller['with']['revision']
+        self.assertRegex(revision, r'^[0-9a-f]{40}$')
+        self.assertEqual(caller['uses'], f'{path}@{revision}')
+        selected = json.loads((ROOT / 'automation/github/repository-security.json').read_text())['actions']['selected_actions']
+        self.assertFalse(action_allowed(path.replace('upstream-worker', 'other') + '@' + revision, selected))
+
     def test_selected_patterns_name_one_repository_and_still_require_full_sha(self):
         policy = json.loads((ROOT / 'automation/github/repository-security.json').read_text())['actions']
         selected = policy['selected_actions']

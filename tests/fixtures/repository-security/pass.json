@@ -8,6 +8,7 @@
         "DeterminateSystems/determinate-nix-action@*",
         "DeterminateSystems/nix-installer-action@*",
         "actions/checkout@*",
+        "closure-labs/.github/.github/workflows/upstream-worker.yml@*",
         "docker/setup-buildx-action@*",
         "github/codeql-action/*@*",
         "hastd/free-disk-space@*",
