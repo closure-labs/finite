@@ -78,6 +78,12 @@ The publisher rechecks upstream status before writing anything.
 
 ## Cutover and rollback
 
+Before the first scheduled run, reconcile the repository's live Actions
+allowlist with `automation/github/repository-security.json`. The only new
+entry is `closure-labs/.github/.github/workflows/upstream-worker.yml@*`.
+The caller and the control checkout must use the same full commit SHA.
+Keep verified-publisher bypass disabled.
+
 Keep both local schedules during seven consecutive days of shadow runs.
 Compare the Dakota issue, build and installer observations every day and
 compare the legacy conditions and release version on at least one weekly
