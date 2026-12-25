@@ -11,7 +11,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/ci'))
 import dakota_delivery as delivery
-import dakota_hardware as hardware
+from decision_controller import authority
 import dakota_security as security
 
 TAG = 'v2026.12.24.1'
@@ -72,39 +72,71 @@ class Delivery(unittest.TestCase):
                 delivery.dispatch(self.client, name, ids, tag)
         self.assertEqual(self.client.api.call_count, 1)
 
-    def test_manual_retry_rejects_ambiguous_or_missing_selectors_before_network_access(self):
+    def test_manual_retry_requires_exact_pr_before_network_access(self):
         environment = dict(GITHUB_SHA=REVISION, GITHUB_REF_PROTECTED='true', GITHUB_REF='refs/heads/main',
                            GITHUB_WORKFLOW_REF=f'{delivery.REPOSITORY}/.github/workflows/finite-delivery.yml@refs/heads/main',
                            GITHUB_EVENT_NAME='workflow_dispatch')
         with (patch.dict(os.environ, environment), patch.object(sys, 'argv', ['delivery', 'start']),
               patch.object(delivery, 'plan', return_value=(IDS, RC)) as plan,
               patch.object(delivery, 'dispatch') as dispatch):
-            for pr, tag in [('', ''), ('0', ''), ('30', RC), ('3.1', ''), ('1' * 21, '')]:
-                with patch.dict(os.environ, QUALIFICATION_PR=pr, RELEASE_TAG=tag), self.assertRaisesRegex(
-                        ValueError, 'exactly one'):
+            for pr in ('', '0', '3.1', '1' * 21, RC):
+                with patch.dict(os.environ, QUALIFICATION_PR=pr), self.assertRaisesRegex(ValueError, 'exact merged'):
                     delivery.main()
             plan.assert_not_called()
             dispatch.assert_not_called()
-            with patch.dict(os.environ, QUALIFICATION_PR='30', RELEASE_TAG=''):
+            with patch.dict(os.environ, QUALIFICATION_PR='30'):
                 delivery.main()
             self.assertEqual(plan.call_args.args[1:], (REVISION, 30))
             self.assertEqual(dispatch.call_args.args[1:], ('dakota-native-origin.yml', IDS, RC))
 
-    def test_physical_pass_selects_the_same_producer_once(self):
+    def test_audited_rc_selects_the_same_producer_once(self):
         self.latest.side_effect = [None, (1, RC, 32), (2, TAG, 33)]
         self.previous.return_value = FIRST
-        with patch.object(hardware, 'verify_pass', return_value=FIRST) as verified:
-            self.assertEqual(delivery.signoff(self.client, RC), (IDS, TAG))
-            with self.assertRaises(ValueError):
-                delivery.signoff(self.client, RC)
-            verified.assert_called_once_with(self.client, RC)
-
-    def test_unrelated_comment_never_requests_promotion(self):
-        event = dict(action='created', repository=dict(full_name=delivery.REPOSITORY, id=delivery.candidate.REPOSITORY_ID),
-                     issue=dict(user=hardware.BOT, url='issue'), comment=dict(user=dict(type='User'), body='pass'))
+        self.assertEqual(delivery.promote(self.client, RC, 32), (IDS, TAG))
         with self.assertRaises(ValueError):
-            delivery.hardware_event(self.client, event)
-        self.client.api.assert_not_called()
+            delivery.promote(self.client, RC, 32)
+        self.latest.side_effect = [None, (1, RC, 33)]
+        with self.assertRaisesRegex(ValueError, 'Superseded'):
+            delivery.promote(self.client, RC, 32)
+        with self.assertRaises(ValueError):
+            delivery.promote(self.client, TAG, 33)
+
+    def test_promotion_dispatches_only_with_fresh_exact_inspection(self):
+        self.latest.side_effect = lambda _, channel, **kwargs: (1, RC, 32) if channel == 'rc' else None
+        self.previous.return_value = FIRST
+        deadline = datetime.now(timezone.utc) + timedelta(hours=1)
+        with (patch.dict(os.environ, RELEASE_TAG=RC, RELEASE_ID='32', RC_AUDIT='772:2',
+                         INSPECTION_EXPIRES_AT=deadline.isoformat()),
+              patch.object(delivery, 'GitHubClient', return_value=self.client),
+              patch.object(delivery.attestation, 'protected_dispatch') as protected,
+              patch.object(sys, 'argv', ['delivery', 'promote'])):
+            for invalid in (dict(RC_AUDIT=''), dict(RC_AUDIT='772:0'), dict(RC_AUDIT='772:2:3'),
+                            dict(INSPECTION_EXPIRES_AT='2020-12-31T23:59:59Z'), dict(RELEASE_ID='42')):
+                with patch.dict(os.environ, invalid), self.assertRaises(ValueError):
+                    delivery.main()
+            self.client.api.assert_not_called()
+            delivery.main()
+            protected.assert_called_with()
+            self.client.api.assert_called_once_with('actions/workflows/dakota-iso-reconciliation.yml/dispatches',
+                'POST', {'ref': 'main', 'inputs': {**delivery.inputs(IDS, TAG), 'operation': 'publish', 'rc_audit': '772:2'}})
+
+    def test_manual_promotion_recovery_inspects_the_exact_rc_again(self):
+        temp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.latest.return_value = (1, RC, 32)
+        expiry = datetime.now(timezone.utc) + timedelta(hours=1)
+        with (patch.dict(os.environ, RELEASE_TAG=RC, RELEASE_ID='', RUNNER_TEMP=str(temp),
+                         GITHUB_OUTPUT=str(temp / 'output'), GITHUB_STEP_SUMMARY=str(temp / 'summary')),
+              patch.object(delivery, 'GitHubClient', return_value=self.client),
+              patch.object(delivery.attestation, 'protected_dispatch'),
+              patch.object(delivery, 'inspect', return_value=('OK', expiry.isoformat())) as inspect,
+              patch.object(sys, 'argv', ['delivery', 'inspect'])):
+            with patch.dict(os.environ, RELEASE_TAG=TAG), self.assertRaisesRegex(ValueError, 'recovery'):
+                delivery.main()
+            delivery.main()
+        inspect.assert_called_once_with(self.client, RC, 32, temp)
+        self.assertEqual((temp / 'output').read_text().splitlines(),
+                         [f'tag={RC}', 'release_id=32', f'expires_at={expiry.isoformat()}',
+                          f'expiry_epoch={int(expiry.timestamp())}'])
 
     def test_public_audit_requires_exact_latest_id_and_fresh_security_gate(self):
         self.latest.return_value = (1, RC, 32)
@@ -130,7 +162,7 @@ class Delivery(unittest.TestCase):
         reader = Mock(env={})
         reader.api.return_value = dict(PULL, head={'sha': 'b' * 40})
         publication = dict(CURRENT, sourceRevision='b' * 40)
-        with patch.object(hardware.authority, 'approval') as approval:
+        with patch.object(authority, 'approval') as approval:
             approval.return_value = {'submitted_at': '2026-12-24T01:10:59Z'}
             delivery.attestation.current_approval(reader, publication)
             self.assertEqual(approval.call_args.args[1:], (delivery.REPOSITORY, 30, 'b' * 40))
@@ -211,6 +243,14 @@ class Delivery(unittest.TestCase):
                 with (patch.object(sys, 'argv', argv + [RC]), patch.dict(os.environ, invalid),
                       self.assertRaisesRegex(ValueError, 'exact qualification')):
                     attestation.main()
+            # Supplying the exact RC's inputs by hand cannot replace the inspection.
+            self.latest.side_effect = [None, (1, RC, 32)]
+            self.previous.return_value = FIRST
+            with (patch.object(sys, 'argv', argv + [TAG]), patch.dict(os.environ, RC_AUDIT=''),
+                  self.assertRaisesRegex(ValueError, 'exact RC audit')):
+                attestation.main()
+            self.latest.side_effect = None
+            self.latest.return_value = (2, TAG, 33)
             scan.assert_not_called()
             with patch.object(sys, 'argv', argv + [RC]), self.assertRaisesRegex(ValueError, 'blocked'):
                 attestation.main()
@@ -235,7 +275,15 @@ class Delivery(unittest.TestCase):
         self.assertEqual(jobs['inspect']['permissions'], {'contents': 'read', 'attestations': 'read'})
         self.assertEqual(jobs['inspect']['needs'], 'publish')
         self.assertEqual(jobs['activate']['needs'], ['publish', 'inspect'])
-        self.assertEqual(jobs['hardware']['needs'], 'inspect')
+        self.assertEqual(jobs['promote']['needs'], 'inspect')
+        self.assertEqual(jobs['publish']['env']['RC_AUDIT'], '${{ inputs.rc_audit }}')
+        self.assertEqual(jobs['inspect']['outputs']['rc_audit'], '${{ github.run_id }}:${{ github.run_attempt }}')
+        upload = jobs['inspect']['steps'][-1]
+        self.assertEqual(upload['with']['name'],
+                         'finite-public-${{ github.run_id }}-${{ github.run_attempt }}-${{ steps.inspected.outputs.tag }}-'
+                         '${{ steps.inspected.outputs.release_id }}-${{ steps.inspected.outputs.expiry_epoch }}')
+        self.assertEqual(jobs['promote']['steps'][-1]['env']['RC_AUDIT'], '${{ needs.inspect.outputs.rc_audit }}')
+        self.assertIn('needs.inspect.outputs.expires_at', str(jobs['promote']))
         steps = jobs['publish']['steps']
         staged, = [step for step in steps if step.get('id') == 'staged']
         self.assertIn('dakota_release_attestation.py stage', staged['run'])
@@ -248,7 +296,11 @@ class Delivery(unittest.TestCase):
         self.assertTrue(origin[True]['workflow_dispatch']['inputs']['release_tag']['required'])
         self.assertNotIn('setup-nix', str(origin['jobs']['qualify']))
         self.assertIn('github.ref_protected', jobs['revoke']['if'])
-        start = workflow('finite-delivery')['jobs']['start']
+        coordinator = workflow('finite-delivery')
+        self.assertEqual(set(coordinator[True]), {'push', 'workflow_dispatch'})
+        self.assertEqual(set(coordinator['jobs']), {'start'})
+        self.assertTrue(coordinator[True]['workflow_dispatch']['inputs']['qualification_pr']['required'])
+        start = coordinator['jobs']['start']
         self.assertNotIn('secrets.', str(start))
         self.assertNotIn('packages', start['permissions'])
 

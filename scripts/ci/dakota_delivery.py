@@ -82,8 +82,12 @@ def inputs(ids, tag):
                 qualification_pr=str(ids[2]), release_tag=tag)
 
 
-def dispatch(client, workflow, ids, tag):
+def dispatch(client, workflow, ids, tag, *, rc_audit=None):
     payload = inputs(ids, tag)
+    if rc_audit is not None:
+        require(workflow == 'dakota-iso-reconciliation.yml' and transport.release_channel(tag) == 'stable'
+                and matches(r'[1-9][0-9]{0,19}:[1-9][0-9]{0,2}', rc_audit), 'Invalid RC audit identity')
+        payload['rc_audit'] = rc_audit
     if workflow == 'dakota-iso-reconciliation.yml':
         payload['operation'] = 'publish'
     else:
@@ -115,30 +119,10 @@ def inspect(client, tag, release_id, temp):
     return note, result['expiresAt']
 
 
-def hardware_event(client, event):
-    import dakota_hardware as hardware
-
-    issue, comment = event['issue'], event['comment']
-    require(event['action'] == 'created' and candidate.repository(event['repository'])
-            and 'pull_request' not in issue and comment['user']['type'] == 'User'
-            and issue['user']['id'] == hardware.BOT['id'], 'Unexpected hardware issue event')
-    fields = comment['body'].split()
-    require(len(fields) == 5 and fields[:2] == ['/decider', 'hardware-pass'], 'Invalid hardware command')
-    tag = fields[2]
-    publication, published = hardware.candidate(client, tag)
-    hardware.validate_issue(issue, hardware.ticket(publication), published)
-    require(comment['body'] == hardware.command(publication, 'pass')
-            and comment['issue_url'] == issue['url'], 'Wrong hardware comment or issue identity')
-    return tag
-
-
-def signoff(client, tag):
-    import dakota_hardware as hardware
-
+def promote(client, tag, release_id):
     require(transport.release_channel(tag) == 'rc' and not audit.latest_pilot(client, 'stable', allow_missing=True),
-            'Only a first cutover can use physical signoff')
-    receipt = hardware.verify_pass(client, tag)
-    require(checked_publication(client, tag, receipt['releaseId']) == receipt, 'Superseded hardware decision')
+            'Only the first stable release can be promoted from an RC')
+    receipt = checked_publication(client, tag, release_id)
     return producer(receipt), tag.removesuffix('-rc.1')
 
 
@@ -200,37 +184,25 @@ def activate(client, reader, tag, release_id, revision, work):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('start', 'publish', 'signoff', 'inspect', 'activate'))
+    parser.add_argument('command', choices=('start', 'publish', 'promote', 'inspect', 'activate'))
     cmd = parser.parse_args().command
     token = os.environ.pop('FINITE_DAKOTA_SETTINGS_TOKEN', '')
     client = GitHubClient(REPOSITORY)
     tag = os.environ.get('RELEASE_TAG', '')
-    if cmd in ('start', 'signoff'):
+    if cmd == 'start':
         revision = os.environ['GITHUB_SHA']
         require(os.environ['GITHUB_WORKFLOW_REF'] == f'{REPOSITORY}/.github/workflows/finite-delivery.yml@refs/heads/main'
                 and os.environ['GITHUB_REF_PROTECTED'] == 'true' and os.environ['GITHUB_REF'] == 'refs/heads/main'
-                and os.environ['GITHUB_EVENT_NAME'] in ('push', 'workflow_dispatch', 'issue_comment')
+                and os.environ['GITHUB_EVENT_NAME'] in ('push', 'workflow_dispatch')
                 and matches(candidate.COMMIT, revision), 'Delivery requires protected main')
-        if cmd == 'start':
-            require(os.environ['GITHUB_EVENT_NAME'] in ('push', 'workflow_dispatch'), 'Unexpected delivery event')
-            pr = None
-            if os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch':
-                raw = os.environ.get('QUALIFICATION_PR', '')
-                require(not tag and matches(r'[1-9][0-9]{0,19}', raw),
-                        'Retry requires exactly one merged qualification PR number or accepted RC tag')
-                pr = int(raw)
-            planned = plan(client, revision, pr)
-            if planned:
-                dispatch(client, 'dakota-native-origin.yml', *planned)
-        else:
-            require(os.environ['GITHUB_EVENT_NAME'] in ('workflow_dispatch', 'issue_comment'), 'Hardware event required')
-            with tempfile.TemporaryDirectory() as home:
-                policy = GitHubClient(REPOSITORY)
-                policy.environment = attestation.PolicyReader(token, home).env
-                if os.environ['GITHUB_EVENT_NAME'] == 'issue_comment':
-                    event = candidate.object_json(Path(os.environ['GITHUB_EVENT_PATH']).read_bytes())
-                    tag = hardware_event(policy, event)
-                dispatch(client, 'dakota-iso-reconciliation.yml', *signoff(policy, tag))
+        pr = None
+        if os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch':
+            raw = os.environ.get('QUALIFICATION_PR', '')
+            require(matches(r'[1-9][0-9]{0,19}', raw), 'Retry requires an exact merged qualification PR number')
+            pr = int(raw)
+        planned = plan(client, revision, pr)
+        if planned:
+            dispatch(client, 'dakota-native-origin.yml', *planned)
     elif cmd == 'publish':
         origin.protected_revision()
         ids = tuple(int(os.environ['QUALIFICATION_' + key]) for key in ('RUN', 'ATTEMPT', 'PR'))
@@ -250,6 +222,11 @@ def main():
                 print(f'tag={tag}', file=output)
                 print(f'release_id={release_id}', file=output)
                 print(f'expires_at={expires}', file=output)
+                print(f'expiry_epoch={int(datetime.fromisoformat(expires).timestamp())}', file=output)
+        elif cmd == 'promote':
+            ids, stable = promote(client, tag, int(os.environ['RELEASE_ID']))
+            security.require_fresh_decision(os.environ['INSPECTION_EXPIRES_AT'])
+            dispatch(client, 'dakota-iso-reconciliation.yml', ids, stable, rc_audit=os.environ['RC_AUDIT'])
         else:
             with tempfile.TemporaryDirectory() as directory:
                 reader = attestation.PolicyReader(token, directory)

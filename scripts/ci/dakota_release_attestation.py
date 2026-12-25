@@ -1,5 +1,6 @@
 """Attest and authenticate the exact Finite GNOME release receipt."""
 import argparse
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -11,7 +12,7 @@ import tempfile
 
 from dakota_release_transport import (CANDIDATE_KEYS, FINITE_ASSET, FINITE_IMAGE, PUBLICATION_ASSET, TAG, finalize,
                                       finite_candidate, live_publication, publication_asset, publication_bytes,
-                                      publish, validate_publication, version)
+                                      publish, release_channel, validate_publication, version)
 import dakota_security as security
 from github_api import get_json
 from release_set import GitHubClient
@@ -144,9 +145,57 @@ def current_approval(reader, publication):
         raise ValueError('The current Finite approval does not cover this merged candidate')
 
 
+def first_rc(client, tag, rc):
+    if not rc or rc[1] != tag + '-rc.1':
+        raise ValueError('First stable requires its own latest public RC')
+    return previous_release(client, rc)
+
+
+def verify_rc_audit(client, receipt):
+    """Bind the public inventory to a successful inspection of this exact immutable RC."""
+    import dakota_release_candidate as candidate
+
+    ref = os.environ.get('RC_AUDIT', '')
+    if not re.fullmatch(r'[1-9][0-9]{0,19}:[1-9][0-9]{0,2}', ref):
+        raise ValueError('First stable requires an exact RC audit run and attempt')
+    # protected_dispatch authenticates the checkout. verify_producer separately
+    # checks its ancestry and unchanged qualification inputs against live main.
+    revision = os.environ['GITHUB_SHA']
+    run, attempt = map(int, ref.split(':'))
+    path = f'actions/runs/{run}/attempts/{attempt}'
+    candidate.verify_native_run(client.api(path), run, attempt, WORKFLOW, 'workflow_dispatch', revision, 'main')
+    jobs = candidate.inventory(client, path + '/jobs', 'jobs')
+    job = candidate.native_job(jobs, 'inspect', run, attempt, revision)
+    checked = candidate.step_window(job, 'Verify the exact public ISO, signed origin and both inventories')
+    uploaded = candidate.step_window(job, 'Retain the verified public inventory')
+    if checked[1] > uploaded[0]:
+        raise ValueError('RC inventory uploaded before inspection finished')
+
+    # Only the trusted inspect job emits this name, after the full public audit.
+    prefix = f"finite-public-{run}-{attempt}-{receipt['tag']}-{receipt['releaseId']}-"
+    artifacts = candidate.inventory(client, f'actions/runs/{run}/artifacts', 'artifacts')
+    artifact = candidate.selected(artifacts, lambda item: candidate.matches(
+        re.escape(prefix) + r'[0-9]{10}', item.get('name')), 'RC audit inventory')
+    origin = candidate.Origin(run, attempt, receipt['qualificationPr'], revision, 'main', receipt['qualificationMerge'])
+    candidate.native_artifact(artifacts, origin, artifact['name'], uploaded, 4 * security.MAX_FILE)
+    deadline = datetime.fromtimestamp(int(artifact['name'].removeprefix(prefix)), timezone.utc)
+    security.require_fresh_decision(deadline.isoformat())
+
+
+def check_first_stable(client, tag, ids):
+    """Reject a direct or obsolete first-stable dispatch before reserving any draft."""
+    import dakota_published_audit as audit
+
+    if release_channel(tag) != 'stable' or audit.latest_pilot(client, 'stable', allow_missing=True):
+        return
+    receipt = first_rc(client, tag, audit.latest_pilot(client, 'rc', allow_missing=True))
+    if (receipt['producerRun'], receipt['producerAttempt'], receipt['qualificationPr']) != ids:
+        raise ValueError('First stable qualification differs from the attested RC')
+    verify_rc_audit(client, receipt)
+
+
 def promotion_authority(client, reader, publication, *, activating=False):
     """Never infer first-cutover authority from a missing or inaccessible release."""
-    import dakota_hardware as hardware
     import dakota_published_audit as audit
     import dakota_release_candidate as candidate
 
@@ -166,17 +215,16 @@ def promotion_authority(client, reader, publication, *, activating=False):
             raise ValueError('Finite publication must advance the RC version')
         return
     if stable is None:
-        if not rc or rc[1] != tag + '-rc.1':
-            raise ValueError('First stable requires its own latest public RC')
-        verified = hardware.verify_pass(client, rc[1])
+        verified = first_rc(client, tag, rc)
 
         def assets(receipt):
             return [(item['name'], item['size'], item['sha256']) for item in receipt['assets']]
 
-        if (verified['releaseId'] != rc[2] or verified['tag'] != rc[1]
-                or any(verified[key] != publication[key] for key in CANDIDATE_KEYS | {'nativeImage', 'compatibility'})
+        if (any(verified[key] != publication[key] for key in CANDIDATE_KEYS | {'nativeImage', 'compatibility'})
                 or assets(verified) != assets(publication)):
-            raise ValueError('Stable ISO, qualification or asset bytes differ from the hardware-tested RC')
+            raise ValueError('Stable ISO, qualification or asset bytes differ from the attested RC')
+        if not activating:
+            verify_rc_audit(reader, verified)
     else:
         previous = previous_release(client, stable)
         if (previous.get('schema') != 3 or previous.get('channel') != 'stable'
@@ -259,6 +307,7 @@ def main():
         require(all(matches(r'[1-9][0-9]{0,19}', value) for value in ids) and len(ids[1]) <= 3,
                 'Expected an exact qualification run, attempt and merged PR')
         run, attempt, pr = map(int, ids)
+        check_first_stable(client, args.tag, (run, attempt, pr))
         publisher = {'publisherRun': int(os.environ['GITHUB_RUN_ID']),
                      'publisherAttempt': int(os.environ['GITHUB_RUN_ATTEMPT']), 'publisherRevision': revision}
         with tempfile.TemporaryDirectory(prefix='finite-release-', dir=args.receipt.parent) as directory:

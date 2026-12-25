@@ -1,8 +1,11 @@
 # Finite release operations
 
 Finite publishes numbered parts of `finite.iso` and an attested
-`finite-publication.json` under a CalVer tag. The first stable release
-requires a fresh installation and a physical test of its exact RC.
+`finite-publication.json` under a CalVer tag. After the reviewed qualification
+merges, a successful public audit of the first release candidate (RC)
+automatically triggers stable publication. Stable activation requires a
+second audit of the published stable release.
+[Hardware checks](dakota-physical-pilot.md#record-the-result) are optional.
 
 ## Release a reviewed candidate
 
@@ -38,18 +41,23 @@ requires a fresh installation and a physical test of its exact RC.
    downloads all public parts, checks the ISO and provider receipts,
    verifies the signed upstream inventory and scans the deployed image.
    Unresolved critical or known-exploited findings stop promotion.
-5. For the first release, use the [physical checklist](dakota-physical-pilot.md#record-the-result)
-   in the issue opened for the exact `vYYYY.MM.DD.N-rc.1` prerelease. The
-   eligible tester posts the prescribed pass or fail line as an unedited
-   comment. A pass triggers fresh verification of the same ISO and origin.
-   The stable release drops the RC suffix and must contain identical payloads.
-6. For later releases the signed previous stable and new qualification must
-   prove a direct compatible hop, including forward boot and rollback in
-   both installed guests. A matching image can also receive installer-only
-   changes. A new boot trust or importer identity needs separate review.
-   After public verification, activation rechecks the approval and the
-   inspection deadline, moves `ghcr.io/closure-labs/finite:stable` by digest,
-   verifies anonymous access and updates GitHub Latest last.
+5. For the first release, `promote` requests stable publication of the
+   latest public `vYYYY.MM.DD.N-rc.1` and passes the inspection run ID
+   and attempt as `rc_audit`. The stable publisher checks that the protected
+   `inspect` job succeeded at the publisher's exact revision. It verifies
+   the identity and expiry of the corresponding inventory artifact,
+   `finite-public-<run>-<attempt>-<tag>-<release-id>-<expiry-epoch>`.
+   It drops the `-rc.1` suffix and requires the same qualification run,
+   attempt, PR, signed image, ISO and asset digests.
+6. Later releases go directly to stable publication. The signed previous
+   stable and new qualification must prove a direct compatible update,
+   including forward boot and rollback in both installed guests. A matching
+   image can also receive installer-only changes. A new boot trust or
+   importer identity needs separate review.
+7. For every stable release, `inspect` independently checks the public
+   stable assets and origin. Only then does `activate` recheck the approval
+   and inspection deadline, move `ghcr.io/closure-labs/finite:stable` by
+   digest, verify anonymous access and update GitHub Latest last.
 
 ## Verify the release tag
 
@@ -72,9 +80,12 @@ Keep the raw ISO, installer metadata, provider receipts, qualification and
 security evidence available for publication. They expire seven days after
 their respective uploads.
 
-- For a partial draft or transient API failure, use **Re-run failed jobs**
-  on the same publication. A retry can recover a stable alias move followed
-  by a failed Latest update.
+- For a partial draft, confirm the tag, publisher revision and reservation
+  belong to the original run. Use **Re-run failed jobs** on that publication.
+  An unrelated later merge can leave the original run eligible if the
+  revision remains an ancestor of `main` and the qualification inputs still
+  match. A retry can also recover a stable alias move followed by a failed
+  Latest update.
 - If the inspection expires while activation waits, re-run the **inspect**
   job and its dependents. The deadline is the earliest expiry of the scan,
   its database or feeds, and reviewed security dispositions. Re-running
@@ -83,22 +94,26 @@ their respective uploads.
   decision or a changed predecessor. Requalify changed inputs, including a
   renewed security disposition, on a fresh head.
 
-Use the following only for missed events. Give the coordinator one selector.
-It reads live GitHub records and can never replace an approval or a test.
+If the protected merge did not start delivery, give the coordinator the
+merged qualification PR number. It reads live GitHub records and rechecks
+the qualification.
 
 ```bash
 gh workflow run finite-delivery.yml --ref main -f qualification_pr="$merged_pr"
 ```
 
-After an eligible hardware pass, recover the first promotion with the exact RC.
+If the first public RC still awaits promotion, check for an existing stable
+draft or tag first. Stop on a conflicting reservation. When the RC audit
+has expired or `main` advanced between inspection and dispatch, a new stable
+publisher needs a fresh inspection at its own SHA. Set `verified_rc` to the
+exact public RC tag and repeat the audit on protected `main`. The workflow
+supplies the qualification identifiers and `rc_audit` automatically after
+inspection succeeds.
 
 ```bash
-gh workflow run finite-delivery.yml --ref main -f release_tag="$verified_rc"
+gh workflow run dakota-iso-reconciliation.yml --ref main \
+  -f operation=promote -f release_tag="$verified_rc"
 ```
-
-Wait for a scheduled inventory of the active, published replacement before
-withdrawing any historical release or registry reference. Manual inspection
-and historical pilot scans cannot satisfy that requirement.
 
 ## Maintain installed systems and retire old media
 
@@ -108,5 +123,6 @@ receipt and stage only the verified direct successor by digest.
 
 Use the [legacy inventory procedure](legacy-withdrawal.md) to check release
 IDs and shared registry tags. The report cannot authorize removal. Keep the
-legacy media available until the hardware pass, public stable verification
-and scheduled inventory all cover the same replacement.
+legacy media available until the public stable verification and a scheduled
+inventory cover the same active replacement. Manual inspections and
+historical pilot scans cannot satisfy the inventory requirement.

@@ -128,7 +128,7 @@ def release_tag(candidate):
 def asset_names(size, *, schema=2):
     iso = FINITE_ISO if schema == PUBLICATION_SCHEMA else ISO
     parts = tuple(f'{iso}.part{index:02}' for index in range((size + PART_BYTES - 1) // PART_BYTES))
-    # Hardware reviews and revocations still verify the original immutable
+    # Withdrawals verify the original immutable
     # inventory for releases that predate the embedded Nix payload.
     legacy = ('nix-provisioning.tar.gz',) if schema == 1 else ()
     return parts, sorted((*parts, *SUPPORT_ASSETS, *legacy))

@@ -74,7 +74,7 @@ class Inventory(unittest.TestCase):
         self.assertEqual(result['status'], 'held')
         self.assertIs(result['authorizesWithdrawal'], False)
         self.assertTrue(all(any(term in check for check in result['independentChecksRequired'])
-                            for term in ('hardware', 'stable', 'latest', 'scheduled', 'administrator')))
+                            for term in ('public-audit', 'stable', 'latest', 'scheduled', 'administrator')))
         return result
 
     def test_exact_release_id_tag_and_draft_preserved_while_latest_is_held(self):

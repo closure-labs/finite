@@ -2,23 +2,18 @@ name: Deliver reviewed Finite
 on:
   push:
     branches: [main]
-  issue_comment: # zizmor: ignore[dangerous-triggers] Trusted default branch only. No issue or PR code is checked out.
-    types: [created]
   workflow_dispatch:
     inputs:
       qualification_pr:
         description: Retry an exact merged Finite qualification
         type: string
-      release_tag:
-        description: Retry promotion of a physically accepted RC
-        type: string
+        required: true
 permissions: {}
 jobs:
   start:
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.ref_protected &&
-      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' &&
-      (inputs.qualification_pr != '' || inputs.release_tag == '')))
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -38,48 +33,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           QUALIFICATION_PR: ${{ inputs.qualification_pr }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
         run: python3 scripts/ci/dakota_delivery.py start
-  signoff:
-    if: >-
-      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.ref_protected &&
-      ((github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && inputs.qualification_pr == '') ||
-      (github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
-      github.event.issue.user.id == 41898282 && github.event.comment.user.type == 'User' &&
-      startsWith(github.event.comment.body, '/decider hardware-pass v') &&
-      startsWith(github.event.issue.title, 'Check Finite cutover hardware for v')))
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      actions: write
-      contents: read
-      attestations: read
-    steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
-        with:
-          egress-policy: audit
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: $/.github/actions/setup-nix
-        with:
-          credential-resolver: 'true'
-      - name: Mint read-only release policy and qualification token
-        uses: $/.github/actions/review-app-token
-        id: policy-token
-        with:
-          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
-          private-key: ${{ secrets.DECIDER_KEY }}
-          reason: Verify the current hardware reviewer and exact RC
-          permissions: |
-            administration: read
-            contents: read
-            issues: read
-            members: read
-      - name: Verify hardware approval against the exact immutable public RC
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FINITE_DAKOTA_ATTESTATION_TOKEN: ${{ github.token }}
-          FINITE_DAKOTA_SETTINGS_TOKEN: ${{ steps.policy-token.outputs.token }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
-        run: nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_delivery.py signoff

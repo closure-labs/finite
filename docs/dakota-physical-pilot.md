@@ -1,4 +1,4 @@
-# Finite hardware qualification
+# Finite installation and optional hardware checks
 
 The Finite ISO includes **Determinate Nix, community Nix and Foundation**.
 The first installed boot sets up the selected Nix provider and Foundation
@@ -7,8 +7,8 @@ tools offline. Each regular account gets an editable Home Manager flake.
 the packages for your desktop. The verified ISO is the only installation
 media you need.
 
-Use a spare x86-64-v3 UEFI machine with TPM 2.0, a blank test disk, and trusted
-rescue media. Use only the exact Finite RC linked from the hardware issue.
+Use an x86-64-v3 UEFI machine with TPM 2.0, a blank disk and trusted
+rescue media. For optional hardware tests, use a spare machine.
 [Download and verify the image](#download-verify-and-install-dakota) before
 booting it. Moving from a previous installer, Vintage or Native requires
 [a clean installation from the ISO](gnome-transition.md). Back up the target
@@ -57,19 +57,22 @@ review. The publisher independently verifies the full ISO bytes.
 Opening a draft on a different qualification branch leaves a merged
 candidate eligible. Before merging changes to
 [qualification inputs](../scripts/ci/dakota_release_candidate.py#L36-L48),
-finish both publication steps for any candidate you still intend to publish.
+finish stable activation for any candidate you still intend to publish.
 Even a retry checks those inputs against the reviewed head, the publisher
 checkout and current protected `main`. Unrelated merges can proceed.
 
 The qualification workflow retains the ISO and evidence for seven days
-from each upload. Allow time for the physical test and stable publication
+from each upload. Allow time for the public audits and stable publication
 before the earliest required artifact expires. The security archive can
 expire hours before the ISO. Expired evidence requires fresh qualification.
-After merge, [automatic delivery](finite-delivery.md) signs the candidate,
-authenticates the release and verifies all public installer bytes.
-The verified first RC opens one hardware issue. Recover a missing issue
-with `operation=hardware` on protected `main` and the exact RC tag.
-The workflow repeats the public checks before opening the issue.
+After merge, [automatic delivery](finite-delivery.md) signs the candidate.
+The installer metadata archive excludes the ISO. The publisher verifies
+the separate raw ISO against the prepared byte count and SHA-256 before
+publishing its numbered parts. A read-only job verifies every public part
+and scans the signed image. For the first release, that RC audit triggers
+stable publication automatically. A separate audit of stable must pass
+before activation. See [recovery instructions](finite-delivery.md#recover-without-changing-the-candidate)
+if delivery stops.
 
 If an installer must be withdrawn, request `operation=propose` with the exact
 public `release_tag`. This opens a withdrawal PR or reopens the original
@@ -103,7 +106,7 @@ and the Cosign signature binding that digest to the vendor and qualification.
 
 The check fails if the release is missing, its publication time is ambiguous,
 or the release or registry alias changes during verification. If a promotion
-is in progress, wait for both publication steps to finish and rerun the
+is in progress, wait for stable activation to finish and rerun the
 check. Otherwise compare the release receipt, the qualified source pin and
 the public alias before distributing the ISO. The audit has read access only.
 The daily check also scans packages in the signed image. Installer downloads
@@ -183,13 +186,11 @@ following commands in Bash. Keep this terminal open.
 
 ```bash
 verifier="$PWD/scripts/ci/dakota_verify_download.py"
-python3 "$verifier"
 ```
 
-The verifier selects stable first, then the newest RC, then the last GNOME
-pilot. GitHub Latest can still point to an older Dev build during cutover.
-For a physical test, require the RC URL in the hardware issue. To verify
-the first public stable build, replace `rc` with `stable` below.
+GitHub Latest can still point to an older Dev build. Use the stable channel
+below for installation and wait if it is unavailable.
+To test an RC on spare hardware, change `channel=stable` to `channel=rc`.
 
 ### Finite RC and stable downloads
 
@@ -200,7 +201,7 @@ release, verify them, then download every numbered part from that URL.
 ```bash
 (
   set -eu
-  channel=rc
+  channel=stable
   url=$(python3 "$verifier" --channel "$channel")
   echo "$url"
   tag=${url##*/}
@@ -217,7 +218,7 @@ release, verify them, then download every numbered part from that URL.
 ```
 
 Stop if the signature, attestation, origin, provider, release URL or ISO
-check fails. Compare the full ISO digest with the physical test issue
+check fails. Compare the full ISO digest with the authenticated receipt
 before writing the image. Continue with the [installation steps](#check-the-image-and-choose-a-provider)
 after the final check. For a stable installation, keep the original verified
 `finite-publication.json` off the target disk. You will need it for
@@ -470,21 +471,14 @@ preview moves, then close and reopen it to verify that capture resumes.
 
 ## Record the result
 
-For the Finite cutover RC, use the [hardware issue](https://github.com/closure-labs/finite/issues?q=is%3Aissue+%22Check+Finite+cutover+hardware%22+in%3Atitle)
-opened by `github-actions[bot]`. Match its release tag, ISO SHA-256 and signed
-bootc digest to the authenticated download. Record the hardware model,
-provider and results below, including the
+Hardware checks are optional. They can reveal firmware or device problems
+that the hosted VMs cannot reproduce. Reporting a result does not trigger
+promotion or withdrawal. Record the release tag, ISO SHA-256, signed bootc
+digest, hardware model, Nix provider and results below, including the
 [AppArmor checks](#check-apparmor-after-installation). Omit private paths,
 usernames, keys and raw logs.
 
-After every check passes, a current member of `closure-labs/super-admins`
-with maintain or admin access must post the exact `/decider hardware-pass`
-line printed in the issue as a separate, unedited comment. For a failure,
-report the failing check and use the corresponding `/decider hardware-fail`
-line. The latest eligible decision controls promotion. Closing an issue
-cannot supply a pass. Neither comment withdraws an ISO.
-
-Use a fresh installation of the exact RC throughout the physical test.
+Use a fresh installation of the same verified release throughout the test.
 Leave the bootc origin and deployments intact. The hosted VMs exercise
 updates and rollback. The [installed update procedure](finite-stable-updates.md)
 requires two compatible stable releases.
@@ -573,8 +567,8 @@ fixed-output derivation with substitution disabled.
 It reads the system resolver inside a sandbox without sending a DNS query.
 The guest verifies that the daemon follows the live resolver through its
 read-only `/run` mount and records `resolver-sandbox-verified`. Both stock
-receipts must include the graphical checks. Physical display, firmware and
-input compatibility still require a hardware test.
+receipts must include the graphical checks. Use the optional hardware checks
+to assess display, firmware and input compatibility on a particular machine.
 
 Each stock guest checks the files in the activated Home Manager generation
 and all its dependencies against the Nix store's registered archive hashes.

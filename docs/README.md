@@ -9,7 +9,7 @@
 - [Customize Home Manager](configuration.md#your-personal-configuration)
 - [Test Flatpak and Homebrew offline](application-sources.md#launch-an-isolated-flatpak-offline)
 - [Recover a failed activation](troubleshooting.md#finite-gnome-nix-recovery)
-- [Test hardware and record a result](dakota-physical-pilot.md#record-the-result)
+- [Run optional hardware checks](dakota-physical-pilot.md#record-the-result)
 
 ## Develop and maintain
 

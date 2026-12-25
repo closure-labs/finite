@@ -17,14 +17,18 @@ The canonical download is `finite.iso` and the signed stable origin is
 3. [Deliver reviewed Finite](../.github/workflows/finite-delivery.yml)
    starts from the protected merge. The origin workflow signs the candidate
    and the ISO publisher authenticates the complete public release.
-   The first stable release requires [physical acceptance](dakota-physical-pilot.md#record-the-result).
+   For the first stable release, a successful public RC audit triggers
+   promotion automatically. The publisher verifies the RC audit evidence
+   and inspects the public stable release before activating it.
 4. Check [daily inventory](../.github/workflows/dakota-published-audit.yml)
    separately. The scheduled job verifies the active alias. An explicit
    withdrawal proposal requires its own human decision.
 
 Follow the [publication and retry procedure](finite-delivery.md).
 Keep [qualification inputs](../scripts/ci/dakota_release_candidate.py) unchanged
-through both publication steps. An unrelated documentation merge can proceed.
+through stable activation. An unrelated documentation merge can proceed.
+If it changes the publisher SHA between the RC audit and stable dispatch,
+[check the draft and repeat the RC audit](finite-delivery.md#recover-without-changing-the-candidate).
 The VM retry window is shorter than the publication window. Check
 [which artifacts must still be available](#failed-job-qualification-retries).
 Read [installed closure measurements](gnome-closure-verification.md) alongside
@@ -38,7 +42,7 @@ Read [installed closure measurements](gnome-closure-verification.md) alongside
 | Execution hold or review change | CI admission can release a held run. A review event wakes the authority worker without producing a source gate result. Only the queue checks the final assembled qualification inputs. |
 | Main push | Source checks and CodeQL verify the merged tree. Input-specific cache jobs build and test public substitutes. Delivery starts only for an eligible reviewed merge. |
 | New candidate | Upstream discovery checks signed Dakota releases. A batch prepares the draft. Qualification tests both providers, then readiness requests review and can opt the verified head into protected auto-merge. |
-| Release | The origin signer and ISO publisher run with separate permissions. Publication, stable activation and withdrawal require their own evidence. |
+| Release | The signer and ISO publisher run with separate permissions. The first RC audit triggers promotion. Stable activation and withdrawal require independent evidence. |
 | Scheduled maintenance | Repository settings, secrets history, published inventory, audit freshness and upstream changes can drift without a commit. Cache pruning and cost reports use separate deletion and read permissions. |
 | Manual diagnostics | Go binary inspection and optional full public ISO verification provide evidence for investigation. Neither can satisfy qualification or activate a release. |
 
@@ -741,8 +745,8 @@ before relying on a particular app or formula.
 checks published audits and open decision requests every six hours and
 on demand. It reconciles one issue when a scheduled audit is missing,
 stale or unsuccessful, or when a decision needs attention. For a failure
-during delivery, inspect the exact signing, publication or activation job
-and follow [publication recovery](finite-delivery.md).
+during delivery, review the failed job and follow
+[publication recovery](finite-delivery.md#recover-without-changing-the-candidate).
 
 GitHub authority, controller, release-journal and health metadata reads allow
 three attempts with 30-second attempt limits and a 45-second total budget.
@@ -794,7 +798,7 @@ cannot make that merge eligible for publication.
 
 The ISO, installer metadata and evidence uploads have **seven days** each
 from their own uploads. A later packaging attempt cannot extend an earlier
-provider receipt. Complete both publication steps before the first required
+provider receipt. Complete stable activation before the first required
 artifact expires. A [Home Manager comparison](gnome-closure-verification.md)
 needs a single complete attempt even when the publisher can authenticate
 separate successful attempts.

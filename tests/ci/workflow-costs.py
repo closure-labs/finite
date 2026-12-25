@@ -487,8 +487,6 @@ class Costs(unittest.TestCase):
                 (costs.QUALIFICATION, 'push', 'Qualify stock Dakota with community Nix', 'qualification', 'stock-community'),
                 (costs.READY, 'workflow_run', 'queue', 'review', 'enqueue'),
                 (costs.DELIVERY, 'push', 'start', 'delivery', 'delivery-dispatch'),
-                (costs.DELIVERY, 'issue_comment', 'signoff', 'delivery', 'hardware-signoff'),
-                (costs.ISO, 'workflow_dispatch', 'inspect', 'hardware', 'inspect-iso'),
                 (costs.ISO, 'push', 'Withdraw the approved exact Finite release', 'withdrawal', 'withdraw')):
             with self.subTest(workflow=workflow, name=name):
                 self.run.update(path=workflow, event=event, head_branch='main', head_repository={'full_name': costs.REPOSITORY})
@@ -497,6 +495,18 @@ class Costs(unittest.TestCase):
                 self.assertEqual(report['category'], expected)
                 self.assertEqual(report['jobs'][0]['role'], role)
                 self.assertEqual(costs.delivery_observations([report]), [])
+
+    def test_reauditing_an_rc_and_requesting_promotion_do_not_count_as_stable_activation(self):
+        self.run.update(path=costs.ISO, event='workflow_dispatch', head_branch='main',
+                        head_repository={'full_name': costs.REPOSITORY})
+        self.jobs = [dict(self.job, id=index, name=name, conclusion='success') for index, name in enumerate((
+            'inspect', 'Promote the audited RC using its exact qualification'), 1)]
+        report = self.observe()
+        self.assertEqual(report['category'], 'publication')
+        self.assertEqual({job['role'] for job in report['jobs']}, {'inspect-iso', 'promote-rc'})
+        row, = costs.delivery_observations([report])
+        self.assertEqual(row['successfulStableActivations'], 0)
+        self.assertEqual(row['runnerSeconds'], 240)
 
     def test_delivery_cost_includes_publishers_but_only_counts_completed_stable_activation(self):
         self.run.update(path=costs.ORIGIN, head_branch='main', head_repository={'full_name': costs.REPOSITORY})

@@ -141,9 +141,10 @@ expiry. It cannot establish the truth of a human assessment. No finding
 from the historical inventory carries approval.
 
 Staging reproduces the original decision at merge time and automatically
-rescans the signed candidate for each publication, including stable after
-physical signoff. The read-only public inspection independently scans the
-published image. Each decision expires at the earliest of 24 hours after
+rescans the signed candidate for each publication. The read-only inspection
+independently scans the published image. A passing public RC audit triggers
+the first stable publication. A fresh inspection of the public stable release
+must pass before activation. Each decision expires at the earliest of 24 hours after
 the scan, 48 hours after the database build or any required feed capture,
 and the first reviewed disposition expiry. The publisher checks its deadline
 before making the draft public. Activation checks the inspection deadline

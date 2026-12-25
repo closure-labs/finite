@@ -1,9 +1,10 @@
 # Roadmap
 
-Finite GNOME targets a fresh installation from the Dakota pilot ISO. The
-[release procedure](dakota-physical-pilot.md#qualify-and-publish-an-image)
+Finite GNOME targets a fresh installation from the verified stable ISO. The
+[release procedure](finite-delivery.md)
 requires both Nix providers, an approved qualification revision and a signed
-origin before ISO publication.
+origin before ISO publication. The first public RC audit triggers promotion
+automatically. Stable activation requires its own public audit.
 
 ## Delivery priorities
 
@@ -13,7 +14,7 @@ origin before ISO publication.
 - Compare [installed packages](gnome-closure-verification.md) with the
   [origin and upstream inventories](gnome-inventory.md). A successful scan
   measures coverage and can still report vulnerabilities.
-- [Record physical results](dakota-physical-pilot.md#record-the-result)
+- [Record optional hardware checks](dakota-physical-pilot.md#record-the-result)
   against the tested release. Include firmware, Secure Boot, unlock methods,
   networking, display, camera, suspend and recovery.
 - Retire Vintage and Native automation without repointing their tags or

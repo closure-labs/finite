@@ -10,7 +10,7 @@ the same window locally with an authenticated GitHub CLI, run
 ## Reading the delivery table
 
 The collector identifies jobs by workflow path and GitHub display name.
-Source validation, review requests, dispatches, physical signoff, and
+Source validation, review requests, dispatches, RC promotion and
 withdrawals have separate roles. The qualification report distinguishes
 preparation, stock and UKI trials for each Nix provider, and packaging.
 
@@ -23,9 +23,9 @@ retries. The publisher's signed receipt identifies the actual release.
 
 Activation latency starts when GitHub creates the ISO workflow run and ends
 when its activation job completes. It includes queue and retry time. It excludes
-earlier qualification, review and origin signing. The collector reports a
-nearest-rank p95 after 20 timed activations. Missing or inconsistent timestamps
-stay out of the latency sample.
+earlier qualification, review, origin signing and the first RC audit. The
+collector reports a nearest-rank p95 after 20 timed activations. Missing or
+inconsistent timestamps stay out of the latency sample.
 
 ## Finding recurring work
 

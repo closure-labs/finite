@@ -52,7 +52,7 @@ unchanged. Keep the original receipts and check the exact artifact ID
 separately from any [release or registry inventory](legacy-withdrawal.md).
 
 For current Finite media, see [release operations](finite-delivery.md)
-and the [hardware review procedure](dakota-physical-pilot.md).
+and the [installation guide](dakota-physical-pilot.md).
 
 ## First stable publication
 

@@ -31,7 +31,7 @@ DAKOTA_ROLES = {
         'Package the qualified Nix providers': 'qualification-package',
     },
     READY: {'verify': 'verify-candidate', 'ready': 'request-review', 'queue': 'enqueue'},
-    DELIVERY: {'start': 'delivery-dispatch', 'signoff': 'hardware-signoff'},
+    DELIVERY: {'start': 'delivery-dispatch'},
     ORIGIN: {
         'Verify protected merge, four provider receipts and ISO digest': 'verify-qualification',
         'Rebuild, sign and promote the exact qualified native manifest': 'sign-origin',
@@ -41,7 +41,7 @@ DAKOTA_ROLES = {
         'Publish the exact qualified Dakota ISO': 'publish-iso',
         'inspect': 'inspect-iso',
         'activate': 'activate-stable',
-        'Open the exact cutover RC hardware issue': 'request-hardware',
+        'Promote the audited RC using its exact qualification': 'promote-rc',
         'Request withdrawal of one exact published ISO': 'propose-withdrawal',
         'Withdraw the approved exact Finite release': 'withdraw',
     },
@@ -198,10 +198,8 @@ def category(run, jobs):
         if executed & {'propose-withdrawal', 'withdraw'}:
             return 'withdrawal'
         if run['event'] == 'workflow_dispatch':
-            if path == ORIGIN or executed & {'publish-iso', 'activate-stable'}:
+            if path == ORIGIN or executed & {'publish-iso', 'activate-stable', 'inspect-iso', 'promote-rc'}:
                 return 'publication'
-            if executed & {'inspect-iso', 'request-hardware'}:
-                return 'hardware'
     return 'other'
 
 

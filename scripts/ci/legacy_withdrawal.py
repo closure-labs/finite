@@ -22,7 +22,7 @@ LEGACY = {'finite', 'latest', 'finite-dev', 'finite-native', 'finite-native-dev'
 ALIASES = {'finite': LEGACY, 'finite-gnome': {'stable'}}
 PAGE = 100
 PREREQUISITES = [
-    'independent-hardware-pass-for-the-attested-finite-rc',
+    'successful-public-audit-of-the-attested-finite-rc',
     'same-iso-and-manifest-in-an-immutable-stable-release',
     'verified-public-stable-origin-and-github-latest',
     'fresh-scheduled-main-inventory-of-that-published-replacement',

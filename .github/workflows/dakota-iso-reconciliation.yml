@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Publish an ISO, request cutover testing, propose withdrawal, or retry approved withdrawal
+        description: Publish an ISO, repeat an RC audit and promotion, propose withdrawal, or retry approved withdrawal
         type: choice
-        options: [publish, hardware, propose, revoke]
+        options: [publish, promote, propose, revoke]
         required: true
       qualification_run:
         description: Exact successful Dakota qualification workflow run ID for publication
@@ -21,7 +21,10 @@ on:
         description: Merged PR containing the exact qualified Dakota revision
         type: string
       release_tag:
-        description: Exact CalVer tag to publish or public tag for hardware or withdrawal
+        description: Exact CalVer tag to publish or public tag for promotion or withdrawal
+        type: string
+      rc_audit:
+        description: Successful RC inspection run ID and attempt supplied by automatic promotion
         type: string
       pull_request:
         description: Exact merged withdrawal PR for recovery
@@ -43,6 +46,7 @@ jobs:
       QUALIFICATION_RUN: ${{ inputs.qualification_run }}
       QUALIFICATION_ATTEMPT: ${{ inputs.qualification_attempt }}
       QUALIFICATION_PR: ${{ inputs.qualification_pr }}
+      RC_AUDIT: ${{ inputs.rc_audit }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     environment: release
@@ -92,7 +96,6 @@ jobs:
             administration: read
             checks: read
             contents: read
-            issues: read
             members: read
             pull-requests: read
       - name: Verify receipt provenance and publish the immutable release
@@ -111,7 +114,7 @@ jobs:
     if: >-
       !cancelled() && github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
       github.ref_protected && github.event_name == 'workflow_dispatch' &&
-      (needs.publish.result == 'success' || inputs.operation == 'hardware')
+      (needs.publish.result == 'success' || inputs.operation == 'promote')
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     permissions:
@@ -119,6 +122,7 @@ jobs:
       attestations: read
     outputs:
       expires_at: ${{ steps.inspected.outputs.expires_at }}
+      rc_audit: ${{ github.run_id }}:${{ github.run_attempt }}
       tag: ${{ steps.inspected.outputs.tag }}
       release_id: ${{ steps.inspected.outputs.release_id }}
     steps:
@@ -142,7 +146,7 @@ jobs:
       - name: Retain the verified public inventory
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: finite-public-${{ github.run_id }}-${{ github.run_attempt }}
+          name: finite-public-${{ github.run_id }}-${{ github.run_attempt }}-${{ steps.inspected.outputs.tag }}-${{ steps.inspected.outputs.release_id }}-${{ steps.inspected.outputs.expiry_epoch }}
           path: |
             ${{ runner.temp }}/finite-inventory
             ${{ runner.temp }}/finite-vendor
@@ -182,7 +186,6 @@ jobs:
             administration: read
             checks: read
             contents: read
-            issues: read
             members: read
             pull-requests: read
       - name: Recheck authority and move stable by verified digest before changing Latest
@@ -195,19 +198,19 @@ jobs:
           RELEASE_ID: ${{ needs.inspect.outputs.release_id }}
         run: nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_delivery.py activate
 
-  hardware:
+  promote:
     needs: inspect
     if: >-
       !cancelled() && needs.inspect.result == 'success' && github.repository == 'closure-labs/finite' &&
       github.ref == 'refs/heads/main' && github.ref_protected && github.event_name == 'workflow_dispatch' &&
       endsWith(needs.inspect.outputs.tag, '-rc.1')
-    name: Open the exact cutover RC hardware issue
+    name: Promote the audited RC using its exact qualification
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
       attestations: read
-      issues: write
+      actions: write
     steps:
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
@@ -215,12 +218,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Request testing of the authenticated public RC
+      - name: Dispatch stable publication for the authenticated RC
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.inspect.outputs.tag }}
           RELEASE_ID: ${{ needs.inspect.outputs.release_id }}
-        run: python3 scripts/ci/dakota_hardware.py --tag "$RELEASE_TAG"
+          INSPECTION_EXPIRES_AT: ${{ needs.inspect.outputs.expires_at }}
+          RC_AUDIT: ${{ needs.inspect.outputs.rc_audit }}
+        run: python3 scripts/ci/dakota_delivery.py promote
 
   propose:
     if: >-

@@ -320,7 +320,7 @@ def verify_qualifiers(client, origin, context, prep_attempt, qualification, *, s
         pin, foundation, policy = security_inputs
         if policy is None:
             # Reproduce eligibility at merge. A fresh signed rescan is required
-            # separately at activation even if a physical test takes days.
+            # separately at activation after public verification.
             now = stamp(client.api(f'pulls/{origin.pull_request}')['merged_at'])
             policy = security.local_policy()
         else:

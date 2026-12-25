@@ -157,8 +157,8 @@ class DakotaTransportTests(unittest.TestCase):
         self.assertEqual(payload['channel'], 'stable')
         self.assertFalse(self.client.record['prerelease'])
         self.assertEqual(self.client.record['make_latest'], 'false')
-        self.recheck.side_effect = ValueError('hardware required')
-        with self.assertRaisesRegex(ValueError, 'hardware required'):
+        self.recheck.side_effect = ValueError('approval withdrawn')
+        with self.assertRaisesRegex(ValueError, 'approval withdrawn'):
             release.finalize(self.client, payload, recheck=self.recheck)
         self.assertEqual(self.client.promotions, [])
         self.recheck.side_effect = None
