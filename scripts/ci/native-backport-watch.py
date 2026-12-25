@@ -4,8 +4,8 @@
 The native Nix backport (docs/native-nix-resume-backport.md) may be retired
 only when all four conditions hold, in this order:
 
-1. DeterminateSystems/nix-src#750 is closed and NixOS/nix#16722 is merged or
-   closed;
+1. DeterminateSystems/nix-src#750 is closed and NixOS/nix#16722 is closed
+   or the competing NixOS/nix#17084 is merged;
 2. a stable nix-src release was published after #750 closed;
 3. content proof: src/libstore/filetransfer.cc at that release tag handles
    HTTP 416 with a Content-Range total equal to the bytes already written;
@@ -60,7 +60,14 @@ def timestamp(value):
 
 def upstream_closed(get_json):
     issue = get_json(f'repos/{ISSUE[0]}/issues/{ISSUE[1]}')
-    pull = get_json(f'repos/{UPSTREAM[0]}/pulls/{UPSTREAM[1]}')
+    number = UPSTREAM[1]
+    pull = get_json(f'repos/{UPSTREAM[0]}/pulls/{number}')
+    if issue.get('state') == 'closed' and pull.get('state') == 'open':
+        alternative = get_json(f'repos/{UPSTREAM[0]}/pulls/17084')
+        if alternative.get('state') not in ('open', 'closed'):
+            raise ValueError('Unexpected #17084 state')
+        if alternative['state'] == 'closed' and alternative.get('merged') is True:
+            number, pull = 17084, alternative
     if issue.get('state') not in ('open', 'closed') or pull.get('state') not in ('open', 'closed'):
         raise ValueError('Unexpected upstream issue state')
     closed = issue['state'] == 'closed'
@@ -70,7 +77,7 @@ def upstream_closed(get_json):
         'met': closed and pull['state'] == 'closed',
         'issue': {'reference': f'{ISSUE[0]}#{ISSUE[1]}', 'state': issue['state'],
                   'stateReason': issue.get('state_reason'), 'closedAt': issue.get('closed_at')},
-        'pullRequest': {'reference': f'{UPSTREAM[0]}#{UPSTREAM[1]}', 'state': pull['state'],
+        'pullRequest': {'reference': f'{UPSTREAM[0]}#{number}', 'state': pull['state'],
                         'merged': pull.get('merged') is True, 'mergedAt': pull.get('merged_at'),
                         'closedAt': pull.get('closed_at')},
     }

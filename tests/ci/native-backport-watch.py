@@ -59,6 +59,7 @@ class Upstream:
             'repos/DeterminateSystems/nix-src/issues/750': {
                 'state': issue, 'state_reason': 'completed' if issue == 'closed' else None,
                 'closed_at': closed if issue == 'closed' else None},
+            'repos/NixOS/nix/pulls/17084': {'state': 'open', 'merged': False},
             'repos/NixOS/nix/pulls/16722': {
                 'state': pull, 'merged': merged, 'merged_at': closed if merged else None,
                 'closed_at': closed if pull == 'closed' else None},
@@ -127,7 +128,15 @@ class Watch(unittest.TestCase):
         for states in ({'issue': 'closed'}, {'pull': 'closed', 'merged': True}):
             with self.subTest(states=states):
                 self.assert_not_released(Upstream(releases=LATER, source=FIXED, receipt=receipt(), **states),
-                                         'upstreamClosed', ['750', '16722'])
+                                         'upstreamClosed', ['750', '16722'] +
+                                         (['17084'] if states.get('issue') == 'closed' else []))
+
+    def test_alternative_merge_while_original_still_open(self):
+        upstream = Upstream(issue='closed', releases=LATER, source=FIXED, receipt=receipt())
+        upstream.replies['repos/NixOS/nix/pulls/17084'] = {'state': 'closed', 'merged': True}
+        report = upstream.run()
+        self.assertEqual(report['status'], 'released')
+        self.assertIn('NixOS/nix#17084 merged', report['summary'])
 
     def test_closed_but_no_later_release(self):
         earlier = [release('v3.24.3', '2026-11-18T22:01:46Z'), release('v3.24.2', '2026-11-04T16:35:35Z')]
