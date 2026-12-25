@@ -131,9 +131,13 @@ class Configuration(unittest.TestCase):
         self.assertEqual(conditions['store-cache'], "steps.snapshot.outputs.compatible == 'true'")
         self.assertEqual(conditions['source-cache'],
                          "inputs.cache-mode == 'sources' || steps.snapshot.outputs.compatible == 'false'")
-        for mode in ('', 'baseline', 'checks', 'none', 'sources'):
-            result = subprocess.run(['bash', '-eu', '-c', steps[0]['run']], env={'NIX_CACHE_MODE': mode}, capture_output=True)
-            self.assertEqual(result.returncode == 0, mode in ('checks', 'none', 'sources'))
+        for mode in ('', 'baseline', 'checks', 'none', 'sources', 'checks\nOTHER=value'):
+            with self.subTest(mode=mode):
+                # The Nix builder supplies Bash on PATH, outside /bin and /usr/bin.
+                result = subprocess.run(['bash', '-eu', '-c', steps[0]['run']],
+                                        env={'PATH': os.environ['PATH'], 'NIX_CACHE_MODE': mode},
+                                        capture_output=True)
+                self.assertEqual(result.returncode, 0 if mode in ('checks', 'none', 'sources') else 2)
 
     def test_all_callers_choose_cache_and_only_source_checks_request_store(self):
         snapshots = []
