@@ -6,7 +6,8 @@ response then fails substitution. The temporary native backport accepts only
 a successful GET transfer with prior bytes and a valid Content-Range total
 exactly equal to the delivered length. Other 416 responses remain errors.
 
-Track [NixOS/nix#16722](https://github.com/NixOS/nix/pull/16722) and
+Track [NixOS/nix#16722](https://github.com/NixOS/nix/pull/16722),
+[NixOS/nix#17084](https://github.com/NixOS/nix/pull/17084) and
 [DeterminateSystems/nix-src#750](https://github.com/DeterminateSystems/nix-src/issues/750).
 The source pinned by
 [Determinate 3.25.0](https://github.com/DeterminateSystems/determinate/releases/tag/v3.25.0)
@@ -183,6 +184,11 @@ the same revision string from the pin that was previously a literal.
 
 ## Upstream watcher
 
+The [organization worker](../.github/upstream/README.md) reuses the weekly
+observer and checks both Dakota providers independently. It requires further
+runtime tests before proposing a draft. During the seven-day shadow period
+the original schedules stay enabled.
+
 `.github/workflows/update-determinate-nix.yml` checks upstream weekly. To
 refresh the evidence, run `gh workflow run update-determinate-nix.yml --ref main`
 in `closure-labs/finite`. Both triggers report evidence without resolving an
@@ -194,8 +200,8 @@ Both scheduled and manual runs execute
 `scripts/ci/native-backport-watch.py`. The watcher is read-only and reports
 `released` only when all four conditions hold, checked in this order:
 
-1. DeterminateSystems/nix-src#750 is closed and NixOS/nix#16722 is merged or
-   closed.
+1. DeterminateSystems/nix-src#750 is closed. Either NixOS/nix#16722 is
+   closed or the competing NixOS/nix#17084 has merged.
 2. The newest stable nix-src release (`vX.Y.Z`, not a draft or prerelease) was
    published after #750 closed.
 3. Content proof: `src/libstore/filetransfer.cc` at that tag contains the

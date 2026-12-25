@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "waits": [
+    {
+      "fixed": {
+        "detail": "merged upstream",
+        "kind": "review"
+      },
+      "location": "lib/native-bootc.nix",
+      "note": "Verify ordered Varlink output, PCRE2 and importer hashes.",
+      "ref": "z-galaxy/zlink#314"
+    }
+  ]
+}
