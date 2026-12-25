@@ -74,7 +74,7 @@ class Update(unittest.TestCase):
         self.api['releases/latest'] = self.rows[-1]
         self.api['compare/' + '1' * 40 + '...' + '2' * 40] = dict(status='ahead', merge_base_commit={'sha': '1' * 40})
         self.client.assets.side_effect = self.assets.__getitem__
-        self.client.tag_target.side_effect = lambda tag: self.records[tag]['qualificationMerge']
+        self.client.tag_target.side_effect = lambda tag: self.records[tag]['publisherRevision']
         self.read = self.enterContext(patch.object(update.attestation, 'read_attested_publication',
                                                   side_effect=lambda _, tag: self.records[tag]))
         self.enterContext(patch.object(update.audit, 'qualified_source', side_effect=lambda _, item, path:

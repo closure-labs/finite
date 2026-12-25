@@ -15,7 +15,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = tomllib.loads((ROOT / 'secretspec.toml').read_text())
-FLAGS = {'FINITE_OPTIMIZED_CACHES', 'FINITE_CACHIX_WRITER', 'FINITE_REUSE_INVENTORY',
+FLAGS = {'FINITE_CACHIX_WRITER', 'FINITE_REUSE_INVENTORY',
          'FINITE_GRYPE_DB_CACHE', 'FINITE_QUALIFICATION_REUSE', 'FINITE_QUALIFIED_ISO_PRESERVATION'}
 SELECTOR = 'FINITE_QUALIFIED_ISO_CHANNELS'
 SOURCE_MODE = 'FINITE_SOURCE_PROOF_REUSE'
@@ -100,9 +100,9 @@ class Manifest(unittest.TestCase):
         self.assertEqual(resolved[SELECTOR], 'finite,finite-dev')
         self.assertEqual(resolved[SOURCE_MODE], 'off')
         override = OPTIONS.options({'FINITE_CI_VARS': json.dumps(values), SOURCE_MODE: 'off',
-                                    'FINITE_OPTIMIZED_CACHES': 'false'})
+                                    'FINITE_REUSE_INVENTORY': 'false'})
         self.assertEqual(override[SOURCE_MODE], 'off')
-        self.assertEqual(override['FINITE_OPTIMIZED_CACHES'], 'false')
+        self.assertEqual(override['FINITE_REUSE_INVENTORY'], 'false')
         self.assertEqual(OPTIONS.options({}), OPTIONS.options({'FINITE_CI_VARS': '{}'}))
         for raw in ('[]', 'null', '{', '{"FINITE_CACHIX_WRITER":true}',
                     '{"FINITE_CACHIX_WRITER":"false","FINITE_CACHIX_WRITER":"true"}',
@@ -139,16 +139,7 @@ class Manifest(unittest.TestCase):
         for path in (ROOT / '.github/workflows').glob('*.yml'):
             with self.subTest(workflow=path.name):
                 self.assertNotIn('secrets.MERGE_QUEUE_TOKEN', path.read_text())
-        for name in ('queue-dependabot',):
-            data = yaml.safe_load((ROOT / '.github/workflows' / (name + '.yml')).read_text())
-            steps = [step for job in data['jobs'].values() for step in job['steps']]
-            setups = [step for step in steps if step.get('uses') == '$/.github/actions/setup-nix'
-                      and 'merge-queue-token' in step.get('with', {})]
-            with self.subTest(updater=name):
-                self.assertEqual(setups, [])
-                mapping = next(step for step in steps if step.get('id') == 'queue-credentials')
-                self.assertEqual(mapping['env']['GITHUB_ACTIONS_MERGE_QUEUE_TOKEN'], pat)
-                self.assertEqual([step for step in steps if pat in json.dumps(step)], [mapping])
+                self.assertNotIn(pat, path.read_text())
         dakota = (ROOT / '.github/workflows/update-bluefin.yml').read_text()
         self.assertNotIn('MERGE_QUEUE_PAT', dakota)
         self.assertNotIn('MERGE_QUEUE_TOKEN', dakota)
@@ -506,13 +497,12 @@ class LocalCache(unittest.TestCase):
 
 
 class UpdaterBoundaries(unittest.TestCase):
-    QUEUE_WORKFLOWS = ('queue-dependabot',)
-    WORKFLOWS = (*QUEUE_WORKFLOWS, 'update-determinate-nix')
+    WORKFLOWS = ('update-determinate-nix',)
     GUARD = "github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main'"
     TOOL_NAMES = {
         'ci-update-locks': 'finite-update-locks', 'ci-lock-validate': 'finite-ci-validate-locks',
         'ci-source-update': 'finite-source-update',
-        'ci-foundation-update': 'finite-update-foundation', 'ci-queue-dependabot': 'finite-queue-dependabot',
+        'ci-foundation-update': 'finite-update-foundation',
         'ci-github-actions-secrets': 'finite-github-actions-secrets',
     }
 
@@ -561,27 +551,17 @@ class UpdaterBoundaries(unittest.TestCase):
             if any('uses' in step and not step['uses'].startswith(('./', '$/', 'docker://')) for step in steps):
                 self.assertIn('/' + str(path.parent.relative_to(ROOT)), directories)
 
-    def test_public_work_finishes_before_credentials_and_never_reevaluates_candidate_tools(self):
-        for name in self.QUEUE_WORKFLOWS:
-            _, job = self.workflow(name)
-            steps = job['steps']
-            prepare = next(step for step in steps if step.get('id') == 'updater-tools')
-            mapping = next(step for step in steps if step.get('id') == 'queue-credentials')
-            with self.subTest(workflow=name):
-                setup = next(step for step in steps if step.get('uses') == '$/.github/actions/setup-nix')
-                self.assertNotIn('merge-queue-token', setup.get('with', {}))
-                self.assertNotIn('secrets.', json.dumps(prepare))
-                self.assertLess(steps.index(prepare), steps.index(mapping))
-                first_credential = min(index for index, step in enumerate(steps) if 'secrets.' in json.dumps(step))
-                for step in steps[first_credential:]:
-                    self.assertNotRegex(step.get('run', ''), r'\bnix (?:shell|build|develop|eval|run)\b')
-                # No always()/failure() escape: public validation failure skips mapping.
-                self.assertNotIn('always(', mapping.get('if', ''))
-                self.assertNotIn('failure(', mapping.get('if', ''))
-                queue = next(step for step in steps if 'QUEUE_TOOL' in step.get('env', {}))
-                self.assertIn('steps.updater-tools.outputs.queue', queue['env']['QUEUE_TOOL'])
-                self.assertEqual(queue['env']['GH_TOKEN'], '${{ env.MERGE_QUEUE_TOKEN }}')
-                self.assertLess(steps.index(mapping), steps.index(queue))
+    def test_queue_runs_trusted_main_with_no_checks_write(self):
+        doc, job = self.workflow('queue-dependabot')
+        self.assertEqual(set(doc[True]), {'workflow_run'})
+        self.assertIn("conclusion == 'success'", job['if'])
+        checkout = next(step for step in job['steps'] if 'checkout@' in step.get('uses', ''))
+        self.assertEqual(checkout['with']['ref'], '${{ github.sha }}')
+        token = next(step for step in job['steps'] if step.get('id') == 'queue-token')
+        self.assertEqual(yaml.safe_load(token['with']['permissions']),
+                         {'actions': 'read', 'contents': 'write', 'pull-requests': 'write'})
+        self.assertNotIn('MERGE_QUEUE_PAT', str(job))
+        self.assertEqual(job['steps'][-1]['env']['GH_TOKEN'], '${{ steps.queue-token.outputs.token }}')
 
     def run_preparation(self, name, mode='valid'):
         _, job = self.workflow(name)
@@ -615,7 +595,6 @@ class UpdaterBoundaries(unittest.TestCase):
                         self.assertEqual(result.returncode, 0, result.stderr)
                         values = dict(line.split('=', 1) for line in output.splitlines())
                         expected = {
-                            'queue-dependabot': {'queue', 'mapper'},
                             'update-bluefin': {'update', 'foundation', 'validate'},
                             'update-determinate-nix': {'update'},
                         }[name]
@@ -624,33 +603,6 @@ class UpdaterBoundaries(unittest.TestCase):
                     else:
                         self.assertNotEqual(result.returncode, 0)
                         self.assertEqual(output, '')
-
-    def test_late_mapping_requires_a_credential_and_cleanup_covers_failure(self):
-        for name in self.QUEUE_WORKFLOWS:
-            _, job = self.workflow(name)
-            mapping = next(step for step in job['steps'] if step.get('id') == 'queue-credentials')
-            cleanup = next(step for step in job['steps'] if step.get('name') == 'Clear queue credential')
-            self.assertEqual(cleanup['if'], "always() && steps.queue-credentials.outcome != 'skipped'")
-            for token, mapper_status in (('', '0'), ('fixture-token', '0'), ('fixture-token', '9')):
-                with self.subTest(workflow=name, token=bool(token), mapper_status=mapper_status), tempfile.TemporaryDirectory() as temporary:
-                    directory = Path(temporary)
-                    (directory / 'bin').mkdir()
-                    mapper = directory / 'bin/finite-github-actions-secrets'
-                    mapper.write_text('#!/bin/sh\nprintf "mapped\\n" >"$FIXTURE_LOG"\nexit "$FIXTURE_STATUS"\n')
-                    mapper.chmod(0o755)
-                    log, exported = directory / 'calls', directory / 'env'
-                    env = {**os.environ, 'CREDENTIAL_MAPPER': str(directory),
-                           'GITHUB_ACTIONS_MERGE_QUEUE_TOKEN': token, 'GITHUB_ENV': str(exported),
-                           'FIXTURE_LOG': str(log), 'FIXTURE_STATUS': mapper_status}
-                    result = subprocess.run(['bash', '-euo', 'pipefail', '-c', mapping['run']],
-                                            env=env, capture_output=True, text=True, timeout=30)
-                    self.assertEqual(result.returncode == 0, bool(token) and mapper_status == '0')
-                    self.assertEqual(log.exists(), bool(token))
-                    self.assertNotIn('fixture-token', result.stdout + result.stderr)
-                    clean = subprocess.run(['bash', '-euo', 'pipefail', '-c', cleanup['run']], env=env,
-                                           capture_output=True, text=True, timeout=30)
-                    self.assertEqual(clean.returncode, 0, clean.stderr)
-                    self.assertEqual(exported.read_text(), 'MERGE_QUEUE_TOKEN=\n')
 
 
 if __name__ == '__main__':

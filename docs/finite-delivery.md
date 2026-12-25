@@ -32,11 +32,12 @@ The existing GNOME publication stays available during preparation.
    provider receipts and verifies the signed upstream and deployed inventories.
    A critical or known-exploited finding without matching reviewed evidence,
    an expired scan or an unavailable feed stops promotion.
-5. For the first release, use the [physical checklist](dakota-physical-pilot.md#record-the-result)
-   in the issue opened for the exact `vYYYY.MM.DD.N-rc.1` prerelease. The
-   eligible tester posts the prescribed pass or fail line as an unedited
-   comment. A pass triggers fresh verification of the same ISO and origin.
-   The stable release drops the RC suffix and must contain identical payloads.
+5. For the first release, a successful audit of the latest public RC
+   automatically requests stable publication for the same producer and PR.
+   Stable must match the RC's qualified inputs, ISO and every asset digest.
+   The release tag identifies the verified publisher revision. The attested
+   receipt records the source, qualification merge and ISO independently.
+   Stable activation waits for a separate public audit of stable.
 6. For later releases the signed previous stable and new qualification must
    prove a direct compatible hop, including forward boot and rollback in
    both installed guests. A matching image can also receive installer-only
@@ -61,10 +62,10 @@ It reads live GitHub records and can never replace an approval or a test.
 gh workflow run finite-delivery.yml --ref main -f qualification_pr="$merged_pr"
 ```
 
-After an eligible hardware pass, recover the first promotion with the exact RC.
+To repeat inspection and promotion of the first public RC, use its exact tag.
 
 ```bash
-gh workflow run finite-delivery.yml --ref main -f release_tag="$verified_rc"
+gh workflow run dakota-iso-reconciliation.yml --ref main -f operation=promote -f release_tag="$verified_rc"
 ```
 
 Wait for a scheduled inventory of the active, published replacement before
@@ -79,5 +80,5 @@ receipt and stage only the verified direct successor by digest.
 
 Use the [legacy inventory procedure](legacy-withdrawal.md) to check release
 IDs and shared registry tags. The report cannot authorize removal. Keep the
-legacy media available until the hardware pass, public stable verification
+legacy media available until public stable verification
 and scheduled inventory all cover the same replacement.

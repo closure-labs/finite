@@ -590,7 +590,7 @@ class SourceProof(unittest.TestCase):
             self.assertEqual(proof.configuration(env), current)
             self.assertEqual(proof.configuration({**env, 'GH_TOKEN': 'fixture-read-token'}), current)
             self.assertEqual(proof.configuration({**env, 'FINITE_SOURCE_PROOF_REUSE': 'shadow'}), current)
-            self.assertNotEqual(proof.configuration({**env, 'FINITE_OPTIMIZED_CACHES': 'true'}), current)
+            self.assertNotEqual(proof.configuration({**env, 'FINITE_REUSE_INVENTORY': 'true'}), current)
             Path('flake.lock').write_text('{"changed":true}')
             self.assertNotEqual(proof.configuration(env), current)
             del settings['sandbox']

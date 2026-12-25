@@ -3,14 +3,12 @@
 import json
 import os
 
-from impact import PROFILES
-
 
 def failures(needs, event):
     errors = []
     if event not in ('pull_request', 'merge_group', 'push', 'workflow_dispatch'):
         return [f'Unsupported validation event: {event!r}']
-    if set(needs) != {'impact', 'docs', 'checks', 'repository-secrets'}:
+    if set(needs) != {'impact', 'checks', 'repository-secrets'}:
         return ['Unexpected source gate dependencies']
     if any(needs['checks'].get('outputs', {}).values()):
         return ['Unexpected image selection in source checks']
@@ -20,27 +18,14 @@ def failures(needs, event):
     wanted = 'success' if event in ('pull_request', 'merge_group') else 'skipped'
     if scan != wanted:
         errors.append('Repository scan did not produce the required native job result')
-    for job in ('impact', 'docs'):
-        if needs[job]['result'] != 'success':
-            errors.append(f'{job}: expected success, got {needs[job]["result"]}')
-    # Dependent jobs cannot emit selections after a prerequisite failed.
+    if needs['impact']['result'] != 'success':
+        errors.append(f'impact: expected success, got {needs["impact"]["result"]}')
     if errors:
         return errors
-    outputs = needs['impact'].get('outputs', {})
-    for name in ('checks', 'nix'):
-        if outputs.get(name) not in ('true', 'false'):
-            errors.append(f'Missing or invalid selection: {name}')
-    checks = outputs.get('checks') == 'true'
-    try:
-        profiles = json.loads(outputs['profiles'])
-        if not isinstance(profiles, list) or not set(profiles) <= set(PROFILES):
-            raise ValueError('Invalid source impact profiles')
-        if not checks and (profiles or outputs.get('nix') != 'false'):
-            raise ValueError('Impacted inputs require Nix/runtime checks')
-        if event == 'workflow_dispatch' and (not checks or profiles or outputs.get('nix') != 'false'):
-            raise ValueError('Manual runs require source checks only')
-    except (KeyError, TypeError, ValueError) as error:
-        errors.append(f'Missing or invalid source selection: {error}')
+    selection = needs['impact'].get('outputs', {}).get('checks')
+    if selection not in ('true', 'false') or (event == 'workflow_dispatch' and selection != 'true'):
+        return ['Missing or invalid source selection']
+    checks = selection == 'true'
     wanted = 'success' if checks else 'skipped'
     actual = needs['checks']['result']
     if actual != wanted:

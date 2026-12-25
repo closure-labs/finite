@@ -2,17 +2,9 @@ name: Set up Nix and Finite cache
 description: Install Nix with GitHub access and accept the repository's centralized cache configuration
 
 inputs:
-  job-profile:
-    description: Explicit workload role; checks retains the checks snapshot and main-only writer
-    required: true
-  cache-profile:
-    description: Full checks snapshot or source downloads only (auto follows job-profile)
-    required: false
-    default: auto
   cache-mode:
-    description: baseline, optimized source experiment, or none; pilot defaults small jobs to none and keeps checks snapshots
-    required: false
-    default: ""
+    description: Restore the checks snapshot, sources only, or neither
+    required: true
   resource-mode:
     description: Use runner sizing by default or the native qualification cap
     required: false
@@ -32,14 +24,14 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Validate explicit setup profile
+    - name: Validate explicit cache mode
       shell: bash
       env:
-        NIX_SETUP_PROFILE: ${{ inputs.job-profile }}
+        NIX_CACHE_MODE: ${{ inputs.cache-mode }}
       run: |
-        case "$NIX_SETUP_PROFILE" in
-          controller|checks|image|vm) ;;
-          *) echo "::error::job-profile must be controller, checks, image or vm" >&2; exit 2 ;;
+        case "$NIX_CACHE_MODE" in
+          checks|sources|none) ;;
+          *) echo "::error::cache-mode must be checks, sources or none" >&2; exit 2 ;;
         esac
 
     - name: Start source check setup observation
@@ -93,17 +85,10 @@ runs:
 
     - name: Check Nix store schema and bound SQLite CLI waits
       id: snapshot
-      if: >-
-        inputs.cache-mode != 'none' &&
-        (inputs.cache-mode == 'baseline' ||
-         (inputs.cache-mode == '' && env.FINITE_OPTIMIZED_CACHES != 'true') ||
-         inputs.cache-profile == 'checks' ||
-         (inputs.cache-profile == 'auto' && inputs.job-profile == 'checks'))
+      if: inputs.cache-mode == 'checks'
       shell: bash
       run: python3 scripts/ci/cache-sqlite.py
 
-    # Small optimized jobs use public substituters without an Actions restore.
-    # Keep source snapshots available for explicit measured experiments.
     - name: Restore Nix checks snapshot
       id: store-cache
       if: steps.snapshot.outputs.compatible == 'true'
@@ -111,14 +96,10 @@ runs:
       with:
         # Tool generations change with dependencies, rather than every source commit.
         # Nix still checks each derivation's complete input identity on every run.
-        primary-key: ${{ inputs.cache-mode == 'baseline' && format('nix-store-v2-{0}-{1}-{2}-{3}', runner.os, runner.arch, hashFiles('flake.lock', 'devenv.lock', '.tack/pins.lock.json'), github.sha) || format('nix-checks-v3-{0}-{1}-{2}', runner.os, runner.arch, hashFiles('flake.lock', 'devenv.lock', '.tack/pins.lock.json', 'lib/ci-shells.nix', 'sources/secretspec.json')) }}
-        gc-max-store-size-linux: ${{ inputs.cache-mode != 'baseline' && '1G' || '' }}
-        restore-prefixes-first-match: |
-          ${{ inputs.cache-mode != 'baseline' && format('nix-checks-v3-{0}-{1}-', runner.os, runner.arch) || '' }}
-          nix-store-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'devenv.lock', '.tack/pins.lock.json') }}-
-          nix-store-v2-${{ runner.os }}-${{ runner.arch }}-
-          nix-store-v1-${{ runner.os }}-${{ runner.arch }}-
-        save: ${{ inputs.job-profile == 'checks' && github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        primary-key: nix-checks-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'devenv.lock', '.tack/pins.lock.json', 'lib/ci-shells.nix', 'sources/secretspec.json') }}
+        gc-max-store-size-linux: 1G
+        restore-prefixes-first-match: nix-checks-v3-${{ runner.os }}-${{ runner.arch }}-
+        save: ${{ inputs.cache-mode == 'checks' && github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
         paths: |
           ~/.cache/nix/tarball-cache-v2
           ~/.cache/nix/gitv3
@@ -128,11 +109,7 @@ runs:
 
     - name: Restore Nix source downloads only
       id: source-cache
-      if: >-
-        steps.snapshot.outputs.compatible == 'false' ||
-        (inputs.cache-mode == 'optimized' &&
-         inputs.cache-profile != 'checks' &&
-         !(inputs.cache-profile == 'auto' && inputs.job-profile == 'checks'))
+      if: inputs.cache-mode == 'sources' || steps.snapshot.outputs.compatible == 'false'
       uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
       with:
         primary-key: nix-sources-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'devenv.lock', '.tack/pins.lock.json') }}

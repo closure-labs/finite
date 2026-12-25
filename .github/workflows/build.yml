@@ -56,8 +56,6 @@ jobs:
       qualification: ${{ steps.preflight.outputs.qualification }}
       qualification-source: ${{ steps.preflight.outputs.source }}
       checks: ${{ steps.impact.outputs.checks }}
-      nix: ${{ steps.impact.outputs.nix }}
-      profiles: ${{ steps.impact.outputs.profiles }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,22 +76,12 @@ jobs:
           fi
       - id: impact
         run: python3 scripts/ci/impact.py
-
-  docs:
-    if: github.event_name != 'pull_request_review'
-    name: Documentation checks
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       - name: Check text and local Markdown links
         run: python3 -I scripts/ci/repository-check.py
 
   checks:
     name: Nix and runtime contracts
-    needs: [impact, docs]
+    needs: impact
     if: needs.impact.outputs.checks == 'true'
     runs-on: ubuntu-24.04
     # Allow cold evaluation to seed the Nix store cache. GitHub permits restores
@@ -111,16 +99,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
       - name: Require a successful qualification push before queue Nix setup
         if: github.event_name == 'merge_group' && needs.impact.outputs.qualification == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           QUALIFICATION_SOURCE: ${{ needs.impact.outputs.qualification-source }}
         run: python3 scripts/ci/validation-preflight.py --check-producer
+      - name: Ensure the workflow fixtures can read YAML
+        run: python3 -c 'import yaml' || (sudo apt-get update -qq && sudo apt-get install -y python3-yaml)
+      - name: Install checksum-pinned upstream Gitleaks
+        uses: $/.github/actions/setup-gitleaks
+      - name: Run real scanner and byte-authentication fixtures without credentials
+        run: |
+          export PATH="$RUNNER_TEMP/gitleaks:$PATH"
+          python3 tests/ci/gitleaks-workflow.py
+          python3 tests/ci/history-scan-summary.py
+          python3 tests/ci/history-finding-ids.py
+          python3 tests/ci/history-identifiers.py
       - uses: $/.github/actions/setup-nix
         with:
-          job-profile: checks
+          cache-mode: checks
       - name: Build checks, retrying transient fetch failures
         env:
           # Only native main pushes look up producer evidence. Keep this
@@ -144,7 +142,7 @@ jobs:
     # A skipped review job must never satisfy the required CI gate context.
     name: ${{ github.event_name == 'pull_request_review' && 'Review event (no source gate)' || 'CI gate' }}
     if: always() && github.event_name != 'pull_request_review'
-    needs: [impact, docs, checks, repository-secrets]
+    needs: [impact, checks, repository-secrets]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

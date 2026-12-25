@@ -157,9 +157,11 @@ class DakotaCandidate(unittest.TestCase):
         self.client = Mock()
 
     def stage(self, corrupt_archive=False, image=ISO_BYTES):
-        raw = dict(enumerate((zip_bytes(self.pilot), zip_bytes(self.evidence)), 1))
+        metadata = self.pilot.copy()
+        data = metadata.pop('iso/dakota-live.iso')
+        raw = {1: zip_bytes(metadata), 2: zip_bytes(self.evidence), 3: data}
         artifacts = [{'id': i, 'size_in_bytes': len(data), 'digest': 'sha256:' + candidate.descriptor(data)['sha256']}
-                     for i, data in raw.items()]
+                     for i, data in raw.items() if i != 3]
         artifacts.append({'id': 3, 'size_in_bytes': len(image), 'digest': 'sha256:' + candidate.descriptor(image)['sha256']})
         if corrupt_archive:
             artifacts[0]['digest'] = 'sha256:' + 'f' * 64
@@ -169,7 +171,7 @@ class DakotaCandidate(unittest.TestCase):
             self.assertEqual(command, ['gh', 'api',
                                        f'repos/{candidate.REPOSITORY}/actions/artifacts/{artifact_id}/zip'])
             # Run the real archive reader with the production transfer budget.
-            self.assertEqual(timeout, {1: 1800, 2: 120}[artifact_id])
+            self.assertEqual(timeout, {1: 120, 2: 120, 3: 1800}[artifact_id])
             self.assertEqual(stderr, subprocess.PIPE)
             stdout.write(raw[artifact_id])
             return subprocess.CompletedProcess(command, 0)
@@ -254,9 +256,9 @@ class DakotaCandidate(unittest.TestCase):
             self.stage()
         self.assertFalse(self.output.exists())
 
-    def test_rejects_expanded_archive_with_changed_iso_and_removes_output(self):
+    def test_rejects_corrupt_raw_download_and_removes_output(self):
         self.pilot['iso/dakota-live.iso'] = ISO_BYTES[::-1]
-        with self.assertRaisesRegex(ValueError, 'ISO bytes differ'):
+        with self.assertRaisesRegex(ValueError, 'archive digest mismatch'):
             self.stage()
         self.assertFalse(self.output.exists())
 

@@ -90,7 +90,7 @@ class NativeIsoReconciliation(unittest.TestCase):
                 checkout = next(step for step in steps if step.get('uses', '').startswith('actions/checkout@'))
                 self.assertLess(steps.index(checkout), steps.index(setup))
                 self.assertLess(steps.index(setup), steps.index(token))
-                self.assertEqual(setup['with'], {'job-profile': 'controller'})
+                self.assertEqual(setup['with'], {'cache-mode': 'none'})
                 self.assertEqual(setup.get('if'), token.get('if'))
                 if operation == 'propose':
                     publication = next(step for step in steps if step.get('id') == 'publication')

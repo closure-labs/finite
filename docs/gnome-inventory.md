@@ -141,7 +141,7 @@ expiry. It cannot establish the truth of a human assessment. No finding
 from the historical inventory carries approval.
 
 Staging replays the original decision at merge time. Before activation,
-refresh the scan after physical signoff using the protected checkout and
+refresh the scan before activation using the protected checkout and
 the release shell. The command verifies the candidate tag, exact digest,
 qualification and vendor signature annotations before pulling anonymously
 by digest. It leaves the stable tag untouched.

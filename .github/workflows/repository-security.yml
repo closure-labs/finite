@@ -44,7 +44,7 @@ jobs:
           }
       - uses: $/.github/actions/setup-nix
         with:
-          job-profile: controller
+          cache-mode: none
       - name: Resolve declared audit App credentials
         env:
           SECAUDIT_CLIENTID: ${{ vars.SECAUDIT_CLIENTID }}

@@ -37,9 +37,8 @@ jobs:
             /opt/hostedtoolcache/CodeQL /usr/local/share/boost
       - uses: $/.github/actions/setup-nix
         with:
-          job-profile: image
-          resource-mode: native-qualification
           cache-mode: none
+          resource-mode: native-qualification
       - uses: $/.github/actions/setup-cosign
       - name: Prepare the reviewed host tools and upstream Dakota importer
         run: |
@@ -129,9 +128,8 @@ jobs:
           path: ${{ runner.temp }}/input
       - uses: $/.github/actions/setup-nix
         with:
-          job-profile: image
-          resource-mode: native-qualification
           cache-mode: none
+          resource-mode: native-qualification
       - uses: $/.github/actions/setup-cosign
       - name: Prepare the reviewed host tools and upstream Dakota importer
         run: |

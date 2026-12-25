@@ -45,7 +45,7 @@ jobs:
           test -f "automation/decisions/security/$DECISION_HASH.json"
       - uses: $/.github/actions/setup-nix
         with:
-          job-profile: controller
+          cache-mode: none
       - name: Generate short-lived repository-scoped review token
         id: review-token
         uses: $/.github/actions/review-app-token

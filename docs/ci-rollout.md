@@ -84,7 +84,6 @@ or a successful metadata query alone does not prove reader savings.
 Disable a pilot independently for subsequent runs:
 
 ```bash
-gh variable set FINITE_OPTIMIZED_CACHES --repo closure-labs/finite --body false
 gh variable set FINITE_QUALIFIED_ISO_PRESERVATION --repo closure-labs/finite --body false
 gh variable set FINITE_CACHIX_WRITER --repo closure-labs/finite --body false
 ```

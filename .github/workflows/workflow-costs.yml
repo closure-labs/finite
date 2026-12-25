@@ -12,7 +12,7 @@ on:
         type: string
         default: ""
   schedule:
-    - cron: '23 6 * * 5'
+    - cron: '23 6 * * *'
 env:
   FINITE_CI_VARS: ${{ toJSON(vars) }}
 permissions:
@@ -32,7 +32,6 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
         with:
-          job-profile: controller
           cache-mode: none
       - name: Resolve the existing read-only audit App
         env:
@@ -57,12 +56,13 @@ jobs:
       - name: Collect native timings including failed and cancelled work
         env:
           GH_TOKEN: ${{ steps.audit-token.outputs.token }}
-          WINDOW: ${{ github.event_name == 'schedule' && 'rolling' || inputs.window || 'rollout' }}
+          WINDOW: ${{ github.event_name == 'schedule' && 'daily' || inputs.window || 'rollout' }}
           ROLLOUT: ${{ inputs.rollout || vars.FINITE_CI_AUDIT_ROLLOUT || '2026-10-23T05:01:17Z' }}
         run: |
           args=()
           case "$WINDOW" in
             rollout) args+=(--rollout "$ROLLOUT");;
+            daily) args+=(--days 1);;
             rolling) ;;
             *) echo 'Unknown observation window' >&2; exit 2;;
           esac

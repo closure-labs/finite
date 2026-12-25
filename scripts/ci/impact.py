@@ -66,7 +66,7 @@ QUALIFICATION_ONLY = {
     'scripts/ci/native_iso_reconciliation.py', '.github/workflows/native-iso-reconciliation.yml',
     'scripts/ci/native_iso_recovery.py', 'scripts/ci/native_iso_transport.py',
     '.github/workflows/dakota-iso-reconciliation.yml', 'scripts/ci/dakota_iso_reconciliation.py',
-    'scripts/ci/dakota_hardware.py', 'scripts/ci/dakota_delivery.py', '.github/workflows/finite-delivery.yml',
+    'scripts/ci/dakota_delivery.py', '.github/workflows/finite-delivery.yml',
     '.github/workflows/dakota-published-audit.yml', 'scripts/ci/dakota_published_audit.py',
     'scripts/ci/dakota_installer_audit.py', 'scripts/ci/dakota_verify_download.py',
     'scripts/ci/finite_stable_update.py',
@@ -108,7 +108,6 @@ HOST_SCANNER_ONLY = frozenset({
     '.github/workflows/incoming-secret-scan.yml',
     '.github/actions/setup-gitleaks/action.yml',
     '.github/actions/setup-gitleaks/install.sh',
-    '.github/workflows/finding-id-fixtures.yml',
     '.github/workflows/repository-secret-history.yml',
     '.github/security/history-baseline-41338989009.json',
     '.github/security/history-identifiers.gitleaksignore',
@@ -222,13 +221,21 @@ def pin_only(before, after):
     return before != after and normalized(before) == normalized(after)
 
 
+def documentation(path):
+    return (path in {'README.md', 'CHANGELOG.md', 'SECURITY.md', 'LICENSE', 'LICENSE.md', '.great_cto/tasks.md'}
+            or (path.startswith('docs/') and path.endswith('.md')))
+
+
+def needs_checks(paths):
+    return not paths or not all(map(documentation, paths))
+
+
 def product_plan(paths, pins=frozenset()):
     """Select work from paths; `pins` names Actions files whose diff is pin-only."""
     checks, nix = not paths, False
     profiles = set(PRODUCTS) if not paths else set()
     for path in paths:
-        if (path in {'README.md', 'CHANGELOG.md', 'SECURITY.md', 'LICENSE', 'LICENSE.md', '.great_cto/tasks.md'}
-                or path.startswith('docs/')):
+        if documentation(path):
             continue
         checks = True
         if path == NATIVE_BUILD:
@@ -343,23 +350,14 @@ def main():
     try:
         event_name, event = os.environ['GITHUB_EVENT_NAME'], json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
         paths = changed_paths(event_name, event)
-        plan = product_plan(paths or [], event_pins(event_name, event, paths))
+        checks = needs_checks(paths)
     except (KeyError, ValueError, OSError, subprocess.CalledProcessError) as error:
         print(f'::warning::Change detection unavailable; running full validation ({type(error).__name__}).')
-        plan = product_plan([])
-    if os.environ.get('GITHUB_EVENT_NAME') == 'workflow_dispatch':
-        # A manual source run cannot select or recover an image.
-        plan = {'checks': True, 'nix': False, 'profiles': []}
-    selected = plan['profiles']
-    plan['profiles'] = [profile for profile in selected if profile in PROFILES]
+        checks = True
     with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-        for name, value in plan.items():
-            print(f'{name}={json.dumps(value, separators=(",", ":"))}', file=output)
+        print(f'checks={json.dumps(checks)}', file=output)
     with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-        summary.write('### Selected checks\n\nDocumentation checks run for every change.\n\n')
-        summary.write(f'- Nix/runtime checks: {"run" if plan["checks"] else "skip"}\n')
-        summary.write(f'- Compare Nix payloads: {"yes" if plan["nix"] else "no"}\n')
-        summary.write(f'- Profiles affected by source changes: {", ".join(selected) or "none"}\n')
+        summary.write(f'### Nix, runtime and scanner checks: {"run" if checks else "skip"}\n')
 
 
 if __name__ == '__main__':

@@ -40,7 +40,7 @@ jobs:
           skip-if-available: "110G"
       - uses: $/.github/actions/setup-nix
         with:
-          job-profile: image
+          cache-mode: none
           resource-mode: native-qualification
           installer-tag: v3.25.0
       - uses: $/.github/actions/setup-cosign
@@ -138,7 +138,7 @@ jobs:
         run: '[[ $PREPARED_ARTIFACT_ID =~ ^[1-9][0-9]*$ ]]'
       - uses: $/.github/actions/setup-nix
         with:
-          job-profile: image
+          cache-mode: none
           resource-mode: native-qualification
           installer-tag: v3.25.0
       - uses: $/.github/actions/setup-vm-tools
@@ -233,7 +233,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: finite-physical-pilot-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/finite-dakota-pilot/
+          path: |
+            ${{ runner.temp }}/finite-dakota-pilot/
+            !${{ runner.temp }}/finite-dakota-pilot/iso/dakota-live.iso
           if-no-files-found: error
           retention-days: 7
           compression-level: 0

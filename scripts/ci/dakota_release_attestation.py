@@ -145,7 +145,6 @@ def current_approval(reader, publication):
 
 def promotion_authority(client, reader, publication, *, activating=False):
     """Never infer first-cutover authority from a missing or inaccessible release."""
-    import dakota_hardware as hardware
     import dakota_published_audit as audit
     import dakota_release_candidate as candidate
 
@@ -167,7 +166,8 @@ def promotion_authority(client, reader, publication, *, activating=False):
     if stable is None:
         if not rc or rc[1] != tag + '-rc.1':
             raise ValueError('First stable requires its own latest public RC')
-        verified = hardware.verify_pass(client, rc[1])
+        verified = previous_release(client, rc)
+        live_publication(client, verified)
 
         def assets(receipt):
             return [(item['name'], item['size'], item['sha256']) for item in receipt['assets']]
@@ -175,7 +175,7 @@ def promotion_authority(client, reader, publication, *, activating=False):
         if (verified['releaseId'] != rc[2] or verified['tag'] != rc[1]
                 or any(verified[key] != publication[key] for key in CANDIDATE_KEYS | {'nativeImage', 'compatibility'})
                 or assets(verified) != assets(publication)):
-            raise ValueError('Stable ISO, qualification or asset bytes differ from the hardware-tested RC')
+            raise ValueError('Stable ISO, qualification or asset bytes differ from the attested RC')
     else:
         previous = previous_release(client, stable)
         if (previous.get('schema') != 3 or previous.get('channel') != 'stable'

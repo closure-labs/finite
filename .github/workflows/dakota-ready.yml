@@ -83,7 +83,6 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
         with:
-          job-profile: controller
           cache-mode: none
       # Use an installation token so GitHub can deliver queue and push events.
       # No Checks or administration grant. Refuse admin merge rights.

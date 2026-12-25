@@ -1484,6 +1484,9 @@ class ReportingWindowsAndBudgets(unittest.TestCase):
 
     def test_rolling_window_moves_while_original_rollout_stays_frozen(self):
         empty = lambda _: {'total_count': 0, 'workflow_runs': []}
+        daily = costs.collect(api=empty, now=self.now, days=1)
+        self.assertEqual(daily['window']['start'], '2026-11-05T12:00:00+00:00')
+        self.assertIn('Daily operational window', costs.markdown(daily))
         rolling = costs.collect(api=empty, now=self.now)
         fixed = costs.collect(api=empty, now=self.now, rollout=costs.timestamp('2026-10-23T05:01:17Z'))
         self.assertEqual(rolling['window'], {'start': '2026-10-23T12:00:00+00:00',
@@ -1600,14 +1603,14 @@ class ReportingWindowsAndBudgets(unittest.TestCase):
         self.assertEqual(dispatch['window']['default'], 'rollout')
         step = next(s for s in workflow['jobs']['observe']['steps'] if 'Collect native' in s.get('name', ''))
         self.assertEqual(step['env']['WINDOW'],
-                         "${{ github.event_name == 'schedule' && 'rolling' || inputs.window || 'rollout' }}")
+                         "${{ github.event_name == 'schedule' && 'daily' || inputs.window || 'rollout' }}")
         self.assertIn("inputs.rollout || vars.FINITE_CI_AUDIT_ROLLOUT || '2026-10-23T05:01:17Z'", step['env']['ROLLOUT'])
         # Exercise the actual shell without any credential or network tool.
         with tempfile.TemporaryDirectory() as temporary:
             stub = Path(temporary) / 'python3'
             stub.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
             stub.chmod(0o755)
-            for mode, expected in [('rolling', []), ('rollout', ['--rollout', '2026-10-23T05:01:17Z'])]:
+            for mode, expected in [('daily', ['--days', '1']), ('rolling', []), ('rollout', ['--rollout', '2026-10-23T05:01:17Z'])]:
                 result = subprocess.run(['bash', '-eu', '-c', step['run']], text=True, capture_output=True,
                     env={**os.environ, 'PATH': temporary + ':' + os.environ['PATH'],
                          'WINDOW': mode, 'ROLLOUT': '2026-10-23T05:01:17Z'})

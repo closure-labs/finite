@@ -19,9 +19,9 @@ def workflow(name):
 class Savings(unittest.TestCase):
     def test_repository_checks_require_no_package_or_image_setup(self):
         command = 'python3 -I scripts/ci/repository-check.py'
-        docs = workflow('build')['jobs']['docs']['steps']
+        docs = workflow('build')['jobs']['impact']['steps']
         self.assertTrue(docs[0]['uses'].startswith('actions/checkout@'))
-        self.assertEqual([step.get('run') for step in docs[1:]], [command])
+        self.assertEqual(docs[-1]['run'], command)
         steps = workflow('update-bluefin')['jobs']['dakota-proposal']['steps']
         validate = next(step for step in steps if step.get('name') == 'Validate generated text')
         self.assertEqual(validate['run'], command + ' --text-only')
@@ -93,12 +93,11 @@ class Savings(unittest.TestCase):
         action = yaml.safe_load((ROOT / '.github/actions/setup-nix/action.yml').read_text())
         cache = next(s for s in action['runs']['steps'] if s.get('id') == 'store-cache')['with']
         self.assertIn('nix-checks-v3-', cache['primary-key'])
-        self.assertIn("inputs.cache-mode == 'baseline'", cache['primary-key'])
-        self.assertNotIn('github.sha', cache['primary-key'].split("|| format('nix-checks-v3-")[1])
-        self.assertEqual(cache['gc-max-store-size-linux'], "${{ inputs.cache-mode != 'baseline' && '1G' || '' }}")
+        self.assertNotIn('github.sha', cache['primary-key'])
+        self.assertEqual(cache['gc-max-store-size-linux'], '1G')
         self.assertIn("github.ref == 'refs/heads/main'", cache['save'])
         self.assertNotIn("github.event_name == 'pull_request'", cache['save'])
-        self.assertIn('nix-store-v2-', cache['restore-prefixes-first-match'])
+        self.assertIn('nix-checks-v3-', cache['restore-prefixes-first-match'])
 
     def test_main_pushes_leave_actions_cache_cleanup_to_the_schedule(self):
         data = workflow('cache-maintenance')

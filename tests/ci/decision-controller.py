@@ -512,14 +512,14 @@ touch scanned
                 self.assertRaises(mod.NoImageWork):
             mod.collect(7, Path('/unused'))
 
-    def test_security_decision_pushes_keep_source_checks_and_only_report_changed_image_inputs(self):
+    def test_security_decision_pushes_keep_source_checks_without_image_outputs(self):
         import impact
         import security_admission
 
         def tree():
             return subprocess.check_output(['git', 'write-tree'], text=True).strip()
 
-        def check_push(before, profiles=(), native=(), nix=False):
+        def check_push(before):
             head = tree()
             Path('event').write_text(json.dumps({'before': before, 'after': head}))
             Path('output').write_text('')
@@ -528,13 +528,7 @@ touch scanned
                                  GITHUB_OUTPUT='output', GITHUB_STEP_SUMMARY='summary'):
                 impact.main()
             outputs = dict(line.split('=', 1) for line in Path('output').read_text().splitlines())
-            self.assertEqual({k: json.loads(v) for k, v in outputs.items()}, {
-                'checks': True, 'nix': nix, 'profiles': list(profiles),
-            })
-            # Continue reporting affected Native sources without selecting them for production.
-            affected = ', '.join(sorted((*profiles, *native))) or 'none'
-            self.assertEqual(Path('summary').read_text().splitlines()[-1],
-                             '- Profiles affected by source changes: ' + affected)
+            self.assertEqual(outputs, {'checks': 'true'})
 
         with tempfile.TemporaryDirectory() as temporary, contextlib.chdir(temporary):
             subprocess.run(['git', 'init', '-q'], check=True)
@@ -577,7 +571,7 @@ touch scanned
             Path('recipes/finite-native.yml').touch()
             Path('flake.lock').touch()
             subprocess.run(['git', 'add', 'recipes', 'flake.lock'], check=True)
-            check_push(base, ('finite',), ('finite-native',), nix=True)
+            check_push(base)
 
     def test_no_image_detection_never_hides_wrong_attempt_or_partial_scan_archives(self):
         for values in ([{**artifacts()[0], 'name': 'security-finite-7-1'}], artifacts()[:1]):

@@ -1,4 +1,4 @@
-# Finite hardware qualification
+# Finite installation and optional hardware checks
 
 The Finite ISO includes **Determinate Nix, community Nix and Foundation**.
 The first installed boot sets up the selected Nix provider and Foundation
@@ -8,7 +8,7 @@ the packages for your desktop. The verified ISO is the only installation
 media you need.
 
 Use a spare x86-64-v3 UEFI machine with TPM 2.0, a blank test disk, and trusted
-rescue media. Use only the exact Finite RC linked from the hardware issue.
+rescue media. Hardware checks are optional and do not control release promotion.
 [Download and verify the image](#download-verify-and-install-dakota) before
 booting it. Moving from a previous installer, Vintage or Native requires
 [a clean installation from the ISO](gnome-transition.md). Back up the target
@@ -62,14 +62,14 @@ Even a retry checks those inputs against the reviewed head, the publisher
 checkout and current protected `main`. Unrelated merges can proceed.
 
 The qualification workflow retains the ISO and evidence for seven days
-from each upload. Allow time for the physical test and stable publication
+from each upload. Allow time for the public audit and stable publication
 before the earliest required artifact expires. The security archive can
 expire hours before the ISO. Expired evidence requires fresh qualification.
 After merge, [automatic delivery](finite-delivery.md) signs the candidate,
 authenticates the release and verifies all public installer bytes.
-The verified first RC opens one hardware issue. Recover a missing issue
-with `operation=hardware` on protected `main` and the exact RC tag.
-The workflow repeats the public checks before opening the issue.
+The first audited RC promotes automatically. The metadata archive excludes
+the ISO. Publication authenticates the separate raw download against the
+prepared byte count and SHA-256 before splitting it into release assets.
 
 If an installer must be withdrawn, request `operation=propose` with the exact
 public `release_tag`. This opens a withdrawal PR or reopens the original
@@ -189,7 +189,7 @@ python3 "$verifier"
 
 The verifier selects stable first, then the newest RC, then the last GNOME
 pilot. GitHub Latest can still point to an older Dev build during cutover.
-For a physical test, require the RC URL in the hardware issue. To verify
+Use the release URL returned by the verifier. To verify
 the first public stable build, replace `rc` with `stable` below.
 
 ### Finite RC and stable downloads
@@ -218,7 +218,7 @@ release, verify them, then download every numbered part from that URL.
 ```
 
 Stop if the signature, attestation, origin, provider, release URL or ISO
-check fails. Compare the full ISO digest with the physical test issue
+check fails. Compare the full ISO digest with the authenticated receipt
 before writing the image. Continue with the [installation steps](#check-the-image-and-choose-a-provider)
 after the final check. For a stable installation, keep the original verified
 `finite-publication.json` off the target disk. You will need it for
@@ -471,19 +471,9 @@ preview moves, then close and reopen it to verify that capture resumes.
 
 ## Record the result
 
-For the Finite cutover RC, use the [hardware issue](https://github.com/closure-labs/finite/issues?q=is%3Aissue+%22Check+Finite+cutover+hardware%22+in%3Atitle)
-opened by `github-actions[bot]`. Match its release tag, ISO SHA-256 and signed
-bootc digest to the authenticated download. Record the hardware model,
-provider and results below, including the
-[AppArmor checks](#check-apparmor-after-installation). Omit private paths,
-usernames, keys and raw logs.
-
-After every check passes, a current member of `closure-labs/super-admins`
-with maintain or admin access must post the exact `/decider hardware-pass`
-line printed in the issue as a separate, unedited comment. For a failure,
-report the failing check and use the corresponding `/decider hardware-fail`
-line. The latest eligible decision controls promotion. Closing an issue
-cannot supply a pass. Neither comment withdraws an ISO.
+For optional hardware testing, record the release tag, ISO digest, model,
+provider and [AppArmor results](#check-apparmor-after-installation).
+Omit private paths, usernames, keys and raw logs.
 
 Use a fresh installation of the exact RC throughout the physical test.
 Leave the bootc origin and deployments intact. The hosted VMs exercise

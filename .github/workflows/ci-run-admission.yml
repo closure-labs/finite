@@ -74,7 +74,7 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
         with:
-          job-profile: controller
+          cache-mode: none
       - name: Prepare pinned dependency parser before credentials
         id: dependency-tools
         run: |

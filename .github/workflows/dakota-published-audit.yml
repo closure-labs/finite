@@ -44,7 +44,7 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
         with:
-          job-profile: controller
+          cache-mode: none
       - name: Make room for the GNOME inventory and installer checks
         if: github.event_name == 'schedule' || inputs.inventory || inputs.verify_iso
         uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2

@@ -63,9 +63,8 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
         with:
-          job-profile: image
-          resource-mode: native-qualification
           cache-mode: none
+          resource-mode: native-qualification
       - name: Realize and measure the pinned runtime without credentials
         id: prepare
         run: python3 scripts/native-installer/watch-memory.py python3 scripts/ci/runtime-cache.py prepare
@@ -111,7 +110,6 @@ jobs:
       - if: env.RUNTIME_DIGEST != ''
         uses: $/.github/actions/setup-nix
         with:
-          job-profile: controller
           cache-mode: none
       - name: Substitute the matching runtime on a clean runner
         if: env.RUNTIME_DIGEST != ''
