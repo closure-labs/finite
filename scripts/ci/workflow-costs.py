@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Collect the previous 14 days and, when specified, seven days after rollout."""
+"""Collect the previous week or compare 14 days before a rollout with seven days after."""
 import argparse
 from datetime import datetime, timezone
 import hashlib

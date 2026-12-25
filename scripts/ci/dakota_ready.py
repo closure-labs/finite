@@ -241,6 +241,11 @@ def opt_in(client, run, bot, number, target, env):
             'Qualification changed before auto-merge')
     live_merge(client, pull, target, main)
 
+    request_auto_merge(node, number, head, main, target)
+
+
+def request_auto_merge(node, number, head, main, target):
+    """Opt an exact verified head into GitHub's protected queue once."""
     def exact(value):
         require(isinstance(value, dict) and value.get('id') == node and value.get('number') == number
                 and value.get('headRefOid') == head and value.get('state') == 'OPEN' and value.get('isDraft') is False

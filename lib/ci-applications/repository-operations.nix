@@ -14,7 +14,7 @@
       profile="''${1:?usage: finite-ci-secrets-run PROFILE -- COMMAND}"
       shift
       case "$profile" in
-        ci-options|boot-signing|image-signing|release-signing|release-publishing|release-set-publishing|repository-audit|repository-read|review-app|updater) ;;
+        ci-options|image-signing|release-signing|release-publishing|release-set-publishing|repository-audit|repository-read|review-app|updater) ;;
         *) echo "Unsupported Finite SecretSpec profile" >&2; exit 2 ;;
       esac
       [[ "''${1:-}" == -- ]] || { echo "Expected -- before the child command" >&2; exit 2; }
@@ -35,7 +35,7 @@
       esac
       # Legacy provider input aliases are not manifest output names, so the
       # CLI scope cannot remove them itself. New profiles use canonical names.
-      unset CACHIX_AUTH_TOKEN FINITE_CACHIX_TOKEN GITHUB_ACTIONS_CACHIX_AUTH_TOKEN GITHUB_ACTIONS_MERGE_QUEUE_TOKEN
+      unset FINITE_BOOT_SIGNING_KEY CACHIX_AUTH_TOKEN FINITE_CACHIX_TOKEN GITHUB_ACTIONS_CACHIX_AUTH_TOKEN
       if [[ "$profile" == release-publishing ]]; then
         # Resolve the composed CLI token, then discard its provider variable
         # before the controlled publisher receives the child environment.
@@ -57,25 +57,6 @@
       repo_root="''${FINITE_SOURCE_ROOT:-$PWD}"
       exec finite-ci-secrets-run ci-options -- python3 \
         "''${repo_root}/scripts/ci/ci-options.py" "$@"
-    '';
-  };
-
-  githubActionsSecrets = pkgs.writeShellApplication {
-    name = "finite-github-actions-secrets";
-    runtimeInputs = [secretspec];
-    text = ''
-      repo_root="''${FINITE_SOURCE_ROOT:-$PWD}"
-      [[ -f "''${repo_root}/secretspec.toml" ]] || {
-        echo "Run this command from the Finite repository root" >&2
-        exit 2
-      }
-      exec secretspec export \
-        --file "''${repo_root}/secretspec.toml" \
-        --format gha \
-        --profile github-actions \
-        --provider github-actions \
-        --reason "Finite GitHub Actions secret mapping" \
-        --scope github-actions
     '';
   };
 
@@ -275,7 +256,7 @@
         # resolve task secrets. Only the final allowlisted upload resolves Cachix.
         unset CACHIX_AUTH_TOKEN COSIGN_PRIVATE_KEY COSIGN_PASSWORD GH_TOKEN GITHUB_TOKEN
         unset MERGE_QUEUE_TOKEN REGISTRY_TOKEN SECAUDIT_PEM SECAUDIT_CLIENTID
-        unset FINITE_CACHIX_TOKEN GITHUB_ACTIONS_CACHIX_AUTH_TOKEN GITHUB_ACTIONS_MERGE_QUEUE_TOKEN
+        unset FINITE_CACHIX_TOKEN GITHUB_ACTIONS_CACHIX_AUTH_TOKEN
         umask 077
         proof_file=$(mktemp "''${TMPDIR:-/tmp}/finite-check-proofs.XXXXXX")
         # shellcheck disable=SC2329 # Invoked by EXIT, including signal exits.

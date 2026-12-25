@@ -466,38 +466,75 @@ class Costs(unittest.TestCase):
                 self.assertEqual(costs.job_role('Native production / ' + name, '.github/workflows/build.yml'), role)
                 self.assertEqual(costs.job_role(name, '.github/workflows/other.yml'), 'unknown')
 
-    def test_delivery_cost_attributes_native_jobs_without_charging_the_shared_payload(self):
-        self.run.update(event='push', head_branch='main')
-        self.jobs = [dict(self.job, id=index + 1, name=name, conclusion='success') for index, name in enumerate((
-            'Stage shared image payload',
-            'Publish (finite-dev) / promote',
-            'Native production / root',
-            'Native production / Verify exact production image and boot its ISO',
-            'Native production / Publish the verified native developer update channel',
-        ))]
-        report = self.observe()
-        self.assertEqual([job['profile'] for job in report['jobs']], [
-            'shared_or_unknown', 'finite-dev', 'finite-native-dev', 'finite-native-dev', 'finite-native-dev'])
-        standard, dev, native, native_dev = costs.delivery_observations([report])
-        self.assertEqual((standard['runnerSeconds'], native['runnerSeconds']), (0, 0))
-        self.assertEqual((dev['runnerSeconds'], native_dev['runnerSeconds']), (120, 360))
-        self.assertEqual(native_dev['successfulPromotionJobs'], 1)
-        self.assertEqual(native_dev['medianRunToPromotionSeconds'], 180)
-        self.assertIsNone(native_dev['p95RunToPromotionSeconds'])
+    def test_dakota_roles_track_real_job_and_provider_display_names(self):
+        import yaml
+        for workflow, roles in costs.DAKOTA_ROLES.items():
+            jobs = yaml.safe_load((ROOT / workflow).read_text())['jobs']
+            expanded = set()
+            for job_id, job in jobs.items():
+                name = job.get('name', job_id)
+                providers = job.get('strategy', {}).get('matrix', {}).get('provider', [''])
+                expanded.update(name.replace('${{ matrix.provider }}', p) for p in providers)
+            with self.subTest(workflow=workflow):
+                self.assertEqual(set(roles), expanded)
+                self.assertEqual(len(set(roles.values())), len(expanded))
+                self.assertEqual(costs.job_role('unclassified', workflow), 'unknown')
+        self.assertEqual(costs.job_role('activate', '.github/workflows/other.yml'), 'unknown')
 
-    def test_delivery_percentile_uses_completed_timed_promotions_and_requires_coverage(self):
-        self.run.update(event='workflow_dispatch', head_branch='main')
-        self.job.update(name='Native production / Publish the verified native stable update channel',
-                        conclusion='success')
+    def test_source_qualification_and_delivery_dispatches_are_not_publications(self):
+        for workflow, event, name, expected, role in (
+                ('.github/workflows/build.yml', 'push', 'CI gate', 'source', 'gate'),
+                (costs.QUALIFICATION, 'push', 'Qualify stock Dakota with community Nix', 'qualification', 'stock-community'),
+                (costs.READY, 'workflow_run', 'queue', 'review', 'enqueue'),
+                (costs.DELIVERY, 'push', 'start', 'delivery', 'delivery-dispatch'),
+                (costs.DELIVERY, 'issue_comment', 'signoff', 'delivery', 'hardware-signoff'),
+                (costs.ISO, 'workflow_dispatch', 'inspect', 'hardware', 'inspect-iso'),
+                (costs.ISO, 'push', 'Withdraw the approved exact Finite release', 'withdrawal', 'withdraw')):
+            with self.subTest(workflow=workflow, name=name):
+                self.run.update(path=workflow, event=event, head_branch='main', head_repository={'full_name': costs.REPOSITORY})
+                self.job.update(name=name, conclusion='success')
+                report = self.observe()
+                self.assertEqual(report['category'], expected)
+                self.assertEqual(report['jobs'][0]['role'], role)
+                self.assertEqual(costs.delivery_observations([report]), [])
+
+    def test_delivery_cost_includes_publishers_but_only_counts_completed_stable_activation(self):
+        self.run.update(path=costs.ORIGIN, head_branch='main', head_repository={'full_name': costs.REPOSITORY})
+        self.job.update(name='Rebuild, sign and promote the exact qualified native manifest', conclusion='success')
+        origin = self.observe()
+        self.run.update(path=costs.ISO)
+        self.jobs = [dict(self.job, id=index, name=name, conclusion=result) for index, (name, result) in enumerate((
+            ('Publish the exact qualified Dakota ISO', 'success'), ('inspect', 'success'), ('activate', 'skipped')), 1)]
+        rc = self.observe()
+        self.jobs[-1]['conclusion'] = 'failure'
+        failed = self.observe()
+        row, = costs.delivery_observations([origin, rc, failed])
+        self.assertEqual((row['profile'], row['successfulStableActivations']), ('dakota', 0))
+        self.assertEqual(row['runnerSeconds'], 720)
+        self.jobs[-1]['conclusion'] = 'success'
+        stable = self.observe()
+        row, = costs.delivery_observations([origin, rc, failed, stable])
+        self.assertEqual(row['runnerSeconds'], 1080)
+        self.assertEqual(row['successfulStableActivations'], 1)
+        self.assertEqual(row['medianRunToActivationSeconds'], 180)
+        self.assertIsNone(row['p95RunToActivationSeconds'])
+        for change in ({'head_branch': 'topic'}, {'head_repository': {'full_name': 'fork/finite'}},
+                       {'event': 'pull_request'}, {'event': 'push'}):
+            with self.subTest(change=change), patch.dict(self.run, change):
+                self.assertEqual(costs.delivery_observations([self.observe()]), [])
+
+    def test_delivery_percentile_uses_completed_timed_activations_and_requires_coverage(self):
+        self.run.update(path=costs.ISO, head_branch='main', head_repository={'full_name': costs.REPOSITORY})
+        self.job.update(name='activate', conclusion='success')
         report = self.observe()
         runs = [deepcopy(report) for _ in range(20)]
         start = costs.timestamp(report['createdAt'])
         for offset, run in enumerate(runs, 1):
             run['jobs'][0]['completedAt'] = (start + costs.timedelta(seconds=offset)).isoformat()
-        self.assertIsNone(costs.delivery_observations(runs[:19])[2]['p95RunToPromotionSeconds'])
-        self.assertEqual(costs.delivery_observations(runs)[2]['p95RunToPromotionSeconds'], 19)
+        self.assertIsNone(costs.delivery_observations(runs[:19])[0]['p95RunToActivationSeconds'])
+        self.assertEqual(costs.delivery_observations(runs)[0]['p95RunToActivationSeconds'], 19)
         runs[-1]['jobs'][0]['completedAt'] = (start - costs.timedelta(seconds=1)).isoformat()
-        self.assertIsNone(costs.delivery_observations(runs)[2]['p95RunToPromotionSeconds'])
+        self.assertIsNone(costs.delivery_observations(runs)[0]['p95RunToActivationSeconds'])
 
     def test_authority_roles_bind_native_workflow_and_conserve_retry_cost(self):
         worker = 'authority (269, ' + 'a' * 40 + ', ' + 'b' * 40 + ')'
@@ -1421,7 +1458,8 @@ class Costs(unittest.TestCase):
         self.assertEqual({k: v for k, v in token.items() if k.startswith('permission-')},
                          {'permission-administration': 'read'})
         collector = next(step for step in steps if step.get('name', '').startswith('Collect native'))
-        self.assertEqual(collector['env']['GH_TOKEN'], '${{ steps.audit-token.outputs.token }}')
+        self.assertEqual(collector['env'], {'FINITE_COST_METADATA_TOKEN': '${{ steps.audit-token.outputs.token }}',
+                                            'GH_TOKEN': '${{ github.token }}'})
         for forbidden in ('DECIDER_KEY', 'COSIGN_PRIVATE_KEY', 'MERGE_QUEUE_TOKEN', 'CACHIX_AUTH_TOKEN'):
             self.assertNotIn(forbidden, path.read_text())
 
@@ -1486,12 +1524,12 @@ class ReportingWindowsAndBudgets(unittest.TestCase):
         empty = lambda _: {'total_count': 0, 'workflow_runs': []}
         rolling = costs.collect(api=empty, now=self.now)
         fixed = costs.collect(api=empty, now=self.now, rollout=costs.timestamp('2026-10-23T05:01:17Z'))
-        self.assertEqual(rolling['window'], {'start': '2026-10-23T12:00:00+00:00',
+        self.assertEqual(rolling['window'], {'start': '2026-10-30T12:00:00+00:00',
                                            'end': '2026-11-06T12:00:00+00:00'})
         self.assertEqual(fixed['window']['end'], '2026-10-30T05:01:17+00:00')
         self.assertEqual(fixed['baseline']['start'], '2026-10-09T05:01:17+00:00')
         self.assertTrue(fixed['observation']['complete'])
-        self.assertIn('Rolling 14-day operational window', costs.markdown(rolling))
+        self.assertIn('Rolling 7-day operational window', costs.markdown(rolling))
         self.assertNotIn('Seven-day observation complete', costs.markdown(rolling))
         self.assertIn('Seven-day observation complete: true', costs.markdown(fixed))
         for report in (rolling, fixed):
@@ -1499,7 +1537,7 @@ class ReportingWindowsAndBudgets(unittest.TestCase):
             self.assertFalse(report['authorizesPublication'])
 
     def test_rolling_retains_recent_runs_and_exact_half_open_boundaries(self):
-        dates = ['2026-10-23T11:59:59Z', '2026-10-23T12:00:00Z',
+        dates = ['2026-10-30T11:59:59Z', '2026-10-30T12:00:00Z',
                  '2026-11-05T12:00:00Z', '2026-11-06T12:00:00Z']
         native = [{'id': i + 1, 'created_at': date} for i, date in enumerate(dates)]
         def observe(run, api, now):
@@ -1511,6 +1549,78 @@ class ReportingWindowsAndBudgets(unittest.TestCase):
         self.assertEqual([run['runId'] for run in report['runs']], [2, 3])
         with self.assertRaisesRegex(ValueError, 'future'):
             costs.collect(now=self.now, rollout=costs.timestamp('2026-11-07T00:00:00Z'))
+
+    def test_only_a_completed_skipped_single_attempt_avoids_job_and_artifact_requests(self):
+        fixture = Costs()
+        fixture.setUp()
+        fixture.run.update(conclusion='skipped', run_attempt=1)
+        def list_only(endpoint):
+            self.assertIn('/actions/runs?created=', endpoint)
+            return {'total_count': 1, 'workflow_runs': [fixture.run]}
+        report = costs.collect(api=list_only, now=fixture.now, receipts=True)
+        self.assertEqual(report['metadataCoverage']['skippedRuns'], 1)
+        self.assertEqual(report['metadataCoverage']['reads'], 7)
+        self.assertEqual(report['receiptInventoryReads'], 0)
+        self.assertEqual(report['runs'][0]['attempts'][0]['conclusion'], 'skipped')
+        self.assertFalse(report['runs'][0]['jobs'])
+        for conclusion, attempts in [('skipped', 2), ('cancelled', 1), ('failure', 1), ('success', 1)]:
+            with self.subTest(outcome=conclusion):
+                fixture.run.update(conclusion=conclusion, run_attempt=attempts)
+                observed = fixture.observe()
+                self.assertFalse(observed['allSkipped'])
+                self.assertEqual(observed['jobs'][0]['runnerSeconds'], 120)
+
+    def test_app_exhaustion_mid_collection_keeps_complete_runs_and_records_every_gap(self):
+        from concurrent.futures import ThreadPoolExecutor
+        fixture = Costs()
+        fixture.setUp()
+        blocked = 50952271507
+        native = [{**fixture.run, 'id': run_id, 'run_attempt': 1, 'created_at': when}
+                  for run_id, when in [(9, '2026-10-23T08:00:00Z'), (blocked, '2026-10-23T09:00:00Z'),
+                                       (10, '2026-10-23T10:00:00Z')]]
+        for limit, reason in [(4000, 'github-rate-limit'), (8, 'metadata-read-budget')]:
+            job_reads, receipt_reads = [], []
+            def read(endpoint):
+                if '/actions/runs?created=' in endpoint:
+                    return {'total_count': len(native), 'workflow_runs': native}
+                if '/artifacts?' in endpoint:
+                    receipt_reads.append(endpoint)
+                    return {'total_count': 0, 'artifacts': []}
+                job_reads.append(endpoint)
+                if f'/runs/{blocked}/attempts/1/jobs?' in endpoint:
+                    raise costs.GitHubReadError('HTTP 403; rate-remaining=0', rate_limited=True)
+                self.assertIn('/runs/10/attempts/1/jobs?', endpoint)
+                return fixture.api(endpoint)
+            # Order the reads so the simulated exhaustion always follows a successful job inventory.
+            with self.subTest(reason=reason), patch.object(costs, 'METADATA_READ_LIMIT', limit), \
+                    patch.object(costs, 'ThreadPoolExecutor', lambda **_: ThreadPoolExecutor(max_workers=1)):
+                report = costs.collect(api=read, now=fixture.now, receipts=True)
+                coverage = report['metadataCoverage']
+                self.assertEqual(coverage['status'], 'incomplete')
+                self.assertEqual(coverage['unavailableRunIds'], [9, blocked])
+                self.assertEqual(coverage['reason'], reason)
+                self.assertEqual(coverage['reads'], min(limit, 9))
+                self.assertEqual(len(job_reads), min(limit - 7, 2))
+                self.assertEqual(len(receipt_reads), 1)
+                self.assertIn('/runs/10/artifacts?', receipt_reads[0])
+                self.assertEqual([r['runId'] for r in report['runs']], [10])
+                self.assertEqual(report['baseline']['cohorts'][0]['runnerSeconds'], 120)
+                self.assertIn('**Incomplete job coverage** for 2 of 3 runs', costs.markdown(report))
+
+    def test_missing_retry_page_never_projects_partial_work_as_a_complete_run(self):
+        fixture = Costs()
+        fixture.setUp()
+        def read(endpoint):
+            if '/actions/runs?created=' in endpoint:
+                return {'total_count': 1, 'workflow_runs': [fixture.run]}
+            if '/attempts/2/jobs?' in endpoint:
+                raise costs.GitHubReadError('rate-remaining=0', rate_limited=True)
+            return fixture.api(endpoint)
+        report = costs.collect(api=read, now=fixture.now, receipts=True)
+        self.assertEqual(report['metadataCoverage']['unavailableRunIds'], [10])
+        self.assertEqual(report['receiptInventoryReads'], 0)
+        self.assertFalse(report['baseline']['cohorts'])
+        self.assertFalse(report['runs'])
 
     def test_capped_day_is_partitioned_before_paginating_and_reported_without_duplicates(self):
         from urllib.parse import parse_qs
@@ -1595,28 +1705,31 @@ class ReportingWindowsAndBudgets(unittest.TestCase):
     def test_schedule_and_manual_window_selection(self):
         import yaml
         workflow = yaml.safe_load((ROOT / '.github/workflows/workflow-costs.yml').read_text())
-        dispatch = workflow[True]['workflow_dispatch']['inputs']
-        self.assertEqual(dispatch['window']['options'], ['rollout', 'rolling'])
-        self.assertEqual(dispatch['window']['default'], 'rollout')
+        self.assertEqual(set(workflow[True]), {'schedule', 'workflow_dispatch'})
+        self.assertIsNone(workflow[True]['workflow_dispatch'])
         step = next(s for s in workflow['jobs']['observe']['steps'] if 'Collect native' in s.get('name', ''))
-        self.assertEqual(step['env']['WINDOW'],
-                         "${{ github.event_name == 'schedule' && 'rolling' || inputs.window || 'rollout' }}")
-        self.assertIn("inputs.rollout || vars.FINITE_CI_AUDIT_ROLLOUT || '2026-10-23T05:01:17Z'", step['env']['ROLLOUT'])
-        # Exercise the actual shell without any credential or network tool.
-        with tempfile.TemporaryDirectory() as temporary:
-            stub = Path(temporary) / 'python3'
-            stub.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
-            stub.chmod(0o755)
-            for mode, expected in [('rolling', []), ('rollout', ['--rollout', '2026-10-23T05:01:17Z'])]:
-                result = subprocess.run(['bash', '-eu', '-c', step['run']], text=True, capture_output=True,
-                    env={**os.environ, 'PATH': temporary + ':' + os.environ['PATH'],
-                         'WINDOW': mode, 'ROLLOUT': '2026-10-23T05:01:17Z'})
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout.splitlines(), ['scripts/ci/workflow-costs.py', '--receipts', *expected])
-            result = subprocess.run(['bash', '-eu', '-c', step['run']], text=True, capture_output=True,
-                env={**os.environ, 'PATH': temporary + ':' + os.environ['PATH'], 'WINDOW': 'bad', 'ROLLOUT': ''})
-            self.assertEqual(result.returncode, 2)
-            self.assertEqual(result.stdout, '')
+        self.assertEqual(step['run'], 'python3 scripts/ci/workflow-costs.py --receipts')
+
+    def test_app_metadata_and_native_artifact_reads_are_separate(self):
+        fixture = Costs()
+        fixture.setUp()
+        fixture.run.update(path=costs.ISO, head_branch='main', head_repository={'full_name': costs.REPOSITORY})
+        fixture.job.update(name='activate', conclusion='success')
+        def read(endpoint, environment=None):
+            token = (environment or os.environ)['GH_TOKEN']
+            if '/artifacts?' in endpoint:
+                self.assertEqual(token, 'native')
+                return {'total_count': 0, 'artifacts': []}
+            self.assertEqual(token, 'app')
+            if '/actions/runs?created=' in endpoint:
+                return {'total_count': 1, 'workflow_runs': [fixture.run]}
+            return fixture.api(endpoint)
+        with patch.dict(os.environ, GH_TOKEN='native', FINITE_COST_METADATA_TOKEN='app'), \
+                patch.object(costs, 'get_json', side_effect=read):
+            report = costs.collect(now=fixture.now, receipts=True)
+        self.assertEqual(report['receiptInventoryReads'], 1)
+        self.assertIn('Successful stable activations', costs.markdown(report))
+        self.assertNotIn('Shared payload cache', costs.markdown(report))
 
     def test_partial_artifact_pagination_does_not_join_or_change_native_costs(self):
         fixture = Costs()
@@ -1641,7 +1754,7 @@ class ReportingWindowsAndBudgets(unittest.TestCase):
         self.assertEqual(sampled['runs'][0]['receiptCoverage']['unavailable'],
                          ['collection-receipt-inventory-budget'])
 
-    def test_out_of_bounds_payload_discards_partial_receipts_and_keeps_native_promotions(self):
+    def test_out_of_bounds_payload_discards_partial_receipts_and_keeps_native_timings(self):
         fixture = Costs()
         fixture.setUp()
         artifact, timing = fixture.payload_costs()
@@ -1670,9 +1783,8 @@ class ReportingWindowsAndBudgets(unittest.TestCase):
             report = costs.collect(api=api, now=fixture.now, receipts=True)
         self.assertEqual(report['runs'][0]['jobs'], baseline['runs'][0]['jobs'])
         self.assertEqual(report['deliveryByProfile'], baseline['deliveryByProfile'])
-        native = next(row for row in report['deliveryByProfile'] if row['profile'] == 'finite-native-dev')
-        self.assertEqual(native['successfulPromotionJobs'], 1)
-        self.assertEqual(native['medianRunToPromotionSeconds'], 180)
+        self.assertEqual(report['deliveryByProfile'], [])
+        self.assertEqual(sum(j['runnerSeconds'] for j in report['runs'][0]['jobs']), 240)
         self.assertEqual(report['receiptArchivesReserved'], 1)
         self.assertEqual(report['runs'][0]['receiptCoverage'], {
             'selected': 1, 'read': 0, 'unavailable': ['payload-timing-outside-native-job'], 'unmatched': 0})

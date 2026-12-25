@@ -16,9 +16,13 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: source
         with:
           persist-credentials: false
       - name: Require a signed Dakota resolution and check proposal health
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -E -s -B scripts/ci/bluefin-upstream.py freshness
+      - name: Report Dakota issue, release and installer boot-entry evidence
+        if: "!cancelled() && steps.source.outcome == 'success'"
+        run: python3 -E -s -B scripts/ci/dakota-uki-watch.py

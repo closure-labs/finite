@@ -3,16 +3,50 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+from functools import partial
 import json
 import math
+import os
 import re
 import statistics
 import subprocess
+from threading import Lock
 from zipfile import BadZipFile
 
 from github_api import GitHubReadError, get_json
 
 REPOSITORY = 'closure-labs/finite'
+QUALIFICATION = '.github/workflows/dakota-pilot.yml'
+ORIGIN = '.github/workflows/dakota-native-origin.yml'
+ISO = '.github/workflows/dakota-iso-reconciliation.yml'
+DELIVERY = '.github/workflows/finite-delivery.yml'
+READY = '.github/workflows/dakota-ready.yml'
+# GitHub returns display names, including matrix substitutions. Bind each to
+# its own workflow so a generic job called "activate" cannot imply a release.
+DAKOTA_ROLES = {
+    QUALIFICATION: {
+        'Prepare shared Nix validation inputs': 'qualification-prepare',
+        **{f'Qualify stock Dakota with {p} Nix': f'stock-{p}' for p in ('community', 'determinate')},
+        **{f'Qualify the Foundation UKI with {p} Nix': f'uki-{p}' for p in ('community', 'determinate')},
+        'Package the qualified Nix providers': 'qualification-package',
+    },
+    READY: {'verify': 'verify-candidate', 'ready': 'request-review', 'queue': 'enqueue'},
+    DELIVERY: {'start': 'delivery-dispatch', 'signoff': 'hardware-signoff'},
+    ORIGIN: {
+        'Verify protected merge, four provider receipts and ISO digest': 'verify-qualification',
+        'Rebuild, sign and promote the exact qualified native manifest': 'sign-origin',
+        'deliver': 'dispatch-iso',
+    },
+    ISO: {
+        'Publish the exact qualified Dakota ISO': 'publish-iso',
+        'inspect': 'inspect-iso',
+        'activate': 'activate-stable',
+        'Open the exact cutover RC hardware issue': 'request-hardware',
+        'Request withdrawal of one exact published ISO': 'propose-withdrawal',
+        'Withdraw the approved exact Finite release': 'withdraw',
+    },
+    '.github/workflows/dakota-published-audit.yml': {'audit': 'audit-publication'},
+}
 PROFILES = ('finite', 'finite-dev', 'finite-native', 'finite-native-dev')
 NATIVE_WORKFLOWS = ('.github/workflows/build.yml', '.github/workflows/native-production-validation.yml')
 NATIVE_PREFIX = 'Native production / '
@@ -31,6 +65,8 @@ NATIVE_ROLES = {
 OBSERVATION_ENDPOINT = '2026-10-30T05:01:17Z'
 RUN_SEARCH_LIMIT = 1000
 RUN_SEARCH_WINDOWS_PER_DAY = 64
+# Leave headroom in the audit App's hourly allowance for retries and other readers.
+METADATA_READ_LIMIT = 4000
 RECEIPT_ARCHIVE_LIMIT = 40
 # Above the retained 159-run census: unrelated callbacks must not consume a
 # smaller metadata cap before its older production run. Still bound the search
@@ -40,6 +76,10 @@ RECEIPT_INVENTORY_LIMIT = 256
 
 class ReceiptInventoryBudgetReached(Exception):
     """Stop receipt-only metadata reads without losing native job accounting."""
+
+
+class MetadataExhausted(Exception):
+    """The observer cannot read any more run or job metadata."""
 
 
 class CappedRunSearch(Exception):
@@ -143,8 +183,25 @@ def category(run, jobs):
         return 'recovery'
     if run['event'] == 'schedule':
         return 'scheduled'
-    if run.get('head_branch') == 'main' and run.get('head_repository', {}).get('full_name') == REPOSITORY and run['path'].endswith(('build.yml', 'publish-release-set.yml', 'release-set.yml', 'release.yml')):
-        return 'publication'
+    path = run['path']
+    if path == '.github/workflows/build.yml':
+        return 'review' if run['event'] == 'pull_request_review' else 'source'
+    if path == QUALIFICATION:
+        return 'qualification'
+    if path == READY:
+        return 'review'
+    if path == DELIVERY:
+        return 'delivery'
+    if (path in (ORIGIN, ISO) and run.get('head_branch') == 'main'
+            and (run.get('head_repository') or {}).get('full_name') == REPOSITORY):
+        executed = {job['role'] for job in jobs if job['conclusion'] != 'skipped'}
+        if executed & {'propose-withdrawal', 'withdraw'}:
+            return 'withdrawal'
+        if run['event'] == 'workflow_dispatch':
+            if path == ORIGIN or executed & {'publish-iso', 'activate-stable'}:
+                return 'publication'
+            if executed & {'inspect-iso', 'request-hardware'}:
+                return 'hardware'
     return 'other'
 
 
@@ -182,7 +239,11 @@ def attribute_native_jobs(workflow, jobs):
 
 
 def job_role(name, workflow=None):
+    if workflow in DAKOTA_ROLES:
+        return DAKOTA_ROLES[workflow].get(name, 'unknown')
     # Generic collector/discovery names need the native workflow binding.
+    if workflow == '.github/workflows/build.yml' and name in ('Incoming secret scan', 'Incoming secret scan / Repository security audit'):
+        return 'secret-scan'
     if workflow == '.github/workflows/decision-proposals.yml' and name == 'reconcile':
         return 'decision-reconciliation'
     if workflow == '.github/workflows/decision-authority.yml':
@@ -240,6 +301,8 @@ def observe(run, api, now):
             or run.get('repository', {}).get('full_name') != REPOSITORY):
         raise ValueError('Invalid native workflow identity')
     attempts, jobs, seen, executions = [], [], set(), {}
+    # A skipped retry can still have paid work in an earlier attempt.
+    all_skipped = run['run_attempt'] == 1 and run['status'] == 'completed' and run.get('conclusion') == 'skipped'
     # Retry inventories can copy completed work under a new check-run ID.
     # Retain its original producing attempt and all authenticated native aliases.
     for attempt in range(1, run['run_attempt'] + 1):
@@ -248,7 +311,8 @@ def observe(run, api, now):
         if (native.get('id') != run['id'] or native.get('run_attempt') != attempt
                 or native.get('head_sha') != run['head_sha'] or native.get('path') != run['path']):
             raise ValueError('Run attempt differs from native source binding')
-        values = inventory(api, f'repos/{REPOSITORY}/actions/runs/{run["id"]}/attempts/{attempt}/jobs', 'jobs')
+        values = [] if all_skipped else inventory(
+            api, f'repos/{REPOSITORY}/actions/runs/{run["id"]}/attempts/{attempt}/jobs', 'jobs')
         attempts.append({'attempt': attempt, 'status': native['status'], 'conclusion': native.get('conclusion')})
         for job in values:
             if (type(job.get('id')) is not int or job.get('run_id') != run['id']
@@ -304,7 +368,8 @@ def observe(run, api, now):
                                   and s.get('conclusion') in ('success', 'failure'))
                               for s in job.get('steps', []))
             jobs.append({'jobId': job['id'], 'runAttempt': job['run_attempt'], 'name': job['name'],
-                         'profile': profile(job['name']), 'role': job_role(job['name'], run['path']),
+                         'profile': 'dakota' if run['path'] in DAKOTA_ROLES else profile(job['name']),
+                         'role': job_role(job['name'], run['path']),
                          'candidateDigest': None, 'stages': [],
                          'predecessorReuse': {'eligible': None, 'hit': None, 'missReason': None},
                          'predecessorReuseDiagnostics': None,
@@ -327,7 +392,7 @@ def observe(run, api, now):
             'sourceRevision': run['head_sha'], 'workflow': run['path'], 'event': run['event'],
             'headBranch': run.get('head_branch'),
             'url': run['html_url'], 'createdAt': run['created_at'], 'status': run['status'],
-            'conclusion': run.get('conclusion'), 'category': category(run, jobs=[{'steps': job['steps']} for job in jobs]),
+            'conclusion': run.get('conclusion'), 'category': category(run, jobs), 'allSkipped': all_skipped,
             'decisionRequest': (re.search(r'\[decision:([0-9a-f]{64})\]', run.get('display_title', '')) or [None, None])[1],
             'candidateDigest': None, 'retryAttempts': run['run_attempt'] - 1, 'downloadRetries': None, 'elapsedSeconds': elapsed, 'attempts': attempts, 'jobs': jobs}
 
@@ -603,35 +668,29 @@ def source_repetition(runs):
 
 
 def delivery_observations(runs):
-    """Attribute release work and native promotion observations by product lane."""
-    jobs_by_profile = defaultdict(list)
-    for run in runs:
-        if (run['workflow'] != NATIVE_WORKFLOWS[0] or run.get('headBranch') != 'main'
-                or run['event'] not in ('push', 'schedule', 'workflow_dispatch')):
-            continue
-        for job in run['jobs']:
-            if job['profile'] in PROFILES and job['conclusion'] != 'skipped':
-                jobs_by_profile[job['profile']].append((run, job))
-    rows = []
-    for lane in PROFILES:
-        jobs = jobs_by_profile[lane]
-        promotion_jobs = [(run, job) for run, job in jobs
-                          if job['role'] == 'promote' and job['conclusion'] == 'success']
-        latency = []
-        for run, job in promotion_jobs:
-            if job['completedAt'] and not job['timingAnomalies']:
-                try:
-                    latency.append(seconds(run['createdAt'], job['completedAt']))
-                except ValueError:
-                    continue
-        latency.sort()
-        rows.append({'profile': lane, 'runnerSeconds': sum(job['runnerSeconds'] or 0 for _, job in jobs),
-                     'unknownRunnerDurations': sum(job['runnerSeconds'] is None for _, job in jobs),
-                     'successfulPromotionJobs': len(promotion_jobs), 'latencySamples': len(latency),
-                     'medianRunToPromotionSeconds': statistics.median(latency) if latency else None,
-                     'p95RunToPromotionSeconds': latency[math.ceil(0.95 * len(latency)) - 1]
-                     if len(latency) >= 20 else None})
-    return rows
+    """Count only actual publisher work. Activation latency starts at ISO dispatch."""
+    jobs = [(run, job) for run in runs
+            if run.get('category') == 'publication' and run['workflow'] in (ORIGIN, ISO)
+            for job in run['jobs'] if job['conclusion'] != 'skipped']
+    if not jobs:
+        return []
+    activations = [(run, job) for run, job in jobs
+                   if run['workflow'] == ISO and job['role'] == 'activate-stable'
+                   and job['status'] == 'completed' and job['conclusion'] == 'success']
+    latency = []
+    for run, job in activations:
+        if job['completedAt'] and not job['timingAnomalies']:
+            try:
+                latency.append(seconds(run['createdAt'], job['completedAt']))
+            except ValueError:
+                continue
+    latency.sort()
+    return [{'profile': 'dakota', 'runnerSeconds': sum(job['runnerSeconds'] or 0 for _, job in jobs),
+             'unknownRunnerDurations': sum(job['runnerSeconds'] is None for _, job in jobs),
+             'successfulStableActivations': len(activations), 'latencySamples': len(latency),
+             'medianRunToActivationSeconds': statistics.median(latency) if latency else None,
+             'p95RunToActivationSeconds': latency[math.ceil(0.95 * len(latency)) - 1]
+             if len(latency) >= 20 else None}]
 
 
 def receipt_collection_coverage(runs, enabled):
@@ -648,27 +707,66 @@ def receipt_collection_coverage(runs, enabled):
             'affectedRunsByReason': dict(sorted(reasons.items()))}
 
 
-def collect(api=get_json, now=None, rollout=None, *, receipts=False):
+def collect(api=None, now=None, rollout=None, *, receipts=False):
+    # The audit App can read public run metadata. Artifact listing and
+    # downloads use the workflow token with its explicit Actions read scope.
+    artifacts_api = api or get_json
+    if api is None:
+        token = os.environ.get('FINITE_COST_METADATA_TOKEN')
+        api = partial(get_json, environment={**os.environ, 'GH_TOKEN': token}) if token else get_json
     now = now or datetime.now(timezone.utc)
     anchor = rollout or now
     if anchor > now:
         raise ValueError('Rollout cannot be in the future')
-    start, finish = anchor - timedelta(days=14), min(now, anchor + timedelta(days=7))
-    runs, seen = [], set()
+    start, finish = anchor - timedelta(days=14 if rollout else 7), min(now, anchor + timedelta(days=7))
+    metadata_reads, stop_reason = 0, None
+    lock = Lock()
+
+    def metadata_api(endpoint):
+        nonlocal metadata_reads, stop_reason
+        with lock:
+            if metadata_reads >= METADATA_READ_LIMIT and not stop_reason:
+                stop_reason = 'metadata-read-budget'
+            if stop_reason:
+                raise MetadataExhausted(stop_reason)
+            metadata_reads += 1
+        try:
+            return api(endpoint)
+        except GitHubReadError as error:
+            if not error.rate_limited:
+                raise
+            with lock:
+                stop_reason = 'github-rate-limit'
+            raise MetadataExhausted(stop_reason) from error
+
+    # Complete the much cheaper run inventory first. Without it we cannot
+    # identify missing jobs or distinguish an empty window from a partial one.
+    selected = {}
     day = start
-    # Keep daily windows for normal histories and subdivide busy searches.
     while day < finish:
         end = min(day + timedelta(days=1), finish)
-        selected = []
-        for run in workflow_runs_in_window(api, day, end):
+        for run in workflow_runs_in_window(metadata_api, day, end):
             created = timestamp(run['created_at'])
-            if run['id'] not in seen and start <= created < finish:
-                seen.add(run['id'])
-                selected.append(run)
-        # Independent native run reads share no mutation or authority state.
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            runs.extend(pool.map(lambda run: observe(run, api, now), selected))
+            if start <= created < finish:
+                selected.setdefault(run['id'], run)
         day = end
+
+    def read_jobs(run):
+        try:
+            return observe(run, metadata_api, now)
+        except MetadataExhausted:
+            # Discard all attempts for this run if any page is unavailable.
+            return None
+
+    newest = sorted(selected.values(), key=lambda r: (timestamp(r['created_at']), r['id']), reverse=True)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        runs = [run for run in pool.map(read_jobs, newest) if run is not None]
+    runs.reverse()
+    unavailable = sorted(selected.keys() - {run['runId'] for run in runs})
+    metadata_coverage = {'status': 'incomplete' if unavailable else 'complete', 'reason': stop_reason,
+                         'listedRuns': len(selected), 'unavailableRunIds': unavailable,
+                         'skippedRuns': sum(bool(run.get('allSkipped')) for run in runs),
+                         'reads': metadata_reads, 'readLimit': METADATA_READ_LIMIT}
     receipt_budget = RECEIPT_ARCHIVE_LIMIT
     receipt_inventories = 0
     receipt_inventory_rate_limited = False
@@ -677,8 +775,8 @@ def collect(api=get_json, now=None, rollout=None, *, receipts=False):
         if receipt_inventories >= RECEIPT_INVENTORY_LIMIT:
             raise ReceiptInventoryBudgetReached
         receipt_inventories += 1
-        return api(endpoint)
-    for run in sorted(runs, key=lambda r: (r['createdAt'], r['runId']), reverse=True):
+        return artifacts_api(endpoint)
+    for run in reversed(runs):
         exclusive_occupancy(run)
         # This is observed tail occupancy, not a reconstructed dependency DAG.
         tail = max((j['completedAt'] for j in run['jobs'] if j.get('completedAt')), default=None)
@@ -688,6 +786,9 @@ def collect(api=get_json, now=None, rollout=None, *, receipts=False):
             from cost_receipts import join, select, MAX_RECEIPTS, PayloadTimingOutsideJob
             coverage = {'selected': None, 'read': 0, 'unavailable': [], 'unmatched': 0}
             run['receiptCoverage'] = coverage
+            if run.get('allSkipped'):
+                coverage['selected'] = 0
+                continue
             if receipt_budget == 0:
                 coverage['unavailable'].append('collection-receipt-budget')
                 continue
@@ -746,13 +847,14 @@ def collect(api=get_json, now=None, rollout=None, *, receipts=False):
             'observedAt': now.isoformat(), 'originalObservationEndpoint': OBSERVATION_ENDPOINT,
             'windowMode': 'rollout' if rollout else 'rolling',
             'window': {'start': start.isoformat(), 'end': finish.isoformat()},
+            'metadataCoverage': metadata_coverage,
             'receiptCollectionEnabled': receipts, 'receiptArchiveLimit': RECEIPT_ARCHIVE_LIMIT,
             'receiptInventoryReadLimit': RECEIPT_INVENTORY_LIMIT, 'receiptInventoryReads': receipt_inventories,
             'receiptArchivesReserved': RECEIPT_ARCHIVE_LIMIT - receipt_budget, 'authorizesPublication': False,
             'receiptCollectionCoverage': receipt_collection_coverage(runs, receipts),
             'baseline': {'start': start.isoformat(), 'end': anchor.isoformat(), 'cohorts': aggregate(baseline)},
             'observation': {'start': anchor.isoformat() if rollout else None, 'end': finish.isoformat() if rollout else None,
-                            'complete': bool(rollout and now >= anchor + timedelta(days=7)),
+                            'complete': bool(rollout and not unavailable and now >= anchor + timedelta(days=7)),
                             'cohorts': aggregate(observation)}, 'runs': runs,
             'rankedStages': stage_opportunities(observation or baseline),
             'rankedRecurringWork': sorted(aggregate(observation or baseline), key=lambda row: row['runnerSeconds'], reverse=True),
@@ -770,17 +872,26 @@ def collect(api=get_json, now=None, rollout=None, *, receipts=False):
                            'Rollout revisions are exact producer source revisions; later changes are separate cohorts, with no causal savings attribution.',
                            'Exclusive runner seconds measure sole-job intervals as a lower bound on blocking time; final-job counts mark the workflow tail. Exact dependency DAG contribution remains unknown.',
                            'Source repetition matches recorded checkout, aggregate and tool inputs to an earlier successful queue job; it does not evaluate reuse eligibility, verify native runner image identity or establish savings. Missing receipts and unseen queue proofs are not cache misses.',
-                           'Promotion latency starts at workflow creation and includes queue and retry time. Successful promotion jobs may include idempotent retries, and the profile totals exclude shared work.',
-                           'Promotion p95 uses the nearest rank and requires 20 samples. Reports grant no approval authority.']}
+                           'Activation latency starts at ISO dispatch and includes queue and retry time. Successful activation jobs may include idempotent retries.',
+                           'Activation p95 uses the nearest rank and requires 20 samples. Reports grant no approval authority.']}
 
 
 def markdown(report):
     lines = ['# Workflow cost observation', '', 'Observed at ' + report['observedAt'] + '.', '']
     if report.get('windowMode') == 'rolling':
-        lines += ['', 'Rolling 14-day operational window: ' + report['window']['start'] + ' to '
+        lines += ['', 'Rolling 7-day operational window from ' + report['window']['start'] + ' to '
                   + report['window']['end'] + ' (end excluded).', '']
     else:
         lines += ['', 'Seven-day observation complete: ' + str(report['observation']['complete']).lower() + '.', '']
+    if metadata := report.get('metadataCoverage'):
+        missing = len(metadata['unavailableRunIds'])
+        if missing:
+            lines += [f'**Incomplete job coverage** for {missing} of {metadata["listedRuns"]} runs '
+                      f'due to `{metadata["reason"]}`. All timings, counts and rankings below exclude those runs. '
+                      'See `metadataCoverage.unavailableRunIds` in the JSON report.', '']
+        lines += [f'The collector used {metadata["reads"]} of {metadata["readLimit"]} metadata reads '
+                  f'for {metadata["listedRuns"]} runs. GitHub marked {metadata["skippedRuns"]} single-attempt '
+                  'runs skipped, so they needed no job or receipt requests.', '']
     if coverage := report.get('receiptCollectionCoverage'):
         lines += [f'Optional receipt coverage is **{coverage["status"]}**. Native job and publication timings '
                   'are collected independently.', '']
@@ -793,26 +904,26 @@ def markdown(report):
                 lines.append(f'- `{reason}` affected {affected} run sets.')
             lines += ['']
     if report.get('deliveryByProfile'):
-        lines += ['Profile-specific publication jobs and runner occupancy', '',
-                  '| Profile | Runner seconds | Unknown durations | Successful promotion jobs | Timed promotions | Median run to promotion seconds | P95 run to promotion seconds |',
+        lines += ['Publication jobs and stable activations', '',
+                  '| Profile | Runner seconds | Unknown durations | Successful stable activations | Timed activations | Median ISO run to activation seconds | P95 ISO run to activation seconds |',
                   '| --- | ---: | ---: | ---: | ---: | ---: | ---: |']
         for row in report['deliveryByProfile']:
-            median = row['medianRunToPromotionSeconds']
-            p95 = row['p95RunToPromotionSeconds']
+            median = row['medianRunToActivationSeconds']
+            p95 = row['p95RunToActivationSeconds']
             lines.append(f'| {row["profile"]} | {row["runnerSeconds"]:.1f} | {row["unknownRunnerDurations"]} | '
-                         f'{row["successfulPromotionJobs"]} | {row["latencySamples"]} | '
+                         f'{row["successfulStableActivations"]} | {row["latencySamples"]} | '
                          f'{median if median is not None else "unknown"} | {p95 if p95 is not None else "unknown"} |')
         lines += ['']
-    if cache := report.get('sharedPayloadCache'):
+    if (cache := report.get('sharedPayloadCache')) and any(cache.values()):
         lines += [f'Shared payload cache across profiles. Reused by {cache["reusedJobs"]} jobs, '
                   f'no reuse recorded for {cache["jobsWithNoReuseRecorded"]}, and '
                   f'unknown for {cache["unknownJobs"]}.', '']
-    lines += ['| Window | Workflow | Event | Role | Revision | Profile | Runs | Jobs | Runner seconds | Median job seconds | Queue seconds |',
-              '| --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |']
+    lines += ['| Window | Category | Workflow | Event | Role | Revision | Profile | Runs | Jobs | Runner seconds | Median job seconds | Queue seconds |',
+              '| --- | --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |']
     for window in ('baseline', 'observation'):
         for row in report[window]['cohorts']:
             median = row['medianJobSeconds']
-            lines.append(f'| {window} | {row["workflow"]} | {row["event"]} | {row["role"]} | {row["rolloutRevision"][:12]} | {row["profile"]} | {row["runs"]} | {row["jobs"]} | '
+            lines.append(f'| {window} | {row["category"]} | {row["workflow"]} | {row["event"]} | {row["role"]} | {row["rolloutRevision"][:12]} | {row["profile"]} | {row["runs"]} | {row["jobs"]} | '
                          f'{row["runnerSeconds"]:.1f} | {median if median is not None else "unknown"} | {row["queueSeconds"]:.1f} |')
     lines += ['', 'Recurring work ranked by measured runner occupancy (frequency and final-job counts retained in JSON):', '']
     for row in report.get('rankedRecurringWork', [])[:20]:

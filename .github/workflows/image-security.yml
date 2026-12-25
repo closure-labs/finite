@@ -5,10 +5,6 @@ on:
     - cron: "41 8 * * *"
   workflow_dispatch:
 
-# Bootstrap public options; setup-nix resolves them through SecretSpec.
-env:
-  FINITE_CI_VARS: ${{ toJSON(vars) }}
-
 permissions:
   contents: read
   packages: read
@@ -30,6 +26,8 @@ jobs:
         channel: [finite, finite-dev, finite-native, finite-native-dev]
     env:
       CHANNEL: ${{ matrix.channel }}
+      FINITE_GRYPE_DB_CACHE: ${{ vars.FINITE_GRYPE_DB_CACHE }}
+      FINITE_REUSE_INVENTORY: ${{ vars.FINITE_REUSE_INVENTORY }}
     steps:
       - name: Monitor hosted runner (Community)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
@@ -39,8 +37,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
-        with:
-          job-profile: image
       - name: Make room for image inventory
         uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
         with:

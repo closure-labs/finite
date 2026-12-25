@@ -33,9 +33,6 @@ concurrency:
   group: ${{ github.event.schedule == '43 */4 * * *' && 'finite-dakota-observation' || 'finite-input-proposal' }}
   cancel-in-progress: false
 
-env:
-  FINITE_CI_VARS: ${{ toJSON(vars) }}
-
 permissions:
   contents: read
 
@@ -53,8 +50,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
-        with:
-          job-profile: controller
       - name: Read the public Dakota release and tag on the job's API budget
         id: metadata
         env:
@@ -117,8 +112,6 @@ jobs:
           skip-if-available: "30G"
       - uses: $/.github/actions/setup-nix
         if: steps.plan.outputs.create == 'true'
-        with:
-          job-profile: controller
       - name: Realize trusted updater tools before changing any input
         id: updater-tools
         if: steps.plan.outputs.create == 'true'
@@ -226,8 +219,7 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
         with:
-          job-profile: controller
-          cache-mode: none
+          credential-resolver: 'true'
       - name: Validate input data and recheck the main branch and draft history
         id: stage
         env:

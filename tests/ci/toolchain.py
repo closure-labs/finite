@@ -67,8 +67,7 @@ class Toolchain(unittest.TestCase):
                     with self.subTest(path=path.name, step=step.get('name')):
                         self.assertNotIn('nix develop .#ci', command)
                         self.assertNotIn('nix develop .#release', command)
-                        for tool in ['ci-github-actions-secrets', 'ci-queue-dependabot', 'ci-trusted-update',
-                                     'ci-source-update', 'ci-lock-validate']:
+                        for tool in ['ci-trusted-update', 'ci-source-update', 'ci-lock-validate']:
                             if tool in command:
                                 self.assertTrue(('nix shell --file lib/ci-tools.nix ' + tool) in command or ('nix build --file lib/ci-tools.nix ' + tool) in command)
 
@@ -100,18 +99,17 @@ class Toolchain(unittest.TestCase):
         })
         self.assertNotEqual(cache['with'].get('nix'), 'false')
         self.assertIn('gc-max-store-size-linux', cache['with'])
-        self.assertEqual(cache['with']['save'], "${{ inputs.job-profile == 'checks' && github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}")
+        self.assertEqual(cache['with']['save'], "${{ inputs.cache-mode == 'checks' && github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}")
         self.assertIn("hashFiles('flake.lock'", cache['with']['primary-key'])
         self.assertIn('nix-checks-v3-', cache['with']['primary-key'])
-        self.assertIn("inputs.cache-mode == 'baseline'", cache['with']['primary-key'])
-        self.assertNotIn('github.sha', cache['with']['primary-key'].split("|| format('nix-checks-v3-")[1])
-        self.assertIn("format('nix-checks-v3-", cache['with']['restore-prefixes-first-match'])
-        self.assertIn("inputs.cache-mode != 'baseline'", cache['with']['restore-prefixes-first-match'])
+        self.assertNotIn('github.sha', cache['with']['primary-key'])
+        self.assertEqual(cache['with']['restore-prefixes-first-match'],
+                         'nix-checks-v3-${{ runner.os }}-${{ runner.arch }}-')
         source_cache = next(s for s in action['runs']['steps'] if s.get('id') == 'source-cache')
         self.assertIs(source_cache['with']['nix'], False)
         self.assertNotIn('/nix', source_cache['with']['paths'].splitlines())
-        self.assertIn("inputs.cache-mode == 'optimized'", source_cache['if'])
-        self.assertNotIn('FINITE_OPTIMIZED_CACHES', source_cache['if'])
+        self.assertIn("inputs.cache-mode == 'sources'", source_cache['if'])
+        self.assertEqual(source_cache['with']['save'], cache['with']['save'])
 
     def test_gen_hub_locks_one_revision_per_library(self):
         hubs = []

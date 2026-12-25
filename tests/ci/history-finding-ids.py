@@ -12,6 +12,7 @@ from unittest.mock import patch
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+PIN = json.loads((ROOT / '.github/actions/setup-gitleaks/pin.json').read_text())
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / 'scripts/ci'))
 import history_finding_ids as history
@@ -56,7 +57,7 @@ class HistoryTests(unittest.TestCase):
     def scan(self, ignores):
         binary = shutil.which('gitleaks')
         if not binary:self.skipTest('Cached upstream Gitleaks unavailable')
-        self.assertEqual(subprocess.check_output([binary, 'version'], text=True).strip(), '8.30.1')
+        self.assertEqual(subprocess.check_output([binary, 'version'], text=True).strip(), PIN['version'])
         config = self.root / 'config';config.write_text('[extend]\nuseDefault = true\n')
         ignore = self.root / 'ignore';ignore.write_text(''.join(x + '\n' for x in ignores))
         result = subprocess.run([binary, 'git', str(self.repo), '--config', str(config),

@@ -23,7 +23,7 @@ if __name__ == '__main__':
         comparison = revisions(os.environ['GITHUB_EVENT_NAME'], event)
         if comparison is not None:
             paths = subprocess.check_output(['git', 'diff', '--name-only', comparison[0],
-                                             os.environ['GITHUB_SHA']], text=True, timeout=30).splitlines()
+                                             comparison[1]], text=True, timeout=30).splitlines()
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         pass
     print(str(required(paths)).lower())

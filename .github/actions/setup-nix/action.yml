@@ -2,47 +2,22 @@ name: Set up Nix and Finite cache
 description: Install Nix with GitHub access and accept the repository's centralized cache configuration
 
 inputs:
-  job-profile:
-    description: Explicit workload role; checks retains the checks snapshot and main-only writer
-    required: true
-  cache-profile:
-    description: Full checks snapshot or source downloads only (auto follows job-profile)
-    required: false
-    default: auto
   cache-mode:
-    description: baseline, optimized source experiment, or none; pilot defaults small jobs to none and keeps checks snapshots
+    description: Restore the checks snapshot, source downloads only (sources), or neither (none)
+    default: none
+  credential-resolver:
+    description: Prepare the pinned SecretSpec wrapper before requesting credentials
     required: false
-    default: ""
+    default: 'false'
   resource-mode:
     description: Use runner sizing by default or the native qualification cap
     required: false
     default: runner
-  installer-tag:
-    description: Determinate installer release tag
-    required: false
-    default: v3.25.0
-  merge-queue-token:
-    description: Optional GitHub Actions secret used for trusted update pull requests
-    required: false
-    default: ""
-  require-merge-queue-token:
-    description: Fail setup when protected-branch automation has no dedicated credential
-    required: false
-    default: "false"
 runs:
   using: composite
   steps:
-    - name: Validate explicit setup profile
-      shell: bash
-      env:
-        NIX_SETUP_PROFILE: ${{ inputs.job-profile }}
-      run: |
-        case "$NIX_SETUP_PROFILE" in
-          controller|checks|image|vm) ;;
-          *) echo "::error::job-profile must be controller, checks, image or vm" >&2; exit 2 ;;
-        esac
-
     - name: Start source check setup observation
+      if: inputs.cache-mode == 'checks'
       shell: bash
       run: python3 scripts/ci/nix_observation.py setup-start
 
@@ -61,7 +36,7 @@ runs:
         ACTIONS_ID_TOKEN_REQUEST_URL: ""
         ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
       with:
-        source-tag: ${{ inputs.installer-tag }}
+        source-tag: v3.25.0
         extra-conf: |
           max-jobs = ${{ steps.resources.outputs.max-jobs }}
           cores = ${{ steps.resources.outputs.cores }}
@@ -77,48 +52,25 @@ runs:
         FINITE_NIX_RESOURCE_MODE: ${{ inputs.resource-mode }}
       run: python3 scripts/ci/nix-resources.py --verify
 
-    - name: Apply centralized public cache policy
+    - name: Configure and verify the public cache policy
       shell: bash
       run: python3 scripts/ci/nix-cache.py --configure
 
-    - name: Verify public cache policy
-      shell: bash
-      run: python3 scripts/ci/nix-cache.py
-
-    - name: Validate public CI options before cache selection
-      shell: bash
-      # This standard-library validation resolves only public bootstrap values.
-      # The canonical SecretSpec export runs after restoration and realization.
-      run: python3 scripts/ci/ci-options.py --github-env
-
     - name: Check Nix store schema and bound SQLite CLI waits
       id: snapshot
-      if: >-
-        inputs.cache-mode != 'none' &&
-        (inputs.cache-mode == 'baseline' ||
-         (inputs.cache-mode == '' && env.FINITE_OPTIMIZED_CACHES != 'true') ||
-         inputs.cache-profile == 'checks' ||
-         (inputs.cache-profile == 'auto' && inputs.job-profile == 'checks'))
+      if: inputs.cache-mode == 'checks'
       shell: bash
       run: python3 scripts/ci/cache-sqlite.py
 
-    # Small optimized jobs use public substituters without an Actions restore.
-    # Keep source snapshots available for explicit measured experiments.
     - name: Restore Nix checks snapshot
       id: store-cache
       if: steps.snapshot.outputs.compatible == 'true'
       uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
       with:
-        # Tool generations change with dependencies, rather than every source commit.
-        # Nix still checks each derivation's complete input identity on every run.
-        primary-key: ${{ inputs.cache-mode == 'baseline' && format('nix-store-v2-{0}-{1}-{2}-{3}', runner.os, runner.arch, hashFiles('flake.lock', 'devenv.lock', '.tack/pins.lock.json'), github.sha) || format('nix-checks-v3-{0}-{1}-{2}', runner.os, runner.arch, hashFiles('flake.lock', 'devenv.lock', '.tack/pins.lock.json', 'lib/ci-shells.nix', 'sources/secretspec.json')) }}
-        gc-max-store-size-linux: ${{ inputs.cache-mode != 'baseline' && '1G' || '' }}
-        restore-prefixes-first-match: |
-          ${{ inputs.cache-mode != 'baseline' && format('nix-checks-v3-{0}-{1}-', runner.os, runner.arch) || '' }}
-          nix-store-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'devenv.lock', '.tack/pins.lock.json') }}-
-          nix-store-v2-${{ runner.os }}-${{ runner.arch }}-
-          nix-store-v1-${{ runner.os }}-${{ runner.arch }}-
-        save: ${{ inputs.job-profile == 'checks' && github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        primary-key: nix-checks-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'devenv.lock', '.tack/pins.lock.json', 'lib/ci-shells.nix', 'sources/secretspec.json') }}
+        gc-max-store-size-linux: 1G
+        restore-prefixes-first-match: nix-checks-v3-${{ runner.os }}-${{ runner.arch }}-
+        save: ${{ inputs.cache-mode == 'checks' && github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
         paths: |
           ~/.cache/nix/tarball-cache-v2
           ~/.cache/nix/gitv3
@@ -128,17 +80,13 @@ runs:
 
     - name: Restore Nix source downloads only
       id: source-cache
-      if: >-
-        steps.snapshot.outputs.compatible == 'false' ||
-        (inputs.cache-mode == 'optimized' &&
-         inputs.cache-profile != 'checks' &&
-         !(inputs.cache-profile == 'auto' && inputs.job-profile == 'checks'))
+      if: steps.snapshot.outputs.compatible == 'false' || inputs.cache-mode == 'sources'
       uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
       with:
         primary-key: nix-sources-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'devenv.lock', '.tack/pins.lock.json') }}
         restore-prefixes-first-match: nix-sources-v1-${{ runner.os }}-${{ runner.arch }}-
         nix: false
-        save: ${{ github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        save: ${{ inputs.cache-mode == 'checks' && github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
         paths: |
           ~/.cache/nix/tarball-cache-v2
           ~/.cache/nix/gitv3
@@ -147,70 +95,26 @@ runs:
         SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
 
     - name: Record cache selection
+      if: inputs.cache-mode == 'checks'
       shell: bash
       env:
         STORE_KEY: ${{ steps.store-cache.outputs.restored-key }}
         SOURCE_KEY: ${{ steps.source-cache.outputs.restored-key }}
         STORE_HIT: ${{ steps.store-cache.outputs.hit }}
         SOURCE_HIT: ${{ steps.source-cache.outputs.hit }}
-      run: |
-        python3 scripts/ci/nix_observation.py cache-selection
-        python3 - <<'PY'
-        import json, os
-        from pathlib import Path
-        record = {key: os.environ[key] for key in ('STORE_KEY', 'SOURCE_KEY')}
-        with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a') as output:
-            output.write('Nix cache restore: ' + json.dumps(record) + '\n')
-        PY
+      run: python3 scripts/ci/nix_observation.py cache-selection
 
     - name: Prepare pinned scoped SecretSpec resolver
+      if: inputs.credential-resolver == 'true'
       shell: bash
-      env:
-        FINITE_NIX_RESOURCE_MODE: ${{ inputs.resource-mode }}
       # Only a validated locally realized public tool path enters PATH.
       run: | # zizmor: ignore[github-env]
-        command=(nix build --file lib/ci-tools.nix ci-secrets-run --no-link --print-out-paths)
-        if [[ $FINITE_NIX_RESOURCE_MODE == native-qualification ]]; then
-          command=(python3 scripts/native-installer/watch-memory.py "${command[@]}")
-        fi
-        resolver=$("${command[@]}")
+        resolver=$(nix build --file lib/ci-tools.nix ci-secrets-run --no-link --print-out-paths)
         [[ $resolver =~ ^/nix/store/[a-z0-9]{32}-finite-ci-secrets-run$ ]]
         echo "$resolver/bin" >>"$GITHUB_PATH"
 
-    - name: Resolve declared CI options with SecretSpec
-      shell: bash
-      # Public options are supplied by workflow env; composite manifests cannot
-      # reference the vars context. SecretSpec validates the inherited values.
-      run: >-
-        finite-ci-secrets-run ci-options --
-        python3 scripts/ci/ci-options.py --github-env
-
-    - name: Prepare legacy secret mapper without credentials
-      if: inputs.merge-queue-token != ''
-      shell: bash
-      run: | # zizmor: ignore[github-env]
-        mapper=$(nix build --file lib/ci-tools.nix ci-github-actions-secrets --no-link --print-out-paths)
-        [[ $mapper =~ ^/nix/store/[a-z0-9]{32}-finite-github-actions-secrets$ ]]
-        echo "$mapper/bin" >>"$GITHUB_PATH"
-
-    - name: Map declared GitHub Actions secrets
-      if: inputs.merge-queue-token != ''
-      env:
-        GITHUB_ACTIONS_MERGE_QUEUE_TOKEN: ${{ inputs.merge-queue-token }}
-      shell: bash
-      run: finite-github-actions-secrets
-
-    - name: Require protected-branch automation credential
-      if: inputs.require-merge-queue-token == 'true'
-      shell: bash
-      run: |
-        [[ -n "${MERGE_QUEUE_TOKEN:-}" ]] || {
-          echo "::error::MERGE_QUEUE_TOKEN is required for protected-branch automation"
-          exit 1
-        }
-
     - name: Finish source check setup observation
-      if: always()
+      if: always() && inputs.cache-mode == 'checks'
       shell: bash
       env:
         SETUP_STATUS: ${{ job.status }}

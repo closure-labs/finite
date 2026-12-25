@@ -146,7 +146,9 @@ def resolve_binary(tag):
 def behaviour_proof(tag, version, resolve, reproducer):
     try:
         binaries = resolve(tag)
-        result = subprocess.run([sys.executable, str(reproducer), binaries],
+        # The published executable has no reason to inherit the metadata token.
+        env = {key: value for key, value in os.environ.items() if key not in ('GH_TOKEN', 'GITHUB_TOKEN')}
+        result = subprocess.run([sys.executable, str(reproducer), binaries], env=env,
                                 capture_output=True, text=True, timeout=300, check=False)
         receipt = json.loads(result.stdout)
         if type(receipt) is not dict:
@@ -162,7 +164,7 @@ def behaviour_proof(tag, version, resolve, reproducer):
 def watch(pin, *, get_json=github_api.get_json, source=fetch_source, resolve=resolve_binary,
           reproducer=ROOT / 'tests/nix/completed-resume-416.py'):
     if 'nativeBackport' not in pin or type(pin['nativeBackport']) not in (dict, type(None)):
-        raise ValueError('sources/determinate-nix.json must declare nativeBackport')
+        raise ValueError('The Determinate pin must declare nativeBackport')
     if pin['nativeBackport'] is None:
         return {'schema': 1, 'status': 'retired', 'tag': None, 'version': None, 'conditions': {},
                 'summary': 'Native Nix backport: already retired; nothing to watch.'}

@@ -702,7 +702,7 @@ class Qualification(unittest.TestCase):
         self.assertEqual(queue['permissions'], {'contents': 'read'})
         _, checkout, setup, token, operation = queue['steps']
         self.assertEqual(checkout['with'], {'ref': '${{ github.sha }}', 'persist-credentials': False})
-        self.assertEqual(setup['with'], {'job-profile': 'controller', 'cache-mode': 'none'})
+        self.assertEqual(setup['with'], {'credential-resolver': 'true'})
         self.assertEqual(token['uses'], '$/.github/actions/review-app-token')
         self.assertEqual(yaml.safe_load(token['with']['permissions']),
                          {'actions': 'read', 'contents': 'write', 'pull-requests': 'write'})

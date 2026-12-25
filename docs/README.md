@@ -32,7 +32,7 @@ Vintage, Native and both Dev publishers have retired. Daily audits continue
 while historical releases remain online. Moving to Finite requires a [clean ISO installation](gnome-transition.md).
 
 - [Legacy installation and recovery](installation.md)
-- [Verify or withdraw a published Native Stable ISO](native-stable-promotion.md)
+- [Verify a retained Native Stable ISO](native-stable-promotion.md)
 - [Legacy workstation qualification](workstation-qualification.md)
 - [Release history](../CHANGELOG.md)
 

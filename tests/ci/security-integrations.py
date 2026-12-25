@@ -84,7 +84,7 @@ class Integrations(unittest.TestCase):
         self.assertIn('pull_request', events)
         # The optional native VM tools benchmark is archived.
         self.assertNotIn('vm-tools-benchmark', jobs)
-        for name in ('impact', 'docs', 'checks', 'gate', 'repository-secrets'):
+        for name in ('impact', 'checks', 'gate', 'repository-secrets'):
             job = jobs[name]
             self.assertTrue(all(value == 'read' for value in job.get('permissions', {}).values()), name)
             self.assertNotIn('secrets.', str(job), name)
@@ -96,7 +96,7 @@ class Integrations(unittest.TestCase):
                     self.assertNotIn('merge-queue-token', step.get('with', {}))
         self.assertFalse({'payload', 'images', 'publish'}.intersection(jobs))
         self.assertEqual(jobs['gate']['if'], "always() && github.event_name != 'pull_request_review'")
-        self.assertEqual(set(jobs['gate']['needs']), {'impact', 'docs', 'checks', 'repository-secrets'})
+        self.assertEqual(set(jobs['gate']['needs']), {'impact', 'checks', 'repository-secrets'})
         scanner = document('incoming-secret-scan')
         self.assertEqual(scanner['permissions'], {'contents': 'read'})
         self.assertNotIn('secrets.', str(scanner))
@@ -111,8 +111,7 @@ class Integrations(unittest.TestCase):
         self.assertEqual(len(signal['steps']), 1)
         self.assertEqual(set(signal['steps'][0]), {'run'})
         self.assertNotIn('${{', signal['steps'][0]['run'])
-        for name in ('docs', 'impact'):
-            self.assertIn("github.event_name != 'pull_request_review'", jobs[name]['if'])
+        self.assertIn("github.event_name != 'pull_request_review'", jobs['impact']['if'])
         self.assertFalse((WORKFLOWS / 'decision-events.yml').exists())
         pr = document('codeql')['jobs']['analyze']
         self.assertNotIn('secrets.', str(pr))
@@ -163,10 +162,13 @@ class Integrations(unittest.TestCase):
     def test_all_decision_and_release_tokens_can_verify_the_pinned_team(self):
         for name in ('decision-authority', 'decision-proposals'):
             minted = 0
-            for job in document(name)['jobs'].values():
+            for job_id, job in document(name)['jobs'].items():
                 for step in job.get('steps', []):
                     self.assertFalse(uses(step, 'actions/create-github-app-token'), name)
                     if uses(step, REVIEW_APP):
+                        if job_id == 'queue-dependabot':
+                            self.assertEqual(permissions(step), {'contents': 'write', 'pull-requests': 'write'})
+                            continue
                         minted += 1
                         self.assertEqual(permissions(step)['members'], 'read', name)
             self.assertTrue(minted, name)

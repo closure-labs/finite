@@ -21,11 +21,10 @@ class ReleaseSelection(unittest.TestCase):
         self.assertIn('workflow_dispatch', events)
         self.assertIsNone(events['workflow_dispatch'])
         self.assertNotIn('inputs.', json.dumps(BUILD))
-        self.assertIn('Build Finite [target:checks-only]', BUILD['run-name'])
         self.assertEqual(set(BUILD['jobs']), {
-            'impact', 'docs', 'checks', 'gate', 'repository-secrets', 'review-event'})
+            'impact', 'checks', 'gate', 'repository-secrets', 'review-event'})
         self.assertEqual(set(BUILD['jobs']['gate']['needs']), {
-            'impact', 'docs', 'checks', 'repository-secrets'})
+            'impact', 'checks', 'repository-secrets'})
         self.assertEqual(BUILD['permissions'], {'contents': 'read'})
         for job in BUILD['jobs'].values():
             self.assertNotIn('environment', job)
@@ -57,7 +56,7 @@ class ReleaseSelection(unittest.TestCase):
                 env = dict(os.environ, GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_EVENT_PATH=str(event),
                            GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(Path(directory, 'summary')))
                 subprocess.run([sys.executable, ROOT / 'scripts/ci/impact.py'], env=env, check=True)
-                self.assertEqual(set(output.read_text().splitlines()), {'checks=true', 'nix=false', 'profiles=[]'})
+                self.assertEqual(set(output.read_text().splitlines()), {'checks=true'})
 
     def test_no_reusable_entry_point_or_other_workflow_reaches_legacy_writers(self):
         for name in ('image', 'attest-image', 'qualification', 'publication',
@@ -87,8 +86,7 @@ class ReleaseSelection(unittest.TestCase):
         audit = yaml.safe_load((WORKFLOWS / 'image-security.yml').read_text())
         self.assertTrue(audit.get('on', audit.get(True))['schedule'])
         self.assertEqual(audit['permissions']['packages'], 'read')
-        admin = yaml.safe_load((WORKFLOWS / 'native-iso-reconciliation.yml').read_text())
-        self.assertIn('revoke', admin['jobs'])
+        self.assertFalse((WORKFLOWS / 'native-iso-reconciliation.yml').exists())
         for name, job in (('dakota-native-origin', 'promote'), ('dakota-iso-reconciliation', 'publish')):
             jobs = yaml.safe_load((WORKFLOWS / (name + '.yml')).read_text())['jobs']
             config = jobs[job]

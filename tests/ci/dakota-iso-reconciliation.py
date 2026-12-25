@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/ci'))
 import dakota_hardware as hardware
 import dakota_iso_reconciliation as worker
+from dakota_release_transport import tag_revision
 from governed_tree import governed
 
 
@@ -37,7 +38,7 @@ class DakotaIsoReconciliation(unittest.TestCase):
     @contextmanager
     def services(self, attested=PAYLOAD):
         provenance = SimpleNamespace(read_attested_publication=Mock(return_value=attested))
-        transport = SimpleNamespace(validate_publication=Mock(side_effect=lambda value: value),
+        transport = SimpleNamespace(tag_revision=tag_revision, validate_publication=Mock(side_effect=lambda value: value),
                                     live_publication=Mock(return_value=PUBLISHED))
         with patch.dict(sys.modules, {'dakota_release_attestation': provenance, 'dakota_release_transport': transport}):
             yield provenance, transport

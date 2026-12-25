@@ -17,7 +17,6 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/ci'))
 import dakota_release_transport as transport
 import dakota_verify_inventory as verifier
-import impact
 
 ORIGIN = runpy.run_path(str(ROOT / 'tests/ci/dakota-native-origin.py'))
 VENDOR = runpy.run_path(str(ROOT / 'tests/ci/dakota-vendor-inventory.py'))
@@ -255,9 +254,7 @@ class OfflineInventory(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 self.verify(files, 'vendor')
 
-    def test_offline_verifier_is_not_an_image_input(self):
-        self.assertEqual(impact.product_plan(['scripts/ci/dakota_verify_inventory.py']),
-                         {'checks': True, 'nix': False, 'profiles': []})
+    def test_verifier_runs_in_source_checks(self):
         self.assertIn('python3 tests/ci/dakota-verify-inventory.py', (ROOT / 'lib/bluebuild-checks.nix').read_text())
 
 

@@ -14,7 +14,6 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/ci'))
 import finite_stable_update as update
-import impact
 
 FIXTURE = runpy.run_path(str(Path(__file__).with_name('dakota-release-candidate.py')))
 ATTEST = runpy.run_path(str(Path(__file__).with_name('dakota-release-attestation.py')))
@@ -53,7 +52,8 @@ class Update(unittest.TestCase):
             raw = raw.replace(field['nativeDigest'].encode(), expected.encode())
             field['nativeDigest'] = expected
             item.update(releaseId=index, producerRun=987, sourceRevision='a' * 40,
-                        qualificationMerge=str(index) * 40, qualificationSha256=digest(raw),
+                        qualificationMerge=str(index) * 40, publisherRevision=str(index + 2) * 40,
+                        qualificationSha256=digest(raw),
                         baseRelease=pin['release'], baseManifest=pin['nativeDigest'],
                         updateManifest=pin['update']['nativeDigest'], isoSha256=digest(FIXTURE['ISO_BYTES']))
             item['assets'][1].update(sha256=digest(raw), size=len(raw))
@@ -74,7 +74,7 @@ class Update(unittest.TestCase):
         self.api['releases/latest'] = self.rows[-1]
         self.api['compare/' + '1' * 40 + '...' + '2' * 40] = dict(status='ahead', merge_base_commit={'sha': '1' * 40})
         self.client.assets.side_effect = self.assets.__getitem__
-        self.client.tag_target.side_effect = lambda tag: self.records[tag]['qualificationMerge']
+        self.client.tag_target.side_effect = lambda tag: self.records[tag]['publisherRevision']
         self.read = self.enterContext(patch.object(update.attestation, 'read_attested_publication',
                                                   side_effect=lambda _, tag: self.records[tag]))
         self.enterContext(patch.object(update.audit, 'qualified_source', side_effect=lambda _, item, path:
@@ -258,8 +258,6 @@ class LocalPolicy(unittest.TestCase):
             run.assert_not_called()
 
     def test_source_checks_cover_the_helper_without_starting_image_builds(self):
-        self.assertEqual(impact.product_plan(['scripts/ci/finite_stable_update.py']),
-                         {'checks': True, 'nix': False, 'profiles': []})
         self.assertIn('python3 tests/ci/finite-stable-update.py', (ROOT / 'lib/bluebuild-checks.nix').read_text())
 
 

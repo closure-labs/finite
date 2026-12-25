@@ -4,7 +4,7 @@ This historical plan covers the legacy `finite-native` image on digest-pinned Bl
 Classic with Secure Boot, strict composefs integrity, LUKS2, enforcing
 SELinux and the pinned Determinate Nix runtime. Finite has retired Native
 production and workstation conversion. For earlier releases, use the
-[media verification and withdrawal guide](../native-stable-promotion.md).
+[media verification guide](../native-stable-promotion.md).
 For Finite GNOME, follow the
 [clean ISO installation guide](../gnome-transition.md).
 

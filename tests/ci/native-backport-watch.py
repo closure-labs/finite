@@ -26,10 +26,6 @@ def load(name, path):
 
 watch = load('native_backport_watch', 'scripts/ci/native-backport-watch.py')
 reproducer = load('completed_resume_416', 'tests/nix/completed-resume-416.py')
-impact = load('impact_selector', 'scripts/ci/impact.py')
-vm = load('vm_selector', 'scripts/ci/vm-selection.py')
-native = load('native_selector', 'scripts/ci/native-nix-selection.py')
-
 PIN = {'version': '3.24.2', 'nativeBackport': {'revision': 'f' * 40, 'patchSha256': 'a' * 64}}
 # Synthetic sources: only the properties the content proof looks for.
 UNFIXED = '''
@@ -197,6 +193,16 @@ class Watch(unittest.TestCase):
                 report = self.assert_not_released(Upstream(receipt=result, **closed), 'behaviourProof', calls)
                 self.assertTrue(report['conditions']['behaviourProof']['ran'])
 
+    def test_released_binary_does_not_inherit_the_metadata_token(self):
+        with patch.dict(watch.os.environ, GH_TOKEN='read-only', GITHUB_TOKEN='read-only'), \
+                patch.object(watch.subprocess, 'run') as execute:
+            execute.return_value.stdout = json.dumps(receipt())
+            execute.return_value.returncode = 0
+            proof = watch.behaviour_proof('v3.25.0', '3.25.0', lambda tag: '/bin', 'reproducer.py')
+        self.assertTrue(proof['met'])
+        self.assertNotIn('GH_TOKEN', execute.call_args.kwargs['env'])
+        self.assertNotIn('GITHUB_TOKEN', execute.call_args.kwargs['env'])
+
     def test_unavailable_binary_is_not_a_proof(self):
         upstream = Upstream(issue='closed', pull='closed', merged=True, releases=LATER, source=FIXED,
                             receipt=receipt())
@@ -254,19 +260,12 @@ class Watch(unittest.TestCase):
         workflow = yaml.safe_load((ROOT / '.github/workflows/update-determinate-nix.yml').read_text())
         self.assertEqual(set(workflow[True]), {'schedule', 'workflow_dispatch'})
         self.assertEqual(workflow['permissions'], {'contents': 'read'})
-        self.assertEqual(list(workflow['jobs']), ['update'])
-        checkout, setup, prepare, check = workflow['jobs']['update']['steps']
+        checkout, setup, check = workflow['jobs']['watch']['steps']
         self.assertTrue(checkout['uses'].startswith('actions/checkout@'))
         self.assertFalse(checkout['with']['persist-credentials'])
         self.assertEqual(setup['uses'], '$/.github/actions/setup-nix')
-        self.assertEqual(setup['with'], {'job-profile': 'controller'})
-        self.assertEqual(prepare['id'], 'updater-tools')
-        self.assertIn('ci-source-update', prepare['run'])
-        self.assertEqual(prepare['run'].count('nix build'), 1)
-        self.assertNotIn('if', check)
-        self.assertEqual(check['env'], {'GH_TOKEN': '${{ github.token }}',
-                                        'UPDATE_TOOL': '${{ steps.updater-tools.outputs.update }}'})
-        self.assertEqual(check['run'], '"${UPDATE_TOOL}/bin/finite-source-update" native-backport-watch')
+        self.assertEqual(check['env'], {'GH_TOKEN': '${{ github.token }}'})
+        self.assertEqual(check['run'], 'python3 -I scripts/ci/native-backport-watch.py --pin sources/dakota-determinate-successor.json')
         for forbidden in ('secrets.', 'MERGE_QUEUE', 'create-pull-request', 'ci-trusted-update',
                           'ci-github-actions-secrets', 'FINITE_RETIRE_NATIVE_BACKPORT'):
             self.assertNotIn(forbidden, json.dumps(workflow))
@@ -329,32 +328,6 @@ class Reproducer(unittest.TestCase):
             with self.subTest(returncode=returncode, stderr=stderr):
                 self.assertEqual(reproducer.verdict(returncode, False, designed, 10, stderr=stderr, url=url),
                                  'inconclusive')
-
-
-class Selection(unittest.TestCase):
-    def test_watcher_files_are_not_image_inputs(self):
-        for path in ('scripts/ci/native-backport-watch.py', 'tests/ci/native-backport-watch.py',
-                     '.github/workflows/update-determinate-nix.yml'):
-            with self.subTest(path=path):
-                self.assertEqual(impact.classify([path]), {'checks': True, 'nix': False, 'profiles': []})
-                self.assertFalse(vm.required([path]))
-                self.assertFalse(native.required([path]))
-        self.assertIn('scripts/ci/native-backport-watch.py', impact.QUALIFICATION_ONLY)
-
-    def test_reproducer_follows_the_existing_nix_test_rule(self):
-        # tests/ never selects an image by itself; tests/nix/ keeps the
-        # existing conservative VM rule for Nix lifecycle changes.
-        path = 'tests/nix/completed-resume-416.py'
-        self.assertEqual(impact.classify([path])['profiles'], [])
-        self.assertTrue(vm.required([path]))
-        self.assertTrue(native.required([path]))
-
-    def test_switch_file_still_takes_the_full_path(self):
-        # A locally prepared switch still needs full qualification.
-        path = 'sources/determinate-nix.json'
-        self.assertEqual(impact.classify([path]), {'checks': True, 'nix': True, 'profiles': []})
-        self.assertTrue(vm.required([path]))
-        self.assertTrue(native.required([path]))
 
 
 if __name__ == '__main__':

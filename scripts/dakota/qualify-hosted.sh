@@ -8,8 +8,8 @@ refs/heads/fix/dakota-qualification/*:push | refs/heads/main:workflow_dispatch) 
 *) printf 'Finite qualification requires its same-repository hosted workflow.\n' >&2; exit 2 ;;
 esac
 case "${1:-}:${2:-}:$#" in
-prepare::1 | package::1 | qualify:determinate:2 | qualify:community:2) ;;
-*) printf 'Usage: qualify-hosted.sh {prepare|qualify {determinate|community}|package}\n' >&2; exit 2 ;;
+prepare::1 | package::1 | stock:determinate:2 | stock:community:2) ;;
+*) printf 'Usage: qualify-hosted.sh {prepare|stock {determinate|community}|package}\n' >&2; exit 2 ;;
 esac
 
 umask 077
@@ -27,15 +27,17 @@ nix_args=(--no-link --print-out-paths --max-jobs 1 --cores 2)
 
 if [[ $1 != prepare ]]; then
 	[[ ! -e $physical && ! -L $physical ]]
-	python3 scripts/dakota/prepared-inputs.py verify "$prepared"
+	python3 scripts/dakota/prepared-inputs.py "verify-$1" "$prepared"
 	mkdir -- "$evidence"
 	pilot="$prepared/pilot"
 	if [[ $1 == package ]]; then
 		cp -- "$prepared/iso-update-integrity.json" "$pilot/inputs.json" "$prepared/prepared-inputs.json" "$evidence/"
 		python3 scripts/ci/dakota_provider_evidence.py "$prepared" "$RUNNER_TEMP/finite-dakota-receipts" \
 			"$evidence/dakota-iso-qualification.json" --verifier sources/dakota-uki-verifier.json
-		cp -- "$evidence/dakota-iso-qualification.json" "$pilot/"
-		cp -- docs/dakota-physical-pilot.md "$pilot/README.md"
+		# A raw upload takes its name from the file. Keep the metadata ZIP small.
+		image="$RUNNER_TEMP/finite-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.iso"
+		[[ ! -e $image && ! -L $image ]]
+		mv -T -- "$pilot/iso/dakota-live.iso" "$image"
 		mv -nT -- "$pilot" "$physical"
 		[[ ! -e $pilot ]]
 		exit 0
@@ -107,13 +109,8 @@ python3 -IB tests/dakota/webcam-signing.py "$work/nix-provisioning/xps9350-webca
 tar -C "$work" -czf "$bundle/nix-provisioning.tar.gz" nix-provisioning
 bash scripts/dakota/build-dakota-iso.sh --archive "$work/base.oci.tar" \
 	--integrity "$pilot/integrity.json" --nix-payload "$bundle/nix-provisioning.tar.gz" --output "$pilot/iso"
-# Only Finite qualification needs the exact verified base a second time,
-# to exercise a forward switch from the prior deployment in both guests.
-if [[ $(jq -er .nativeImage sources/dakota.json) == ghcr.io/closure-labs/finite ]]; then
-	mv -- "$work/base.oci.tar" "$bundle/base.oci.tar"
-else
-	rm -- "$work/base.oci.tar"
-fi
+# Both stock guests exercise a forward switch from the previous deployment.
+mv -- "$work/base.oci.tar" "$bundle/base.oci.tar"
 
 jq -n --arg revision "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
 	--slurpfile base "$pilot/integrity.json" --slurpfile update "$evidence/iso-update-integrity.json" \

@@ -15,6 +15,11 @@ let
 in {
   shell = shells.ci;
   image-tools = shells.imageTools;
+  dependency-tools = pkgs.buildEnv {
+    name = "finite-dependency-tools";
+    paths = [pkgs.gh (pkgs.python3.withPackages (p: [p.pyyaml]))];
+    pathsToLink = ["/bin"];
+  };
   scanner-tools = shells.scannerTools;
   native-boot-tools = pkgs.buildEnv {
     name = "finite-native-boot-tools";
@@ -30,7 +35,6 @@ in {
   ci-secrets-options = repository.ciSecretsOptions;
   ci-check = repository.ciCheck;
   release = shells.release;
-  ci-github-actions-secrets = repository.githubActionsSecrets;
   ci-repository-security-audit = import ./ci-applications/repository-security-audit.nix {
     inherit pkgs;
     policy = ../automation/github/repository-security.json;
@@ -39,5 +43,4 @@ in {
   ci-lock-validate = import ./ci-applications/validate-locks.nix {inherit pkgs;};
   ci-foundation-update = import ./ci-applications/update-foundation.nix {inherit pkgs;};
   ci-trusted-update = updates.trustedUpdate;
-  ci-queue-dependabot = updates.queueDependabot;
 }

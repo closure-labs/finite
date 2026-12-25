@@ -37,17 +37,25 @@ def policy():
     return value
 
 
-def pull(api, rules, number, head=None):
+def read_pull(api, rules, number):
     if type(number) is not int or number < 1:
         raise ValueError('Invalid CI admission PR number')
     value = api(f'repos/{rules["repository"]}/pulls/{number}')
-    if (not isinstance(value, dict) or value.get('number') != number or value.get('state') != 'open'
-            or value.get('base', {}).get('ref') != 'main'
+    if (not isinstance(value, dict) or type(value.get('number')) is not int or value['number'] != number
+            or value.get('state') not in ('open', 'closed')
+            or not isinstance(value.get('base', {}).get('ref'), str) or not value['base']['ref']
             or value.get('base', {}).get('repo', {}).get('full_name') != rules['repository']
             or value.get('base', {}).get('repo', {}).get('id') != rules['repositoryId']
             or type(value.get('draft')) is not bool
             or not isinstance(value.get('head', {}).get('sha'), str)
-            or not authority.SHA.fullmatch(value['head']['sha'])
+            or not authority.SHA.fullmatch(value['head']['sha'])):
+        raise ValueError('Invalid native CI admission PR metadata')
+    return value
+
+
+def pull(api, rules, number, head=None):
+    value = read_pull(api, rules, number)
+    if (value['state'] != 'open' or value['base']['ref'] != 'main'
             or head is not None and value['head']['sha'] != head):
         raise ValueError('CI admission PR is closed, moved or targets another repository')
     return value
@@ -59,20 +67,27 @@ def ci_context(run, rules):
              run.get('event') == 'pull_request_review' and run.get('path') == '.github/workflows/build.yml'))
 
 
-def bound_run(run, current, rules):
-    head = current['head']
-    repo = head.get('repo', {})
+def native_run(run, rules):
     return (isinstance(run, dict) and type(run.get('id')) is int and run['id'] > 0
             and type(run.get('run_attempt')) is int and run['run_attempt'] > 0
             and type(run.get('workflow_id')) is int and run['workflow_id'] > 0
             and ci_context(run, rules)
             and run.get('repository', {}).get('id') == rules['repositoryId']
-            and run.get('repository', {}).get('full_name') == rules['repository']
-            and run.get('head_sha') == head['sha'] and run.get('head_branch') == head.get('ref')
+            and run.get('repository', {}).get('full_name') == rules['repository'])
+
+
+def same_source(run, current):
+    head = current['head']
+    repo = head.get('repo') or {}
+    return (run.get('head_branch') == head.get('ref')
             and isinstance(head.get('ref'), str) and type(repo.get('id')) is int and repo['id'] > 0
             and isinstance(repo.get('full_name'), str)
             and run.get('head_repository', {}).get('id') == repo['id']
             and run.get('head_repository', {}).get('full_name') == repo['full_name'])
+
+
+def bound_run(run, current, rules):
+    return native_run(run, rules) and run.get('head_sha') == current['head']['sha'] and same_source(run, current)
 
 
 def requires_approval(run):
@@ -81,34 +96,55 @@ def requires_approval(run):
     return run.get('status') == 'completed' and run.get('conclusion') == 'action_required'
 
 
-def associated_pull(api, rules, run):
+def candidate_numbers(api, rules, run):
     candidates = run.get('pull_requests')
     if not isinstance(candidates, list) or len(candidates) > 16:
         raise ValueError('Invalid native CI PR associations')
+    source = run.get('head_repository') or {}
+    name, branch, sha = source.get('full_name'), run.get('head_branch'), run.get('head_sha')
+    if (not native_run(run, rules) or not isinstance(name, str) or not authority.REPOSITORY.fullmatch(name)
+            or type(source.get('id')) is not int or source['id'] < 1
+            or not isinstance(branch, str) or not 0 < len(branch) <= 1024
+            or not isinstance(sha, str) or not authority.SHA.fullmatch(sha)):
+        raise ValueError('Missing native CI source identity')
     if not candidates:
         # GitHub can omit both run and commit PR associations for an open fork.
         # Query the native source owner/ref, then require the full immutable
         # repo/branch/head tuple below. Query results alone grant no trust.
-        source = run.get('head_repository', {})
-        name, branch, sha = source.get('full_name'), run.get('head_branch'), run.get('head_sha')
-        if (not isinstance(name, str) or not authority.REPOSITORY.fullmatch(name)
-                or type(source.get('id')) is not int or source['id'] < 1
-                or not isinstance(branch, str) or not 0 < len(branch) <= 1024
-                or not isinstance(sha, str) or not authority.SHA.fullmatch(sha)):
-            raise ValueError('Missing native CI source identity')
         selector = quote(name.split('/')[0] + ':' + branch, safe='')
         candidates = authority.collection(api,
             f'repos/{rules["repository"]}/pulls?state=open&base=main&head={selector}')
     if len(candidates) > 16:
         raise ValueError('Native CI PR origin inventory exceeds bound')
+    numbers = [candidate.get('number') if isinstance(candidate, dict) else None for candidate in candidates]
+    if any(type(number) is not int or number < 1 for number in numbers):
+        raise ValueError('Invalid native CI PR association')
+    return numbers
+
+
+def review_pull(api, rules, run):
+    # A successful review only wakes discovery. Its PR may have closed,
+    # moved or left main before the read, leaving nothing to reconcile.
+    numbers = candidate_numbers(api, rules, run)
+    if not numbers:
+        return None
+    if len(numbers) != 1:
+        raise ValueError('Ambiguous native CI review origin')
+    current = read_pull(api, rules, numbers[0])
+    if not same_source(run, current):
+        raise ValueError('CI review differs from native PR source')
+    if (current['state'] == 'closed' or current['base']['ref'] != 'main'
+            or current['head']['sha'] != run['head_sha']):
+        return None
+    return current
+
+
+def associated_pull(api, rules, run):
     matches = []
-    for candidate in candidates:
-        number = candidate.get('number') if isinstance(candidate, dict) else None
-        if type(number) is not int or number < 1:
-            raise ValueError('Invalid native CI PR association')
-        current = api(f'repos/{rules["repository"]}/pulls/{number}')
-        if current.get('state') == 'open' and bound_run(run, current, rules):
-            matches.append(pull(api, rules, number, run['head_sha']))
+    for number in candidate_numbers(api, rules, run):
+        current = read_pull(api, rules, number)
+        if current['state'] == 'open' and current['base']['ref'] == 'main' and bound_run(run, current, rules):
+            matches.append(current)
     if len(matches) != 1:
         raise ValueError('CI execution lacks one current native PR origin')
     return matches[0]
@@ -182,7 +218,9 @@ def discover(event, env, rules, api=get_json):
         elif (run.get('path') == '.github/workflows/build.yml'
                 and run.get('event') == 'pull_request_review'
                 and run.get('status') == 'completed' and run.get('conclusion') == 'success'):
-            current = associated_pull(api, rules, run)
+            current = review_pull(api, rules, run)
+            if current is None:
+                return {'include': []}
             candidates = [(current, blocked) for blocked in blocked_runs(api, rules, current)]
         else:
             return {'include': []}

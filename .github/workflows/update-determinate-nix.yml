@@ -1,4 +1,4 @@
-name: Watch the legacy Determinate Nix backport
+name: Watch the Dakota Determinate Nix backport
 
 on:
   schedule:
@@ -9,19 +9,15 @@ concurrency:
   group: update-determinate-nix
   cancel-in-progress: false
 
-# Bootstrap public options; setup-nix resolves them through SecretSpec.
-env:
-  FINITE_CI_VARS: ${{ toJSON(vars) }}
-
 permissions:
   contents: read
 
 jobs:
-  update:
+  watch:
     name: Check for a verified upstream fix
     if: github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 270
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -30,19 +26,8 @@ jobs:
 
       - name: Set up Nix and Cachix
         uses: $/.github/actions/setup-nix
-        with:
-          job-profile: controller
 
-      - name: Prepare the backport watcher
-        id: updater-tools
-        run: |
-          update=$(nix build --file lib/ci-tools.nix ci-source-update --no-link --print-out-paths)
-          [[ $update =~ ^/nix/store/[a-z0-9]{32}-finite-source-update$ ]]
-          printf 'update=%s\n' "$update" >>"$GITHUB_OUTPUT"
-
-      # Report upstream evidence only. Pin changes are prepared locally.
-      - name: Check whether the native Nix backport can be retired
+      - name: Check upstream release evidence and reproduce the resume fix
         env:
           GH_TOKEN: ${{ github.token }}
-          UPDATE_TOOL: ${{ steps.updater-tools.outputs.update }}
-        run: '"${UPDATE_TOOL}/bin/finite-source-update" native-backport-watch'
+        run: python3 -I scripts/ci/native-backport-watch.py --pin sources/dakota-determinate-successor.json

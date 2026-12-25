@@ -13,6 +13,7 @@ from unittest.mock import patch
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+PIN = json.loads((ROOT / '.github/actions/setup-gitleaks/pin.json').read_text())
 spec = importlib.util.spec_from_file_location('history_summary', ROOT / 'scripts/ci/history_scan_summary.py')
 summary = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(summary)
@@ -35,10 +36,23 @@ class Summary(unittest.TestCase):
         if raw is not None:
             self.report.write_bytes(raw)
         result = subprocess.run([sys.executable, str(ROOT / 'scripts/ci/history_scan_summary.py'),
-                                 '--status', str(status), '--report', str(self.report)], capture_output=True, text=True)
+                                 '--status', str(status), '--report', str(self.report)], capture_output=True, text=True,
+                                env=dict(os.environ, GITHUB_STEP_SUMMARY=str(self.root / 'summary.md')))
         self.assertNotIn(self.canary, result.stdout + result.stderr)
         self.assertNotIn('::error::path', result.stdout + result.stderr)
         return result, json.loads(result.stdout)
+
+    def test_job_summary_separates_findings_from_scan_errors_without_exposing_matches(self):
+        _, value = self.run_summary(2, [self.finding])
+        self.run_summary(1, raw=self.canary.encode())
+        text = (self.root / 'summary.md').read_text()
+        self.assertIn('findings', text)
+        self.assertIn('scanner-error', text)
+        self.assertNotIn(self.canary, text)
+        self.assertNotIn('::error::path', text)
+        value['provenanceCounts'] = {'canonicalPacketIdWithoutMainException': 0,
+                                     'unclassifiedGenericKey': 1, 'otherDefaultRule': 0}
+        self.assertIn('1 unclassified generic key', summary.job_summary(value))
 
     def test_clean_and_findings_are_distinct_and_only_counts_are_emitted(self):
         result, value = self.run_summary(0, [])
@@ -99,14 +113,14 @@ class Summary(unittest.TestCase):
         self.assertNotIn('first_report', run)
         self.assertIn('history_frozen_refs.py', run)
         self.assertIn('>/dev/null 2>&1', run)
-        engine = (ROOT / '.github/workflows/finding-id-fixtures.yml').read_text()
+        engine = (ROOT / 'lib/bluebuild-checks.nix').read_text().split('secret-scanning = check', 1)[1].split("  '';", 1)[0]
         self.assertIn('python3 tests/ci/history-scan-summary.py', engine)
-        self.assertEqual(engine.count('      - scripts/ci/history_scan_summary.py'), 2)
+        self.assertIn('gitleaks version', engine)
 
-    @unittest.skipUnless(shutil.which('gitleaks'), 'Optional cached 8.30.1 engine unavailable')
+    @unittest.skipUnless(shutil.which('gitleaks'), 'Pinned scanner supplied by Nix')
     def test_real_engine_clean_and_synthetic_finding(self):
         binary = shutil.which('gitleaks')
-        self.assertEqual(subprocess.check_output([binary, 'version'], text=True).strip(), '8.30.1')
+        self.assertEqual(subprocess.check_output([binary, 'version'], text=True).strip(), PIN['version'])
         repository = self.root / 'repo'
         repository.mkdir()
         def git(*args):

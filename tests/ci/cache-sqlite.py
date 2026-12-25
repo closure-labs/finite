@@ -99,140 +99,74 @@ class Configuration(unittest.TestCase):
                     with self.assertRaises(ValueError): helper.verify()
                     self.assertEqual(stdout.getvalue(), '')
 
-    def test_restore_precedes_resolver_realization_and_secret_mapping(self):
+    def test_restore_precedes_resolver_realization(self):
         steps = yaml.safe_load((ROOT / '.github/actions/setup-nix/action.yml').read_text())['runs']['steps']
         def index(name):
             return next(i for i, step in enumerate(steps) if step['name'] == name)
-        validate = index('Validate public CI options before cache selection')
         timeout = index('Check Nix store schema and bound SQLite CLI waits')
         store = index('Restore Nix checks snapshot')
         sources = index('Restore Nix source downloads only')
         resolver = index('Prepare pinned scoped SecretSpec resolver')
-        canonical = index('Resolve declared CI options with SecretSpec')
-        mapper = index('Map declared GitHub Actions secrets')
-        self.assertLess(validate, timeout)
         self.assertLess(timeout, store)
         self.assertLess(timeout, sources)
         self.assertLess(max(store, sources), resolver)
-        self.assertLess(resolver, canonical)
-        self.assertLess(canonical, mapper)
-        self.assertEqual(steps[validate]['run'], 'python3 scripts/ci/ci-options.py --github-env')
+        self.assertEqual(steps[resolver]['if'], "inputs.credential-resolver == 'true'")
         self.assertEqual(steps[timeout]['id'], 'snapshot')
         # No build/realization before restoration: source cache can now help the
         # resolver, and no recent resolver daemon write races the checkpoint.
         self.assertFalse(any('nix build' in step.get('run', '') for step in steps[:store]))
 
-    def test_measured_cache_defaults_and_explicit_experiments(self):
-        steps = yaml.safe_load((ROOT / '.github/actions/setup-nix/action.yml').read_text())['runs']['steps']
-        conditions = {step['name']: step['if'] for step in steps if 'if' in step}
-        def selected(name, mode, profile, job, enabled, compatible):
-            expression = conditions[name].replace('steps.snapshot.outputs.compatible', repr(compatible))
-            expression = expression.replace('inputs.cache-mode', 'inputs.cache_mode')
-            expression = expression.replace('inputs.cache-profile', 'inputs.cache_profile')
-            expression = expression.replace('inputs.job-profile', 'inputs.job_profile')
-            expression = expression.replace('&&', ' and ').replace('||', ' or ').replace('!(', 'not (')
-            return bool(eval(expression, {'__builtins__': {}}, {
-                'inputs': SimpleNamespace(cache_mode=mode, cache_profile=profile, job_profile='checks' if job == 'checks' else 'controller'),
-                'github': SimpleNamespace(job=job),
-                'env': SimpleNamespace(FINITE_OPTIMIZED_CACHES=enabled)}))
-        # Defaults preserve checks and avoid unnecessary restore work in small
-        # jobs; explicit modes remain useful for controlled measurements/rollback.
-        cases = [
-            ('', 'auto', 'checks', 'true', True, False),
-            ('', 'checks', 'audit', 'true', True, False),
-            ('', 'auto', 'audit', 'true', False, False),
-            ('', 'sources', 'build', 'true', False, False),
-            ('', 'auto', 'audit', 'false', True, False),
-            ('baseline', 'sources', 'audit', 'true', True, False),
-            ('optimized', 'sources', 'audit', 'true', False, True),
-            ('optimized', 'sources', 'audit', 'false', False, True),
-            ('optimized', 'checks', 'audit', 'true', True, False),
-            ('optimized', 'auto', 'checks', 'true', True, False),
-            ('none', 'checks', 'checks', 'false', False, False),
-            ('none', 'sources', 'audit', 'true', False, False),
-        ]
-        for mode, profile, job, enabled, store, sources in cases:
-            with self.subTest(mode=mode, profile=profile, job=job, enabled=enabled):
-                def check(name, compatible=''):
-                    return selected(name, mode, profile, job, enabled, compatible)
-                self.assertEqual(check('Check Nix store schema and bound SQLite CLI waits'), store)
-                self.assertEqual(check('Restore Nix checks snapshot', 'true' if store else ''), store)
-                self.assertEqual(check('Restore Nix source downloads only', 'true' if store else ''), sources)
-                if store:
-                    self.assertFalse(check('Restore Nix checks snapshot', 'false'))
-                    self.assertTrue(check('Restore Nix source downloads only', 'false'))
 
+class SetupCache(unittest.TestCase):
+    def setUp(self):
+        self.action = yaml.safe_load((ROOT / '.github/actions/setup-nix/action.yml').read_text())
+        self.steps = {s['id']: s for s in self.action['runs']['steps'] if 'id' in s}
 
-class SetupProfiles(unittest.TestCase):
-    def action(self):
-        return yaml.safe_load((ROOT / '.github/actions/setup-nix/action.yml').read_text())
-
-    def evaluate(self, expression, role, mode, cache_profile, enabled, **github):
+    def evaluate(self, expression, mode, **github):
         expression = expression.removeprefix('${{').removesuffix('}}').strip()
-        for key in ('job-profile', 'cache-mode', 'cache-profile'):
-            expression = expression.replace('inputs.' + key, 'inputs.' + key.replace('-', '_'))
-        expression = expression.replace('&&', ' and ').replace('||', ' or ').replace('!(', 'not (')
+        expression = expression.replace('inputs.cache-mode', 'inputs.cache_mode')
+        expression = expression.replace('&&', ' and ').replace('||', ' or ')
         return bool(eval(expression, {'__builtins__': {}}, {
-            'inputs': SimpleNamespace(job_profile=role, cache_mode=mode, cache_profile=cache_profile),
-            'github': SimpleNamespace(**github),
-            'env': SimpleNamespace(FINITE_OPTIMIZED_CACHES=enabled)}))
+            'inputs': SimpleNamespace(cache_mode=mode), 'github': SimpleNamespace(**github)}))
 
-    def test_restore_truth_table_preserves_every_existing_role_policy(self):
-        steps = self.action()['runs']['steps']
-        conditions = {s['id']: s['if'] for s in steps if s.get('id') in ('snapshot', 'store-cache', 'source-cache')}
-        for role in ('controller', 'checks', 'image', 'vm'):
-            for mode in ('', 'baseline', 'optimized', 'none'):
-                for cache in ('auto', 'checks', 'sources'):
-                    for optimized in ('true', 'false'):
-                        # The old expression inferred only this one fact from
-                        # a job name. Current callers now declare it explicitly.
-                        full = cache == 'checks' or (cache == 'auto' and role == 'checks')
-                        expected_store = mode != 'none' and (mode == 'baseline' or
-                            (mode == '' and optimized != 'true') or full)
-                        expected_sources = mode == 'optimized' and not full
-                        requested = self.evaluate(conditions['snapshot'], role, mode, cache, optimized)
-                        self.assertEqual(requested, expected_store)
-                        for compatible in ('true', 'false') if requested else ('',):
-                            for key, expected in (('store-cache', compatible == 'true'),
-                                                  ('source-cache', expected_sources or compatible == 'false')):
-                                with self.subTest(role=role, mode=mode, cache=cache, optimized=optimized,
-                                                  restore=key, compatible=compatible):
-                                    condition = conditions[key].replace('steps.snapshot.outputs.compatible', repr(compatible))
-                                    self.assertEqual(self.evaluate(condition, role, mode, cache, optimized), expected)
+    def test_only_checks_probe_the_schema_and_fall_back_to_source_downloads(self):
+        self.assertEqual(self.action['inputs']['cache-mode']['default'], 'none')
+        for mode in ('checks', 'sources', 'none', 'unknown'):
+            requested = mode == 'checks'
+            self.assertEqual(self.evaluate(self.steps['snapshot']['if'], mode), requested)
+            for compatible in ('true', 'false') if requested else ('',):
+                for key, expected in (('store-cache', compatible == 'true'),
+                                      ('source-cache', mode == 'sources' or compatible == 'false')):
+                    with self.subTest(mode=mode, restore=key, compatible=compatible):
+                        condition = self.steps[key]['if'].replace('steps.snapshot.outputs.compatible', repr(compatible))
+                        self.assertEqual(self.evaluate(condition, mode), expected)
 
-    def test_all_workflow_calls_declare_roles_and_only_checks_can_write_snapshot(self):
-        calls = []
+    def test_validate_all_callers_and_limit_shared_cache_writes_to_trusted_checks(self):
+        readers = []
         for path in (ROOT / '.github/workflows').glob('*.yml'):
-            for job_id, job in yaml.safe_load(path.read_text()).get('jobs', {}).items():
+            for job_id, job in yaml.safe_load(path.read_text())['jobs'].items():
                 for step in job.get('steps', []):
                     if step.get('uses') != '$/.github/actions/setup-nix':
                         continue
-                    role = step.get('with', {}).get('job-profile')
-                    self.assertIn(role, ('controller', 'checks', 'image', 'vm'), (path.name, job_id))
-                    calls.append((path.name, job_id, role))
-        self.assertTrue(calls)
-        self.assertEqual([(p, j) for p, j, role in calls if role == 'checks'], [('build.yml', 'checks')])
-        source = (ROOT / '.github/actions/setup-nix/action.yml').read_text()
-        self.assertNotIn('github.job', source, 'Renaming a job must not change its cache policy')
-        self.assertIs(self.action()['inputs']['job-profile']['required'], True)
-        store = next(s for s in self.action()['runs']['steps'] if s.get('id') == 'store-cache')
-        for role in ('controller', 'checks', 'image', 'vm'):
+                    inputs = step.get('with', {})
+                    self.assertFalse(set(inputs) - self.action['inputs'].keys(), (path.name, job_id))
+                    self.assertIn(inputs.get('credential-resolver', 'false'), ('true', 'false'))
+                    self.assertIn(inputs.get('resource-mode', 'runner'), ('runner', 'native-qualification'))
+                    mode = inputs.get('cache-mode', 'none')
+                    self.assertIn(mode, ('checks', 'sources', 'none'))
+                    if mode != 'none':
+                        readers.append((path.name, job_id, mode))
+        self.assertCountEqual(readers, [('build.yml', 'checks', 'checks'),
+                                        ('cache-maintenance.yml', 'publish', 'sources')])
+        save = self.steps['store-cache']['with']['save']
+        self.assertEqual(self.steps['source-cache']['with']['save'], save)
+        for mode in ('checks', 'sources', 'none', 'unknown'):
             for ref in ('refs/heads/main', 'refs/pull/1/merge'):
                 for event in ('push', 'schedule', 'workflow_dispatch', 'pull_request', 'merge_group'):
                     for repository in ('closure-labs/finite', 'other/finite'):
-                        expected = role == 'checks' and ref == 'refs/heads/main' and repository == 'closure-labs/finite' and event in ('push', 'schedule', 'workflow_dispatch')
-                        self.assertEqual(self.evaluate(store['with']['save'], role, '', 'auto', 'true',
-                            ref=ref, event_name=event, repository=repository), expected)
-
-    def test_profile_validation_precedes_setup_and_rejects_missing_or_unknown_role(self):
-        steps = self.action()['runs']['steps']
-        first = steps[0]
-        self.assertEqual(first['name'], 'Validate explicit setup profile')
-        self.assertEqual(first['env'], {'NIX_SETUP_PROFILE': '${{ inputs.job-profile }}'})
-        for role in ('controller', 'checks', 'image', 'vm', '', 'auto', 'sources', 'checks\nOTHER=value'):
-            result = subprocess.run(['bash', '-euo', 'pipefail', '-c', first['run']],
-                env={**os.environ, 'NIX_SETUP_PROFILE': role}, text=True, capture_output=True)
-            self.assertEqual(result.returncode == 0, role in ('controller', 'checks', 'image', 'vm'))
+                        expected = (mode == 'checks' and ref == 'refs/heads/main' and repository == 'closure-labs/finite'
+                                    and event in ('push', 'workflow_dispatch'))
+                        self.assertEqual(self.evaluate(save, mode, ref=ref, event_name=event, repository=repository), expected)
 
 
 @unittest.skipUnless(CLI, 'The Nix contract check supplies sqlite3')

@@ -6,12 +6,14 @@ import hashlib
 import importlib.util
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/ci'))
 import dependency_update as dependency
+import dependency_queue
 
 BASE, HEAD, MERGE_BASE = 'a' * 40, 'b' * 40, 'c' * 40
 OLD, NEW, TAG = 'd' * 40, 'e' * 40, 'f' * 40
@@ -59,6 +61,46 @@ class GitHub:
 
     def classify(self):
         return dependency.classify(self, self.inspect())
+
+
+class ProtectedQueue(unittest.TestCase):
+    def setUp(self):
+        self.api = GitHub()
+        self.api.pull.update(node_id='PR_7', draft=False, mergeable=True, merge_commit_sha=TAG)
+        self.env = dict(TARGET_PR='7', EXPECTED_HEAD=HEAD, VERIFIED_TARGET=TAG, APP_SLUG='decider',
+                        FINITE_REVIEW_BOT_LOGIN='decider[bot]', FINITE_REVIEW_APP_ID='5384448',
+                        GITHUB_SHA=BASE, GITHUB_REPOSITORY=dependency.REPOSITORY)
+        self.queue = self.enterContext(mock.patch.object(dependency_queue, 'queue'))
+
+    def test_verify_outputs_only_an_authenticated_pin_and_request_is_head_bound(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / 'outputs'
+            dependency_queue.process('verify', dict(self.env, GITHUB_OUTPUT=output), self.api)
+            self.assertEqual(output.read_text(), 'target=' + TAG + '\n')
+            self.queue.request_auto_merge.assert_not_called()
+            self.api.ref['object']['sha'] = OLD
+            with self.assertRaisesRegex(ValueError, 'upstream published'):
+                dependency_queue.process('verify', dict(self.env, GITHUB_OUTPUT=output), self.api)
+            self.assertEqual(output.read_text().count('target='), 1)
+        dependency_queue.process('queue', self.env, self.api)
+        self.queue.protected_queue.assert_called_once_with(mock.ANY, '5384448')
+        self.queue.live_merge.assert_called_once_with(mock.ANY, self.api.pull, TAG, BASE)
+        self.queue.request_auto_merge.assert_called_once_with('PR_7', 7, HEAD, BASE, TAG)
+
+    def test_no_request_after_a_race_or_policy_failure(self):
+        for changes in [{'draft': True}, {'auto_merge': {'enabled': True}}, {'state': 'closed'},
+                        {'head': dict(self.api.pull['head'], sha=OLD)}]:
+            with self.subTest(changes=changes), mock.patch.dict(self.api.pull, changes):
+                dependency_queue.process('queue', self.env, self.api)
+        for changes in [{'user': dict(dependency.BOT, id=1)}, {'merge_commit_sha': OLD}, {'mergeable': False}]:
+            with self.subTest(changes=changes), mock.patch.dict(self.api.pull, changes), self.assertRaises(ValueError):
+                dependency_queue.process('queue', self.env, self.api)
+        with self.assertRaises(ValueError):
+            dependency_queue.process('queue', dict(self.env, APP_SLUG='other'), self.api)
+        self.queue.protected_queue.side_effect = ValueError('unprotected')
+        with self.assertRaisesRegex(ValueError, 'unprotected'):
+            dependency_queue.process('queue', self.env, self.api)
+        self.queue.request_auto_merge.assert_not_called()
 
 
 class Boundaries(unittest.TestCase):
@@ -407,7 +449,7 @@ class Integration(unittest.TestCase):
         self.assertEqual(result, {'include': [{'number': 7, 'head': HEAD, 'runs': [40]}]})
         self.assertEqual(self.posts, [])
         self.collector['head_sha'] = BASE
-        with self.assertRaises(ValueError): admission.discover(event, env, admission.policy(), self.api)
+        self.assertEqual(admission.discover(event, env, admission.policy(), self.api), {'include': []})
 
     def test_dependency_exception_never_changes_proposal_submitters(self):
         self.assertFalse(check.authority.submitter(self.api, dependency.REPOSITORY, dependency.BOT, 'cl-decider[bot]'))
@@ -447,7 +489,7 @@ class Integration(unittest.TestCase):
         prepared = next(i for i, value in enumerate(steps) if value.get('id') == 'dependency-tools')
         first_secret = next(i for i, value in enumerate(steps) if 'secrets.' in str(value))
         self.assertLess(prepared, first_secret)
-        self.assertIn('image-tools --no-link --print-out-paths', steps[prepared]['run'])
+        self.assertIn('dependency-tools --no-link --print-out-paths', steps[prepared]['run'])
         command = next(value['run'] for value in steps if '--pull-request' in value.get('run', ''))
         self.assertIn('"$DEPENDENCY_TOOLS/bin/python3"', command)
         token = next(value for value in steps if value.get('id') == 'ci-token')

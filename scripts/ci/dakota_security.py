@@ -129,15 +129,13 @@ def assess(sbom, scan, pin, foundation, policy, now):
     index = triage.indexed_packages(sbom, digest)
     require(triage.text(sbom['descriptor'].get('version')), 'Missing Syft version')
     descriptor = scan['descriptor']
-    triage.fresh(descriptor['timestamp'], now, 24)
+    scan_deadline = triage.fresh(descriptor['timestamp'], now, 24)
     scanned = datetime.fromisoformat(descriptor['timestamp'])
     report = triage.summarize(scan, digest, index, scanned)
-    db = descriptor['db']
-    triage.fresh(db['status']['built'], now, 48)
-    for provider in ('github', 'govulndb', 'nvd', 'kev'):
-        triage.fresh(db['providers'][provider]['captured'], now, 48)
-
     reviewed = dispositions(policy, now)
+    # A delayed activation or retry cannot outlive any part of this decision.
+    deadline = min(scan_deadline, triage.feed_deadline(descriptor['db'], now),
+                   *(candidate.stamp(item['expiresAt']) for item in policy['dispositions']))
     packages = {item['id']: item for item in sbom['artifacts']}
     files = file_hashes(sbom)
     component_inputs = {'pins': inputs, 'syft': sbom['descriptor']['version'], 'grype': descriptor['version']}
@@ -158,7 +156,7 @@ def assess(sbom, scan, pin, foundation, policy, now):
             exploited += known
             evidence.append(fingerprint(component_inputs, packages[match['artifact']['id']], match, files))
     blocked = sum(key not in reviewed for key in evidence)
-    return {'schema': 1, 'inputsSha256': inputs, 'scannedAt': report['scannedAt'],
+    return {'schema': 1, 'inputsSha256': inputs, 'scannedAt': report['scannedAt'], 'expiresAt': deadline.isoformat(),
             'packages': len(index), 'critical': critical, 'knownExploited': exploited,
             'blocked': blocked, 'evidenceSha256': evidence}
 
@@ -200,24 +198,31 @@ def local_policy():
     return object_json(path.read_bytes()) if path.exists() else {'schema': 1, 'dispositions': []}
 
 
-def execute(args):
+def require_fresh_decision(expires):
+    deadline = datetime.fromisoformat(expires)
+    now = datetime.now(timezone.utc)
+    require(deadline.tzinfo is not None and now < deadline <= now + timedelta(hours=24, minutes=5),
+            'Security inspection expired or invalid. Rerun it before publishing or activating.')
+
+
+def execute(*, action, output, archive=None, run=None, attempt=None, pr=None):
     import dakota_native_origin as origin
     from dakota_published_audit import read_inventory_file
 
     pin = object_json((ROOT / 'sources/dakota.json').read_bytes())
     foundation = candidate.providers.foundation_revision()
     scope(pin, foundation)
-    output = args.output.absolute()
+    output = output.absolute()
     with tempfile.TemporaryDirectory(prefix='finite-scan-') as scratch:
         public = origin.isolated_environment(Path(scratch) / 'public')
-        if args.action == 'signed':
-            ids = args.run, args.attempt, args.pr
-            require(all(n > 0 for n in ids) and args.attempt <= 999, 'Invalid qualification identity')
+        if action == 'signed':
+            ids = run, attempt, pr
+            require(all(n > 0 for n in ids) and attempt <= 999, 'Invalid qualification identity')
             origin.verify_candidate(pin, ids, public)
             target = 'registry:' + IMAGE + '@' + pin['nativeDigest']
-            identity = dict(run=args.run, attempt=args.attempt, pr=args.pr)
+            identity = dict(run=run, attempt=attempt, pr=pr)
         else:
-            archive = args.archive.absolute()
+            archive = archive.absolute()
             require(origin.native_layer.verify(archive, pin, 'base') == pin['nativeDigest'],
                     'Unqualified Finite origin')
             target = 'oci-archive:' + str(archive)
@@ -237,6 +242,7 @@ def execute(args):
         receipt = dict(result, **identity, sha256={CATALOG: catalog_sha, SCAN: scan_sha})
         (output / RECEIPT).write_bytes(canonical(receipt) + b'\n')
         check(result)
+        return result
 
 
 def main():
@@ -250,7 +256,7 @@ def main():
         else:
             for field in ('run', 'attempt', 'pr'):
                 command.add_argument('--' + field, type=int, required=True)
-    execute(parser.parse_args())
+    execute(**vars(parser.parse_args()))
 
 
 if __name__ == '__main__':

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Seal a native OCI archive using isolated host signing and canonical imports."""
+"""Seal a validation-only OCI archive with an isolated disposable key."""
 import argparse
 import datetime
 import hashlib
@@ -112,6 +112,8 @@ def seal(args, secret):
 
 
 def seal_and_verify(args, secret, output):
+    if secret or not args.validation_only or not args.validation_key or not args.validation_certificate:
+        raise ValueError('Validation requires explicit disposable credentials and no production key')
     if (args.profile not in ('finite-native', 'finite-native-dev', dakota.PROFILE)
             or not re.fullmatch('[0-9a-f]{40}', args.revision)):
         raise ValueError('An exact profile and source revision are required')
@@ -128,36 +130,15 @@ def seal_and_verify(args, secret, output):
     is_dakota = args.profile == dakota.PROFILE
     if args.dakota_importer_container and not is_dakota:
         raise ValueError('Container importer is restricted to the pinned Dakota profile')
-    if is_dakota and not args.validation_only and not args.expected_bootable_root:
-        raise ValueError('Production Dakota signing requires its independently verified preflight root')
-    if args.expected_bootable_root is not None and not is_dakota:
-        raise ValueError('Preflight root authorization is specific to the Dakota candidate')
-    if args.expected_bootable_root is not None and not re.fullmatch('[0-9a-f]{128}', args.expected_bootable_root):
-        raise ValueError('Invalid preflight bootable-root digest')
     pin = dakota.verifier_pin(args.profile)
     importer_sha = verification.importer_identity(bootc, pin, args.dakota_importer_container)
-    identity = json.loads((ROOT / 'sources/boot-signing.json').read_text())
-    if args.validation_only:
-        if not args.validation_key or not args.validation_certificate or secret:
-            raise ValueError('Validation requires explicit disposable credentials and no production key')
-        certificate = args.validation_certificate.resolve(strict=True)
-        key_data = args.validation_key.read_bytes()
-    else:
-        if args.validation_key or args.validation_certificate:
-            raise ValueError('Disposable keys cannot supply a production signing operation')
-        if (os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('GITHUB_REPOSITORY') != identity['repository']
-                or os.environ.get('GITHUB_REF') != 'refs/heads/main' or os.environ.get('GITHUB_SHA') != args.revision):
-            raise ValueError('Production boot signing requires trusted same-revision main CI')
-        if is_dakota:
-            dakota.check_signing_workflow(identity)
-        if not secret:
-            raise ValueError('Production boot signing key is missing')
-        certificate = ROOT / identity['certificate']
-        key_data = secret.encode()
+    certificate = args.validation_certificate.resolve(strict=True)
+    key_data = args.validation_key.read_bytes()
     der = subprocess.check_output(['openssl', 'x509', '-in', certificate, '-outform', 'DER'])
     certificate_hash = hashlib.sha256(der).hexdigest()
-    if not args.validation_only and certificate_hash != identity['certificateDerSha256']:
-        raise ValueError('Production certificate differs from the reviewed identity')
+    identity = json.loads((ROOT / 'sources/boot-signing.json').read_text())
+    if certificate_hash == identity['certificateDerSha256']:
+        raise ValueError('The production certificate cannot be used for disposable qualification')
     run(['openssl', 'x509', '-in', certificate, '-checkend', '0', '-noout'])
     source, work = args.source.resolve(strict=True), args.work.resolve()
     if work.exists():
@@ -173,10 +154,6 @@ def seal_and_verify(args, secret, output):
             raise ValueError('Only Linux x86_64 native candidates are supported')
         if is_dakota:
             dakota.check_labels(labels, pin, args.revision)
-        elif not args.validation_only and (labels.get('io.finite.profile') != args.profile
-                or labels.get('org.opencontainers.image.revision') != args.revision
-                or labels.get('io.finite.boot-architecture') != 'native-composefs'):
-            raise ValueError('Unsigned native root does not match the approved source/profile')
     finally:
         image.close()
     oci.extract_layout(source, work / 'oci')
@@ -204,18 +181,13 @@ def seal_and_verify(args, secret, output):
     if not is_dakota:
         loader = regular(root, 'usr/lib/systemd/boot/efi/systemd-bootx64.efi')
         shim_candidates = sorted((root / 'usr/lib/efi/shim').glob('*/EFI/fedora/shimx64.efi'))
-        if len(shim_candidates) != 1 and not args.validation_only:
-            raise ValueError('Production root must contain one packaged Fedora shim generation')
     signed_loader, signed_uki = work / 'systemd-bootx64.efi.signed', work / 'kernel.efi'
     files = []
     if not is_dakota:
         sign_efi(loader, signed_loader, key_data, certificate, args.epoch)
         files = [oci.File('usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed', signed_loader),
                  oci.File('usr/lib/finite/efi/grubx64.efi', signed_loader)]
-        if args.validation_only:
-            files.append(oci.File('usr/share/finite/secure-boot/finite-boot.pem', certificate))
-        elif regular(root, 'usr/share/finite/secure-boot/finite-boot.pem').read_bytes() != certificate.read_bytes():
-            raise ValueError('Native root does not distribute the production enrollment certificate')
+        files.append(oci.File('usr/share/finite/secure-boot/finite-boot.pem', certificate))
         payloads = {'grubx64.efi': oci.sha256(signed_loader)}
         if len(shim_candidates) == 1:
             for name in ('shimx64.efi', 'mmx64.efi'):
@@ -232,8 +204,6 @@ def seal_and_verify(args, secret, output):
     oci.append(source, unsigned_root, files, existing_directories=existing_parents(root, files))
     layout = oci.extract_layout(unsigned_root, work / 'layout-canonical-root')
     digest = verification.import_root(bootc, layout, work / 'canonical-root', pin if args.dakota_importer_container else None)
-    if args.expected_bootable_root is not None and digest != args.expected_bootable_root:
-        raise ValueError('Canonical root differs from the independently verified preflight root')
     if not args.keep_work:
         for name in ('canonical-root', 'layout-canonical-root'):
             shutil.rmtree(work / name)
@@ -300,7 +270,6 @@ def main():
                    help='run only the upstream digest-pinned Dakota importer in isolated Podman')
     p.add_argument('--revision', required=True)
     p.add_argument('--epoch', type=int, required=True)
-    p.add_argument('--expected-bootable-root', help='preflight SHA-512 required before signing a production Dakota UKI')
     p.add_argument('--validation-only', action='store_true')
     p.add_argument('--keep-work', action='store_true')
     p.add_argument('--validation-key', type=Path)

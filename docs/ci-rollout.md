@@ -81,22 +81,13 @@ or a successful metadata query alone does not prove reader savings.
 
 ## Rollback and later stages
 
-Disable a pilot independently for subsequent runs:
+Disable future uploads of check results with the following command.
 
 ```bash
-gh variable set FINITE_OPTIMIZED_CACHES --repo closure-labs/finite --body false
-gh variable set FINITE_QUALIFIED_ISO_PRESERVATION --repo closure-labs/finite --body false
 gh variable set FINITE_CACHIX_WRITER --repo closure-labs/finite --body false
 ```
 
-Workflow environment values are snapshots, so existing jobs continue with their
-original settings. Disabling preservation can leave a paired Vintage release
-without its [required original ISOs](installation.md#how-the-installer-is-built). Turning
-off the check writer stops future check uploads while public substituter reads
-remain. Turning off optimized caches restores the bounded full-store baseline.
-
-Keep the pinned certificate, earlier eligibility checks and mandatory parallel
-qualification gates. Broader ISO selection, exact qualification reuse, inventory
-reuse and Grype transport caching each need separate measured main evidence.
+Running jobs keep their original settings. Disabling the writer leaves public
+substituter reads enabled. Checks use bounded cache generations automatically.
 Security audits continue to refresh their database and policy even when immutable
 inventory is reused.

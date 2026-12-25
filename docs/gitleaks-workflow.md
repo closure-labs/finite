@@ -1,21 +1,13 @@
 # Repository secret scanning
 
 Every pull request and merge group calls `incoming-secret-scan.yml` from
-`Build Finite`, including documentation-only changes. The existing
-`Repository security audit` job (`repository-secrets`) preserves its status name
-and succeeds only when that same run's reusable scan succeeds. The native required
-`CI gate` still depends on it. Missing, skipped, cancelled or failed scans block
-both statuses. No new
-repository setting, status publisher, App credential or authority controller is
-needed. Historical auditing cannot satisfy this dependency.
+`Build Finite`, including documentation-only changes. The required `CI gate`
+reads `needs.repository-secrets.result` from this same run. Missing,
+skipped, cancelled and failed scans block the gate. A historical audit
+cannot satisfy that dependency.
 
-This adapts the validated [XO #206](https://github.com/closure-labs/xo-nixpkg/pull/206)
-implementation at `494fe1170e896f9bd9a57554e34ad61f507a99e2`. Its exact-head
-Actions-owned scanner and CI gate, CodeQL and maintainer authority passed;
-GitHub reported clean merge eligibility when inspected. The upstream
-[Gitleaks CLI](https://github.com/gitleaks/gitleaks/tree/v8.30.1) is pinned to
-8.30.1 and official Linux x64 archive SHA256
-`551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb`.
+The [upstream pin](../.github/actions/setup-gitleaks/pin.json) supplies the
+version, Linux x64 archive URL and SHA-256 for hosted scans and Nix tests.
 
 ## Finite-specific integration
 
@@ -30,19 +22,9 @@ and receives no persisted checkout credentials, secrets, write or OIDC grants.
 The job needs only `contents: read`; finding-ID classification uses no API token
 or registry download. Governance covers the workflow and gate implementation.
 
-The compatibility job checks GitHub's native `needs.incoming-scan.result`
-with no checkout or setup, then CI gate consumes `needs.repository-secrets.result`.
-Its `always()` condition evaluates failed, skipped and cancelled scan results
-instead of letting an implicit success condition skip the check. It runs only on
-PR/merge-group events, as before. An unrelated workflow, historical job,
-saved success or stale head cannot supply that dependency. The native required
-check remains `CI gate`, whose success includes the actual scanner job.
-
-Unlike XO, Finite has no protected-base scanner config to preserve. The workflow
-writes a fixed temporary config extending all upstream default rules. Candidate
-`.gitleaks.toml`, `.gitleaksignore` and inline allow comments cannot weaken it.
-This also permits initial rollout without a separate config bootstrap. Workflow changes remain subject to existing exact-tree
-governance and human authority.
+The scan uses a temporary configuration that extends the upstream defaults.
+Candidate `.gitleaks.toml`, `.gitleaksignore` and inline allow comments
+cannot weaken it.
 
 ## Incoming scope and failures
 
@@ -187,7 +169,8 @@ manifest fails closed; nothing is silently truncated. Ref object IDs capture the
 scan inputs even if refs later move; replay still requires those Git objects to
 remain available. No full repository bundle is uploaded.
 
-The other artifact file contains fixed verdicts and aggregate counts only.
+The other artifact file and the GitHub job summary show fixed verdicts and
+aggregate counts only. A scanner or report error means the result is unknown.
 Remaining matches are categorized as fully validated canonical packet-ID lines
 without a main exception, unclassified generic-key matches, or other default-rule
 matches. Category recognition never waives a finding. Packet observation uses the
@@ -308,49 +291,20 @@ onto already merged revisions or alter existing release, signing, approval,
 credential or native scanning/push-protection boundaries. It does not import
 XO's separate publication-observation architecture into Finite.
 
-## Validation and publication
+## Scanner validation
 
-Lightweight fixtures exercise Git ranges, malformed origins, exact job naming,
-native gate failure propagation, ordinary and Dependabot PR origins, and
-read-only wiring, actual shallow clones, unrelated histories and trigger guards.
-A cached Gitleaks 8.30.1 binary additionally verifies tiny synthetic histories
-for inherited recomputed IDs, wrong IDs, new/modified packets, duplicate/minified
-JSON, path and field relocation, adjacent credentials, and candidate Python
-module shadowing. The default-engine range fixture proves that an old finding
-is outside the incoming range, a new finding blocks despite candidate config/ignore files and an inline allow comment, and
-deleting it later does not hide it.
-No laptop builds or repository-wide history scan are needed.
+The required Nix aggregate includes a `secret-scanning` check. It fetches
+the pinned archive by hash and verifies the binary version before running
+the fixtures. The tests build synthetic Git histories for inherited and
+modified findings, malformed identifiers, renamed paths, candidate scanner
+overrides and secrets removed in a later commit. They also exercise
+shallow clones, unrelated histories and gate failure propagation.
 
-Hosted validation must still confirm the checksum-pinned download and actual
-GitHub check names/conclusions for the published head. Publication is pending
-explicit approval: push only this dedicated branch, open a separate PR against
-current main, then inspect exact-head scanner, required gate, CodeQL and
-authority results. Do not merge or change settings as part of publication.
-
-
-## Shared upstream installer rollout
-
-The credential-free fixture job and protected-main historical job share the
-`setup-gitleaks` composite action, preserving the exact 8.30.1 archive checksum,
-HTTPS restriction, transfer timeout and version assertion. A failed download or
-checksum stops before extraction/execution. No new action dependency, license,
-credential, scanner configuration or cache is introduced.
-
-After #367 merged, incoming scanning also uses the one shared script. Its
-protected-base checkout now precedes installation and is bound to the exact event
-base SHA before Bash runs the installer. It does not use `$/` for incoming scans,
-because that would select candidate action contents. A modified candidate installer
-cannot replace the base copy. There is no candidate fallback or manifest parser;
-a missing base installer fails closed. Forks targeting Finite main receive the
-same reviewed base; a separately maintained fork must first update its own base
-to include the shared installer.
-
-The main-only history job uses the native `$/` reference, which resolves the action
-at the workflow's immutable running commit without a workspace checkout dependency.
-The composite delegates to its own `install.sh` via `GITHUB_ACTION_PATH`; the same
-script is also invoked from the exact protected incoming base. No manifest
-parser or candidate local action is needed. See GitHub's
-[self-repository reference](https://github.blog/changelog/2026-07-30-reference-same-repository-actions-with-self-repository-syntax/).
+The incoming job checks out protected scanner code and verifies its
+revision before running the installer from that tree. The main-only
+history audit calls the same installer through `$/` at the workflow
+commit. Both verify the archive checksum before extracting it. A missing
+protected pin or installer, failed transfer or wrong checksum stops the scan.
 
 ## Reviewed Nix fixture label
 

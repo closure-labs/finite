@@ -117,7 +117,6 @@ def identity(profile, root, payload=None):
     paths.extend(root / '.github/workflows' / name for name in ('image.yml', 'publication.yml', 'iso.yml', 'vm-acceptance.yml'))
     # These producers were introduced after the original image contract. Bind
     # them when present, so evaluating an older checkout remains possible.
-    paths.extend((root / '.github/actions/materialize-image-payload').glob('action.yml'))
     if profile in NATIVE_PRODUCTS:
         paths.extend((root / 'scripts/native-installer').glob('shared-importer.sh'))
     paths.extend((root / '.github/workflows').glob('*qualification*.yml'))

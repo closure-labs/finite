@@ -14,9 +14,6 @@ on:
 permissions:
   contents: read
 
-env:
-  FINITE_CI_VARS: ${{ toJSON(vars) }}
-
 jobs:
   revoke:
     if: >-
@@ -45,7 +42,7 @@ jobs:
           test -f "automation/decisions/security/$DECISION_HASH.json"
       - uses: $/.github/actions/setup-nix
         with:
-          job-profile: controller
+          credential-resolver: 'true'
       - name: Generate short-lived repository-scoped review token
         id: review-token
         uses: $/.github/actions/review-app-token

@@ -13,14 +13,12 @@ on:
         description: Retry promotion of a physically accepted RC
         type: string
 permissions: {}
-env:
-  FINITE_CI_VARS: ${{ toJSON(vars) }}
 jobs:
   start:
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.ref_protected &&
       (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' &&
-      inputs.qualification_pr != '' && inputs.release_tag == ''))
+      (inputs.qualification_pr != '' || inputs.release_tag == '')))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -40,6 +38,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           QUALIFICATION_PR: ${{ inputs.qualification_pr }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: python3 scripts/ci/dakota_delivery.py start
   signoff:
     if: >-
@@ -64,7 +63,7 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
         with:
-          job-profile: controller
+          credential-resolver: 'true'
       - name: Mint read-only release policy and qualification token
         uses: $/.github/actions/review-app-token
         id: policy-token

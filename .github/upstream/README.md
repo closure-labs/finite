@@ -84,23 +84,19 @@ entry is `closure-labs/.github/.github/workflows/upstream-worker.yml@*`.
 The caller and the control checkout must use the same full commit SHA.
 Keep verified-publisher bypass disabled.
 
-Keep both local schedules during seven consecutive days of shadow runs.
-Compare the Dakota issue, build and installer observations every day and
-compare the legacy conditions and release version on at least one weekly
-run. Record links to matching runs and resolve any failure or discrepancy
-before switching. Confirm that a shadow candidate produces no write.
+For seven consecutive days, compare the worker's Dakota issue, build and
+installer observations with the UKI step in `upstream-health.yml`. Record
+links to matching runs and resolve discrepancies. Confirm that a shadow
+candidate produces no write. Check a weekly report against the legacy
+`sources/determinate-nix.json` pin. The local `update-determinate-nix.yml`
+checks a different pin, `sources/dakota-determinate-successor.json`, and
+must keep its own schedule.
 
-From a checkout of `closure-labs/.github`, run
-`python3 watch/cutover.py ../finite` against the sibling Finite checkout.
-Review the resulting diff. Leave the separate `upstream-health.yml`
-freshness check scheduled. Remove only `on.schedule` from
-`.github/workflows/dakota-uki-watch.yml` and
-`.github/workflows/update-determinate-nix.yml`. Keep manual dispatch and
-read-only permissions. Verify that the trigger assertion in
-`tests/ci/native-backport-watch.py` expects only `workflow_dispatch`. Then
-update the cadence descriptions in `docs/ci-and-releases.md` and
-`docs/native-nix-resume-backport.md`. Run the following tests and dispatch
-both manual observers before enabling the organization publisher for Finite.
+After the observations match, remove only the duplicate UKI step from
+`upstream-health.yml` and update the workflow assertion in
+`tests/ci/dakota-uki-watch.py`. Keep the scheduled freshness check and manual
+dispatch. Run these tests and dispatch Upstream watch with dry run enabled
+before enabling the organization publisher for Finite.
 
 ```sh
 python3 -B tests/ci/upstream-retirement.py

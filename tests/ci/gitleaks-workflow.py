@@ -18,6 +18,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / '.github/workflows/build.yml'
+INSTALLER = ROOT / '.github/actions/setup-gitleaks/install.sh'
+PIN = json.loads(INSTALLER.with_name('pin.json').read_text())
 
 import yaml
 sys.dont_write_bytecode = True
@@ -50,7 +52,10 @@ class InstallerTests(unittest.TestCase):
                         if s.get('name') == 'Install checksum-pinned upstream Gitleaks')
         self.assertIn('bash \"$trusted/.github/actions/setup-gitleaks/install.sh\"', incoming)
         self.assertNotIn('curl ', incoming)
-        self.assertIn('551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb', run)
+        self.assertRegex(PIN['sha256'], r'^[0-9a-f]{64}$')
+        version = PIN['version']
+        self.assertEqual(PIN['url'], f'https://github.com/gitleaks/gitleaks/releases/download/v{version}/gitleaks_{version}_linux_x64.tar.gz')
+        self.assertIn('pin.json', run)
         self.assertLess(run.index('sha256sum --check --status'), run.index('tar -xzf'))
         self.assertIn('--proto', run)
         self.assertIn('--max-time 60', run)
@@ -87,18 +92,21 @@ class InstallerTests(unittest.TestCase):
             self.assertFalse((root/'installer-origin').exists())
 
     def test_failure_never_extracts_or_executes_unverified_download(self):
-        run = (ROOT / '.github/actions/setup-gitleaks/install.sh').read_text()
         for failure in ('transfer', 'checksum'):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:
                 directory = Path(tmp); binaries = directory / 'bin'; binaries.mkdir()
                 curl = binaries / 'curl'
-                curl.write_text('#!/bin/bash\n' + ('exit 22\n' if failure == 'transfer' else
+                stub = '#!' + shutil.which('bash') + '\n'
+                curl.write_text(stub + 'touch "$RUNNER_TEMP/requested"\n' + ('exit 22\n' if failure == 'transfer' else
                     'while [[ $# -gt 0 ]]; do if [[ $1 == -o ]]; then printf corrupted >"$2"; exit 0; fi; shift; done\nexit 1\n'))
-                tar = binaries / 'tar'; tar.write_text('#!/bin/bash\ntouch "$RUNNER_TEMP/extracted"\nexit 0\n')
+                tar = binaries / 'tar'
+                tar.write_text(stub + 'touch "$RUNNER_TEMP/extracted"\nexit 0\n')
                 curl.chmod(0o755); tar.chmod(0o755)
-                result = subprocess.run(['bash', '-c', run], env={**os.environ,
+                result = subprocess.run(['bash', INSTALLER], env={**os.environ,
                     'RUNNER_TEMP': tmp, 'PATH': str(binaries) + ':' + os.environ['PATH']}, capture_output=True)
                 self.assertNotEqual(result.returncode, 0)
+                self.assertTrue((directory / 'requested').exists(), result.stderr)
+                self.assertEqual((directory / 'gitleaks.tar.gz').exists(), failure == 'checksum')
                 self.assertFalse((directory / 'extracted').exists())
 
     def test_history_uses_main_checkout_and_incoming_keeps_bootstrap_trust(self):
@@ -231,7 +239,7 @@ class RangeTests(unittest.TestCase):
         binary = self.runtime / 'gitleaks/gitleaks'
         binary.unlink()
         binary.symlink_to(shutil.which('gitleaks'))
-        self.assertEqual(subprocess.check_output([str(binary), 'version'], text=True).strip(), '8.30.1')
+        self.assertEqual(subprocess.check_output([str(binary), 'version'], text=True).strip(), PIN['version'])
         # Synthetic recognizable token, assembled only within this temporary Git graph.
         token = 'ghp_' + '9F0r2JtQ6Lw8aD3sG7hK1mN5pR4vXyZcBeTu'
         self.commit('old-token.txt', 'token = "' + token + '"\n')
@@ -264,7 +272,7 @@ class RangeTests(unittest.TestCase):
         binary = self.runtime / 'gitleaks/gitleaks'
         binary.unlink()
         binary.symlink_to(shutil.which('gitleaks'))
-        self.assertEqual(subprocess.check_output([str(binary), 'version'], text=True).strip(), '8.30.1')
+        self.assertEqual(subprocess.check_output([str(binary), 'version'], text=True).strip(), PIN['version'])
 
     @staticmethod
     def finding_packet():
@@ -456,8 +464,8 @@ class NativeGateTests(unittest.TestCase):
 
     def needs(self):
         return {'repository-secrets': {'result': 'success'},
-                'impact': {'result': 'success', 'outputs': {'checks': 'false', 'nix': 'false', 'profiles': '[]'}},
-                'docs': {'result': 'success'}, 'checks': {'result': 'skipped'}}
+                'impact': {'result': 'success', 'outputs': {'checks': 'false', 'qualification': 'false'}},
+                'checks': {'result': 'skipped'}}
 
     def test_scan_required_even_for_docs_and_no_images(self):
         for event in ('pull_request', 'merge_group'):
@@ -527,8 +535,6 @@ class NativeGateTests(unittest.TestCase):
                 self.assertNotIn(forbidden, text)
             local_actions = [s['uses'] for s in jobs['steps'] if s.get('uses', '').startswith(('./', '$/'))]
             self.assertEqual(local_actions, [] if jobs is job else ['$/.github/actions/setup-gitleaks'])
-            installer = (ROOT / '.github/actions/setup-gitleaks/install.sh').read_text()
-            self.assertIn('551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb', installer)
             run = next(s['run'] for s in jobs['steps'] if 'log_opts=' in s.get('run', ''))
             if jobs is job:
                 self.assertIn('useDefault = true', run)
@@ -753,14 +759,14 @@ class NewPacketTests(unittest.TestCase):
             with self.assertRaises(ValueError):packets.proposal_lines(text.encode(), path)
         with self.assertRaises(ValueError):packets.proposal_lines(raw.encode(), 'automation/decisions/security/not-content-addressed.json')
 
-    @unittest.skipUnless(shutil.which('gitleaks'), 'Pinned Gitleaks supplied by dedicated hosted fixture job')
+    @unittest.skipUnless(shutil.which('gitleaks'), 'Pinned Gitleaks supplied by the secret-scanning check')
     def test_pinned_real_engine_accepts_only_authenticated_new_ids(self):
         self.real_engine();self.add_packet()
         self.assertEqual(self.run_scan().returncode, 2)
         self.receipt()
         self.assertEqual(self.run_scan().returncode, 0)
 
-    @unittest.skipUnless(shutil.which('gitleaks'), 'Pinned Gitleaks supplied by dedicated hosted fixture job')
+    @unittest.skipUnless(shutil.which('gitleaks'), 'Pinned Gitleaks supplied by the secret-scanning check')
     def test_pinned_real_engine_still_blocks_credentials_elsewhere_in_authenticated_packet(self):
         self.real_engine()
         value = copy.deepcopy(self.value)
@@ -771,7 +777,7 @@ class NewPacketTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertNotIn(token, result.stdout + result.stderr)
 
-    @unittest.skipUnless(shutil.which('gitleaks'), 'Pinned Gitleaks supplied by dedicated hosted fixture job')
+    @unittest.skipUnless(shutil.which('gitleaks'), 'Pinned Gitleaks supplied by the secret-scanning check')
     def test_pinned_real_engine_classifies_ids_without_approving_claimed_producer(self):
         self.real_engine()
         value = copy.deepcopy(self.value);value['payload']['packet']['producer']['runAttempt'] = 3
@@ -781,7 +787,7 @@ class NewPacketTests(unittest.TestCase):
         parsed, _ = packets.proposal_lines((self.repo / path).read_bytes(), path)
         with self.assertRaises(ValueError):self.controller.validate_proposal_packet(parsed)
 
-    @unittest.skipUnless(shutil.which('gitleaks'), 'Pinned Gitleaks supplied by dedicated hosted fixture job')
+    @unittest.skipUnless(shutil.which('gitleaks'), 'Pinned Gitleaks supplied by the secret-scanning check')
     def test_pinned_real_engine_rejects_all_ambiguous_or_unbound_new_packets(self):
         self.real_engine()
         original = copy.deepcopy(self.value)
@@ -806,7 +812,7 @@ class NewPacketTests(unittest.TestCase):
                 self.assertEqual(output.read_text(), '')
                 self.assertEqual(self.run_scan().returncode, 2)
 
-    @unittest.skipUnless(shutil.which('gitleaks'), 'Pinned Gitleaks supplied by dedicated hosted fixture job')
+    @unittest.skipUnless(shutil.which('gitleaks'), 'Pinned Gitleaks supplied by the secret-scanning check')
     def test_native_shape_allowlist_would_hide_a_non_generated_hex_credential(self):
         self.real_engine()
         value = copy.deepcopy(self.value)

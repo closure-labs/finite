@@ -39,9 +39,6 @@ def write(name, value):
 
 
 def setup(command, env=os.environ):
-    # Existing source checks and explicit diagnostics retain setup observations.
-    if env.get('GITHUB_JOB') != 'checks' and env.get('FINITE_NIX_OBSERVATION') != 'true':
-        return
     target = DIRECTORY / 'nix-setup.json'
     if command == 'setup-start':
         record = {**identity(env), 'startedAt': datetime.now(timezone.utc).isoformat(),
@@ -58,6 +55,10 @@ def setup(command, env=os.environ):
             # an interrupted restore. Preserve that uncertainty explicitly.
             record['cache'] = {key: env.get(key) or None for key in
                                ('STORE_KEY', 'SOURCE_KEY', 'STORE_HIT', 'SOURCE_HIT')}
+            if env.get('GITHUB_STEP_SUMMARY'):
+                keys = {key: record['cache'][key] for key in ('STORE_KEY', 'SOURCE_KEY')}
+                with Path(env['GITHUB_STEP_SUMMARY']).open('a') as output:
+                    print('Nix cache restore: ' + json.dumps(keys), file=output)
         elif command == 'setup-finish':
             record['seconds'] = round(time.monotonic() - record.pop('monotonicStart'), 3)
             record['status'] = env.get('SETUP_STATUS') or None

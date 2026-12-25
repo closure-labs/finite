@@ -74,6 +74,5 @@ in {
     "automation:validate-locks".exec = runTools "ci-lock-validate" "finite-ci-validate-locks" "";
     "automation:fix-hashes".exec = scopedLeaf "ci-fix-nix-hashes" "updater" "finite-fix-nix-hashes" "";
     "automation:trusted-update".exec = scopedLeaf "ci-trusted-update" "updater" "finite-trusted-update" "";
-    "automation:queue".exec = scopedLeaf "ci-queue-dependabot" "updater" "finite-queue-dependabot" "";
   };
 }

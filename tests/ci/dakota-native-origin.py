@@ -32,7 +32,7 @@ DISPATCH = {
     'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': 'closure-labs/finite',
     'GITHUB_REF': 'refs/heads/main', 'GITHUB_REF_PROTECTED': 'true',
     'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_WORKFLOW_REF': origin.WORKFLOW,
-    'GITHUB_SHA': REVISION, 'GITHUB_ACTOR': 'tester', 'GH_TOKEN': 'fixture',
+    'GITHUB_SHA': REVISION, 'GITHUB_ACTOR': 'tester', 'GH_TOKEN': 'fixture', 'RELEASE_TAG': 'v2026.12.24.1',
     'ACTIONS_ID_TOKEN_REQUEST_TOKEN': 'fixture', 'ACTIONS_ID_TOKEN_REQUEST_URL': 'fixture',
 }
 
@@ -43,12 +43,13 @@ class NativeOriginTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, DISPATCH))
         self.public = origin.isolated_environment(self.work / 'public')
         self.client = Mock()
+        self.pin = dict(PIN, nativeImage=origin.FINITE_IMAGE)
         self.commands = []
         self.signed = False
         self.manifest = RAW
         self.authenticated = False
         self.producer = self.enterContext(patch.object(origin.qualification, 'verify_producer',
-                                                       return_value=(object(), {'dakota.json': PIN})))
+                                                       return_value=(object(), {'dakota.json': self.pin})))
         self.enterContext(patch.object(origin.native_layer, 'build',
                                        side_effect=lambda _vendor, dest, *_: dest.touch()))
         self.enterContext(patch.object(origin.vendor_oci, 'extract_layout', return_value='oci:layout:candidate'))
@@ -74,14 +75,9 @@ class NativeOriginTests(unittest.TestCase):
         elif kind == ['skopeo', 'copy']:
             self.assertTrue(self.authenticated)
             self.assertIn('--preserve-digests', command)
-            if command[-1].endswith(':stable'):
-                self.assertEqual(command[-2], 'docker://' + origin.IMAGE + '@' + DIGEST)
-                self.assertTrue(self.signed)
-                self.assertEqual(self.producer.call_count, 2)
-            else:
-                self.assertEqual(command[-2], 'oci:layout:candidate')
-                self.assertFalse((self.work / 'vendor.tar').exists())
-                self.assertFalse((self.work / 'native.tar').exists())
+            self.assertEqual(command[-2], 'oci:layout:candidate')
+            self.assertFalse((self.work / 'vendor.tar').exists())
+            self.assertFalse((self.work / 'native.tar').exists())
         elif kind == ['skopeo', 'inspect']:
             self.assertEqual(env, self.public)
             self.assertIn('--no-creds', command)
@@ -90,7 +86,7 @@ class NativeOriginTests(unittest.TestCase):
         elif command[0] == 'cosign':
             self.assertIn('qualification=720/2/37', command)
             self.assertIn('vendor=' + PIN['digest'], command)
-            self.assertEqual(command[-1], getattr(self, 'expected_image', origin.IMAGE) + '@' + DIGEST)
+            self.assertEqual(command[-1], origin.FINITE_IMAGE + '@' + DIGEST)
             if command[1] == 'verify':
                 self.assertEqual(env, self.public)
                 self.assertIn('https://github.com/closure-labs/finite/.github/workflows/dakota-native-origin.yml@refs/heads/main', command)
@@ -104,24 +100,24 @@ class NativeOriginTests(unittest.TestCase):
         return Mock(returncode=0)
 
     def promote(self):
-        origin.promote(self.client, IDS, REVISION, PIN, self.work, self.public)
+        origin.promote(self.client, IDS, REVISION, self.pin, self.work, self.public)
 
     def stable_writes(self):
         return [c for c in self.commands if c[:2] == ['skopeo', 'copy'] and c[-1].endswith(':stable')]
 
-    def test_renamed_candidate_does_not_move_either_stable_alias(self):
-        self.expected_image = origin.FINITE_IMAGE
-        pin = {**PIN, 'nativeImage': self.expected_image}
-        self.producer.return_value = (object(), {'dakota.json': pin})
-        origin.promote(self.client, IDS, REVISION, pin, self.work, self.public)
+    def test_only_the_canonical_candidate_can_be_written(self):
+        with self.assertRaisesRegex(ValueError, 'canonical'):
+            origin.promote(self.client, IDS, REVISION, PIN, self.work, self.public)
+        self.assertFalse(self.commands)
+        self.promote()
         self.assertTrue(self.signed)
         self.assertEqual(self.producer.call_count, 2)
         self.assertFalse(self.stable_writes())
-        expected = 'docker://' + self.expected_image + ':candidate-' + DIGEST[7:]
+        expected = 'docker://' + origin.FINITE_IMAGE + ':candidate-' + DIGEST[7:]
         self.assertEqual([c[-1] for c in self.commands if c[:2] == ['skopeo', 'copy']], [expected])
         self.assertEqual([c[-1] for c in self.commands if c[:2] == ['skopeo', 'inspect']], [expected, expected])
-        origin.verify_origin(pin, IDS, self.public)
-        self.assertIn('docker://' + self.expected_image + ':stable', self.commands[-2])
+        origin.verify_origin(self.pin, IDS, self.public)
+        self.assertIn('docker://' + origin.FINITE_IMAGE + ':stable', self.commands[-2])
 
     def test_candidate_read_rejects_legacy_and_unbound_destinations(self):
         with self.assertRaises(ValueError):
@@ -157,21 +153,18 @@ class NativeOriginTests(unittest.TestCase):
     def test_qualify_reuses_the_full_release_candidate_gate(self):
         args = ['origin', 'qualify', '--run', '720', '--attempt', '2', '--pr', '37']
         with (patch.object(sys, 'argv', args), patch.object(origin.subprocess, 'check_output', return_value=REVISION),
-              patch.object(origin.qualification, 'stage') as stage):
+              patch.object(origin.qualification, 'verify_candidate') as verify):
             current = json.loads((origin.ROOT / 'sources/dakota.json').read_bytes())
-            stage.return_value = {'baseManifest': current['nativeDigest']}
+            with patch.dict(os.environ, RELEASE_TAG='finite-gnome-pilot-1-2'), self.assertRaises(ValueError):
+                origin.main()
+            verify.assert_not_called()
+            verify.return_value = ({'baseManifest': current['nativeDigest']}, {}, {})
             origin.main()
-            self.assertEqual(stage.call_args.args[1:5], (*IDS, REVISION))
-            stage.return_value = {'baseManifest': current['digest']}
+            self.assertEqual(verify.call_args.args[1:], (*IDS, REVISION))
+            verify.return_value = ({'baseManifest': current['digest']}, {}, {})
             with self.assertRaises(ValueError):
                 origin.main()
         self.assertFalse(self.commands)
-
-    def test_success_does_not_use_credentials_for_public_verification(self):
-        self.promote()
-        self.assertEqual(len(self.stable_writes()), 1)
-        self.assertEqual(self.commands[-2][-1], 'docker://' + origin.IMAGE + ':stable')
-        self.assertEqual(self.commands[-1][:2], ['cosign', 'verify'])
 
     def test_retry_reuses_a_verified_signature(self):
         self.signed = True
@@ -197,11 +190,12 @@ class NativeOriginTests(unittest.TestCase):
         self.assertFalse(self.signed)
         self.assertFalse(self.stable_writes())
 
-    def test_drift_while_rebuilding_stops_stable(self):
+    def test_drift_while_rebuilding_prevents_signing(self):
         self.producer.side_effect = [self.producer.return_value, ValueError('changed main')]
         with self.assertRaises(ValueError):
             self.promote()
         self.assertFalse(self.stable_writes())
+        self.assertFalse(self.signed)
 
     def test_signature_failure_blocks_activation_and_publication(self):
         with patch.object(origin, 'signature_matches', return_value=False):
@@ -209,15 +203,15 @@ class NativeOriginTests(unittest.TestCase):
                 self.promote()
             self.assertFalse(self.stable_writes())
             with self.assertRaises(ValueError):
-                origin.verify_origin(PIN, IDS, self.public)
+                origin.verify_origin(self.pin, IDS, self.public)
 
     def test_no_publisher_variables_needed_to_read_origin(self):
         with patch.dict(os.environ, {}, clear=True):
             self.signed = True
-            origin.verify_origin(PIN, IDS, self.public)
+            origin.verify_origin(self.pin, IDS, self.public)
             self.manifest = b'{}'
             with self.assertRaises(ValueError):
-                origin.verify_origin(PIN, IDS, self.public)
+                origin.verify_origin(self.pin, IDS, self.public)
         self.assertFalse(self.authenticated)
 
 
@@ -382,7 +376,8 @@ class PublishedIntegrityTests(unittest.TestCase):
               patch.object(audit, 'live_publication') as live, patch.object(origin, 'command') as registry):
             self.client.api.side_effect = [[self.release], self.record(), [self.release]]
             registry.return_value = Mock(returncode=0, stdout=RAW)
-            summary = audit.audit(self.client)
+            summary, pin, _ = audit.audit(self.client)
+            self.assertEqual(pin, self.pin)
             self.assertIn(DIGEST, summary)
             self.assertIn('finite-gnome-pilot-720-2', summary)
             read.assert_called_once_with(self.client, self.release['tag_name'])
@@ -449,7 +444,8 @@ class PublishedIntegrityTests(unittest.TestCase):
             scanner.side_effect = scan
             self.client.api.side_effect = [[self.release], self.record(), [self.release]]
             registry.return_value = Mock(returncode=0, stdout=RAW)
-            summary = audit.audit(self.client, output=output)
+            summary, pin, _ = audit.audit(self.client, output=output)
+            self.assertEqual(pin, self.pin)
             self.assertEqual(registry.call_count, 3)
             self.assertIn('Syft identified 1', summary)
             receipt = json.loads((output / 'inventory.json').read_bytes())
@@ -482,7 +478,7 @@ class PublishedIntegrityTests(unittest.TestCase):
                 self.assertFalse((output / 'inventory.json').exists())
 
     def test_daily_inventory_and_manual_vendor_scope(self):
-        with (patch.dict(os.environ, self.env), patch.object(audit, 'audit', return_value='verified') as run,
+        with (patch.dict(os.environ, self.env), patch.object(audit, 'audit', return_value=('verified', {}, None)) as run,
               tempfile.TemporaryDirectory() as directory):
             os.environ.update(RUNNER_TEMP=directory, GITHUB_STEP_SUMMARY=str(Path(directory) / 'summary'))
             with patch.dict(os.environ, GNOME_INVENTORY='yes'), self.assertRaises(ValueError):
@@ -518,7 +514,7 @@ class PublishedIntegrityTests(unittest.TestCase):
             live.assert_called_once_with(self.client, self.publication)
 
     def test_installer_must_be_explicit_and_manual(self):
-        with (patch.dict(os.environ, self.env), patch.object(audit, 'audit', return_value='verified') as run,
+        with (patch.dict(os.environ, self.env), patch.object(audit, 'audit', return_value=('verified', {}, None)) as run,
               tempfile.TemporaryDirectory() as directory):
             os.environ.update(RUNNER_TEMP=directory, GITHUB_STEP_SUMMARY=str(Path(directory) / 'summary'))
             for event, requested in (('schedule', 'true'), ('workflow_dispatch', 'yes')):
@@ -547,7 +543,6 @@ class PublishedIntegrityTests(unittest.TestCase):
             live.assert_called_once_with(self.client, self.publication)
 
     def test_read_only_protected_workflow_is_independent_of_decisions(self):
-        import impact
         workflow = '.github/workflows/dakota-published-audit.yml'
         helper = 'scripts/ci/dakota_published_audit.py'
         document = yaml.safe_load((origin.ROOT / workflow).read_text())
@@ -575,11 +570,7 @@ class PublishedIntegrityTests(unittest.TestCase):
         self.assertIn('/gnome-inventory/vulnerabilities.json', scan['with']['path'])
         self.assertIn('/gnome-vendor/vendor.spdx.json', vendor['with']['path'])
         self.assertIn('/gnome-vendor/vendor-inventory.json', vendor['with']['path'])
-        self.assertEqual(impact.product_plan([workflow, helper, 'scripts/ci/dakota_installer_audit.py',
-                                             'scripts/ci/dakota_triage.py', 'scripts/ci/dakota_vendor_inventory.py']),
-                         {'checks': True, 'nix': False, 'profiles': []})
-        self.assertEqual(impact.product_plan([helper, 'recipes/finite-dev.yml'])['profiles'], ['finite-dev'])
-        with (patch.dict(os.environ, self.env), patch.object(audit, 'audit', return_value='verified') as run,
+        with (patch.dict(os.environ, self.env), patch.object(audit, 'audit', return_value=('verified', {}, None)) as run,
               tempfile.TemporaryDirectory() as directory):
             path = Path(directory) / 'summary'
             os.environ.update(RUNNER_TEMP=directory, GITHUB_STEP_SUMMARY=str(path))

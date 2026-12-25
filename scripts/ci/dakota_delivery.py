@@ -10,6 +10,7 @@ import dakota_published_audit as audit
 import dakota_release_attestation as attestation
 import dakota_release_candidate as candidate
 import dakota_release_transport as transport
+import dakota_security as security
 from dakota_release_candidate import REPOSITORY, require, matches
 from release_set import GitHubClient
 
@@ -102,20 +103,16 @@ def checked_publication(client, tag, release_id):
 
 
 def inspect(client, tag, release_id, temp):
-    import dakota_security as security
-
-    receipt = checked_publication(client, tag, release_id)
-    note = audit.audit(client, verify_iso=True, vendor_output=temp / 'finite-vendor',
-                       output=temp / 'finite-inventory', tag=tag, release_id=release_id)
+    # audit verifies this exact release ID and rechecks the immutable assets,
+    # latest selection and signed manifest after the public ISO download.
     inventory = temp / 'finite-inventory'
+    note, pin, foundation = audit.audit(client, verify_iso=True, vendor_output=temp / 'finite-vendor',
+                                       output=inventory, tag=tag, release_id=release_id)
     sbom, _ = audit.read_inventory_file(inventory / security.CATALOG)
     scan, _ = audit.read_inventory_file(inventory / security.SCAN)
-    pin = audit.qualified_pin(client, receipt)
-    foundation = audit.qualified_source(client, receipt, 'sources/foundation.json')['rev']
-    result = security.assess(sbom, scan, pin, foundation, security.local_policy(), datetime.now(timezone.utc))
+    result = security.assess(sbom, scan, pin, foundation['rev'], security.local_policy(), datetime.now(timezone.utc))
     security.check(result)
-    require(checked_publication(client, tag, release_id) == receipt, 'Public release changed during checks')
-    return note, result['scannedAt']
+    return note, result['expiresAt']
 
 
 def hardware_event(client, event):
@@ -151,6 +148,7 @@ def make_latest(client, receipt):
             'Release changed before Latest update')
     current = client.api('releases/latest', missing=True)
     if not current or current['id'] != release_id:
+        security.require_fresh_decision(os.environ['INSPECTION_EXPIRES_AT'])
         client.api(f'releases/{release_id}', 'PATCH', {'make_latest': 'true'})
     current = client.api('releases/latest')
     require(current['id'] == release_id and current['tag_name'] == tag and current['immutable'] is True,
@@ -174,7 +172,6 @@ def activate(client, reader, tag, release_id, revision, work):
                    private, data=os.environ['GH_TOKEN'].encode())
 
     def recheck():
-        audit.triage.fresh(os.environ['SCANNED_AT'], datetime.now(timezone.utc), 24)
         attestation.require_immutable_releases(reader)
         selected, pins, *_ = candidate.verify_producer(reader, *ids, revision)
         require(selected.merge == receipt['qualificationMerge'] and pins['dakota.json'] == pin,
@@ -182,7 +179,7 @@ def activate(client, reader, tag, release_id, revision, work):
         policy = GitHubClient(REPOSITORY)
         policy.environment = reader.env.copy()
         attestation.promotion_authority(policy, reader, receipt, activating=True)
-        require(checked_publication(client, tag, release_id) == receipt, 'Release changed during activation')
+
     recheck()
     if audit.latest_pilot(client, 'stable', allow_missing=True, preceding=(tag, release_id)) is None:
         listing = origin.command(['skopeo', 'list-tags', '--no-creds', 'docker://' + pin['nativeImage']], public)
@@ -191,6 +188,8 @@ def activate(client, reader, tag, release_id, revision, work):
                 'Incomplete initial registry tag inventory')
         if 'stable' in tags:
             origin.verify_origin(pin, ids, public)
+    require(checked_publication(client, tag, release_id) == receipt, 'Release changed during activation')
+    security.require_fresh_decision(os.environ['INSPECTION_EXPIRES_AT'])
     origin.command(['skopeo', 'copy', '--preserve-digests', '--retry-times', '2',
                     'docker://' + reference, stable], private, timeout=600)
     origin.verify_origin(pin, ids, public)
@@ -214,8 +213,13 @@ def main():
                 and matches(candidate.COMMIT, revision), 'Delivery requires protected main')
         if cmd == 'start':
             require(os.environ['GITHUB_EVENT_NAME'] in ('push', 'workflow_dispatch'), 'Unexpected delivery event')
-            pr = os.environ.get('QUALIFICATION_PR', '')
-            planned = plan(client, revision, int(pr) if pr else None)
+            pr = None
+            if os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch':
+                raw = os.environ.get('QUALIFICATION_PR', '')
+                require(not tag and matches(r'[1-9][0-9]{0,19}', raw),
+                        'Retry requires exactly one merged qualification PR number or accepted RC tag')
+                pr = int(raw)
+            planned = plan(client, revision, pr)
             if planned:
                 dispatch(client, 'dakota-native-origin.yml', *planned)
         else:
@@ -239,13 +243,13 @@ def main():
             else:
                 require(transport.release_channel(tag) == 'rc', 'Expected recovery of a test RC')
                 release_id = audit.latest_pilot(client, 'rc')[2]
-            note, scanned = inspect(client, tag, release_id, Path(os.environ['RUNNER_TEMP']))
+            note, expires = inspect(client, tag, release_id, Path(os.environ['RUNNER_TEMP']))
             with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as output:
                 print(note, file=output)
             with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
                 print(f'tag={tag}', file=output)
                 print(f'release_id={release_id}', file=output)
-                print(f'scanned_at={scanned}', file=output)
+                print(f'expires_at={expires}', file=output)
         else:
             with tempfile.TemporaryDirectory() as directory:
                 reader = attestation.PolicyReader(token, directory)

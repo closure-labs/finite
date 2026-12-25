@@ -35,7 +35,6 @@ BUILD_FILES = (
     'sources/bluebuild-modules.json', 'sources/bluebuild-modules.pub', 'sources/bluebuild-nushell.pub',
     'sources/bluefin-trust.json', 'sources/bluefin.pub',
     'recipes/shared/base.yml', 'recipes/shared/final.yml',
-    '.github/actions/materialize-image-payload/action.yml',
     'files/scripts/nix-install.sh', 'files/scripts/upstream-kernel.py', 'files/dnf/terra.repo',
     'files/system/usr/libexec/finite/guest-check.py',
     'scripts/bluebuild/build.sh', 'scripts/bluebuild/build-inputs.py', 'scripts/bluebuild/stage.sh',

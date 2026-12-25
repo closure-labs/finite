@@ -793,16 +793,13 @@ class Media(unittest.TestCase):
         self.assertFalse(any(name.startswith('native-') for name in build['jobs']))
         self.assertNotIn('outputs', build['jobs']['checks'])
 
-        # GNOME still signs its UKI on protected main. No other workflow
-        # should resolve the boot key or sign a Native image.
-        signers = [path.name for path in workflows.glob('*.yml') if 'FINITE_BOOT_SIGNING_KEY' in path.read_text()]
-        self.assertEqual(signers, ['dakota-uki-candidate.yml'])
-        signer = yaml.safe_load((workflows / signers[0]).read_text())['jobs']['sign']
-        self.assertEqual(signer['environment'], 'boot-signing')
-        for guard in ("github.ref == 'refs/heads/main'", 'github.ref_protected', "github.event_name == 'workflow_dispatch'"):
-            self.assertIn(guard, signer['if'])
-        [sign] = [step for step in signer['steps'] if 'FINITE_BOOT_SIGNING_KEY' in step.get('env', {})]
-        self.assertIn('--profile finite-dakota-foundation', sign['run'])
+        # The shipped Type 1 media uses Dakota's signed boot components.
+        # The UKI trials only receive ephemeral validation keys.
+        for path in workflows.glob('*.yml'):
+            with self.subTest(workflow=path.name):
+                source = path.read_text()
+                self.assertNotIn('FINITE_BOOT_SIGNING_KEY', source)
+                self.assertNotIn('environment: boot-signing', source)
 
     def test_native_receipts_follow_successful_producers_across_partial_retries(self):
         attempt = runpy.run_path(str(self.directory / 'artifact-attempt.py'))['producer_attempt']

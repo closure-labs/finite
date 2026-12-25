@@ -9,9 +9,10 @@ import resource
 import subprocess
 import tempfile
 
-from dakota_release_transport import (CANDIDATE_KEYS, PILOT_IMAGE, PUBLICATION_ASSET, TAG, finalize,
+from dakota_release_transport import (CANDIDATE_KEYS, FINITE_ASSET, FINITE_IMAGE, PUBLICATION_ASSET, TAG, finalize,
                                       finite_candidate, live_publication, publication_asset, publication_bytes,
                                       publish, validate_publication, version)
+import dakota_security as security
 from github_api import get_json
 from release_set import GitHubClient
 
@@ -223,7 +224,7 @@ def recheck_draft(publication, revision, token):
         pin = pins['dakota.json']
         origin.check_pin(pin)
         require(producer.revision == publication['sourceRevision'] and producer.merge == publication['qualificationMerge']
-                and pin['nativeImage'] == publication.get('nativeImage', PILOT_IMAGE)
+                and pin['nativeImage'] == publication.get('nativeImage') == FINITE_IMAGE
                 and pin['release'] == publication['baseRelease'] and pin['nativeDigest'] == publication['baseManifest']
                 and pin['update']['nativeDigest'] == publication['updateManifest']
                 and pilot['id'] == publication['pilotArtifactId'] and pilot['digest'] == publication['pilotArtifactDigest']
@@ -231,47 +232,45 @@ def recheck_draft(publication, revision, token):
                 and image['size_in_bytes'] == publication['isoSize'] and image['digest'] == 'sha256:' + publication['isoSha256'],
                 'Attested Dakota draft differs from the current qualification')
         public = origin.isolated_environment(Path(directory) / 'public')
-        if publication['schema'] == 3:
-            origin.verify_candidate(pin, ids, public)
-            client = GitHubClient(REPOSITORY)
-            client.environment = reader.env.copy()
-            promotion_authority(client, reader, publication)
-        else:
-            origin.verify_origin(pin, ids, public)
+        origin.verify_candidate(pin, ids, public)
+        client = GitHubClient(REPOSITORY)
+        client.environment = reader.env.copy()
+        promotion_authority(client, reader, publication)
         require_immutable_releases(reader)
         require(reader.protected_tip() == tip, 'Protected main moved during the final Dakota check; retry the draft')
+        security.require_fresh_decision(os.environ['SCAN_EXPIRES_AT'])
 
 
 def main():
+    from dakota_release_candidate import matches, require, stage
+
     parser = argparse.ArgumentParser(description=__doc__)
-    operations = parser.add_subparsers(dest='operation', required=True)
-    prepare = operations.add_parser('stage')
-    prepare.add_argument('--run', type=int, required=True)
-    prepare.add_argument('--attempt', type=int, required=True)
-    prepare.add_argument('--pr', type=int, required=True)
-    prepare.add_argument('--assets', type=Path, required=True)
-    prepare.add_argument('--receipt', type=Path, required=True)
-    release = operations.add_parser('publish')
-    release.add_argument('--receipt', type=Path, required=True)
-    for operation in (prepare, release):
-        operation.add_argument('--tag', help='Exact Finite CalVer tag, required for the new native image')
+    parser.add_argument('operation', choices=('stage', 'publish'))
+    parser.add_argument('--receipt', type=Path, required=True)
+    parser.add_argument('--tag', required=True)
     args = parser.parse_args()
     revision = protected_dispatch()
+    version(args.tag)
+    require(args.receipt.name == FINITE_ASSET, 'Expected the canonical Finite publication receipt')
     settings_token = os.environ.pop('FINITE_DAKOTA_SETTINGS_TOKEN', None)
     client = GitHubClient(REPOSITORY)
     if args.operation == 'stage':
-        from dakota_release_candidate import stage
-
-        candidate = stage(client, args.run, args.attempt, args.pr, revision, args.assets)
-        candidate = finite_candidate(candidate, args.tag)
-        if args.receipt.name != (publication_asset(args.tag) if args.tag else PUBLICATION_ASSET):
-            raise ValueError('Publisher receipt filename differs from the requested channel')
+        ids = [os.environ['QUALIFICATION_' + key] for key in ('RUN', 'ATTEMPT', 'PR')]
+        require(all(matches(r'[1-9][0-9]{0,19}', value) for value in ids) and len(ids[1]) <= 3,
+                'Expected an exact qualification run, attempt and merged PR')
+        run, attempt, pr = map(int, ids)
         publisher = {'publisherRun': int(os.environ['GITHUB_RUN_ID']),
                      'publisherAttempt': int(os.environ['GITHUB_RUN_ATTEMPT']), 'publisherRevision': revision}
-        publish(client, candidate, args.assets, publisher, args.receipt)
+        with tempfile.TemporaryDirectory(prefix='finite-release-', dir=args.receipt.parent) as directory:
+            assets = Path(directory) / 'media'
+            scan = security.execute(action='signed', run=run, attempt=attempt, pr=pr, output=Path(directory) / 'scan')
+            candidate = stage(client, run, attempt, pr, revision, assets)
+            publish(client, finite_candidate(candidate, args.tag), assets, publisher, args.receipt)
+        with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+            print('expires_at=' + scan['expiresAt'], file=output)
     else:
         publication = verified_receipt(args.receipt)
-        if (publication['tag'] if publication['schema'] == 3 else None) != (args.tag or None):
+        if publication['tag'] != args.tag:
             raise ValueError('Publication differs from the exact dispatched Finite tag')
         finalize(client, publication, recheck=lambda payload: recheck_draft(payload, revision, settings_token))
         with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:

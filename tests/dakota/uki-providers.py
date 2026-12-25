@@ -17,7 +17,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 VM = runpy.run_path(str(ROOT / 'scripts/dakota/qualify-uki-vm.py'))
-WORKFLOW = yaml.safe_load((ROOT / '.github/workflows/dakota-community-nix.yml').read_text())
+WORKFLOW = yaml.safe_load((ROOT / '.github/workflows/dakota-pilot.yml').read_text())
 IMAGE = dict(manifest='manifest', root='root', ukiSha256='sha', signerDerSha256='signer')
 APPARMOR = 'FINITE_UKI_VM_APPARMOR_ENFORCING\n'
 AUDIT = 'FINITE_UKI_VM_AUDIT_COLLECTED\n'
@@ -96,19 +96,21 @@ class ProviderChecks(unittest.TestCase):
 
     def test_validation_only_workflow_is_paired_and_has_no_secrets(self):
         self.assertEqual(WORKFLOW['permissions'], {'contents': 'read'})
-        self.assertEqual(set(WORKFLOW[True]), {'workflow_call', 'workflow_dispatch'})
+        self.assertEqual(set(WORKFLOW[True]), {'push', 'workflow_dispatch'})
         self.assertNotIn('secrets.', json.dumps(WORKFLOW))
-        job = WORKFLOW['jobs']['qualify']
+        job = WORKFLOW['jobs']['uki']
+        self.assertEqual(job['needs'], 'prepare')
         self.assertNotIn('environment', job)
         self.assertNotIn('permissions', job)
         self.assertEqual(job['strategy'], {'fail-fast': False, 'matrix': {'provider': ['determinate', 'community']}})
         download, = [s for s in job['steps'] if 'actions/download-artifact@' in s.get('uses', '')]
-        self.assertEqual(download['with']['artifact-ids'], '${{ inputs.artifact-id }}')
+        self.assertEqual(download['with']['artifact-ids'], '${{ needs.prepare.outputs.kit-id }}')
         self.assertEqual(download['with']['digest-mismatch'], 'error')
         self.assertNotIn('github-token', download['with'])
         source = (ROOT / 'scripts/dakota/qualify-uki-providers.sh').read_text()
         self.assertIn('--validation-only --validation-key', source)
-        self.assertLess(source.index('prepared-inputs.py verify'), source.index('tar --extract'))
+        self.assertLess(source.index('prepared-inputs.py verify-uki'), source.index('tar --extract'))
+        self.assertNotIn('prepare-kit.sh', source)
         self.assertIn('--provider-roundtrip', source)
 
     def test_only_overlay_receives_switch_authority(self):

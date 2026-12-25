@@ -10,6 +10,32 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'scripts/ci'))
+from local_vm import validate_context
+
+
+class Receipt(unittest.TestCase):
+    def test_local_receipts_require_validation_context_and_exact_checkout(self):
+        env = {'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': 'closure-labs/finite',
+               'GITHUB_EVENT_NAME': 'pull_request', 'GITHUB_REF': 'refs/pull/5/merge',
+               'GITHUB_SHA': 'a' * 40, 'FINITE_LOCAL_VM_VALIDATION': 'true'}
+        receipt = {'localValidation': True, 'sourceRevision': 'a' * 40, 'profile': 'finite',
+                   'image': 'local-image@sha256:' + 'b' * 64, 'installationTag': 'localhost/finite-validation:v1-1'}
+        self.assertEqual(validate_context(receipt, env), receipt)
+        manual = {**env, 'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_REF': 'refs/heads/qualification/foundation',
+                  'FORCE_QUALIFICATION': 'true'}
+        self.assertEqual(validate_context(receipt, manual), receipt)
+        for changes in ({'FORCE_QUALIFICATION': 'false'}, {'GITHUB_REF': 'refs/heads/main'},
+                        {'GITHUB_REF': 'refs/tags/validation'}, {'GITHUB_REPOSITORY': 'fork/finite'}):
+            with self.assertRaises(ValueError): validate_context(receipt, {**manual, **changes})
+        for changes in ({'GITHUB_REF': 'refs/heads/main'}, {'GITHUB_EVENT_NAME': 'push'},
+                        {'FINITE_LOCAL_VM_VALIDATION': 'false'}, {'GITHUB_REPOSITORY': 'fork/finite'}):
+            with self.assertRaises(ValueError): validate_context(receipt, {**env, **changes})
+        for changes in ({'sourceRevision': 'c' * 40}, {'localValidation': False},
+                        {'image': 'ghcr.io/closure-labs/finite@sha256:' + 'b' * 64}):
+            with self.assertRaises(ValueError): validate_context({**receipt, **changes}, env)
+
+
 MOCK = '''#!PYTHON
 import hashlib, io, json, os, pathlib, sys, tarfile
 name = pathlib.Path(sys.argv[0]).name

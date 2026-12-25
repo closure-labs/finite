@@ -88,15 +88,9 @@ class Evidence(unittest.TestCase):
         guest = (ROOT / 'scripts/bluebuild/vm-acceptance.sh').read_text()
         self.assertIn("-enable-kvm -machine 'q35,smm=on' -cpu host -smp 2 -m 4096 -display none -no-reboot", guest)
 
-    def test_probe_changes_require_vm_validation_and_invalidate_qualification_reuse(self):
+    def test_probe_changes_invalidate_qualification_reuse(self):
         sys.path.insert(0, str(ROOT / 'scripts/ci'))
-        import impact
         path = 'scripts/ci/vm-host.py'
-        self.assertEqual(impact.classify([path]), {'checks': True, 'nix': False, 'profiles': []})
-        vm_spec = importlib.util.spec_from_file_location('vm_selection', ROOT / 'scripts/ci/vm-selection.py')
-        vm = importlib.util.module_from_spec(vm_spec)
-        vm_spec.loader.exec_module(vm)
-        self.assertTrue(vm.required([path]))
         context_spec = importlib.util.spec_from_file_location('qualification_context', ROOT / 'scripts/bluebuild/qualification-context.py')
         context = importlib.util.module_from_spec(context_spec)
         context_spec.loader.exec_module(context)

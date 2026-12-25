@@ -1,7 +1,7 @@
 # Retained Native media and shared VM helpers
 
-Native Stable and Native Dev production has ended. Use the [media verification
-and withdrawal guide](../../docs/native-stable-promotion.md) for existing
+Native Stable and Native Dev production has ended. Use the
+[media verification guide](../../docs/native-stable-promotion.md) for existing
 downloads. Moving to Finite GNOME requires a [clean ISO installation](../../docs/gnome-transition.md).
 
 The [GNOME guest harness](../dakota/qualify-dakota-iso.py) uses

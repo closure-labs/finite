@@ -80,17 +80,16 @@ approved proposal withdraws that release and preserves the Git tag. To retry
 an interrupted withdrawal, use `operation=revoke` with the merged
 `pull_request` number.
 
-The workflow also retains `finite-validation-inputs-<run>-<attempt>` for
-three days after preparation. Its receipt identifies the exact ISO, update
-archive, and embedded Nix payload. The ISO metadata records the Foundation
-revision and archive digest. The separate Foundation UKI jobs use an internal
-copy of the Nix payload. Stock ISO jobs install from the ISO alone.
+Preparation retains [three uploads](ci-and-releases.md#failed-job-qualification-retries)
+for three days. One receipt identifies the ISO, both OCI archives and
+the embedded Nix payload. Stock guests install from the ISO alone and use
+the archives for update tests. The Foundation UKI jobs download just the
+payload and receipt. Packaging uses the ISO and metadata.
 
-To retry the VM on the same revision while the prepared artifact is still
-retained, use GitHub Actions **Re-run failed jobs**. The qualification job reads
-the original preparation receipt from that workflow run. Its `inputs.json`
-preserves the preparation attempt even when the physical pilot artifact name
-contains a later qualification attempt.
+Use GitHub Actions **Re-run failed jobs** while the required uploads remain
+available. Each job checks the original preparation receipt and the hashes
+of its own inputs. The installer metadata retains the preparation attempt
+in `inputs.json`, even when packaging succeeds on a later attempt.
 
 ## Check the published GNOME origin
 

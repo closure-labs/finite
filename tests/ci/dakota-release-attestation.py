@@ -1,4 +1,5 @@
 """Exercise the trust boundary around a Finite GNOME publication receipt."""
+from datetime import datetime, timedelta, timezone
 import hashlib
 import os
 from pathlib import Path
@@ -161,18 +162,20 @@ class DakotaReleaseAttestationTests(unittest.TestCase):
         publish, = [s for s in steps if s.get('id') == 'published']
         self.assertEqual(publish['env']['FINITE_DAKOTA_SETTINGS_TOKEN'], '${{ steps.policy-token.outputs.token }}')
         for name in ('qualification_run', 'qualification_attempt', 'qualification_pr'):
-            self.assertEqual(publish['env'][name.upper()], '${{ inputs.' + name + ' }}')
+            self.assertEqual(workflow['jobs']['publish']['env'][name.upper()], '${{ inputs.' + name + ' }}')
+        self.assertEqual(publish['env']['SCAN_EXPIRES_AT'], '${{ steps.staged.outputs.expires_at }}')
 
 
 class DraftRecheckTests(unittest.TestCase):
     def setUp(self):
-        self.publication = {**PUBLICATION, 'schema': 2, 'assets': PUBLICATION['assets'][:-1]}
+        self.publication = finite()
         self.revision = PUBLICATION['publisherRevision']
         self.ids = (48583721178, 1, 639)
         self.enterContext(patch.dict(os.environ, GH_TOKEN='write-token', GITHUB_TOKEN='other-token',
                                      ACTIONS_ID_TOKEN_REQUEST_TOKEN='oidc', DOCKER_CONFIG='/private',
+                                     SCAN_EXPIRES_AT=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
                                      QUALIFICATION_RUN='48583721178', QUALIFICATION_ATTEMPT='1', QUALIFICATION_PR='639'))
-        self.pin = {'nativeImage': origin.IMAGE, 'release': PUBLICATION['baseRelease'],
+        self.pin = {'nativeImage': origin.FINITE_IMAGE, 'release': PUBLICATION['baseRelease'],
                     'digest': 'sha256:' + 'f' * 64, 'nativeDigest': PUBLICATION['baseManifest'],
                     'update': {'nativeDigest': PUBLICATION['updateManifest']}}
         self.verify = self.enterContext(patch.object(candidate, 'verify_producer'))
@@ -182,30 +185,30 @@ class DraftRecheckTests(unittest.TestCase):
             {'id': PUBLICATION['pilotArtifactId'], 'digest': PUBLICATION['pilotArtifactDigest']},
             {'id': PUBLICATION['evidenceArtifactId'], 'digest': PUBLICATION['evidenceArtifactDigest']},
             {'size_in_bytes': PUBLICATION['isoSize'], 'digest': 'sha256:' + PUBLICATION['isoSha256']})
-        self.origin = self.enterContext(patch.object(origin, 'verify_origin'))
+        self.origin = self.enterContext(patch.object(origin, 'verify_candidate'))
+        self.gate = self.enterContext(patch.object(attestation, 'promotion_authority'))
         self.get = self.enterContext(patch.object(attestation, 'get_json'))
         self.tip = {'name': 'main', 'protected': True, 'commit': {'sha': 'd' * 40}}
         self.get.side_effect = [self.tip, {'enabled': True}, self.tip]
 
     def test_new_publication_verifies_the_reviewed_pin_before_calling_the_release_gate(self):
-        publication = finite()
-        with (patch.object(origin, 'verify_candidate', create=True) as verify_candidate,
-              patch.object(attestation, 'promotion_authority') as gate):
-            self.get.side_effect = [self.tip]
-            with self.assertRaisesRegex(ValueError, 'differs from the current qualification'):
-                attestation.recheck_draft(publication, self.revision, 'read-token')
-            verify_candidate.assert_not_called()
-            gate.assert_not_called()
-            self.pin['nativeImage'] = transport.FINITE_IMAGE
-            self.get.side_effect = [self.tip, {'enabled': True}, self.tip]
-            with patch.object(origin, 'check_pin'):
-                attestation.recheck_draft(publication, self.revision, 'read-token')
-            self.origin.assert_not_called()
-            self.assertEqual(verify_candidate.call_args.args[:2], (self.pin, self.ids))
-            policy_client, reader, record = gate.call_args.args
-            self.assertEqual(policy_client.environment, reader.env)
-            self.assertEqual(policy_client.environment['GH_TOKEN'], 'read-token')
-            self.assertEqual(record, publication)
+        with patch.dict(self.pin, nativeImage=origin.IMAGE), self.assertRaisesRegex(
+                ValueError, 'differs from the current qualification'):
+            attestation.recheck_draft(self.publication, self.revision, 'read-token')
+        self.origin.assert_not_called()
+        self.gate.assert_not_called()
+        self.get.side_effect = [self.tip, {'enabled': True}, self.tip]
+        attestation.recheck_draft(self.publication, self.revision, 'read-token')
+        self.assertEqual(self.origin.call_args.args[:2], (self.pin, self.ids))
+        policy_client, reader, record = self.gate.call_args.args
+        self.assertEqual(policy_client.environment, reader.env)
+        self.assertEqual(policy_client.environment['GH_TOKEN'], 'read-token')
+        self.assertEqual(record, self.publication)
+
+    def test_scan_expiring_during_staging_prevents_publication(self):
+        with patch.dict(os.environ, SCAN_EXPIRES_AT='2020-12-31T23:59:59Z'), self.assertRaisesRegex(
+                ValueError, 'inspection expired'):
+            attestation.recheck_draft(self.publication, self.revision, 'read-token')
 
     def test_publish_entry_point_checks_the_verified_receipt_and_keeps_policy_token_out_of_the_writer(self):
         with (tempfile.TemporaryDirectory() as directory,
@@ -214,7 +217,7 @@ class DraftRecheckTests(unittest.TestCase):
                          GITHUB_WORKFLOW_REF=f'{attestation.REPOSITORY}/{attestation.WORKFLOW}@refs/heads/main',
                          GITHUB_EVENT_NAME='workflow_dispatch', FINITE_DAKOTA_SETTINGS_TOKEN='read-token',
                          GITHUB_OUTPUT=str(Path(directory) / 'output')),
-              patch.object(sys, 'argv', ['publisher', 'publish', '--receipt', 'receipt.json']),
+              patch.object(sys, 'argv', ['publisher', 'publish', '--receipt', transport.FINITE_ASSET, '--tag', RC_TAG]),
               patch.object(attestation.subprocess, 'check_output', return_value=self.revision),
               patch.object(attestation, 'verified_receipt', return_value=self.publication) as verify,
               patch.object(attestation, 'finalize') as finalize):
@@ -232,7 +235,7 @@ class DraftRecheckTests(unittest.TestCase):
             self.origin.side_effect = ValueError('missing signed origin')
             with self.assertRaisesRegex(ValueError, 'missing signed origin'):
                 attestation.main()
-            verify.assert_called_once_with(Path('receipt.json'))
+            verify.assert_called_once_with(Path(transport.FINITE_ASSET))
             self.assertEqual(self.verify.call_args.args[0].env['GH_TOKEN'], 'read-token')
             self.assertFalse((Path(directory) / 'output').exists())
 
@@ -317,6 +320,7 @@ class StableAuthorityTests(unittest.TestCase):
     def test_first_stable_requires_hardware_for_identical_rc_bytes_not_matching_remote_ids(self):
         self.latest.side_effect = [None, self.current_rc, None, self.current_rc]
         self.rc['assets'][0]['id'] += 10
+        self.current['publisherRevision'] = 'f' * 40
         self.gate()
         self.cutover.assert_called_once_with(self.client, RC_TAG)
         self.previous.assert_not_called()

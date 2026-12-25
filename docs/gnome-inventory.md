@@ -140,11 +140,21 @@ Reviewers must verify the analysis. The gate checks identity, scope and
 expiry. It cannot establish the truth of a human assessment. No finding
 from the historical inventory carries approval.
 
-Staging replays the original decision at merge time. Before activation,
-refresh the scan after physical signoff using the protected checkout and
-the release shell. The command verifies the candidate tag, exact digest,
-qualification and vendor signature annotations before pulling anonymously
-by digest. It leaves the stable tag untouched.
+Staging reproduces the original decision at merge time and automatically
+rescans the signed candidate for each publication, including stable after
+physical signoff. The read-only public inspection independently scans the
+published image. Each decision expires at the earliest of 24 hours after
+the scan, 48 hours after the database build or any required feed capture,
+and the first reviewed disposition expiry. The publisher checks its deadline
+before making the draft public. Activation checks the inspection deadline
+before moving stable and again before updating Latest. Follow the
+[retry procedure](finite-delivery.md#recover-without-changing-the-candidate)
+if a deadline passes.
+
+For diagnosis, reproduce the signed scan in the release shell from a
+trusted checkout. It verifies the candidate tag, digest, qualification and
+vendor signature annotations before pulling anonymously by digest. A local
+scan cannot promote the candidate.
 
 ```bash
 python3 scripts/ci/dakota_security.py signed \

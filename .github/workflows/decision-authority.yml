@@ -13,8 +13,6 @@ on:
     workflows: [Build Finite]
     types: [completed]
 
-env:
-  FINITE_CI_VARS: ${{ toJSON(vars) }}
 permissions:
   contents: read
   actions: read
@@ -42,6 +40,7 @@ jobs:
     outputs:
       matrix: ${{ steps.targets.outputs.matrix }}
       has-targets: ${{ steps.targets.outputs.has-targets }}
+      dependabot: ${{ steps.targets.outputs.dependabot }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,6 +63,7 @@ jobs:
           result = subprocess.check_output(command, text=True, timeout=240)
           matrix = json.loads(result)
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              print('dependabot=' + str(matrix.pop('dependabot', '')), file=output)
               output.write('matrix=' + json.dumps(matrix, separators=(',', ':')) + '\n')
               output.write('has-targets=' + str(bool(matrix['include'])).lower() + '\n')
           PYTHON
@@ -89,7 +89,7 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
         with:
-          job-profile: controller
+          credential-resolver: 'true'
       - name: Prepare pinned review tools before minting the App token
         id: tools
         shell: bash
@@ -132,3 +132,58 @@ jobs:
           if [[ $GITHUB_EVENT_NAME != workflow_run ]]; then mode=--recovery-run; fi
           python3 scripts/ci/decision-check.py "$mode" "$AUTHORITY_RUN" \
             --pull-request "$TARGET_PR" --expected-head "$EXPECTED_HEAD" --target-sha "$TARGET_SHA"
+
+  queue-dependabot:
+    needs: discover
+    if: >-
+      github.ref_protected && github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' &&
+      needs.discover.outputs.dependabot != ''
+    concurrency:
+      group: finite-dependabot-${{ needs.discover.outputs.dependabot }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      TARGET_PR: ${{ needs.discover.outputs.dependabot }}
+      EXPECTED_HEAD: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - name: Monitor hosted runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: $/.github/actions/setup-nix
+        with:
+          credential-resolver: 'true'
+      - name: Validate the exact pin change before requesting a write token
+        id: pins
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: nix shell --file lib/ci-tools.nix dependency-tools --command python3 scripts/ci/dependency_queue.py verify
+      - name: Mint a queue token without check or administration access
+        id: queue-token
+        if: steps.pins.outputs.target != ''
+        uses: $/.github/actions/review-app-token
+        with:
+          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
+          private-key: ${{ secrets.DECIDER_KEY }}
+          reason: Request protected auto-merge for a validated Dependabot head
+          permissions: |
+            contents: write
+            pull-requests: write
+      - name: Request protected auto-merge for the same test merge
+        if: steps.pins.outputs.target != ''
+        env:
+          GH_TOKEN: ${{ steps.queue-token.outputs.token }}
+          APP_SLUG: ${{ steps.queue-token.outputs.app-slug }}
+          FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
+          FINITE_REVIEW_APP_ID: ${{ vars.FINITE_REVIEW_APP_ID }}
+          VERIFIED_TARGET: ${{ steps.pins.outputs.target }}
+        run: python3 scripts/ci/dependency_queue.py queue

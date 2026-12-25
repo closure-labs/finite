@@ -17,7 +17,6 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('shared_payload', ROOT / 'scripts/bluebuild/shared-payload.py')
@@ -728,10 +727,6 @@ class Reuse(Fixture):
         self.assertEqual(json.loads(args.record.read_text()), json.loads(json.dumps(record)))
 
 
-def workflow(name):
-    return yaml.safe_load((ROOT / '.github/workflows' / (name + '.yml')).read_text())
-
-
 class DerivationCache(Fixture):
     def setUp(self):
         super().setUp()
@@ -851,28 +846,6 @@ class DerivationCache(Fixture):
         with self.assertRaises(ValueError):
             m.restore_cache(mismatched, self.cache, self.consumer, self.api, lambda _: io.BytesIO(self.raw))
         self.assertFalse(self.cache.exists())
-
-
-class Wiring(unittest.TestCase):
-    def test_shared_materializer_restricts_cache_writes_and_has_a_cold_path(self):
-        metadata = (ROOT/'.github/actions/materialize-image-payload/action.yml').read_text()
-        self.assertNotIn('vars.', metadata)
-        composite = yaml.safe_load(metadata)
-        self.assertEqual(composite['inputs']['reuse']['default'], 'on')
-        steps = composite['runs']['steps']
-        ids = {step.get('id'): step for step in steps}
-        self.assertEqual(ids['cache']['env']['GH_TOKEN'], '${{ github.token }}')
-        self.assertIs(ids['cache']['continue-on-error'], True)
-        self.assertIn('create --drv-file .bluebuild/payload-drv', ids['pack']['run'])
-        self.assertIn('steps.cache.outputs.hit', next(step for step in steps if
-                      step['name'] == 'Build the common locked payload once')['if'])
-        self.assertEqual(ids['cache']['env']['FINITE_PAYLOAD_REUSE'], '${{ inputs.reuse }}')
-        for scope in [m.REPOSITORY, "github.ref == 'refs/heads/main'", *m.TRUSTED_EVENTS, m.WORKFLOW,
-                      "inputs.reuse == 'on'"]:
-            self.assertIn(scope, ids['cache-upload']['if'])
-        self.assertIs(ids['cache-upload']['continue-on-error'], True)
-        self.assertIn("steps.cache-upload.outputs.artifact-id == ''", ids['upload']['if'])
-        self.assertFalse(any('GH_TOKEN' in step.get('env', {}) for step in steps if step.get('id') != 'cache'))
 
 
 if __name__ == '__main__':
