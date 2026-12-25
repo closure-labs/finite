@@ -196,8 +196,9 @@ def revoke(number, bot, client, delete_client):
             raise
     if not release_absent(client, payload):
         raise ValueError('GitHub still serves the exact withdrawn Dakota pilot release')
-    if client.tag_target(payload['tag']) != payload['qualificationMerge']:
-        raise ValueError('Dakota release withdrawal did not retain the exact qualification tag')
+    from dakota_release_transport import tag_revision
+    if client.tag_target(payload['tag']) != tag_revision(payload, payload):
+        raise ValueError('Dakota release withdrawal did not retain the exact publication tag')
     return {'status': 'revoked', 'releaseId': payload['releaseId'], 'authority': authority}
 
 

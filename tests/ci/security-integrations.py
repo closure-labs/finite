@@ -84,7 +84,7 @@ class Integrations(unittest.TestCase):
         self.assertIn('pull_request', events)
         # The optional native VM tools benchmark is archived.
         self.assertNotIn('vm-tools-benchmark', jobs)
-        for name in ('impact', 'docs', 'checks', 'gate', 'repository-secrets'):
+        for name in ('impact', 'checks', 'gate', 'repository-secrets'):
             job = jobs[name]
             self.assertTrue(all(value == 'read' for value in job.get('permissions', {}).values()), name)
             self.assertNotIn('secrets.', str(job), name)
@@ -96,7 +96,7 @@ class Integrations(unittest.TestCase):
                     self.assertNotIn('merge-queue-token', step.get('with', {}))
         self.assertFalse({'payload', 'images', 'publish'}.intersection(jobs))
         self.assertEqual(jobs['gate']['if'], "always() && github.event_name != 'pull_request_review'")
-        self.assertEqual(set(jobs['gate']['needs']), {'impact', 'docs', 'checks', 'repository-secrets'})
+        self.assertEqual(set(jobs['gate']['needs']), {'impact', 'checks', 'repository-secrets'})
         scanner = document('incoming-secret-scan')
         self.assertEqual(scanner['permissions'], {'contents': 'read'})
         self.assertNotIn('secrets.', str(scanner))
@@ -111,7 +111,7 @@ class Integrations(unittest.TestCase):
         self.assertEqual(len(signal['steps']), 1)
         self.assertEqual(set(signal['steps'][0]), {'run'})
         self.assertNotIn('${{', signal['steps'][0]['run'])
-        for name in ('docs', 'impact'):
+        for name in ('impact',):
             self.assertIn("github.event_name != 'pull_request_review'", jobs[name]['if'])
         self.assertFalse((WORKFLOWS / 'decision-events.yml').exists())
         pr = document('codeql')['jobs']['analyze']

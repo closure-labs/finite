@@ -42,9 +42,7 @@ jobs:
           ref: ${{ github.event.workflow_run.head_sha }}
       - uses: $/.github/actions/setup-nix
         with:
-          job-profile: controller
-          cache-profile: sources
-          cache-mode: optimized
+          cache-mode: sources
       - name: Realize current check proofs without credentials
         # The path is a locally realized, strictly validated trusted-main output.
         run: | # zizmor: ignore[github-env]

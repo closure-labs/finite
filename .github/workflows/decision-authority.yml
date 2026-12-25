@@ -89,7 +89,7 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
         with:
-          job-profile: controller
+          cache-mode: none
       - name: Prepare pinned review tools before minting the App token
         id: tools
         shell: bash

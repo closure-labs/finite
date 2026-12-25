@@ -456,8 +456,8 @@ class NativeGateTests(unittest.TestCase):
 
     def needs(self):
         return {'repository-secrets': {'result': 'success'},
-                'impact': {'result': 'success', 'outputs': {'checks': 'false', 'nix': 'false', 'profiles': '[]'}},
-                'docs': {'result': 'success'}, 'checks': {'result': 'skipped'}}
+                'impact': {'result': 'success', 'outputs': {'checks': 'false'}},
+                'checks': {'result': 'skipped'}}
 
     def test_scan_required_even_for_docs_and_no_images(self):
         for event in ('pull_request', 'merge_group'):

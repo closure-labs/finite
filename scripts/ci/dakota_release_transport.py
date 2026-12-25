@@ -316,6 +316,12 @@ def manifest_record(payload):
     return {'name': publication_asset(payload['tag']), 'size': len(content), 'sha256': hashlib.sha256(content).hexdigest()}
 
 
+def tag_revision(candidate, publisher):
+    # The publishing workflow can create a tag at its own reviewed revision.
+    # The attested qualification merge still identifies the tested inputs.
+    return publisher['publisherRevision'] if 'nativeImage' in candidate else candidate['qualificationMerge']
+
+
 def live_publication(client, payload, *, missing=False):
     """Return the exact public immutable release or an allowed release-ID 404."""
     require_repository(client)
@@ -325,7 +331,7 @@ def live_publication(client, payload, *, missing=False):
     if item is None and missing:
         return None
     release = release_identity(item, tag, release_id)
-    if release['draft'] or release.get('immutable') is not True or client.tag_target(tag) != payload['qualificationMerge']:
+    if release['draft'] or release.get('immutable') is not True or client.tag_target(tag) != tag_revision(payload, payload):
         raise ValueError('Dakota pilot is not the protected immutable public release')
     expected = {asset['name']: asset for asset in payload['assets']}
     expected[publication_asset(tag)] = manifest_record(payload)
@@ -337,9 +343,9 @@ def check_draft(client, release, candidate, identity, publisher):
     release_id, tag = release['id'], release['tag_name']
     current = release_identity(client.api(f'releases/{release_id}'), tag, release_id)
     if (not current['draft'] or current.get('immutable') is not False
-            or current.get('target_commitish') != candidate['qualificationMerge']
+            or current.get('target_commitish') != tag_revision(candidate, publisher)
             or (current.get('body') or '').rstrip('\n') != release_body(identity, publisher, candidate).rstrip('\n')
-            or client.tag_target(tag) not in (None, candidate['qualificationMerge'])):
+            or client.tag_target(tag) not in (None, tag_revision(candidate, publisher))):
         raise ValueError('Dakota pilot draft identity or reserved tag changed')
 
 
@@ -388,7 +394,7 @@ def publish(client, candidate, assets, publisher, receipt):
     if release is None:
         if client.tag_target(tag) is not None:
             raise ValueError('Dakota pilot tag is already reserved without a release')
-        request = {'tag_name': tag, 'target_commitish': candidate['qualificationMerge'],
+        request = {'tag_name': tag, 'target_commitish': tag_revision(candidate, publisher),
                    'name': 'Finite ' + tag if finite else 'Finite GNOME physical pilot ' + candidate['baseRelease'],
                    'draft': True, 'prerelease': release_channel(tag) != 'stable', 'make_latest': 'false',
                    'body': release_body(identity, publisher, candidate)}

@@ -648,12 +648,14 @@ def receipt_collection_coverage(runs, enabled):
             'affectedRunsByReason': dict(sorted(reasons.items()))}
 
 
-def collect(api=get_json, now=None, rollout=None, *, receipts=False):
+def collect(api=get_json, now=None, rollout=None, *, receipts=False, days=14):
     now = now or datetime.now(timezone.utc)
     anchor = rollout or now
     if anchor > now:
         raise ValueError('Rollout cannot be in the future')
-    start, finish = anchor - timedelta(days=14), min(now, anchor + timedelta(days=7))
+    if days not in (1, 14) or (rollout and days != 14):
+        raise ValueError('Expected a daily observation or full audit window')
+    start, finish = anchor - timedelta(days=days), min(now, anchor + timedelta(days=7))
     runs, seen = [], set()
     day = start
     # Keep daily windows for normal histories and subdivide busy searches.
@@ -744,7 +746,7 @@ def collect(api=get_json, now=None, rollout=None, *, receipts=False):
     payload_observations = Counter(job.get('payloadCache', {}).get('reused') for job in payload_jobs)
     return {'schema': 1, 'kind': 'finite-workflow-costs', 'repository': REPOSITORY,
             'observedAt': now.isoformat(), 'originalObservationEndpoint': OBSERVATION_ENDPOINT,
-            'windowMode': 'rollout' if rollout else 'rolling',
+            'windowMode': 'rollout' if rollout else ('daily' if days == 1 else 'rolling'),
             'window': {'start': start.isoformat(), 'end': finish.isoformat()},
             'receiptCollectionEnabled': receipts, 'receiptArchiveLimit': RECEIPT_ARCHIVE_LIMIT,
             'receiptInventoryReadLimit': RECEIPT_INVENTORY_LIMIT, 'receiptInventoryReads': receipt_inventories,
@@ -776,8 +778,8 @@ def collect(api=get_json, now=None, rollout=None, *, receipts=False):
 
 def markdown(report):
     lines = ['# Workflow cost observation', '', 'Observed at ' + report['observedAt'] + '.', '']
-    if report.get('windowMode') == 'rolling':
-        lines += ['', 'Rolling 14-day operational window: ' + report['window']['start'] + ' to '
+    if report.get('windowMode') in ('rolling', 'daily'):
+        lines += ['', ('Rolling 14-day operational window: ' if report['windowMode'] == 'rolling' else 'Daily operational window: ') + report['window']['start'] + ' to '
                   + report['window']['end'] + ' (end excluded).', '']
     else:
         lines += ['', 'Seven-day observation complete: ' + str(report['observation']['complete']).lower() + '.', '']

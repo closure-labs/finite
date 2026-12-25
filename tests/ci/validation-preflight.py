@@ -702,7 +702,7 @@ class Qualification(unittest.TestCase):
         self.assertEqual(queue['permissions'], {'contents': 'read'})
         _, checkout, setup, token, operation = queue['steps']
         self.assertEqual(checkout['with'], {'ref': '${{ github.sha }}', 'persist-credentials': False})
-        self.assertEqual(setup['with'], {'job-profile': 'controller', 'cache-mode': 'none'})
+        self.assertEqual(setup['with'], {'cache-mode': 'none'})
         self.assertEqual(token['uses'], '$/.github/actions/review-app-token')
         self.assertEqual(yaml.safe_load(token['with']['permissions']),
                          {'actions': 'read', 'contents': 'write', 'pull-requests': 'write'})
@@ -710,6 +710,36 @@ class Qualification(unittest.TestCase):
         self.assertEqual(operation['env']['GH_TOKEN'], '${{ steps.queue-token.outputs.token }}')
         self.assertEqual(operation['env']['VERIFIED_TARGET'], '${{ needs.verify.outputs.target }}')
         self.assertNotIn('download-artifact', str(queue))
+
+
+class DependabotQueue(unittest.TestCase):
+    def test_only_current_successful_bot_head_reaches_protected_queue(self):
+        import queue_dependabot as updater
+        repo = dict(id=candidate.REPOSITORY_ID, full_name=REPO)
+        branch = 'dependabot/github_actions/test'
+        run = dict(id=12, workflow_id=309269603, path='.github/workflows/build.yml', event='pull_request',
+                   status='completed', conclusion='success', head_repository=repo, head_sha=HEAD,
+                   head_branch=branch, run_attempt=1)
+        pull = dict(number=7, node_id='PR_test', state='open', draft=False, mergeable=True,
+                    user=dict(type='Bot', login='dependabot[bot]'), head=dict(sha=HEAD, ref=branch, repo=repo),
+                    base=dict(ref='main', repo=repo), merge_commit_sha=TARGET)
+        env = dict(GITHUB_SHA='c' * 40, FINITE_REVIEW_APP_ID='5384448')
+        with patch.object(drafts, 'protected_queue') as policy, patch.object(drafts, 'live_merge') as live, \
+                patch.object(drafts, 'request_auto_merge') as request:
+            client = Mock()
+            for change in ({'draft': True}, {'head': {'sha': TARGET}}, {'user': {'login': 'another'}}):
+                client.api.side_effect = [[pull], {**pull, **change}]
+                updater.enqueue(client, run, env)
+            for change in ({'conclusion': 'failure'}, {'run_attempt': 2}):
+                client.api.side_effect = [[pull], pull, {**run, **change}]
+                with self.assertRaises(ValueError):
+                    updater.enqueue(client, run, env)
+            request.assert_not_called()
+            client.api.side_effect = [[pull], pull, run]
+            updater.enqueue(client, run, env)
+            policy.assert_called_with(client, env['FINITE_REVIEW_APP_ID'])
+            live.assert_called_with(client, pull, TARGET, env['GITHUB_SHA'])
+            request.assert_called_once_with('PR_test', 7, HEAD, env['GITHUB_SHA'], TARGET)
 
 
 if __name__ == '__main__':

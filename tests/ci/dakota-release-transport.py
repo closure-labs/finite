@@ -163,10 +163,13 @@ class DakotaTransportTests(unittest.TestCase):
         self.finite('v2026.12.24.10')
         payload = self.stage()
         self.assertEqual(payload['channel'], 'stable')
+        self.assertNotEqual(payload['qualificationMerge'], payload['publisherRevision'])
+        self.assertEqual(self.client.record['target_commitish'], payload['publisherRevision'])
+        self.assertEqual(payload['qualificationMerge'], self.candidate['qualificationMerge'])
         self.assertFalse(self.client.record['prerelease'])
         self.assertEqual(self.client.record['make_latest'], 'false')
-        self.recheck.side_effect = ValueError('hardware required')
-        with self.assertRaisesRegex(ValueError, 'hardware required'):
+        self.recheck.side_effect = ValueError('approval withdrawn')
+        with self.assertRaisesRegex(ValueError, 'approval withdrawn'):
             release.finalize(self.client, payload, recheck=self.recheck)
         self.assertEqual(self.client.promotions, [])
         self.recheck.side_effect = None
@@ -174,6 +177,11 @@ class DakotaTransportTests(unittest.TestCase):
         self.assertTrue(item['immutable'])
         self.assertFalse(item['prerelease'])
         self.assertEqual(self.client.promotions, [(42, False)])
+        self.assertEqual(self.client.tag, payload['publisherRevision'])
+        self.client.tag = payload['qualificationMerge']
+        with self.assertRaises(ValueError):
+            release.live_publication(self.client, payload)
+        self.client.tag = payload['publisherRevision']
         self.client.record['prerelease'] = True
         with self.assertRaises(ValueError):
             release.live_publication(self.client, payload)

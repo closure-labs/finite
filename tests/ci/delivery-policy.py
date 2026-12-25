@@ -42,6 +42,7 @@ class DeliveryPolicy(unittest.TestCase):
         # determinate-nix-action invokes the installer inside its upstream
         # composite. Scanning local uses entries cannot discover this dependency.
         self.assertIn('DeterminateSystems/nix-installer-action@*', selected['patterns_allowed'])
+        unused = set(selected['patterns_allowed']) - {'DeterminateSystems/nix-installer-action@*'}
         for path in (ROOT / '.github').rglob('*.yml'):
             for action in re.findall(r'\buses:\s*([^\s#]+)', path.read_text()):
                 if action.startswith('$/'):
@@ -49,6 +50,8 @@ class DeliveryPolicy(unittest.TestCase):
                 with self.subTest(path=path, action=action):
                     self.assertRegex(action, r'@[0-9a-f]{40}$')
                     self.assertTrue(action_allowed(action, selected), action)
+                    unused = {pattern for pattern in unused if not fnmatch.fnmatchcase(action, pattern)}
+        self.assertFalse(unused)
 
     def test_upstream_worker_and_checkout_share_one_reviewed_revision(self):
         caller = workflow('upstream-watch')['jobs']['watch']
@@ -110,7 +113,7 @@ class DeliveryPolicy(unittest.TestCase):
 
     def test_validation_fits_native_queue_deadline(self):
         jobs = workflow('build')['jobs']
-        selection = max(jobs['impact']['timeout-minutes'], jobs['docs']['timeout-minutes'])
+        selection = jobs['impact']['timeout-minutes']
         sources = selection + jobs['checks']['timeout-minutes']
         scan = workflow('incoming-secret-scan')['jobs']['scan']['timeout-minutes']
         critical = max(sources, scan) + jobs['gate']['timeout-minutes']
@@ -140,7 +143,7 @@ class DeliveryPolicy(unittest.TestCase):
         self.assertNotIn('inputs.', json.dumps(build))
         impact = next(step for step in steps if step.get('id') == 'impact')
         self.assertNotIn('if', impact)
-        for key in ('checks', 'nix', 'profiles'):
+        for key in ('checks',):
             self.assertEqual(jobs['impact']['outputs'][key], '${{ steps.impact.outputs.%s }}' % key)
         self.assertNotIn('outputs', jobs['checks'])
         guard = next(step for step in steps if step.get('name') == 'Reject bot build dispatches')

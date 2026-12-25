@@ -10,7 +10,6 @@ from unittest.mock import Mock, patch
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts/ci'))
-import dakota_hardware as hardware
 import dakota_published_audit as audit
 import dakota_release_transport as transport
 import dakota_native_origin as origin
@@ -293,7 +292,6 @@ class StableAuthorityTests(unittest.TestCase):
         self.latest = self.enterContext(patch.object(audit, 'latest_pilot'))
         self.rc = finite()
         self.approval = self.enterContext(patch.object(attestation, 'current_approval'))
-        self.cutover = self.enterContext(patch.object(hardware, 'verify_pass', return_value=self.rc))
         self.previous = self.enterContext(patch.object(attestation, 'read_attested_publication'))
         self.previous_pin = self.enterContext(patch.object(audit, 'qualified_pin'))
         self.alias = self.enterContext(patch.object(origin, 'verify_origin'))
@@ -308,21 +306,22 @@ class StableAuthorityTests(unittest.TestCase):
     def gate(self, **changes):
         attestation.promotion_authority(self.client, self.reader, {**self.current, **changes})
 
-    def test_withdrawn_or_ineligible_reviewer_stops_even_a_valid_hardware_pass(self):
+    def test_withdrawn_or_ineligible_reviewer_stops_even_a_valid_attestation(self):
         self.approval.side_effect = ValueError('withdrawn')
         with self.assertRaisesRegex(ValueError, 'withdrawn'):
             self.gate()
-        self.cutover.assert_not_called()
 
-    def test_first_stable_requires_hardware_for_identical_rc_bytes_not_matching_remote_ids(self):
+    def test_first_stable_requires_attestation_for_identical_rc_bytes_not_matching_remote_ids(self):
+        self.previous.return_value = self.rc
         self.latest.side_effect = [None, self.current_rc, None, self.current_rc]
         self.rc['assets'][0]['id'] += 10
         self.gate()
-        self.cutover.assert_called_once_with(self.client, RC_TAG)
-        self.previous.assert_not_called()
+        self.previous.assert_called_once_with(self.client, RC_TAG)
+        self.live.assert_called_once_with(self.client, self.rc)
         self.update.assert_not_called()
 
     def test_initial_stable_rejects_wrong_identity_mismatched_receipts_or_new_release(self):
+        self.previous.return_value = self.rc
         for rc in (None, (1, 'v2026.12.24.2-rc.1', 42), (1, RC_TAG, 99)):
             self.latest.side_effect = [None, rc]
             with self.assertRaises(ValueError):
@@ -336,8 +335,8 @@ class StableAuthorityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'order changed'):
             self.gate()
         self.latest.side_effect = [None, self.current_rc]
-        self.cutover.side_effect = ValueError('missing pass')
-        with self.assertRaisesRegex(ValueError, 'missing pass'):
+        self.previous.side_effect = ValueError('missing attestation')
+        with self.assertRaisesRegex(ValueError, 'missing attestation'):
             self.gate()
         self.update.assert_not_called()
 
@@ -348,7 +347,6 @@ class StableAuthorityTests(unittest.TestCase):
             self.gate()
             self.update.assert_called_with(self.reader, self.current, self.previous.return_value)
             self.live.assert_called_with(self.client, self.previous.return_value)
-        self.cutover.assert_not_called()
         self.update.return_value = False
         self.latest.side_effect = [self.prior, None]
         with self.assertRaisesRegex(ValueError, 'direct update'):
@@ -378,15 +376,13 @@ class StableAuthorityTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'unavailable'):
             self.gate()
         self.update.assert_not_called()
-        self.cutover.assert_not_called()
 
-    def test_rc_is_independent_of_hardware_and_earlier_rc_must_not_replace_a_newer_one(self):
+    def test_earlier_rc_must_not_replace_a_newer_one(self):
         self.latest.side_effect = [None, None]
         self.gate(tag=RC_TAG, channel='rc')
         self.latest.side_effect = [None, self.current_rc]
         with self.assertRaisesRegex(ValueError, 'advance the RC'):
             self.gate(tag=RC_TAG, channel='rc')
-        self.cutover.assert_not_called()
         self.update.assert_not_called()
 
 

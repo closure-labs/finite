@@ -54,7 +54,7 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
         with:
-          job-profile: controller
+          cache-mode: none
       - name: Read the public Dakota release and tag on the job's API budget
         id: metadata
         env:
@@ -118,7 +118,7 @@ jobs:
       - uses: $/.github/actions/setup-nix
         if: steps.plan.outputs.create == 'true'
         with:
-          job-profile: controller
+          cache-mode: none
       - name: Realize trusted updater tools before changing any input
         id: updater-tools
         if: steps.plan.outputs.create == 'true'
@@ -226,7 +226,6 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
         with:
-          job-profile: controller
           cache-mode: none
       - name: Validate input data and recheck the main branch and draft history
         id: stage

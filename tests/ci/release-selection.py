@@ -23,9 +23,9 @@ class ReleaseSelection(unittest.TestCase):
         self.assertNotIn('inputs.', json.dumps(BUILD))
         self.assertIn('Build Finite [target:checks-only]', BUILD['run-name'])
         self.assertEqual(set(BUILD['jobs']), {
-            'impact', 'docs', 'checks', 'gate', 'repository-secrets', 'review-event'})
+            'impact', 'checks', 'gate', 'repository-secrets', 'review-event'})
         self.assertEqual(set(BUILD['jobs']['gate']['needs']), {
-            'impact', 'docs', 'checks', 'repository-secrets'})
+            'impact', 'checks', 'repository-secrets'})
         self.assertEqual(BUILD['permissions'], {'contents': 'read'})
         for job in BUILD['jobs'].values():
             self.assertNotIn('environment', job)
@@ -57,7 +57,7 @@ class ReleaseSelection(unittest.TestCase):
                 env = dict(os.environ, GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_EVENT_PATH=str(event),
                            GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(Path(directory, 'summary')))
                 subprocess.run([sys.executable, ROOT / 'scripts/ci/impact.py'], env=env, check=True)
-                self.assertEqual(set(output.read_text().splitlines()), {'checks=true', 'nix=false', 'profiles=[]'})
+                self.assertEqual(set(output.read_text().splitlines()), {'checks=true'})
 
     def test_no_reusable_entry_point_or_other_workflow_reaches_legacy_writers(self):
         for name in ('image', 'attest-image', 'qualification', 'publication',

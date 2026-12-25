@@ -108,7 +108,7 @@ class Selection(unittest.TestCase):
 
     def test_scanner_dependencies_remain_host_only(self):
         allowed = {('incoming-secret-scan.yml', 'scan'),
-                   ('finding-id-fixtures.yml', 'fixtures'),
+                   ('build.yml', 'checks'),
                    ('repository-secret-history.yml', 'history')}
         needle = '.github/actions/setup-gitleaks'
         for path in (ROOT/'.github/workflows').glob('*.yml'):
@@ -225,7 +225,7 @@ class Selection(unittest.TestCase):
                 os.chdir(current)
             output = directory / 'output'
             (directory / 'event').write_text(json.dumps(event))
-            for script, expected in (('impact.py', 'profiles=[]'), ('vm-selection.py', 'vm=true')):
+            for script, expected in (('impact.py', 'checks=true'), ('vm-selection.py', 'vm=true')):
                 output.write_text('')
                 subprocess.run([sys.executable, str(ROOT / 'scripts/ci' / script)], cwd=directory, check=True, capture_output=True,
                                env={**os.environ, 'GITHUB_EVENT_NAME': 'merge_group', 'GITHUB_SHA': head,
@@ -234,7 +234,7 @@ class Selection(unittest.TestCase):
                 self.assertIn(expected, output.read_text().splitlines())
             pinned = commit([text % (new, new), text % (new, new)])
             (directory / 'event').write_text(json.dumps({'merge_group': {'base_sha': base, 'head_sha': pinned}}))
-            for script, expected in (('impact.py', 'profiles=[]'), ('vm-selection.py', 'vm=false')):
+            for script, expected in (('impact.py', 'checks=true'), ('vm-selection.py', 'vm=false')):
                 output.write_text('')
                 subprocess.run([sys.executable, str(ROOT / 'scripts/ci' / script)], cwd=directory, check=True, capture_output=True,
                                env={**os.environ, 'GITHUB_EVENT_NAME': 'merge_group', 'GITHUB_SHA': pinned,
@@ -385,9 +385,12 @@ class Selection(unittest.TestCase):
 
     def test_detection_error_runs_full_checks(self):
         output = run_script('impact.py', {}, GITHUB_EVENT_NAME='push')
-        self.assertEqual(set(output), {'checks', 'nix', 'profiles'})
-        self.assertEqual(output['checks'], 'true')
-        self.assertEqual(json.loads(output['profiles']), sorted(impact.PROFILES))
+        self.assertEqual(output, {'checks': 'true'})
+
+    def test_only_prose_skips_runtime_checks(self):
+        self.assertFalse(impact.needs_checks(['docs/example.md', 'README.md']))
+        for paths in ([], None, ['docs/input.json'], ['docs/guide.md', 'docs/fixture.bin']):
+            self.assertTrue(impact.needs_checks(paths))
 
 
 def run_script(script, event, **environment):
@@ -433,10 +436,10 @@ class HostControllerSelection(unittest.TestCase):
         self.assertTrue(self.vm.required([new]))
 
     def test_controller_gate_requires_successful_source_and_docs(self):
-        needs = Gate().needs(True, [])
+        needs = Gate().needs(True)
         needs['impact']['outputs']['vm'] = 'false'
         self.assertEqual(gate.failures(needs, 'merge_group'), [])
-        for job in ('impact', 'docs', 'checks'):
+        for job in ('impact', 'checks'):
             for status in ('failure', 'cancelled', 'skipped'):
                 bad = copy.deepcopy(needs)
                 bad[job]['result'] = status
@@ -451,22 +454,20 @@ class HostControllerSelection(unittest.TestCase):
 
 
 class Gate(unittest.TestCase):
-    def needs(self, checks, selected):
+    def needs(self, checks):
         return {
-            'impact': {'result': 'success', 'outputs': {'checks': str(checks).lower(), 'nix': 'false',
-                                                        'profiles': json.dumps(selected)}},
-            'docs': {'result': 'success'},
+            'impact': {'result': 'success', 'outputs': {'checks': str(checks).lower()}},
             'repository-secrets': {'result': 'success'},
             'checks': {'result': 'success' if checks else 'skipped'},
         }
 
     def test_source_checks_do_not_produce_images(self):
         for event in ('pull_request', 'merge_group', 'push', 'workflow_dispatch'):
-            for checks, selected in [(False, []), (True, []), (True, ['finite']), (True, sorted(impact.PROFILES))]:
-                needs = self.needs(checks, selected)
+            for checks in (True, False):
+                needs = self.needs(checks)
                 if event in ('push', 'workflow_dispatch'):
                     needs['repository-secrets']['result'] = 'skipped'
-                if event == 'workflow_dispatch' and (not checks or selected):
+                if event == 'workflow_dispatch' and not checks:
                     self.assertTrue(gate.failures(needs, event))
                     continue
                 self.assertEqual(gate.failures(needs, event), [])
@@ -478,28 +479,28 @@ class Gate(unittest.TestCase):
 
     def test_failed_cancelled_or_unexpectedly_skipped_jobs_block(self):
         for event in ('pull_request', 'merge_group', 'push', 'workflow_dispatch'):
-            good = self.needs(True, [])
+            good = self.needs(True)
             if event in ('push', 'workflow_dispatch'):
                 good['repository-secrets']['result'] = 'skipped'
             self.assertEqual(gate.failures(good, event), [])
-            for job in ('impact', 'docs', 'checks'):
+            for job in ('impact', 'checks'):
                 for result in ('failure', 'cancelled', 'skipped'):
                     needs = copy.deepcopy(good)
                     needs[job]['result'] = result
                     self.assertTrue(gate.failures(needs, event), (job, result))
-            for key in ('checks', 'nix', 'profiles'):
+            for key in ('checks',):
                 needs = copy.deepcopy(good)
                 del needs['impact']['outputs'][key]
                 self.assertTrue(gate.failures(needs, event))
         for event in ('schedule', 'workflow_run', 'pull_request_review', ''):
-            self.assertTrue(gate.failures(self.needs(True, []), event))
+            self.assertTrue(gate.failures(self.needs(True), event))
 
     def test_prerequisite_failure_has_no_cascading_selection_errors(self):
-        needs = self.needs(True, ['finite'])
-        needs['docs']['result'] = 'failure'
+        needs = self.needs(True)
+        needs['impact']['result'] = 'failure'
         needs['checks'] = {'result': 'skipped', 'outputs': {}}
-        self.assertEqual(gate.failures(needs, 'merge_group'), ['docs: expected success, got failure'])
-        needs['docs']['result'] = 'success'
+        self.assertEqual(gate.failures(needs, 'merge_group'), ['impact: expected success, got failure'])
+        needs['impact']['result'] = 'success'
         needs['checks']['result'] = 'failure'
         self.assertEqual(gate.failures(needs, 'merge_group'), ['checks: expected success, got failure'])
 
@@ -529,7 +530,7 @@ class Gate(unittest.TestCase):
         author = jobs['draft']['steps']
         self.assertEqual(author[0]['with'], {'ref': '${{ github.sha }}', 'persist-credentials': False})
         self.assertEqual(author[1]['uses'], '$/.github/actions/setup-nix')
-        self.assertEqual(author[1]['with'], {'job-profile': 'controller', 'cache-mode': 'none'})
+        self.assertEqual(author[1]['with'], {'cache-mode': 'none'})
         self.assertEqual(author[2]['id'], 'stage')
         token = author[3]
         self.assertEqual(token['if'], "steps.stage.outputs.branch != ''")

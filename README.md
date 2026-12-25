@@ -6,15 +6,14 @@ supplies a pinned Home Manager configuration for each account.
 
 ## Install Finite
 
-**The cutover requires a fresh ISO on a blank disk.** Test the first RC on spare
-hardware. Back up your data and verify that you can restore it before you
+**The cutover requires a fresh ISO on a blank disk.** Back up your data
+and verify that you can restore it before you
 start. Moving from Vintage, Native, Dev or an earlier GNOME pilot requires a clean
 installation. The GitHub **Latest** badge can point to a legacy image.
 
 1. From a trusted checkout of `main`, run
    `python3 scripts/ci/dakota_verify_download.py --channel stable`.
-   If stable is unavailable, wait for publication. Authorized cutover
-   testers use `--channel rc` and the URL in the hardware issue.
+   If stable is unavailable, wait for publication.
 2. [Verify the receipt, ISO and checksums](docs/dakota-physical-pilot.md#download-verify-and-install-dakota).
    Keep Secure Boot enabled. Save the original stable `finite-publication.json`
    for future updates. Store your recovery key separately.
@@ -40,7 +39,7 @@ requires a [backup and clean ISO installation](docs/gnome-transition.md).
 
 - [Back up and reinstall](docs/gnome-transition.md)
 - [Recover a GNOME installation](docs/troubleshooting.md#finite-gnome-nix-recovery)
-- [Report a physical test result](docs/dakota-physical-pilot.md#record-the-result)
+- [Optional hardware checks](docs/dakota-physical-pilot.md#record-the-result)
 - [Qualify and publish Finite](docs/finite-delivery.md)
 - [Verify an in-place update](docs/finite-stable-updates.md)
 - [Documentation](docs/README.md)

@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Publish an ISO, request cutover testing, propose withdrawal, or retry approved withdrawal
+        description: Publish an ISO, repeat an RC audit and promotion, propose withdrawal, or retry approved withdrawal
         type: choice
-        options: [publish, hardware, propose, revoke]
+        options: [publish, promote, propose, revoke]
         required: true
       qualification_run:
         description: Exact successful Dakota qualification workflow run ID for publication
@@ -22,7 +22,7 @@ on:
         description: Merged PR containing the exact qualified Dakota revision
         type: string
       release_tag:
-        description: Exact CalVer tag to publish or public tag for hardware or withdrawal
+        description: Exact CalVer tag to publish or public tag for promotion or withdrawal
         type: string
       pull_request:
         description: Exact merged withdrawal PR for recovery
@@ -66,7 +66,7 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
         with:
-          job-profile: controller
+          cache-mode: none
       - uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
         with:
           skip-if-available: "80G"
@@ -129,7 +129,7 @@ jobs:
       !cancelled() && github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
       github.ref_protected && github.event_name == 'workflow_dispatch' &&
       ((needs.publish.result == 'success' && startsWith(needs.publish.outputs.tag, 'v')) ||
-      (inputs.operation == 'hardware' && endsWith(inputs.release_tag, '-rc.1')))
+      (inputs.operation == 'promote' && endsWith(inputs.release_tag, '-rc.1')))
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     permissions:
@@ -148,7 +148,7 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
         with:
-          job-profile: controller
+          cache-mode: none
       - uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
         with:
           skip-if-available: "80G"
@@ -190,7 +190,7 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
         with:
-          job-profile: controller
+          cache-mode: none
       - name: Mint read-only release policy and qualification token
         uses: $/.github/actions/review-app-token
         id: policy-token
@@ -216,19 +216,19 @@ jobs:
           RELEASE_ID: ${{ needs.inspect.outputs.release_id }}
         run: nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_delivery.py activate
 
-  hardware:
+  promote:
     needs: inspect
     if: >-
       !cancelled() && needs.inspect.result == 'success' && github.repository == 'closure-labs/finite' &&
       github.ref == 'refs/heads/main' && github.ref_protected && github.event_name == 'workflow_dispatch' &&
       endsWith(needs.inspect.outputs.tag, '-rc.1')
-    name: Open the exact cutover RC hardware issue
+    name: Promote the audited RC using its exact qualification
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
       attestations: read
-      issues: write
+      actions: write
     steps:
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
@@ -238,14 +238,14 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
         with:
-          job-profile: controller
-      - name: Request testing of the authenticated public RC
+          cache-mode: none
+      - name: Dispatch stable publication for the authenticated RC
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.inspect.outputs.tag }}
           RELEASE_ID: ${{ needs.inspect.outputs.release_id }}
         run: |
-          nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_hardware.py --tag "$RELEASE_TAG"
+          nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_delivery.py promote
 
   propose:
     if: >-
@@ -266,7 +266,7 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
         with:
-          job-profile: controller
+          cache-mode: none
       - uses: $/.github/actions/review-app-token
         id: review-token
         with:
@@ -307,7 +307,7 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
         with:
-          job-profile: controller
+          cache-mode: none
       - uses: $/.github/actions/review-app-token
         id: review-token
         with:

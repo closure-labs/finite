@@ -82,7 +82,7 @@ jobs:
       - uses: $/.github/actions/setup-nix
         if: steps.publication.outputs.published == 'true'
         with:
-          job-profile: controller
+          cache-mode: none
       - name: Generate proposal-only Decider token
         if: steps.publication.outputs.published == 'true'
         id: review-token
@@ -128,7 +128,7 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
         with:
-          job-profile: controller
+          cache-mode: none
       - name: Generate read-only Decider authority token
         id: review-token
         uses: $/.github/actions/review-app-token

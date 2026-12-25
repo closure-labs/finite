@@ -99,9 +99,9 @@ class Summary(unittest.TestCase):
         self.assertNotIn('first_report', run)
         self.assertIn('history_frozen_refs.py', run)
         self.assertIn('>/dev/null 2>&1', run)
-        engine = (ROOT / '.github/workflows/finding-id-fixtures.yml').read_text()
+        engine = (ROOT / '.github/workflows/build.yml').read_text()
         self.assertIn('python3 tests/ci/history-scan-summary.py', engine)
-        self.assertEqual(engine.count('      - scripts/ci/history_scan_summary.py'), 2)
+        self.assertIn('uses: $/.github/actions/setup-gitleaks', engine)
 
     @unittest.skipUnless(shutil.which('gitleaks'), 'Optional cached 8.30.1 engine unavailable')
     def test_real_engine_clean_and_synthetic_finding(self):

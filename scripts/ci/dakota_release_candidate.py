@@ -295,7 +295,7 @@ def verify_package(client, origin, run):
             'Dakota upload and successful qualification order differs')
     artifacts = inventory(client, f'actions/runs/{run_id}/artifacts', 'artifacts')
     return ((window, artifacts),
-            native_artifact(artifacts, origin, f'finite-physical-pilot-{run_id}-{attempt}', pilot, MAX_PILOT),
+            native_artifact(artifacts, origin, f'finite-physical-pilot-{run_id}-{attempt}', pilot, MAX_EVIDENCE),
             native_artifact(artifacts, origin, f'finite-qualification-{run_id}-{attempt}', evidence, MAX_EVIDENCE),
             native_artifact(artifacts, origin, f'finite-{run_id}-{attempt}.iso', image, MAX_PILOT))
 
@@ -319,7 +319,7 @@ def verify_qualifiers(client, origin, context, prep_attempt, qualification, *, s
         pin, foundation, policy = security_inputs
         if policy is None:
             # Reproduce eligibility at merge. A fresh signed rescan is required
-            # separately at activation even if a physical test takes days.
+            # separately at activation after public verification.
             now = stamp(client.api(f'pulls/{origin.pull_request}')['merged_at'])
             policy = security.local_policy()
         else:
@@ -531,17 +531,17 @@ def exact_media(metadata, evidence, checkpoint, pins):
     return iso_file
 
 
-def store_iso(bundle, output, expected, *, iso_name=ISO):
-    zipped, files = bundle
-    entry = files['iso/dakota-live.iso']
-    require(entry.file_size == expected['bytes'] and 0 < entry.file_size <= MAX_PILOT,
-            'Dakota ISO size differs from qualification')
+def store_iso(stream, output, expected, *, iso_name=ISO):
+    require(0 < expected['bytes'] <= MAX_PILOT, 'Invalid qualified ISO size')
+    size = 0
     digests = {}
     iso = hashlib.sha256()
     part = None
     remaining = 0
     try:
-        for chunk in archive_read.chunks(zipped, entry):
+        while chunk := stream.read(1024 * 1024):
+            size += len(chunk)
+            require(size <= expected['bytes'], 'Dakota ISO exceeds qualification')
             iso.update(chunk)
             offset = 0
             while offset < len(chunk):
@@ -559,6 +559,7 @@ def store_iso(bundle, output, expected, *, iso_name=ISO):
                 part_digest.update(data)
                 remaining -= length
                 offset += length
+        require(size == expected['bytes'], 'Dakota ISO size differs from qualification')
         digests[name] = part_digest.hexdigest()
     finally:
         if part is not None:
@@ -711,13 +712,15 @@ def stage(client, run_id, attempt, pull_request, main_sha, output: Path) -> dict
     cutover = pin['nativeImage'] == FINITE_IMAGE
     iso_name = FINITE_ISO if cutover else ISO
     try:
-        with archive(pilot, MAX_PILOT, 1800, PILOT_FILES) as bundle:
+        with archive(pilot, MAX_EVIDENCE, 120, PILOT_FILES - {'iso/dakota-live.iso'}) as bundle:
             metadata = {name: small(bundle, name) for name in PILOT_METADATA}
             qualified = small(bundle, 'dakota-iso-qualification.json')
             require(qualified == evidence['dakota-iso-qualification.json'],
                     'Dakota qualification receipts from both native uploads must be byte-identical')
             iso_file = exact_media(metadata, evidence, checkpoint, pins)
-            digests = store_iso(bundle, output, iso_file, iso_name=iso_name)
+        # Raw Actions artifacts use the same download endpoint as ZIPs.
+        with archive_read.single_archive_reader(image, REPOSITORY, max_bytes=MAX_PILOT, timeout=1800) as stream:
+            digests = store_iso(stream, output, iso_file, iso_name=iso_name)
         for name, public in (('dakota-iso-qualification.json', qualified), ('iso-integrity.json', metadata['iso/iso-integrity.json'])):
             with (output / name).open('xb') as stream:
                 stream.write(public)

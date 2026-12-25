@@ -259,7 +259,7 @@ class Watch(unittest.TestCase):
         self.assertTrue(checkout['uses'].startswith('actions/checkout@'))
         self.assertFalse(checkout['with']['persist-credentials'])
         self.assertEqual(setup['uses'], '$/.github/actions/setup-nix')
-        self.assertEqual(setup['with'], {'job-profile': 'controller'})
+        self.assertEqual(setup['with'], {'cache-mode': 'none'})
         self.assertEqual(prepare['id'], 'updater-tools')
         self.assertIn('ci-source-update', prepare['run'])
         self.assertEqual(prepare['run'].count('nix build'), 1)

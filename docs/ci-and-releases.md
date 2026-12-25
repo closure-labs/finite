@@ -56,7 +56,7 @@ it to required checks must also restore that trigger. See the
 [recent census](ci-recent-census-2026-10-27.md) for the measured event duplication
 and effective-rule snapshot.
 
-Every PR and merge group also runs the read-only `Repository security audit`
+Every PR and merge group also runs the read-only `Incoming secret scan`
 Gitleaks job inside `Build Finite`; the required `CI gate` requires its success
 even for documentation-only changes. The separate historical audit leaves old
 findings visible as nonblocking debt. See [repository secret scanning](gitleaks-workflow.md)
@@ -177,11 +177,9 @@ Git and Python. The Foundation and lock updaters use the same
 [repository checker](../scripts/ci/repository-check.py) in text-only mode before
 they request PR credentials.
 
-With `FINITE_OPTIMIZED_CACHES=true`, small jobs realize pinned closures from
-public binary caches without an Actions restore; aggregate checks keep their
-store snapshot. Warmed source downloads did not improve these small-job timings,
-so `cache-mode: optimized` retains source restoration only for explicit
-experiments. Without the switch, jobs keep the baseline full-store restore.
+Each job specifies one [Nix cache mode](nix-setup-profiles.md). Only the
+aggregate checks restore a store snapshot. Cache maintenance restores
+source downloads. Other jobs use public binary caches directly.
 
 The [runtime cache workflow](cachix-publication-policy.md#patched-nix-runtime)
 seeds the patched Determinate and community runtimes on relevant main pushes. Run it
@@ -372,10 +370,10 @@ self-repository references. The [dependency review guide](dependency-review.md)
 covers action updates and nested dependencies.
 
 The [daily candidate](#daily-finite-candidate) uses a repository-scoped
-Decider token for PR creation. Dependabot queue operations read the GitHub secret
-`MERGE_QUEUE_PAT` (including an organization secret granted to this repository).
-Workflows map it to SecretSpec's internal `MERGE_QUEUE_TOKEN` key, so existing
-local pass entries keep their names.
+Decider token for PR creation. A successful Build Finite PR run on a Dependabot
+branch triggers the queue workflow. It reads the current PR for that head
+and uses a short-lived App token without Checks write permission to request
+protected auto-merge. The separate maintainer check remains mandatory.
 
 The checked-in policy at `automation/github/repository-security.json` describes
 the action allowlist, SHA pinning, default read-only token and repository
@@ -563,7 +561,7 @@ and clears write credentials while refreshing public inputs. The developer
 configuration keeps its keyring requirement.
 
 The Dependabot queue workflow runs only from this repository's `main`.
-It validates immutable helper paths before resolving the queue credential.
+It executes only the protected main checkout and checks the live merge parents.
 Dependabot discovers remote action pins in both the Nix and Cosign composite
 action directories. These boundaries do not change update authorship, review
 eligibility, required checks or protected-branch approval policy.
@@ -790,7 +788,8 @@ checks remote state before another operation.
 
 The read-only **Observe workflow costs** workflow retains native run/attempt,
 source, job/profile and phase timings, including failed/cancelled work. It runs
-weekly or manually with an optional UTC rollout timestamp for a 14-day baseline
+daily for the last 24 hours to limit API reads. A manual run can select the
+last 14 days or use a UTC rollout timestamp for a 14-day baseline
 and seven-day observation. Reports convey no approval authority and unavailable
 cache/retry/runner detail remains unknown. See the
 [October 23 audit](ci-workflow-audit-2026-10-23.md) for findings, candidate recovery

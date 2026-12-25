@@ -41,9 +41,8 @@ jobs:
           skip-if-available: "110G"
       - uses: $/.github/actions/setup-nix
         with:
-          job-profile: image
-          resource-mode: native-qualification
           cache-mode: none
+          resource-mode: native-qualification
       - uses: $/.github/actions/setup-vm-tools
       - uses: $/.github/actions/setup-cosign
       - name: Prepare the disposable VM host

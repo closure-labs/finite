@@ -12,7 +12,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/ci'))
 import dakota_delivery as delivery
-import dakota_hardware as hardware
+from decision_controller import authority
 import dakota_security as security
 
 TAG = 'v2026.12.24.1'
@@ -73,21 +73,15 @@ class Delivery(unittest.TestCase):
                 delivery.dispatch(self.client, name, ids, tag)
         self.assertEqual(self.client.api.call_count, 1)
 
-    def test_physical_pass_selects_the_same_producer_once(self):
+    def test_audited_rc_selects_the_same_producer_once(self):
         self.latest.side_effect = [None, (1, RC, 32), (2, TAG, 33)]
         self.previous.return_value = FIRST
-        with patch.object(hardware, 'verify_pass', return_value=FIRST) as verified:
-            self.assertEqual(delivery.signoff(self.client, RC), (IDS, TAG))
-            with self.assertRaises(ValueError):
-                delivery.signoff(self.client, RC)
-            verified.assert_called_once_with(self.client, RC)
-
-    def test_unrelated_comment_never_requests_promotion(self):
-        event = dict(action='created', repository=dict(full_name=delivery.REPOSITORY, id=delivery.candidate.REPOSITORY_ID),
-                     issue=dict(user=hardware.BOT, url='issue'), comment=dict(user=dict(type='User'), body='pass'))
+        self.assertEqual(delivery.promote(self.client, RC, 32), (IDS, TAG))
         with self.assertRaises(ValueError):
-            delivery.hardware_event(self.client, event)
-        self.client.api.assert_not_called()
+            delivery.promote(self.client, RC, 32)
+        self.latest.side_effect = [None, (1, RC, 33)]
+        with self.assertRaisesRegex(ValueError, 'Superseded'):
+            delivery.promote(self.client, RC, 32)
 
     def test_public_audit_requires_exact_latest_id_and_fresh_security_gate(self):
         self.latest.return_value = (1, RC, 32)
@@ -110,7 +104,7 @@ class Delivery(unittest.TestCase):
         reader = Mock(env={})
         reader.api.return_value = dict(PULL, head={'sha': 'b' * 40})
         publication = dict(CURRENT, sourceRevision='b' * 40)
-        with patch.object(hardware.authority, 'approval') as approval:
+        with patch.object(authority, 'approval') as approval:
             approval.return_value = {'submitted_at': '2026-12-24T01:10:59Z'}
             delivery.attestation.current_approval(reader, publication)
             self.assertEqual(approval.call_args.args[1:], (delivery.REPOSITORY, 30, 'b' * 40))
@@ -196,7 +190,7 @@ class Delivery(unittest.TestCase):
         self.assertEqual(jobs['inspect']['permissions'], {'contents': 'read', 'attestations': 'read'})
         self.assertEqual(jobs['inspect']['needs'], 'publish')
         self.assertEqual(jobs['activate']['needs'], ['publish', 'inspect'])
-        self.assertEqual(jobs['hardware']['needs'], 'inspect')
+        self.assertEqual(jobs['promote']['needs'], 'inspect')
         self.assertIn('dakota_security.py signed', str(jobs['publish']))
         self.assertIn('needs.inspect.outputs.scanned_at', str(jobs['activate']))
         self.assertNotIn('packages', jobs['publish']['permissions'])

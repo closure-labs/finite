@@ -39,9 +39,8 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
         with:
-          job-profile: image
-          resource-mode: native-qualification
           cache-mode: none
+          resource-mode: native-qualification
       - name: Realize the pinned Foundation GUI and inspect public caches
         id: prepare
         run: python3 scripts/ci/xinux-cache.py prepare
@@ -71,7 +70,6 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
         with:
-          job-profile: controller
           cache-mode: none
       - name: Verify the signed GUI without compilation on a clean runner
         env:
