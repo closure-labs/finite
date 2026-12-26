@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Install and boot the independently verified Dakota UKI in disposable QEMU guests."""
 import argparse
+from contextlib import contextmanager
 from functools import cache
 import hashlib
 import json
@@ -8,13 +9,16 @@ import os
 from pathlib import Path
 import re
 import runpy
+import stat
 import subprocess
+import sys
 import time
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 ISO = runpy.run_path(str(HERE / 'qualify-dakota-iso.py'))
 GUEST = (HERE / 'qualify-uki-vm-guest.sh').read_text()
+BOOTSTRAP_FILES = {'installer.raw', 'kernel', 'dakota.der', 'verify.sh', 'install.service'}
 BOOTSTRAP = """
 set -euo pipefail
 container=$(podman create --pull=missing "$1" /bin/true)
@@ -53,10 +57,23 @@ def sparse(path, gib):
         stream.truncate(gib * 1024**3)
 
 
+@contextmanager
+def timing(phase):
+    # Log only fixed phase names and elapsed seconds, never guest output.
+    if phase not in {'bootstrap', 'handoff', 'archives', 'firmware', 'media', 'install', 'fresh', 'missing-mok',
+                     'stage', 'updated', 'rolled-back', 'roundtrip', 'installer-install', 'installer-verify'}:
+        raise ValueError('Unknown UKI timing phase')
+    start = time.monotonic()
+    try:
+        yield
+    finally:
+        print(f'Finite UKI timing {phase} {time.monotonic() - start:.3f}s', flush=True)
+
+
 def guest(work, name, arguments, seconds, *, negative=False):
     log = work / f'{name}.log'
     launcher = ISO['qemu_launcher'](arguments)
-    with log.open('xb') as stream, subprocess.Popen(
+    with timing(name), log.open('xb') as stream, subprocess.Popen(
         [*launcher, '-machine', 'q35,accel=kvm,smm=on', '-cpu', 'host', '-smp', '3',
          '-m', '4096', '-nic', 'none', '-nographic', '-monitor', 'none', '-no-reboot',
          '-qmp', f'unix:{name}.sock,server=on,wait=off',
@@ -98,18 +115,79 @@ def guest(work, name, arguments, seconds, *, negative=False):
     return text
 
 
-def prepare(work, pin):
-    sparse(work / 'installer.raw', 28)
-    sparse(work / 'target.raw', 40)
-    image = pin['sourceImage'] + '@' + pin['sourceDigest']
-    run('podman', 'unshare', 'bash', '-c', BOOTSTRAP, 'bootstrap', image, pin['kernelRelease'], cwd=work)
+def check_bootstrap_inputs(work, pin):
     if sha256(work / 'dakota.der') != pin['bootFiles']['usr/lib/dakota/secure-boot/dakota-secure-boot.der']:
         raise ValueError('Bootstrap MOK differs from its Dakota pin')
+    if sha256(work / 'kernel') != pin['bootFiles'][f"usr/lib/modules/{pin['kernelRelease']}/vmlinuz"]:
+        raise ValueError('Bootstrap kernel differs from its Dakota pin')
+
+
+def prepare(work, pin):
+    sparse(work / 'installer.raw', 28)
+    image = pin['sourceImage'] + '@' + pin['sourceDigest']
+    run('podman', 'unshare', 'bash', '-c', BOOTSTRAP, 'bootstrap', image, pin['kernelRelease'], cwd=work)
+    check_bootstrap_inputs(work, pin)
     (work / 'verify.sh').write_text(GUEST)
     (work / 'install.service').write_text(INSTALL_UNIT)
     run('debugfs', '-w', '-f', '/dev/stdin', 'installer.raw', cwd=work, input=(
         'write verify.sh /usr/libexec/finite-uki-vm.sh\n'
         'write install.service /usr/lib/systemd/system/finite-uki-install.service\n').encode())
+
+
+def private_directory(path):
+    info = path.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077
+            or path.resolve() != path.absolute()):
+        raise ValueError('Bootstrap requires private, unlinked job scratch')
+
+
+def bootstrap_identity(directory, pin, *, ready=False):
+    # This is a one-use handoff within the same private job, never a cache or
+    # published receipt. Track the sparse file itself without reading 28 GiB.
+    expected = BOOTSTRAP_FILES | {'ready'} if ready else BOOTSTRAP_FILES
+    if {p.name for p in directory.iterdir()} != expected:
+        raise ValueError('Unexpected or incomplete bootstrap files')
+    for name in expected:
+        info = (directory / name).lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid()
+                or info.st_mode & 0o022 or (name == 'ready' and info.st_size > 4096)):
+            raise ValueError('Unsafe bootstrap file')
+    disk = (directory / 'installer.raw').stat()
+    if (disk.st_size != 28 * 1024**3 or (directory / 'verify.sh').read_bytes() != GUEST.encode()
+            or (directory / 'install.service').read_bytes() != INSTALL_UNIT.encode()):
+        raise ValueError('Bootstrap disk or guest inputs differ')
+    return json.dumps([pin['sourceImage'], pin['sourceDigest'], pin['kernelRelease'],
+                       os.getenv('GITHUB_SHA'), os.getenv('GITHUB_RUN_ID'), os.getenv('GITHUB_RUN_ATTEMPT'),
+                       disk.st_dev, disk.st_ino, disk.st_ctime_ns])
+
+
+def bootstrap(directory, pin):
+    private_directory(directory.parent)
+    directory.mkdir(mode=0o700)
+    mask = os.umask(0o077)
+    try:
+        with timing('bootstrap'):
+            prepare(directory, pin)
+            identity = bootstrap_identity(directory, pin)
+            with (directory / 'ready').open('x') as stream:
+                stream.write(identity)
+    finally:
+        os.umask(mask)
+
+
+def take_bootstrap(directory, work, pin):
+    private_directory(directory.parent)
+    private_directory(directory)
+    if directory.parent.resolve() != work.parent or directory == work:
+        raise ValueError('Bootstrap requires a separate sibling directory')
+    expected = bootstrap_identity(directory, pin, ready=True)
+    if (directory / 'ready').read_text() != expected:
+        raise ValueError('Bootstrap changed after preparation')
+    check_bootstrap_inputs(directory, pin)
+    (directory / 'ready').unlink()
+    for name in BOOTSTRAP_FILES:
+        (directory / name).rename(work / name)
+    directory.rmdir()
 
 
 def verified(archive, receipt, cert):
@@ -181,6 +259,12 @@ def installed(work, phase, action, *, negative=False, media=(), update_manifest=
         if verifier is not None:
             extras['foundation-apparmor-verify'] = verifier
             command += ' ' + hashlib.sha256(verifier.encode()).hexdigest()
+        revision = os.getenv('FINITE_UKI_QA_REVISION')
+        if revision is not None:
+            if not re.fullmatch('[0-9a-f]{40}', revision) or revision != os.getenv('GITHUB_SHA'):
+                raise ValueError('UKI update marker differs from the checkout')
+            if not negative:
+                extras['finite-qa-revision'] = revision
         if update_manifest:
             extras['finite-uki-update-manifest'] = update_manifest
         if provider:
@@ -373,8 +457,9 @@ def qualify(args):
     if args.installer_trial and args.update_archive:
         raise ValueError('The upstream installer trial must run on a separate clean image')
     cert = args.certificate.resolve(strict=True)
-    base = verified(args.archive, args.receipt, cert)
-    update = verified(args.update_archive, args.update_receipt, cert) if args.update_archive else None
+    with timing('archives'):
+        base = verified(args.archive, args.receipt, cert)
+        update = verified(args.update_archive, args.update_receipt, cert) if args.update_archive else None
     if update and (base['manifest'] == update['manifest'] or base['root'] == update['root']):
         raise ValueError('The lifecycle test requires two distinct image roots')
     work = args.work_dir.resolve()
@@ -382,12 +467,21 @@ def qualify(args):
     print(f'VM evidence and temporary disks: {work}', flush=True)
     (work / 'candidate.oci.tar').symlink_to(args.archive.resolve(strict=True))
     pin = json.loads((REPO / 'sources/dakota-uki-verifier.json').read_text())
-    prepare(work, pin)
+    if args.bootstrap_dir:
+        with timing('handoff'):
+            take_bootstrap(args.bootstrap_dir, work, pin)
+    else:
+        with timing('bootstrap'):
+            prepare(work, pin)
+    # A new target for every lifecycle, including when the installer was built early.
+    sparse(work / 'target.raw', 40)
     run_install(work)
     (work / 'installer.raw').unlink()
-    make_firmware(work, args.vm_tools.resolve(strict=True), cert)
+    with timing('firmware'):
+        make_firmware(work, args.vm_tools.resolve(strict=True), cert)
     media = args.provisioning_kit or args.installer_trial
-    kit = ISO['provisioning_media'](media.resolve(strict=True), work) if media else []
+    with timing('media'):
+        kit = ISO['provisioning_media'](media.resolve(strict=True), work) if media else []
     if args.installer_trial:
         result = {'installer': installer_trial(work, base, kit)}
     else:
@@ -417,10 +511,17 @@ def qualify(args):
     print(f"Passed. Evidence in {work / 'qualification.json'}", flush=True)
 
 
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(parser, arguments):
+    if arguments[:1] == ['bootstrap']:
+        parser.add_argument('--work-dir', required=True, type=Path)
+        args = parser.parse_args(arguments[1:])
+        if os.geteuid() == 0:
+            raise ValueError('Run as an unprivileged KVM user with rootless Podman.')
+        bootstrap(args.work_dir, json.loads((REPO / 'sources/dakota-uki-verifier.json').read_text()))
+        return
     for name in ('archive', 'receipt', 'certificate', 'vm-tools', 'work-dir'):
         parser.add_argument('--' + name, required=True, type=Path)
+    parser.add_argument('--bootstrap-dir', type=Path, help='consume a private installer produced by bootstrap')
     media = parser.add_mutually_exclusive_group()
     media.add_argument('--installer-trial', type=Path, help='standalone upstream installer trial media')
     parser.add_argument('--provider', choices=('determinate', 'community'))
@@ -430,7 +531,12 @@ if __name__ == '__main__':
                         help='first provision before the switch (default) or only on the updated deployment')
     parser.add_argument('--update-archive', type=Path)
     parser.add_argument('--update-receipt', type=Path)
+    qualify(parser.parse_args(arguments))
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
     try:
-        qualify(parser.parse_args())
+        main(parser, sys.argv[1:])
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, str(error) + '\n')

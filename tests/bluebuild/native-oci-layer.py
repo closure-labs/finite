@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / 'scripts/bluebuild'))
 import native_oci as oci
 
 
-def fixture(path, corrupt=False, pax_headers=None):
+def fixture(path, corrupt=False, pax_headers=None, reference='candidate', outer_pax=None):
     data = io.BytesIO()
     with tarfile.open(fileobj=data, mode='w') as archive:
         member = tarfile.TarInfo('original')
@@ -34,13 +34,15 @@ def fixture(path, corrupt=False, pax_headers=None):
     manifest_desc = oci.descriptor(manifest, oci.MANIFEST)
     files = {'oci-layout': oci.encoded({'imageLayoutVersion': '1.0.0'}),
              'index.json': oci.encoded({'schemaVersion': 2, 'manifests': [{**manifest_desc,
-                                       'annotations': {'org.opencontainers.image.ref.name': 'candidate'}}]}),
+                                       'annotations': {'org.opencontainers.image.ref.name': reference}}]}),
              oci.blob_name(manifest_desc): manifest, oci.blob_name(config_desc): config,
              oci.blob_name(layer_desc): b'corrupt' if corrupt else layer}
     with tarfile.open(path, 'w') as archive:
         for name, content in files.items():
             member = tarfile.TarInfo(name)
             member.size = len(content)
+            if outer_pax and name.startswith('blobs/'):
+                member.pax_headers = dict(outer_pax)
             archive.addfile(member, io.BytesIO(content))
 
 
@@ -124,6 +126,97 @@ class NativeLayer(unittest.TestCase):
         for blob in (target / 'blobs/sha256').iterdir():
             self.assertEqual(blob.stat().st_uid, os.geteuid())
             self.assertEqual(hashlib.sha256(blob.read_bytes()).hexdigest(), blob.name)
+
+    def test_canonical_layout_matches_two_appends_and_reuses_source_blobs(self):
+        capability = bytes.fromhex('0100000200200000000000000000000000000000').decode('ascii')
+        fixture(self.source, reference='unsigned', pax_headers={'SCHILY.xattr.security.capability': capability},
+                outer_pax={'mtime': '123.456', 'comment': 'original metadata'})
+        original = self.source.read_bytes()
+        kernel = self.root / 'vmlinuz'
+        kernel.write_bytes(b'kernel')
+        files = [oci.File('kernel/version/vmlinuz', kernel), oci.File('usr/lib/modules/version/.wh.vmlinuz', b''),
+                 oci.File('usr/share/finite/qa-update', b'marker')]
+        parents = {'usr', 'usr/lib', 'usr/lib/modules', 'usr/lib/modules/version'}
+        uki = [oci.File('boot/EFI/Linux/version.efi', b'signed')]
+        unsigned, expected = self.root / 'unsigned.tar', self.root / 'expected.tar'
+        oci.append(self.source, unsigned, files, existing_directories=parents)
+        digest = oci.append(unsigned, expected, uki, existing_directories={'boot'})
+        reference = self.root / 'reference'
+        oci.extract_layout(unsigned, reference)
+
+        directory, actual = self.root / 'layout', self.root / 'actual.tar'
+        oci.extract_layout(self.source, directory)
+        original_blobs = {p: p.stat().st_ino for p in (directory / 'blobs/sha256').iterdir()}
+        canonical = oci.append_layout(self.source, directory, files, existing_directories=parents)
+        self.assertEqual(canonical.transport, f'oci:{directory}:candidate')
+        for p, inode in original_blobs.items():
+            self.assertEqual(p.stat().st_ino, inode)
+
+        def contents(root):
+            return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob('*') if p.is_file()}
+
+        self.assertEqual(contents(directory), contents(reference))
+        self.assertEqual(canonical.append(actual, uki, existing_directories={'boot'}), digest)
+        self.assertEqual(actual.read_bytes(), expected.read_bytes())
+        self.assertEqual(self.source.read_bytes(), original)
+        image = oci.Image(actual)
+        self.addCleanup(image.close)
+        self.assertEqual(image.index['manifests'][0]['annotations']['org.opencontainers.image.ref.name'], 'unsigned')
+        self.assertEqual(len(image.config['history']), 2)
+        self.assertEqual(len(image.config['rootfs']['diff_ids']), 3)
+
+    def test_duplicate_layer_reuses_blob_and_keeps_both_descriptors(self):
+        directory = self.root / 'layout'
+        oci.extract_layout(self.source, directory)
+        image = oci.Image(self.source)
+        self.addCleanup(image.close)
+        original = image.manifest['layers'][0]
+        path = directory / oci.blob_name(original)
+        inode = path.stat().st_ino
+        canonical = oci.append_layout(self.source, directory, [oci.File('original', b'root')])
+        self.assertEqual(path.stat().st_ino, inode)
+        self.assertEqual(canonical.manifest['layers'], [original, original])
+
+    def test_layout_rejects_changed_blobs_and_index_before_import(self):
+        for name in ('source', 'index.json', 'oci-layout'):
+            with self.subTest(member=name):
+                directory = self.root / name
+                oci.extract_layout(self.source, directory)
+                path = next((directory / 'blobs/sha256').iterdir()) if name == 'source' else directory / name
+                path.write_bytes(b'x' * path.stat().st_size)
+                with self.assertRaises(ValueError):
+                    oci.append_layout(self.source, directory, [oci.File('kernel/new', b'kernel')])
+
+    def test_mutated_or_linked_layout_cannot_publish_a_completed_image(self):
+        for name in ('source', 'added', 'linked', 'index'):
+            with self.subTest(member=name):
+                directory, out = self.root / name, self.root / 'sealed.tar'
+                oci.extract_layout(self.source, directory)
+                canonical = oci.append_layout(self.source, directory, [oci.File('kernel/new', b'kernel')])
+                path = directory / oci.blob_name(canonical.manifest['layers'][0 if name == 'source' else 1])
+                if name == 'index':
+                    path = directory / 'index.json'
+                if name == 'linked':
+                    other = path.rename(self.root / 'outside')
+                    path.symlink_to(other)
+                else:
+                    path.write_bytes(b'x' * path.stat().st_size)
+                with self.assertRaises(ValueError):
+                    canonical.append(out, [oci.File('boot/new', b'uki')])
+                self.assertFalse(out.exists())
+
+    def test_canonical_layout_and_completed_output_cannot_be_overwritten(self):
+        directory = self.root / 'layout'
+        oci.extract_layout(self.source, directory)
+        files = [oci.File('kernel/new', b'kernel')]
+        canonical = oci.append_layout(self.source, directory, files)
+        with self.assertRaises(ValueError):
+            oci.append_layout(self.source, directory, files)
+        original = self.source.read_bytes()
+        for out in (self.source, directory / 'new.tar'):
+            with self.assertRaises(ValueError):
+                canonical.append(out, files)
+        self.assertEqual(self.source.read_bytes(), original)
 
 
 if __name__ == '__main__':
