@@ -36,12 +36,26 @@ class HostedPreparation(unittest.TestCase):
                 echo "$PWD"
             fi
         }
-        openssl() { touch "$7"; }
+        openssl() { touch "$7"; finish certificate; }
+        modinfo() {
+            case "$2" in
+                name) echo intel_cvs ;;
+                sig_hashalgo) echo sha512 ;;
+                signer) echo 'Finite IPU7 camera 1234' ;;
+                *) return 93 ;;
+            esac
+        }
         find() {
-            # Cleanup must also drain workers on a foreground error.
-            [[ ! -f kit.started || -f kit.finished ]]
-            [[ ! -f fetch-update.started || -f fetch-update.finished ]]
-            [[ ! -f scan.started || -f scan.finished ]]
+            if [[ $1 == "$work/camera-root" ]]; then
+                # Verification must be able to run through the private build.
+                [[ -f library.finished && ! -f update.finished ]]
+                meet release-root update
+            else
+                # Final cleanup must drain workers even on a foreground error.
+                [[ ! -f kit.started || -f kit.finished ]]
+                [[ ! -f fetch-update.started || -f fetch-update.finished ]]
+                [[ ! -f update.started || -f update.finished ]]
+            fi
             command find "$@"
         }
         meet() {
@@ -58,16 +72,24 @@ class HostedPreparation(unittest.TestCase):
         }
         bash() {
             case "$1" in
-                */prepare-kit.sh) meet kit fetch-base; mkdir "$2"; finish kit ;;
+                */prepare-kit.sh) meet kit fetch-base; mkdir -p "$2/xps9350-webcam"; finish kit ;;
                 */upstream.sh)
                     [[ -f importer.finished && ! -e $4 ]]
                     if [[ $2 == base ]]; then meet fetch-base kit; else meet fetch-update base; fi
                     echo "$2" > "$4"
                     finish "fetch-$2" ;;
-                */build-camera.sh)
-                    [[ $2 == --verified-root && -f $3/from-base && -f scan.finished && -f update.finished ]]
-                    finish camera ;;
-                */build-dakota-iso.sh) [[ ! -e $work/camera-root ]]; finish iso ;;
+                */ci-kernel.sh)
+                    [[ -f $2/from-base && -f base.finished && -f scan.finished ]]
+                    [[ $3 == "$work/camera-build" && $(stat -c %a "$3") == 700 ]]
+                    touch "$3/intel_cvs.ko" "$3/sign-file"
+                    finish kernel ;;
+                */ci-libcamera.sh)
+                    [[ -f $2/from-base && -f $3/intel_cvs.ko && -f kernel.finished ]]
+                    touch "$3/libcamera.so.0.8"
+                    finish library ;;
+                */build-dakota-iso.sh)
+                    [[ ! -e $work/camera-root && ! -e $work/camera-build && -f signed-test.finished ]]
+                    finish iso ;;
                 *) return 91 ;;
             esac
         }
@@ -85,6 +107,9 @@ class HostedPreparation(unittest.TestCase):
                     else
                         [[ $# == 11 && -f base.finished && -f fetch-update.finished ]]
                         meet update scan
+                        if [[ $FAIL != scan && $FAIL != kernel && $FAIL != library ]]; then
+                            meet update release-root
+                        fi
                     fi
                     echo '{}' > "$7"
                     echo certificate > "$9"
@@ -94,7 +119,20 @@ class HostedPreparation(unittest.TestCase):
                     [[ -f base.finished && $(<"$4") == base ]]
                     meet scan update
                     finish scan ;;
-                -IB) finish webcam ;;
+                -IB)
+                    case "$2" in
+                        */camera-signing.py)
+                            [[ $3 == sign && $4 == "$work/camera-build" && ! -e $work/camera-root ]]
+                            [[ -f update.finished && -f certificate.finished && -f library.finished ]]
+                            touch "$4/finite-ipu7.der"
+                            finish camera ;;
+                        */webcam-signing.py)
+                            [[ -f camera.finished && -f $3/intel_cvs.ko && -f $3/finite-ipu7.der ]]
+                            [[ -f $3/libcamera.so.0.8 && ! -e $3/sign-file ]]
+                            finish signed-test ;;
+                        */webcam-kernel.py|*/webcam-mok.py) finish webcam ;;
+                        *) return 94 ;;
+                    esac ;;
                 */prepared-inputs.py) [[ $2 == seal ]]; touch "$3/prepared-inputs.json"; finish seal ;;
                 *) return 92 ;;
             esac
@@ -102,9 +140,46 @@ class HostedPreparation(unittest.TestCase):
         source "$1" prepare
     """
 
+    def test_standalone_camera_build_still_signs_and_installs_only_kit_outputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            image = root / "base.tar"
+            image.touch()
+            tree = root / "base"
+            tree.mkdir()
+            driver = ROOT / "scripts/dakota/xps9350-webcam/build-camera.sh"
+            shutil.copyfile(driver, root / "build-camera.sh")
+            (root / "ci-kernel.sh").write_text('touch "$2/intel_cvs.ko" "$2/sign-file"')
+            (root / "ci-libcamera.sh").write_text('touch "$2/libcamera.so.0.8"')
+            (root / "camera-signing.py").write_text(
+                "from pathlib import Path\nimport sys\n"
+                "assert sys.argv[1] == 'sign'\n"
+                "stage = Path(sys.argv[2])\n"
+                "assert (stage/'sign-file').is_file() and (stage/'libcamera.so.0.8').is_file()\n"
+                "(stage/'finite-ipu7.der').touch()\n")
+            command = """
+                modinfo() {
+                    case "$2" in
+                        name) echo intel_cvs ;;
+                        sig_hashalgo) echo sha512 ;;
+                        signer) echo 'Finite IPU7 camera 1234' ;;
+                    esac
+                }
+                export -f modinfo
+                bash build-camera.sh "$@"
+            """
+            for args in ((image,), ("--verified-root", tree)):
+                kit = root / f"kit-{len(args)}"
+                kit.mkdir()
+                result = subprocess.run(["bash", "-c", command, "test", *args, kit], cwd=root,
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual({file.name for file in kit.iterdir()},
+                                 {"intel_cvs.ko", "libcamera.so.0.8", "finite-ipu7.der"})
+
     def test_overlaps_only_independent_work_and_checks_each_exit(self):
         for failure in ("", "importer", "kit", "foundation", "fetch-base", "base", "fetch-update", "update",
-                        "scan", "mismatch", "camera"):
+                        "scan", "mismatch", "kernel", "library", "camera", "signed-test"):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 env = dict(os.environ | CONTEXT, RUNNER_TEMP=directory, GITHUB_OUTPUT=str(root / "outputs"),
@@ -115,8 +190,13 @@ class HostedPreparation(unittest.TestCase):
                 expected = {"": 0, "mismatch": 1}.get(failure, 17)
                 self.assertEqual(result.returncode, expected, result.stderr)
                 self.assertFalse(list(root.glob("finite-dakota.*")))
-                for stage in ("webcam", "camera", "iso", "seal"):
-                    ran = not failure or (failure == "camera" and stage in ("webcam", "camera"))
+                unsigned = failure in ("", "update", "mismatch", "kernel", "library", "camera", "signed-test")
+                signed = failure in ("", "camera", "signed-test")
+                for stage, ran in (("webcam", unsigned), ("kernel", unsigned),
+                                   ("library", unsigned and failure != "kernel"),
+                                   ("certificate", signed), ("camera", signed),
+                                   ("signed-test", signed and failure != "camera"),
+                                   ("iso", not failure), ("seal", not failure)):
                     self.assertEqual((root / f"{stage}.finished").exists(), ran, stage)
                 self.assertEqual((root / "finite-dakota-prepared").exists(), not failure)
                 self.assertEqual((root / "kit.finished").exists(), failure != "importer")

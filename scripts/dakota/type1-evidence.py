@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify the Dakota boot artifacts and import the final Type #1 OCI archive."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import vendor_oci as oci
+import native_oci
 import host_importer
 import native_layer
 import branding
@@ -65,6 +67,35 @@ def keep_camera_root(rootfs, scratch):
     rootfs.rename(destination)
 
 
+def unpack_after_import(work, variant):
+    """Only the completed OCI layout feeds unpack. The import repo is disposable."""
+    rootfs = work / "bundle/rootfs"
+    rootfs.parent.mkdir(mode=0o700)
+
+    def discard_repo():
+        started = time.monotonic()
+        shutil.rmtree(work / "repo")
+        print(f"Finite Type 1 timing {variant}-repo-cleanup {time.monotonic() - started:.3f}s", flush=True)
+
+    def unpack():
+        started = time.monotonic()
+        subprocess.run(["umoci", "raw", "unpack", "--rootless", "--image", f"{work / 'oci'}:candidate",
+                        rootfs], check=True)
+        print(f"Finite Type 1 timing {variant}-unpack {time.monotonic() - started:.3f}s", flush=True)
+
+    if native_oci.can_overlap(work):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            cleanup = pool.submit(discard_repo)
+            try:
+                unpack()
+            finally:
+                cleanup.result()
+    else:
+        discard_repo()
+        unpack()
+    return rootfs
+
+
 def verify(archive, receipt, certificate, scratch, variant, *, retain_camera_root=False):
     if retain_camera_root and variant != "base":
         raise ValueError("Only the verified base can supply the camera root")
@@ -83,16 +114,7 @@ def verify(archive, receipt, certificate, scratch, variant, *, retain_camera_roo
                                          text=True).strip()
         if not re.fullmatch(r"[0-9a-f]{128}", digest):
             raise ValueError("Unexpected Dakota bootable-root digest")
-        shutil.rmtree(work / "repo")
-
-        # Only the filesystem is consumed. Repacking and runtime bundle
-        # metadata are unnecessary for the boot inputs and camera checks.
-        started = time.monotonic()
-        rootfs = work / "bundle/rootfs"
-        rootfs.parent.mkdir(mode=0o700)
-        subprocess.run(["umoci", "raw", "unpack", "--rootless", "--image", f"{work / 'oci'}:candidate",
-                        rootfs], check=True)
-        print(f"Finite Type 1 timing {variant}-unpack {time.monotonic() - started:.3f}s", flush=True)
+        rootfs = unpack_after_import(work, variant)
         kernel, initrd, loader, fwupd, der = boot_inputs(rootfs)
         check_fwupd_shim(rootfs)
         branding.check_root(rootfs, selected)
