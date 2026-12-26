@@ -90,6 +90,49 @@ class KernelArguments(unittest.TestCase):
 
 
 class DakotaProfile(unittest.TestCase):
+    def test_validation_unpack_requires_a_fresh_private_root_and_checks_umoci(self):
+        module = sealer.dakota
+        with tempfile.TemporaryDirectory() as directory, patch.object(module.subprocess, 'run') as run:
+            work = Path(directory)
+            module.unpack_validation_root(work)
+            self.assertEqual((work / 'bundle').stat().st_mode & 0o777, 0o700)
+            run.assert_called_once_with(['umoci', 'raw', 'unpack', '--rootless', '--image',
+                                        f'{work / "oci"}:candidate', work / 'bundle/rootfs'], check=True)
+            with self.assertRaises(FileExistsError):
+                module.unpack_validation_root(work)
+            self.assertEqual(run.call_count, 1)
+
+    def test_only_the_successor_may_have_the_exact_revision_in_a_regular_marker(self):
+        module = sealer.dakota
+        revision = 'e' * 40
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            marker = root / module.UPDATE_MARKER
+            marker.parent.mkdir(parents=True)
+            module.check_update_marker(root)
+            with self.assertRaises(ValueError):
+                module.check_update_marker(root, revision)
+            marker.write_text(revision + '\n')
+            module.check_update_marker(root, revision)
+            with self.assertRaises(ValueError):
+                module.check_update_marker(root)
+            for value in (revision, revision + '\n\n', 'f' * 40 + '\n'):
+                marker.write_text(value)
+                with self.assertRaises(ValueError):
+                    module.check_update_marker(root, revision)
+            marker.unlink()
+            marker.symlink_to(root / 'target')
+            with self.assertRaises(ValueError):
+                module.check_update_marker(root)
+            (root / 'target').write_text(revision + '\n')
+            with self.assertRaises(ValueError):
+                module.check_update_marker(root, revision)
+            marker.unlink()
+            marker.parent.rename(root / 'redirect')
+            marker.parent.symlink_to(root / 'redirect')
+            with self.assertRaises(ValueError):
+                module.check_update_marker(root)
+
     def test_dakota_importer_and_labels_match_the_specific_upstream(self):
         module = sealer.dakota
         pin = module.verifier_pin(module.PROFILE)

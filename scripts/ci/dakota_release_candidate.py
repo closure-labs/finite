@@ -280,6 +280,24 @@ def verify_producer(client, run_id, attempt, pull_request, main_sha):
     return (origin, pins, *verify_package(client, origin, run))
 
 
+def prepared_image(client, origin, jobs, artifacts, window):
+    # A package retry can reuse an earlier preparation. Stop at the most
+    # recent one, even if it failed or its original ISO has expired.
+    name = 'Prepare shared Nix validation inputs'
+    for attempt in range(origin.attempt, 0, -1):
+        if attempt != origin.attempt:
+            jobs = inventory(client, f'actions/runs/{origin.run}/attempts/{attempt}/jobs', 'jobs')
+        if any(row.get('name') == name for row in jobs):
+            prep = native_job(jobs, name, origin.run, attempt, origin.revision)
+            metadata = step_window(prep, 'Retain prepared Dakota validation inputs')
+            image = step_window(prep, 'Retain the prepared Dakota ISO')
+            checked = step_window(prep, 'Check the raw upload against the sealed image')
+            require(window[0] <= stamp(prep['started_at']) and metadata[1] <= image[0] and image[1] <= checked[0]
+                    and stamp(prep['completed_at']) <= window[1], 'Dakota prepared ISO upload timing differs')
+            return native_artifact(artifacts, origin, f'finite-{origin.run}-{attempt}.iso', image, MAX_PILOT)
+    raise ValueError('Missing Dakota preparation for the packaged ISO')
+
+
 def verify_package(client, origin, run):
     """Check successful packaging and all required uploads without downloading the ISO."""
     run_id, attempt, revision = origin.run, origin.attempt, origin.revision
@@ -291,18 +309,17 @@ def verify_package(client, origin, run):
     qualified = step_window(package, 'Bind the four provider receipts to the prepared kit')
     evidence = step_window(package, 'Retain qualification evidence')
     pilot = step_window(package, 'Retain the installer metadata')
-    image = step_window(package, 'Retain the complete qualified ISO')
     verified = step_window(package, 'Verify and link the complete qualified ISO')
     window = stamp(run.get('created_at')), stamp(package['started_at'])
     require(window[0] <= window[1] <= restored[0] <= restored[1] <= receipts[0] <= receipts[1]
             <= qualified[0] <= qualified[1] <= evidence[0] <= evidence[1] <= pilot[0] <= pilot[1]
-            <= image[0] <= image[1] <= verified[0] <= verified[1] <= stamp(run.get('updated_at')),
+            <= verified[0] <= verified[1] <= stamp(run.get('updated_at')),
             'Dakota upload and successful qualification order differs')
     artifacts = inventory(client, f'actions/runs/{run_id}/artifacts', 'artifacts')
     return ((window, artifacts),
             native_artifact(artifacts, origin, f'finite-physical-pilot-{run_id}-{attempt}', pilot, MAX_METADATA),
             native_artifact(artifacts, origin, f'finite-qualification-{run_id}-{attempt}', evidence, MAX_EVIDENCE),
-            native_artifact(artifacts, origin, f'finite-{run_id}-{attempt}.iso', image, MAX_PILOT))
+            prepared_image(client, origin, jobs, artifacts, window))
 
 
 def verify_qualifiers(client, origin, context, prep_attempt, qualification, *, security_inputs=None):
@@ -583,7 +600,8 @@ def verify_evidence(client, origin, context, qualification, image, pin, foundati
     # The single-file Actions download uses archive: false. GitHub's digest
     # must cover the same raw bytes the publisher independently streams below.
     expected = checkpoint['pilot/iso/dakota-live.iso']
-    require(image['digest'] == 'sha256:' + expected['sha256'] and image['size_in_bytes'] == expected['bytes'],
+    require(image.get('name') == f'finite-{origin.run}-{prep_attempt}.iso'
+            and image['digest'] == 'sha256:' + expected['sha256'] and image['size_in_bytes'] == expected['bytes'],
             'Complete Dakota ISO download differs from the prepared ISO')
     combined = object_json(evidence['dakota-iso-qualification.json'])
     providers.validate(combined, object_json(evidence['prepared-inputs.json']), origin.attempt,

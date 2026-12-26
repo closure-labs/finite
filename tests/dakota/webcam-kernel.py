@@ -2,6 +2,7 @@
 import contextlib
 import hashlib
 import io
+import json
 from pathlib import Path
 import runpy
 import struct
@@ -13,6 +14,86 @@ from unittest.mock import Mock
 
 DRIVER = Path(__file__).resolve().parents[2] / 'scripts/dakota/xps9350-webcam'
 EXPORTS = runpy.run_path(str(DRIVER / 'ci-kernel-exports.py'))
+
+
+class CameraInputs(unittest.TestCase):
+    def setUp(self):
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.root = self.work / 'root'
+        pin = json.loads((DRIVER.parents[2] / 'sources/dakota-uki-verifier.json').read_bytes())
+        self.modules = self.root / 'usr/lib/modules' / pin['kernelRelease']
+        for name in ('config', 'vmlinuz', 'kernel/drivers/media/pci/intel/ipu-bridge.ko.zst'):
+            source = self.modules / name
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_text(source.name)
+        for name in ('intel_cvs.ko', 'sign-file', 'libcamera.so.0.8'):
+            (self.work / name).touch()
+
+    def build(self, stage, image):
+        command = """
+            nix() {
+                if [[ $* == *ci-kernel.nix* ]]; then
+                    for name in config vmlinuz ipu-bridge.ko.zst; do
+                        [[ $(<"$work/$name") == "$name" ]] || return 1
+                    done
+                fi
+                echo "$PWD"
+            }
+            podman() {
+                echo "$@" >> calls
+                case "$1" in
+                    pull|create) printf '%064d\\n' 1 ;;
+                    cp) cp "root${2#*:}" "$3" ;;
+                    rm) : ;;
+                    run)
+                        if [[ $* == *'exec /usr/bin/cat '* ]]; then
+                            echo stock
+                        else
+                            cmp - "$here/ci-libcamera-check.sh"
+                        fi ;;
+                    *) return 1 ;;
+                esac
+            }
+            source "$1" "$2" out
+        """
+        return subprocess.run(['bash', '-c', command, 'test', DRIVER / stage, image],
+                              cwd=self.work, timeout=10, text=True, capture_output=True)
+
+    def test_root_and_local_archive_run_the_same_isolated_library_check(self):
+        archive = self.work / 'base.tar'
+        archive.touch()
+        calls = self.work / 'calls'
+        for image in (self.root, archive):
+            calls.write_text('')
+            for stage in ('ci-kernel.sh', 'ci-libcamera.sh'):
+                result = self.build(stage, image)
+                self.assertEqual(result.returncode, 0, result.stderr)
+            log = calls.read_text().splitlines()
+            run, = [line for line in log if line.startswith('run ') and line.endswith('-s -- /candidate')]
+            self.assertTrue({'--network=none', '--http-proxy=false', '--read-only', '--cap-drop=all',
+                             '--security-opt=no-new-privileges'} <= set(run.split()))
+            self.assertIn(':/candidate:ro ', run)
+            if image == self.root:
+                self.assertTrue(all(line.startswith('run ') for line in log))
+                self.assertIn(f'--rootfs {image} /usr/bin/bash', run)
+            else:
+                self.assertIn(f'pull --quiet oci-archive:{image}', log)
+                self.assertIn('--pull=never', run)
+
+    def test_rejects_linked_roots_and_kernel_inputs(self):
+        alias = self.work / 'alias'
+        alias.symlink_to(self.root)
+        for stage in ('ci-kernel.sh', 'ci-libcamera.sh'):
+            self.assertNotEqual(self.build(stage, alias).returncode, 0)
+        for name in ('config', 'kernel'):
+            source = self.modules / name
+            target = self.work / name
+            source.rename(target)
+            source.symlink_to(target)
+            self.assertNotEqual(self.build('ci-kernel.sh', self.root).returncode, 0)
+            source.unlink()
+            target.rename(source)
+        self.assertFalse((self.work / 'calls').exists())
 
 
 class Section(dict):

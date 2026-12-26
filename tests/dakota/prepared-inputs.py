@@ -28,11 +28,19 @@ class HostedPreparation(unittest.TestCase):
     # before proceeding, so serial execution fails without timing the build.
     command = """
         git() { echo "$GITHUB_SHA"; }
-        nix() { echo "$PWD"; }
+        nix() {
+            if [[ $* == *scripts/dakota/home-tools.nix* ]]; then
+                [[ -f kit.finished && $* == *"--out-link $work/foundation-home-tools"* ]]
+                finish foundation
+            else
+                echo "$PWD"
+            fi
+        }
         openssl() { touch "$7"; }
         find() {
             # Cleanup must also drain workers on a foreground error.
             [[ ! -f kit.started || -f kit.finished ]]
+            [[ ! -f fetch-update.started || -f fetch-update.finished ]]
             [[ ! -f scan.started || -f scan.finished ]]
             command find "$@"
         }
@@ -52,12 +60,14 @@ class HostedPreparation(unittest.TestCase):
             case "$1" in
                 */prepare-kit.sh) meet kit fetch-base; mkdir "$2"; finish kit ;;
                 */upstream.sh)
-                    [[ -f importer.finished ]]
-                    if [[ $2 == base ]]; then meet fetch-base kit; else meet fetch-update scan; fi
+                    [[ -f importer.finished && ! -e $4 ]]
+                    if [[ $2 == base ]]; then meet fetch-base kit; else meet fetch-update base; fi
                     echo "$2" > "$4"
                     finish "fetch-$2" ;;
-                */build-camera.sh) finish camera ;;
-                */build-dakota-iso.sh) finish iso ;;
+                */build-camera.sh)
+                    [[ $2 == --verified-root && -f $3/from-base && -f scan.finished && -f update.finished ]]
+                    finish camera ;;
+                */build-dakota-iso.sh) [[ ! -e $work/camera-root ]]; finish iso ;;
                 *) return 91 ;;
             esac
         }
@@ -66,14 +76,23 @@ class HostedPreparation(unittest.TestCase):
                 */host_importer.py) finish importer ;;
                 */native_layer.py) cp "$5" "$7" ;;
                 */type1-evidence.py)
-                    [[ $(<"$5") == "$3" ]]
+                    [[ -f foundation.finished && $(<"$5") == "$3" ]]
+                    if [[ $3 == base ]]; then
+                        meet base fetch-update
+                        [[ ${12} == --retain-camera-root ]]
+                        mkdir "${11}/camera-root"
+                        touch "${11}/camera-root/from-base"
+                    else
+                        [[ $# == 11 && -f base.finished && -f fetch-update.finished ]]
+                        meet update scan
+                    fi
                     echo '{}' > "$7"
                     echo certificate > "$9"
                     if [[ $FAIL == mismatch && $3 == update ]]; then echo changed > "$9"; fi
                     finish "$3" ;;
                 */dakota_security.py)
                     [[ -f base.finished && $(<"$4") == base ]]
-                    meet scan fetch-update
+                    meet scan update
                     finish scan ;;
                 -IB) finish webcam ;;
                 */prepared-inputs.py) [[ $2 == seal ]]; touch "$3/prepared-inputs.json"; finish seal ;;
@@ -84,7 +103,8 @@ class HostedPreparation(unittest.TestCase):
     """
 
     def test_overlaps_only_independent_work_and_checks_each_exit(self):
-        for failure in ("", "importer", "kit", "fetch-base", "base", "fetch-update", "update", "scan", "mismatch"):
+        for failure in ("", "importer", "kit", "foundation", "fetch-base", "base", "fetch-update", "update",
+                        "scan", "mismatch", "camera"):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 env = dict(os.environ | CONTEXT, RUNNER_TEMP=directory, GITHUB_OUTPUT=str(root / "outputs"),
@@ -96,18 +116,19 @@ class HostedPreparation(unittest.TestCase):
                 self.assertEqual(result.returncode, expected, result.stderr)
                 self.assertFalse(list(root.glob("finite-dakota.*")))
                 for stage in ("webcam", "camera", "iso", "seal"):
-                    self.assertEqual((root / f"{stage}.finished").exists(), not failure, stage)
+                    ran = not failure or (failure == "camera" and stage in ("webcam", "camera"))
+                    self.assertEqual((root / f"{stage}.finished").exists(), ran, stage)
                 self.assertEqual((root / "finite-dakota-prepared").exists(), not failure)
                 self.assertEqual((root / "kit.finished").exists(), failure != "importer")
                 self.assertEqual((root / "scan.finished").exists(),
-                                 failure not in ("importer", "kit", "fetch-base", "base"))
+                                 failure not in ("importer", "kit", "foundation", "fetch-base", "base", "fetch-update"))
 
 
 class PreparedInputs(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name) / "finite-dakota-prepared"
         for name in CHECKPOINT["FILES"]:
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -216,13 +237,28 @@ class PreparedInputs(unittest.TestCase):
         CHECKPOINT["verify"](self.root, context, attempt, self.receipt_sha256, "stock")
 
     def test_workflow_distributes_only_authenticated_inputs_for_each_job(self):
+        # Small but real OCI tar members, including one repeated layer.
+        for name, receipt in (("base.oci.tar", "pilot/integrity.json"),
+                              ("update.oci.tar", "iso-update-integrity.json")):
+            StockArchives.archive(self.root / name, [b"shared" * 1024, name.encode()])
+            info = json.loads((self.root / receipt).read_bytes())
+            self.write_json(receipt, dict(info, archiveSha256=sha256(self.root / name)))
+        media = "pilot/iso/iso-integrity.json"
+        info = json.loads((self.root / media).read_bytes())
+        self.write_json(media, dict(info, type1IntegritySha256=sha256(self.root / "pilot/integrity.json")))
         CHECKPOINT["seal"](self.root, CONTEXT)
         workflow = yaml.safe_load((ROOT / ".github/workflows/dakota-pilot.yml").read_text())["jobs"]
         prepare = workflow["prepare"]
         uploads = {step["id"]: step["with"] for step in prepare["steps"]
                    if "id" in step and "actions/upload-artifact@" in step.get("uses", "")}
+        original = sha256(self.root / CHECKPOINT["ISO"])
         env = dict(os.environ | CONTEXT, FINITE_DAKOTA_PREPARED_ATTEMPT="2", GITHUB_RUN_ATTEMPT="3",
+                   FINITE_DAKOTA_ISO_SHA256=original,
                    FINITE_DAKOTA_PREPARED_RECEIPT_SHA256=sha256(self.root / CHECKPOINT["RECEIPT"]))
+        pack, = [step["run"] for step in prepare["steps"] if "prepared-inputs.py pack" in step.get("run", "")]
+        subprocess.run(["bash", "-ec", pack], cwd=ROOT,
+                       env=dict(os.environ | CONTEXT, RUNNER_TEMP=str(self.root.parent)), check=True)
+        self.assertFalse((self.root / CHECKPOINT["ISO"]).exists())
         for role in ("stock", "uki", "package"):
             with self.subTest(role=role), tempfile.TemporaryDirectory() as directory:
                 folder = Path(directory)
@@ -232,24 +268,48 @@ class PreparedInputs(unittest.TestCase):
                 for reference in download["artifact-ids"].split(","):
                     key = reference.removeprefix("${{ needs.prepare.outputs.").removesuffix(" }}")
                     upload = uploads[prepare["outputs"][key].split(".")[1]]
+                    if key == "iso-id":
+                        self.assertEqual(role, "stock")
+                        self.assertIs(upload["archive"], False)
+                        self.assertEqual(upload["retention-days"], 7)
+                        path = upload["path"].replace("${{ runner.temp }}", str(self.root.parent))
+                        path = path.replace("${{ github.run_id }}", "42").replace("${{ github.run_attempt }}", "2")
+                        shutil.copyfile(path, folder / Path(path).name)
+                        continue
                     self.assertEqual(upload["retention-days"], 3)
                     for pattern in upload["path"].splitlines():
                         for source in self.root.glob(pattern.removeprefix("${{ runner.temp }}/finite-dakota-prepared/")):
                             dest = folder / source.relative_to(self.root)
                             (shutil.copytree if source.is_dir() else shutil.copyfile)(source, dest)
                 command = [sys.executable, ROOT / "scripts/dakota/prepared-inputs.py", "verify-" + role, folder]
+                if role == "stock":
+                    raw = folder / "finite-42-2.iso"
+                    self.assertEqual(sha256(raw), original)
+                    self.assertTrue((folder / "update.oci.delta").is_file())
+                    self.assertFalse((folder / "update.oci.tar").exists())
+                    raw.rename(folder / "finite-42-3.iso")
+                    self.assertNotEqual(subprocess.run(command, env=env, capture_output=True).returncode, 0)
+                    (folder / "finite-42-3.iso").rename(raw)
+                if role == "package":
+                    for bad in ("", "a" * 64):
+                        invalid = dict(env, FINITE_DAKOTA_ISO_SHA256=bad)
+                        self.assertNotEqual(subprocess.run(command, env=invalid, capture_output=True).returncode, 0)
                 result = subprocess.run(command, env=env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 kit = folder / CHECKPOINT["KIT"]
-                image = folder / "pilot/iso/dakota-live.iso"
+                image = folder / CHECKPOINT["ISO"]
                 self.assertEqual(kit.exists(), role == "uki")
-                self.assertEqual(image.exists(), role != "uki")
+                self.assertEqual(image.exists(), role == "stock")
                 self.assertEqual(bool(list(folder.glob("*.oci.tar"))), role == "stock")
                 if role == "uki":
                     self.assertEqual(result.stdout.strip(), sha256(kit))
-                target = kit if role == "uki" else image
+                if role == "stock":
+                    self.assertEqual(sha256(folder / "update.oci.tar"), sha256(self.root / "update.oci.tar"))
+                    self.assertEqual(sha256(image), original)
+                target = {"uki": kit, "stock": image, "package": folder / media}[role]
                 target.write_bytes(b"modified")
-                self.assertNotEqual(subprocess.run(command, env=env, capture_output=True).returncode, 0)
+                with self.assertRaisesRegex(ValueError, "differs"):
+                    CHECKPOINT["verify"](folder, env, "2", env["FINITE_DAKOTA_PREPARED_RECEIPT_SHA256"], role)
 
     def test_records_exact_validation_inputs(self):
         self.seal()
@@ -312,6 +372,89 @@ class PreparedInputs(unittest.TestCase):
         certificate.symlink_to("pilot.cer")
         with self.assertRaisesRegex(ValueError, "Unexpected member"):
             self.verify()
+
+
+class StockArchives(unittest.TestCase):
+    transport = CHECKPOINT["stock_archives"]
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.base = self.root / "base.oci.tar"
+        self.update = self.root / "update.oci.tar"
+        self.delta = self.root / "update.oci.delta"
+
+    @staticmethod
+    def archive(path, contents):
+        import io
+        import tarfile
+        with tarfile.open(path, "w") as tar:
+            for index, data in enumerate(contents):
+                member = tarfile.TarInfo("blobs/sha256/" + hashlib.sha256(data).hexdigest())
+                member.size, member.mtime = len(data), index
+                tar.addfile(member, io.BytesIO(data))
+
+    def test_round_trip_preserves_headers_padding_and_reordered_blobs(self):
+        a, b = b"a" * 4097, b"b" * (1024**2 + 7)
+        self.archive(self.base, [a, b])
+        for shared in ([], [b, a]):
+            with self.subTest(blobs=len(shared)):
+                self.archive(self.update, [b"unique", *shared, b"tail"])
+                original = self.update.read_bytes()
+                self.transport.pack(self.root)
+                self.assertEqual(self.update.read_bytes(), original)
+                overhead = self.transport.HEADER.size + len(shared) * self.transport.RANGE.size
+                self.assertEqual(self.delta.stat().st_size, len(original) + overhead - sum(map(len, shared)))
+                self.update.unlink()
+                self.transport.restore(self.root)
+                self.assertEqual(self.update.read_bytes(), original)
+                self.assertFalse(self.delta.exists())
+
+    def test_rejects_bad_header_ranges_and_literal_lengths_without_publishing(self):
+        t = self.transport
+        self.base.write_bytes(b"abcdefgh")
+        header = t.HEADER.pack(t.MAGIC, 8, 8, 0)
+        cases = [header[:-1], header + b"short", header + b"too much!", b"X" + header[1:] + bytes(8),
+                 t.HEADER.pack(t.MAGIC, 7, 8, 0) + bytes(8), t.HEADER.pack(t.MAGIC, 8, t.MAX_PILOT + 1, 0),
+                 t.HEADER.pack(t.MAGIC, 8, 8, t.MAX_RANGES + 1), t.HEADER.pack(t.MAGIC, 8, 8, 1)]
+        for spans in ([(0, 0, 0)], [(0, 7, 2)], [(7, 0, 2)], [(2, 0, 3), (4, 3, 2)],
+                      [(0, 2, 3), (3, 4, 2)], [(4, 0, 2), (0, 2, 2)]):
+            cases.append(t.HEADER.pack(t.MAGIC, 8, 8, len(spans)) + b"".join(t.RANGE.pack(*s) for s in spans)
+                         + bytes(8 - sum(s[2] for s in spans)))
+        for index, data in enumerate(cases):
+            with self.subTest(case=index):
+                self.delta.write_bytes(data)
+                with self.assertRaises(ValueError):
+                    t.restore(self.root)
+                self.assertEqual(self.delta.read_bytes(), data)
+                self.assertFalse(self.update.exists())
+
+    def test_refuses_existing_outputs_links_and_oversized_inputs(self):
+        self.archive(self.base, [b"a"])
+        self.archive(self.update, [b"b"])
+        self.transport.pack(self.root)
+        for operation in (self.transport.pack, self.transport.restore):
+            with self.assertRaises(FileExistsError):
+                operation(self.root)
+        self.assertTrue(self.delta.exists())
+        self.update.unlink()
+        self.update.symlink_to(self.base)
+        with self.assertRaises(FileExistsError):
+            self.transport.restore(self.root)
+        self.update.unlink()
+        self.base.unlink()
+        self.base.symlink_to(self.delta)
+        with self.assertRaises(OSError):
+            self.transport.restore(self.root)
+        self.base.unlink()
+        self.base.hardlink_to(self.delta)
+        with self.assertRaisesRegex(ValueError, "regular"):
+            self.transport.restore(self.root)
+        self.base.unlink()
+        self.base.write_bytes(b"a")
+        with self.delta.open("wb") as stream:
+            stream.truncate(self.transport.MAX_PILOT + 1)
+        with self.assertRaisesRegex(ValueError, "bounded"):
+            self.transport.restore(self.root)
 
 
 if __name__ == "__main__":

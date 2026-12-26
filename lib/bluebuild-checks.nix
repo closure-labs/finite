@@ -157,6 +157,7 @@ in {
     python3 tests/ci/dakota-release-attestation.py
     python3 tests/dakota/package-qualification.py
     python3 tests/dakota/uki-providers.py
+    python3 tests/dakota/uki-bootstrap.py
     python3 tests/dakota/determinate-stable.py
     python3 tests/dakota/determinate-activate.py
     python3 tests/dakota/determinate-upgrade.py

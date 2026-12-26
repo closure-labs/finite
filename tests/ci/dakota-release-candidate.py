@@ -156,13 +156,15 @@ class DakotaCandidate(unittest.TestCase):
         self.pins, self.pilot, self.evidence = fixture(image=candidate.FINITE_IMAGE)
         self.client = Mock()
 
-    def stage(self, corrupt_archive=False, image=ISO_BYTES, *, verify_only=False):
+    def stage(self, corrupt_archive=False, image=ISO_BYTES, *, verify_only=False, attempt=1, **image_fields):
+        origin = replace(ORIGIN, attempt=attempt)
         metadata = dict(self.pilot)
         raw_image = metadata.pop('iso/dakota-live.iso')
         raw = {1: zip_bytes(metadata), 2: zip_bytes(self.evidence)}
         artifacts = [{'id': i, 'size_in_bytes': len(data), 'digest': 'sha256:' + candidate.descriptor(data)['sha256']}
                      for i, data in raw.items()]
-        artifacts.append({'id': 3, 'size_in_bytes': len(image), 'digest': 'sha256:' + candidate.descriptor(image)['sha256']})
+        artifacts.append({'id': 3, 'name': f'finite-{ORIGIN.run}-{ORIGIN.attempt}.iso', 'size_in_bytes': len(image),
+                          'digest': 'sha256:' + candidate.descriptor(image)['sha256'], **image_fields})
         raw[3] = raw_image
         if corrupt_archive:
             artifacts[0]['digest'] = 'sha256:' + 'f' * 64
@@ -179,10 +181,10 @@ class DakotaCandidate(unittest.TestCase):
             stdout.write(raw[artifact_id])
             return subprocess.CompletedProcess(command, 0)
 
-        with patch.object(candidate, 'verify_producer', return_value=(ORIGIN, self.pins, None, *artifacts)), \
+        with patch.object(candidate, 'verify_producer', return_value=(origin, self.pins, None, *artifacts)), \
                 patch.object(candidate, 'verify_qualifiers'), \
                 patch.object(archive_read.subprocess, 'run', side_effect=download), patch.object(candidate, 'PART_SIZE', 13):
-            args = self.client, ORIGIN.run, ORIGIN.attempt, ORIGIN.pull_request, ORIGIN.merge
+            args = self.client, origin.run, origin.attempt, origin.pull_request, origin.merge
             if verify_only:
                 return candidate.verify_candidate(*args)
             return candidate.stage(*args, self.output)
@@ -281,9 +283,14 @@ class DakotaCandidate(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     def test_raw_download_must_match_the_prepared_iso(self):
-        with self.assertRaisesRegex(ValueError, 'Complete Dakota ISO download differs'):
-            self.stage(image=ISO_BYTES[::-1])
-        self.assertFalse(self.output.exists())
+        # A packaging retry still needs the raw upload from attempt one.
+        _, image, _ = self.stage(attempt=2, verify_only=True)
+        self.assertEqual(image['name'], f'finite-{ORIGIN.run}-1.iso')
+        for change in (dict(image=ISO_BYTES[::-1]), dict(size_in_bytes=len(ISO_BYTES) + 1),
+                       dict(name=f'finite-{ORIGIN.run}-2.iso')):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'Complete Dakota ISO download differs'):
+                self.stage(attempt=2, **change)
+            self.assertFalse(self.output.exists())
 
     def test_rejects_an_unbranded_initrd_for_either_deployment(self):
         for variant in ('base', 'update'):
@@ -452,6 +459,10 @@ class DakotaCandidate(unittest.TestCase):
             return next((step['started_at'] for step in jobs[-1]['steps'] if step['name'].startswith('Retain')), None)
 
         add_job(workflow['prepare'], 0)
+        image = next(step for step in jobs[0]['steps'] if step['name'] == 'Retain the prepared Dakota ISO')
+        artifacts.append(dict(id=1, name=f'finite-{ORIGIN.run}-1.iso', expired=False, size_in_bytes=len(ISO_BYTES),
+                              digest='sha256:' + candidate.descriptor(ISO_BYTES)['sha256'], workflow_run=origin,
+                              created_at=image['started_at'], expires_at='2099-01-01T00:00:00Z'))
         self.assertIsNone(add_job(workflow['uki'], 20, 'installer'))
         for provider, targets in qualification['providers'].items():
             uploads = {'stock': add_job(workflow['stock'], 20, provider),
@@ -555,7 +566,41 @@ class DakotaCandidate(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'ambiguous'):
             candidate.native_artifact([artifact, artifact], ORIGIN, 'evidence', window, 4)
 
-    def test_package_must_upload_and_verify_the_raw_image_in_the_qualified_attempt(self):
+    def test_retries_must_use_the_latest_prepared_iso_without_falling_back(self):
+        jobs, (window, artifacts), _, _ = self.qualifier_jobs()
+        prep, raw = jobs[0], artifacts[0]
+        attempts = {1: jobs, 2: []}
+
+        def read(path):
+            rows = attempts[int(path.split('/attempts/')[1].split('/')[0])]
+            return dict(total_count=len(rows), jobs=rows)
+
+        self.client.api.side_effect = read
+        args = self.client, replace(ORIGIN, attempt=3), [], artifacts, window
+        self.assertIs(candidate.prepared_image(*args), raw)
+        retry = dict(prep, run_attempt=2, id=27)
+        attempts[2] = [retry]
+        with self.assertRaisesRegex(ValueError, 'Missing or ambiguous'):
+            candidate.prepared_image(*args)  # Only attempt one's ISO exists.
+        newer = dict(raw, id=28, name=f'finite-{ORIGIN.run}-2.iso')
+        artifacts.append(newer)
+        self.assertIs(candidate.prepared_image(*args), newer)
+        upload = next(step for step in retry['steps'] if step['name'] == 'Retain the prepared Dakota ISO')
+        checked = next(step for step in retry['steps'] if step['name'] == 'Check the raw upload against the sealed image')
+        for row, change in ((retry, dict(conclusion='failure')), (retry, dict(run_attempt=1)),
+                            (upload, dict(conclusion='skipped')), (upload, dict(started_at=prep['started_at'])),
+                            (checked, dict(conclusion='failure')), (checked, dict(started_at=upload['started_at'])),
+                            (newer, dict(expired=True)), (newer, dict(created_at=prep['started_at']))):
+            with self.subTest(change=change), patch.dict(row, change), self.assertRaises(ValueError):
+                candidate.prepared_image(*args)
+        attempts[2] = [retry, retry]
+        with self.assertRaisesRegex(ValueError, 'ambiguous'):
+            candidate.prepared_image(*args)
+        attempts.update({1: [], 2: []})
+        with self.assertRaisesRegex(ValueError, 'Missing Dakota preparation'):
+            candidate.prepared_image(*args)
+
+    def test_package_must_verify_the_original_raw_image_after_the_provider_jobs(self):
         package = yaml.safe_load((ROOT / candidate.WORKFLOW).read_text())['jobs']['package']
         times = [f'2026-12-10T16:00:{second:02d}Z' for second in range(60)]
         repo = {'id': candidate.REPOSITORY_ID, 'full_name': candidate.REPOSITORY}
@@ -563,30 +608,33 @@ class DakotaCandidate(unittest.TestCase):
                       head_repository_id=repo['id'], repository_id=repo['id'])
         passed = dict(status='completed', conclusion='success')
         run = dict(**native, **passed, run_attempt=1, workflow_id=447967996, path=candidate.WORKFLOW,
-                   event='push', repository=repo, head_repository=repo, created_at=times[0], updated_at=times[40])
+                   event='push', repository=repo, head_repository=repo, created_at=times[0], updated_at=times[46])
         pull = dict(number=ORIGIN.pull_request, state='closed', merged=True, merge_commit_sha=ORIGIN.merge,
                     head=dict(ref=ORIGIN.branch, sha=ORIGIN.revision, repo=repo), base=dict(ref='main', repo=repo))
-        steps, artifacts = [], []
-        for i, step in enumerate(package['steps'], 2):
+        jobs, (_, artifacts), _, _ = self.qualifier_jobs()
+        steps = []
+        for i, step in enumerate(package['steps'], 32):
             if 'name' not in step:
                 continue
             steps.append(dict(**passed, name=step['name'], started_at=times[i], completed_at=times[i+1]))
             if not step.get('uses', '').startswith('actions/upload-artifact@'):
                 continue
             options = step['with']
-            name = Path(options['path']).name if options.get('archive') is False else options['name']
+            self.assertIsNot(options.get('archive'), False)
+            name = options['name']
             name = name.replace('${{ github.run_id }}', str(ORIGIN.run)).replace('${{ github.run_attempt }}', '1')
             artifacts.append(dict(id=i, name=name, expired=False, size_in_bytes=400, digest='sha256:' + 'a' * 64,
                                   workflow_run=native, created_at=times[i], expires_at='2099-01-01T00:00:00Z'))
-        job = dict(**passed, name=package['name'], id=1, head_sha=ORIGIN.revision, run_id=ORIGIN.run,
-                   run_attempt=1, labels=['ubuntu-24.04'], started_at=times[1], completed_at=times[30], steps=steps)
+        job = dict(**passed, name=package['name'], id=31, head_sha=ORIGIN.revision, run_id=ORIGIN.run,
+                   run_attempt=1, labels=['ubuntu-24.04'], started_at=times[31], completed_at=times[45], steps=steps)
+        jobs.append(job)
         args = self.client, ORIGIN.run, 1, ORIGIN.pull_request, ORIGIN.merge
-        with patch.object(candidate, 'verify_merge', return_value=(self.pins, candidate.stamp(times[45]))):
-            self.client.api.side_effect = [run, pull, dict(total_count=1, jobs=[job]),
+        with patch.object(candidate, 'verify_merge', return_value=(self.pins, candidate.stamp(times[49]))):
+            self.client.api.side_effect = [run, pull, dict(total_count=len(jobs), jobs=jobs),
                                            dict(total_count=len(artifacts), artifacts=artifacts)]
             self.assertEqual(candidate.verify_producer(*args)[-1]['name'], f'finite-{ORIGIN.run}-1.iso')
             next(step for step in steps if step['name'] == 'Verify and link the complete qualified ISO')['conclusion'] = 'skipped'
-            self.client.api.side_effect = [run, pull, dict(total_count=1, jobs=[job])]
+            self.client.api.side_effect = [run, pull, dict(total_count=len(jobs), jobs=jobs)]
             with self.assertRaisesRegex(ValueError, 'Verify and link'):
                 candidate.verify_producer(*args)
 

@@ -383,30 +383,39 @@ class QualifiedImageTests(unittest.TestCase):
         pilot = yaml.safe_load((ROOT / '.github/workflows/dakota-pilot.yml').read_text())
         job = pilot['jobs']['package']
         self.assertEqual(set(job['needs']), {'prepare', 'stock', 'uki'})
-        steps = job['steps']
+        previous, summary = job['steps'][-2:]
+        prep = pilot['jobs']['prepare']
+        steps = prep['steps']
         i, = [i for i, step in enumerate(steps) if step.get('id') == 'complete-iso']
-        previous, upload, summary = steps[i - 1:i + 2]
+        upload, check = steps[i:i + 2]
+        self.assertFalse(any(step.get('with', {}).get('archive') is False for step in job['steps']))
         self.assertEqual(previous['name'], 'Retain the installer metadata')
         self.assertEqual(upload['uses'], previous['uses'])
         self.assertIs(upload['with']['archive'], False)
         self.assertEqual(upload['with']['if-no-files-found'], 'error')
         self.assertEqual(upload['with']['retention-days'], 7)
-        self.assertEqual(summary['env']['ISO_SHA256'], '${{ steps.complete-iso.outputs.artifact-digest }}')
-        self.assertEqual(summary['env']['ISO_URL'], '${{ steps.complete-iso.outputs.artifact-url }}')
+        self.assertEqual(prep['outputs']['iso-sha256'], '${{ steps.complete-iso.outputs.artifact-digest }}')
+        self.assertEqual(prep['outputs']['iso-id'], '${{ steps.complete-iso.outputs.artifact-id }}')
+        self.assertEqual(summary['env']['ISO_SHA256'], '${{ needs.prepare.outputs.iso-sha256 }}')
+        self.assertEqual(summary['env']['ISO_ID'], '${{ needs.prepare.outputs.iso-id }}')
+        bind, = [s for s in job['steps'] if 'FINITE_DAKOTA_ISO_SHA256' in s.get('env', {})]
+        self.assertEqual(bind['env']['FINITE_DAKOTA_ISO_SHA256'], summary['env']['ISO_SHA256'])
         with tempfile.TemporaryDirectory() as tmp:
             prepared = Path(tmp) / 'finite-dakota-prepared'
             image = prepared / 'pilot/iso/dakota-live.iso'
             output = Path(tmp) / 'summary.md'
             image.parent.mkdir(parents=True)
-            image.write_bytes(b'qualified disk image')
-            digest = hashlib.sha256(image.read_bytes()).hexdigest()
+            digest = hashlib.sha256(b'qualified disk image').hexdigest()
             for name in ('prepared-inputs.json', 'iso-update-integrity.json', 'pilot/inputs.json'):
                 (prepared / name).write_text('{}')
+            (prepared / 'prepared-inputs.json').write_text(json.dumps({'files': {
+                'pilot/iso/dakota-live.iso': {'sha256': digest}}}))
             (Path(tmp) / 'receipt').write_text(json.dumps({'isoSha256': digest}))
             env = dict(os.environ, RUNNER_TEMP=tmp, GITHUB_RUN_ID='42', GITHUB_RUN_ATTEMPT='2',
                        GITHUB_SHA='b' * 40, GITHUB_REPOSITORY='closure-labs/finite', GITHUB_ACTIONS='true',
                        GITHUB_EVENT_NAME='push', GITHUB_REF='refs/heads/fix/dakota-qualification/test',
-                       GITHUB_STEP_SUMMARY=str(output), ISO_URL='https://github.com/example/iso')
+                       GITHUB_STEP_SUMMARY=str(output), GITHUB_SERVER_URL='https://github.com', ISO_ID='71')
+            subprocess.run(['bash', '-ec', check['run']], env=dict(env, ISO_SHA256=digest), check=True)
             # The checkpoint and provider validators have independent fixtures.
             # Run the packaging and file movement with their successful result.
             package = """
@@ -424,15 +433,17 @@ class QualifiedImageTests(unittest.TestCase):
             path = upload['with']['path'].replace('${{ runner.temp }}', tmp).replace(
                 '${{ github.run_id }}', '42').replace('${{ github.run_attempt }}', '2')
             self.assertEqual(Path(path).name, 'finite-42-2.iso')
-            self.assertEqual(hashlib.sha256(Path(path).read_bytes()).hexdigest(), digest)
+            self.assertFalse(Path(path).exists())
             metadata = Path(previous['with']['path'].replace('${{ runner.temp }}', tmp))
             self.assertEqual([p.name for p in metadata.rglob('*') if p.is_file()], ['inputs.json'])
-            for invalid in ('', '0' * 64):
-                result = subprocess.run(['bash', '-ec', summary['run']], env=dict(env, ISO_SHA256=invalid))
-                self.assertNotEqual(result.returncode, 0)
-                self.assertFalse(output.exists())
+            for step in (check, summary):
+                for invalid in (dict(ISO_SHA256=''), dict(ISO_SHA256='0' * 64),
+                                dict(ISO_ID='0', ISO_SHA256=digest), dict(ISO_ID='71x', ISO_SHA256=digest)):
+                    result = subprocess.run(['bash', '-ec', step['run']], env=dict(env, **invalid))
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(output.exists())
             subprocess.run(['bash', '-ec', summary['run']], env=dict(env, ISO_SHA256=digest), check=True)
-            self.assertIn(env['ISO_URL'], output.read_text())
+            self.assertIn('https://github.com/closure-labs/finite/actions/runs/42/artifacts/71', output.read_text())
             self.assertIn(digest, output.read_text())
             coordinator = yaml.safe_load((ROOT / '.github/workflows/finite-delivery.yml').read_text())
             self.assertIn(coordinator['name'], output.read_text())

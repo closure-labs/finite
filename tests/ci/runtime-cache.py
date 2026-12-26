@@ -47,6 +47,21 @@ class RuntimeWriter(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
+    def test_stable_resolver_runs_only_under_the_protected_main_writer(self):
+        workflow = yaml.safe_load((ROOT / '.github/workflows/runtime-cache.yml').read_text())
+        writer = workflow['jobs']['cache']
+        # Check the whole condition. A repository or ref check inside one
+        # branch of an OR would leave the other triggers unprotected.
+        self.assertEqual(' '.join(writer['if'].split()), (
+            "github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.ref_protected && "
+            "((github.event_name == 'push' && github.sha == github.event.after) || "
+            "github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')"))
+        self.assertNotIn('permissions', writer)
+        resolver, = [step for step in writer['steps'] if step.get('id') == 'resolve']
+        self.assertEqual(resolver['if'], "matrix.provider == 'determinate'")
+        self.assertIn('scripts/dakota/determinate_stable.py', resolver['run'])
+        self.assertEqual(writer['outputs']['stable'], '${{ steps.resolve.outputs.stable }}')
+
     def test_workflow_has_no_pr_or_credentialed_reader(self):
         workflow = yaml.safe_load((ROOT / '.github/workflows/runtime-cache.yml').read_text())
         triggers = workflow[True]
@@ -64,8 +79,6 @@ class RuntimeWriter(unittest.TestCase):
                          'flake.lock'} <= set(triggers['push']['paths']))
         self.assertEqual(workflow['permissions'], {'contents': 'read'})
         job = workflow['jobs']['cache']
-        self.assertIn("github.repository == 'closure-labs/finite'", job['if'])
-        self.assertIn("github.ref == 'refs/heads/main'", job['if'])
         tools, upload = job['steps'][-2:]
         self.assertEqual(tools['run'], 'bash scripts/ci/prepare-cache-uploader.sh')
         uploader = (ROOT / 'scripts/ci/prepare-cache-uploader.sh').read_text()

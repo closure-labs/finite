@@ -63,8 +63,8 @@ checkout and current protected `main`. Unrelated merges can proceed.
 
 The qualification workflow retains the ISO and evidence for seven days
 from each upload. Allow time for the public audits and stable publication
-before the earliest required artifact expires. The security archive can
-expire hours before the ISO. Expired evidence requires fresh qualification.
+before the earliest required artifact expires. Both the ISO and security
+archive come from preparation. Expired evidence requires fresh qualification.
 After merge, [automatic delivery](finite-delivery.md) signs the candidate.
 The installer metadata archive excludes the ISO. The publisher verifies
 the separate raw ISO against the prepared byte count and SHA-256 before
@@ -83,11 +83,13 @@ approved proposal withdraws that release and preserves the Git tag. To retry
 an interrupted withdrawal, use `operation=revoke` with the merged
 `pull_request` number.
 
-Preparation retains [three uploads](ci-and-releases.md#failed-job-qualification-retries)
-for three days. One receipt identifies the ISO, both OCI archives and
+Preparation retains [three temporary input archives](ci-and-releases.md#failed-job-qualification-retries)
+for three days. One receipt identifies the raw ISO, both OCI archives and
 the embedded Nix payload. Stock guests install from the ISO alone and use
-the archives for update tests. The Foundation UKI jobs download just the
-payload and receipt. Packaging uses the ISO and metadata.
+both reconstructed and verified deployments for update tests. The Foundation
+UKI jobs download just the payload and receipt. Packaging checks the original
+ISO digest against the metadata and provider receipts. Use the ISO link in
+the summary of a successful run. A failed run may still contain an ISO.
 
 Use GitHub Actions **Re-run failed jobs** while the required uploads remain
 available. Each job checks the original preparation receipt and the hashes

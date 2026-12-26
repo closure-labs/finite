@@ -99,6 +99,55 @@ Compare subsequent runs by job and step. Network, disk and CPU contention
 can reduce these gains. Overlapping work in the same interval saves time
 only once.
 
+## Preparation and transfers after [#888](https://github.com/closure-labs/finite/pull/888)
+
+The [qualification run](https://github.com/closure-labs/finite/actions/runs/51897824842)
+took 58m09s. Preparation used 25m54s, including 20m01s building and checking
+the inputs, 82s uploading the ISO with its metadata and 79s uploading the
+two stock archives. Packaging used another 53s downloading that ISO and
+25s uploading it again. The five parallel VM jobs took 30m36s altogether.
+
+Preparation now builds the Foundation tools during the base fetch and fetches
+the previous deployment during the base import. The verified base filesystem
+also supplies the camera inputs, avoiding two Podman imports. The private
+copy is removed before ISO construction. The UKI jobs overlap Home Manager
+export with the unsigned root build, then seal both images in sequence.
+
+The two pinned vendor manifests shared 87 layers totaling 2.51 GB. Each
+stock job receives the shared bytes once and verifies both original archives
+after reconstruction. Preparation uploads the raw ISO once. Its artifact
+name and lifetime follow the preparation attempt, even on a packaging retry.
+Use the [retry guide](ci-and-releases.md#failed-job-qualification-retries)
+to check which inputs remain available.
+
+## UKI sealing and VM timing after [#889](https://github.com/closure-labs/finite/pull/889)
+
+The [first run](https://github.com/closure-labs/finite/actions/runs/51908716475)
+took 69m22s and the [repeat](https://github.com/closure-labs/finite/actions/runs/51916233272)
+took 76m33s. The last jobs were Determinate stock and Community UKI,
+respectively. Compare elapsed time across all five parallel jobs and check
+the individual phases before attributing a change to one optimization.
+
+Type 1 and UKI validation unpack fresh root filesystems without repack
+metadata. Each UKI provider exports its unsigned root once. The second
+seal includes the revision marker in the kernel relocation layer. Each
+seal imports its own canonical OCI layout directly, writes the final archive
+once and verifies it with a fresh import and unpack. The guest checks the
+marker on update and its absence on the base and after rollback.
+
+The UKI bootstrap disk can be built during sealing when the host has room.
+Stock jobs prepare the update disk during installation. Both paths wait for
+their workers before using the result. No boot, signing identity, or VM
+state is shared between jobs.
+
+Search the logs for `Finite UKI timing`, `Finite Type 1 timing`, `Dakota stock timing`
+and `Dakota Foundation timing`. Concurrent phases overlap. Foundation reports
+observed copy and build message counts and offsets from service start in
+milliseconds. Missing offsets are -1. The cold online login, activation
+checks and closure verification still run independently of these diagnostics.
+The runner summary samples available RAM and the change in free space on
+the scratch filesystem every two seconds. Other processes can affect both.
+
 ## Verify the release tag
 
 The CalVer tag points to `publisherRevision`, the exact protected main

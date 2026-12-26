@@ -128,6 +128,10 @@ def seal_and_verify(args, secret, output):
     os.environ['PATH'] = str(tools / 'bin') + ':' + os.environ['PATH']
     bootc = Path(shutil.which('bootc') or '/missing-bootc').resolve()
     is_dakota = args.profile == dakota.PROFILE
+    role = args.dakota_qa_image
+    if role and not is_dakota:
+        raise ValueError('The QA marker is restricted to the Dakota validation profile')
+    direct = is_dakota and not args.keep_work
     if args.dakota_importer_container and not is_dakota:
         raise ValueError('Container importer is restricted to the pinned Dakota profile')
     pin = dakota.verifier_pin(args.profile)
@@ -156,12 +160,17 @@ def seal_and_verify(args, secret, output):
             dakota.check_labels(labels, pin, args.revision)
     finally:
         image.close()
-    oci.extract_layout(source, work / 'oci')
+    with dakota.timing('source-layout'):
+        oci.extract_layout(source, work / 'oci')
     # Rootless unpack reads the signing inputs. The OCI layers used for the
     # output and root digest retain their original capability xattrs.
-    run(['umoci', 'unpack', '--rootless', '--image', f'{work / "oci"}:candidate', work / 'bundle'])
-    if not args.keep_work:
-        shutil.rmtree(work / 'oci')
+    if direct:
+        with dakota.timing('source-unpack'):
+            dakota.unpack_validation_root(work)
+    else:
+        run(['umoci', 'unpack', '--rootless', '--image', f'{work / "oci"}:candidate', work / 'bundle'])
+        if not args.keep_work:
+            shutil.rmtree(work / 'oci')
     root = work / 'bundle/rootfs'
     if is_dakota:
         dakota.check_boot_files(root, pin, work)
@@ -200,13 +209,28 @@ def seal_and_verify(args, secret, output):
         for name, path in [('vmlinuz', kernel), ('initramfs.img', initrd)]:
             files.append(oci.File(f'kernel/{release}/{name}', path))
             files.append(oci.File(f'usr/lib/modules/{release}/.wh.{name}', b''))
+    # Both lifecycle seals start from the same unmodified archive. The
+    # marker becomes part of the imported, signed update root.
+    if role:
+        dakota.check_update_marker(root)
+        if role == 'update':
+            files.append(oci.File(dakota.UPDATE_MARKER, (args.revision + '\n').encode()))
     unsigned_root = work / 'bootable-root.oci.tar'
-    oci.append(source, unsigned_root, files, existing_directories=existing_parents(root, files))
-    layout = oci.extract_layout(unsigned_root, work / 'layout-canonical-root')
-    digest = verification.import_root(bootc, layout, work / 'canonical-root', pin if args.dakota_importer_container else None)
+    with dakota.timing('canonical-layout'):
+        parents = existing_parents(root, files)
+        if direct:
+            canonical = oci.append_layout(source, work / 'oci', files, existing_directories=parents)
+            layout = canonical.transport
+        else:
+            oci.append(source, unsigned_root, files, existing_directories=parents)
+            layout = oci.extract_layout(unsigned_root, work / 'layout-canonical-root')
+    with dakota.timing('canonical-import'):
+        digest = verification.import_root(bootc, layout, work / 'canonical-root',
+                                          pin if args.dakota_importer_container else None)
     if not args.keep_work:
-        for name in ('canonical-root', 'layout-canonical-root'):
-            shutil.rmtree(work / name)
+        shutil.rmtree(work / 'canonical-root')
+        if not direct:
+            shutil.rmtree(work / 'layout-canonical-root')
     cmdline = work / 'cmdline'
     cmdline.write_text(kernel_arguments(root, digest, profile=args.profile) + '\n')
     if is_dakota:
@@ -223,18 +247,26 @@ def seal_and_verify(args, secret, output):
         branded.unlink()
     sign_efi(unsigned_uki, signed_uki, key_data, certificate, args.epoch)
     uki_files = [oci.File(f'boot/EFI/Linux/{release}.efi', signed_uki)]
-    oci.append(unsigned_root, output, uki_files, existing_directories=existing_parents(root, uki_files))
+    with dakota.timing('sealed-archive'):
+        parents = existing_parents(root, uki_files)
+        if direct:
+            canonical.append(output, uki_files, existing_directories=parents)
+            shutil.rmtree(work / 'oci')
+        else:
+            oci.append(unsigned_root, output, uki_files, existing_directories=parents)
     if not args.keep_work:
         # The independent import below needs neither the signing rootfs nor
         # its intermediate archive. Release both before allocating another rootfs.
         remove_unpacked_tree(work / 'bundle')
-        unsigned_root.unlink()
+        if not direct:
+            unsigned_root.unlink()
     # A fresh independent importer and unpack, not the signing work repository.
     (work / 'verification').mkdir(mode=0o700)
     verification.verify(argparse.Namespace(archive=output, certificate=certificate, profile=args.profile,
                          dakota_importer_container=args.dakota_importer_container, validation_only=args.validation_only,
                          certificate_sha256=certificate_hash, output=work / 'integrity.json',
-                         temporary_root=work / 'verification'))
+                         temporary_root=work / 'verification', rootfs_only=direct, qa_image=role,
+                         revision=args.revision))
     if oci.sha256(source) != source_hash:
         raise ValueError('Source archive changed while sealing')
     report = {'schema': 1, 'profile': args.profile, 'sourceRevision': args.revision,
@@ -243,6 +275,9 @@ def seal_and_verify(args, secret, output):
               'kernelRelease': release, 'epoch': args.epoch, 'validationOnly': args.validation_only,
               'tools': str(tools), 'importerSha256': importer_sha,
               'integrity': json.loads((work / 'integrity.json').read_text())}
+    if (report['integrity']['bootableRootDigest'] != digest
+            or report['integrity']['archiveSha256'] != report['archiveSha256']):
+        raise ValueError('Independently verified root or archive differs from the sealed image')
     with (work / 'sealed.json').open('x') as stream:
         json.dump(report, stream, indent=2)
         stream.write('\n')
@@ -271,6 +306,8 @@ def main():
     p.add_argument('--revision', required=True)
     p.add_argument('--epoch', type=int, required=True)
     p.add_argument('--validation-only', action='store_true')
+    p.add_argument('--dakota-qa-image', choices=('base', 'update'),
+                   help='require an unmarked source and add the revision marker only for the update')
     p.add_argument('--keep-work', action='store_true')
     p.add_argument('--validation-key', type=Path)
     p.add_argument('--validation-certificate', type=Path)

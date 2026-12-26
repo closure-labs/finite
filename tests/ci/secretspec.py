@@ -464,17 +464,10 @@ class LocalCache(unittest.TestCase):
 
 
 class UpdaterBoundaries(unittest.TestCase):
-    WORKFLOWS = ('update-determinate-nix',)
-    GUARD = "github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main'"
     TOOL_NAMES = {
         'ci-update-locks': 'finite-update-locks', 'ci-lock-validate': 'finite-ci-validate-locks',
         'ci-foundation-update': 'finite-update-foundation',
     }
-
-    def workflow(self, name):
-        document = yaml.safe_load((ROOT / '.github/workflows' / (name + '.yml')).read_text())
-        job = document['jobs']['dakota-proposal'] if name == 'update-bluefin' else next(iter(document['jobs'].values()))
-        return document, job
 
     def test_native_bootc_updates_stay_local(self):
         workflows = ROOT / '.github/workflows'
@@ -482,29 +475,6 @@ class UpdaterBoundaries(unittest.TestCase):
         for path in workflows.glob('*.y*ml'):
             with self.subTest(workflow=path.name):
                 self.assertNotIn('update-bootc-runtime.py', path.read_text())
-
-    def test_scheduled_and_manual_updaters_require_the_original_repository_main(self):
-        for name in self.WORKFLOWS:
-            document, job = self.workflow(name)
-            with self.subTest(workflow=name):
-                events = {'workflow_dispatch', 'schedule'}
-                self.assertEqual(set(document[True]), events)
-                self.assertEqual(document['permissions'], {'contents': 'read'})
-                self.assertNotIn('permissions', job)
-                self.assertEqual(job['if'], self.GUARD)
-                self.assertFalse(any('secrets.' in json.dumps(value) for value in
-                                     (document.get('env', {}), job.get('env', {}))))
-                for event in events:
-                    for repository, ref, allowed in (
-                        ('closure-labs/finite', 'refs/heads/main', True),
-                        ('closure-labs/finite', 'refs/heads/feature', False),
-                        ('closure-labs/finite', 'refs/tags/main', False),
-                        ('fork/finite', 'refs/heads/main', False),
-                    ):
-                        expression = job['if'].replace('github.repository', repr(repository)).replace(
-                            'github.ref', repr(ref)).replace('&&', 'and')
-                        self.assertEqual(eval(expression, {'__builtins__': {}}, {}), allowed,
-                                         (name, event, repository, ref))
 
     def test_composite_action_remote_pins_are_discoverable_by_dependabot(self):
         config = yaml.safe_load((ROOT / '.github/dependabot.yml').read_text())
@@ -518,7 +488,8 @@ class UpdaterBoundaries(unittest.TestCase):
         self.assertEqual(directories, expected)
 
     def run_preparation(self, name, mode='valid'):
-        _, job = self.workflow(name)
+        document = yaml.safe_load((ROOT / '.github/workflows' / (name + '.yml')).read_text())
+        job = document['jobs']['dakota-proposal']
         step = next(step for step in job['steps'] if step.get('id') == 'updater-tools')
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)

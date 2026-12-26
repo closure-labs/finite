@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
-# The verified base archive and the destination in the common offline kit.
+# The verified base and the destination in the common offline kit.
 set -euo pipefail
 umask 077
-[[ $# == 2 && -f $1 && -d $2 ]]
+if [[ ${1:-} == --verified-root ]]; then
+    shift
+    [[ $# == 2 && -d $1 && ! -L $1 && $(realpath -e -- "$1") == "$1" ]]
+else
+    [[ $# == 2 && -f $1 ]]
+fi
+[[ -d $2 ]]
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
