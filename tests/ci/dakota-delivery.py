@@ -170,7 +170,7 @@ class Delivery(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'superseded'):
             delivery.inspect(self.client, RC, 999, Path('tmp'))
         with (patch.object(delivery.audit, 'audit', return_value=('OK', PIN, {'rev': REVISION})) as audit,
-              patch.object(delivery.audit, 'read_inventory_file', return_value=({}, '1')),
+              patch.object(delivery.triage, 'read_inventory_file', return_value=({}, '1')),
               patch.object(security, 'assess', side_effect=ValueError('stale scan')) as assess):
             with self.assertRaisesRegex(ValueError, 'stale scan'):
                 delivery.inspect(self.client, RC, 32, Path('tmp'))
@@ -261,7 +261,8 @@ class Delivery(unittest.TestCase):
         argv = ['attestation', 'stage', '--receipt', str(directory / 'finite-publication.json'), '--tag']
         with (patch.dict(os.environ, environment), patch.object(attestation, 'protected_dispatch', return_value=REVISION),
               patch.object(security, 'execute', side_effect=ValueError('blocked')) as scan,
-              patch.object(delivery.candidate, 'stage') as stage, patch.object(attestation, 'publish') as publish):
+              patch.object(attestation, 'ProcessPoolExecutor') as pool, patch.object(attestation, 'publish') as publish):
+            submit = pool.return_value.__enter__.return_value.submit
             for tag in ('', 'finite-gnome-pilot-1-2', 'v2026.02.30.1'):
                 with patch.object(sys, 'argv', argv + [tag]), self.assertRaises(ValueError):
                     attestation.main()
@@ -279,23 +280,26 @@ class Delivery(unittest.TestCase):
             self.latest.side_effect = None
             self.latest.return_value = (2, TAG, 33)
             scan.assert_not_called()
+            submit.assert_not_called()
             with patch.object(sys, 'argv', argv + [RC]), self.assertRaisesRegex(ValueError, 'blocked'):
                 attestation.main()
-            stage.assert_not_called()
+            submit.assert_called_once()
             publish.assert_not_called()
             scan.side_effect = None
-            scan.return_value = {'expiresAt': '2026-12-24T05:00:00Z'}
+            expires = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+            scan.return_value = {'expiresAt': expires}
             for tag in (RC, TAG):
                 scan.reset_mock()
                 with (patch.object(sys, 'argv', argv + [tag]), patch.object(attestation, 'finite_candidate') as bind):
                     attestation.main()
-                    bind.assert_called_once_with(stage.return_value, tag)
+                    bind.assert_called_once_with(submit.return_value.result.return_value, tag)
                 self.assertEqual(scan.call_count, 1)
                 self.assertEqual(scan.call_args.kwargs['action'], 'signed')
                 self.assertEqual(tuple(scan.call_args.kwargs[k] for k in ('run', 'attempt', 'pr')), IDS)
-                self.assertEqual(stage.call_args.args[1:5], (*IDS, REVISION))
+                self.assertIs(submit.call_args.args[0], delivery.candidate.stage)
+                self.assertEqual(submit.call_args.args[2:6], (*IDS, REVISION))
             self.assertEqual(publish.call_count, 2)
-            self.assertEqual((directory / 'output').read_text().splitlines(), ['expires_at=2026-12-24T05:00:00Z'] * 2)
+            self.assertEqual((directory / 'output').read_text().splitlines(), ['expires_at=' + expires] * 2)
 
     def test_publication_chain_preserves_separate_read_and_write_jobs(self):
         jobs = workflow('dakota-iso-reconciliation')['jobs']

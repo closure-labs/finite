@@ -1,6 +1,7 @@
 """Read-only vulnerability triage for packages identified in a signed GNOME origin."""
 import base64
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import hashlib
 import subprocess
@@ -92,11 +93,43 @@ def summarize(scan, digest, packages, now):
     return result
 
 
-def scan_packages(public, native, expected_sha, packages, digest):
-    """Refresh once in the isolated home. Never inherit workflow credentials or fallback to a stale DB."""
+def read_inventory_file(path):
+    require(not path.is_symlink() and path.is_file() and 0 < path.stat().st_size <= 128 * 1024**2,
+            'Missing, irregular or oversized GNOME inventory')
+    raw = path.read_bytes()
+    return object_json(raw), hashlib.sha256(raw).hexdigest()
+
+
+def scan_image(public, target, native, digest, *, spdx=None):
+    """Catalog the verified image and refresh Grype together in this scan's isolated home."""
     env = {**public, 'GRYPE_CHECK_FOR_APP_UPDATE': 'false'}
     options = dict(cwd=public['HOME'], stdin=subprocess.DEVNULL, timeout=600, check=True)
-    subprocess.run(['grype', 'db', 'update'], env=env, **options)
+    outputs = ['-o', f'syft-json={native}']
+    if spdx is not None:
+        outputs.extend(['-o', f'spdx-json={spdx}'])
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        refresh = worker.submit(subprocess.run, ['grype', 'db', 'update'], env=env, **options)
+        subprocess.run(['syft', 'scan', target, '--scope', 'squashed', *outputs],
+                       env={**public, 'SYFT_CHECK_FOR_APP_UPDATE': 'false'}, cwd=public['HOME'],
+                       stdin=subprocess.DEVNULL, timeout=1500, check=True)
+        refresh.result()
+
+    document, expected_sha = read_inventory_file(native)
+    source, artifacts = document.get('source'), document.get('artifacts')
+    require(isinstance(source, dict) and source.get('type') == 'image'
+            and isinstance(source.get('metadata'), dict) and source['metadata'].get('manifestDigest') == digest,
+            'Syft source differs from the signed GNOME manifest')
+    require(isinstance(artifacts, list) and artifacts and all(isinstance(p, dict) for p in artifacts),
+            'Empty or malformed GNOME package inventory')
+    packages = indexed_packages(document, digest)
+    hashes = {native.name: expected_sha}
+    if spdx is not None:
+        exchange, hashes[spdx.name] = read_inventory_file(spdx)
+        require(isinstance(exchange.get('spdxVersion'), str) and exchange['spdxVersion'].startswith('SPDX-2.')
+                and exchange.get('SPDXID') == 'SPDXRef-DOCUMENT' and isinstance(exchange.get('packages'), list)
+                and exchange['packages'], 'Invalid GNOME SPDX inventory')
+        del exchange
+
     path = native.with_name('vulnerabilities.json')
     with path.open('xb') as stream:
         subprocess.run(['grype', 'sbom:' + str(native), '--show-suppressed', '-o', 'json'],
@@ -106,4 +139,5 @@ def scan_packages(public, native, expected_sha, packages, digest):
     require(0 < path.stat().st_size <= 128 * 1024**2, 'Missing or oversized GNOME scan')
     raw = path.read_bytes()
     result = summarize(object_json(raw), digest, packages, datetime.now(timezone.utc))
-    return result, hashlib.sha256(raw).hexdigest()
+    hashes[path.name] = hashlib.sha256(raw).hexdigest()
+    return document, result, hashes

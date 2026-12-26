@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import subprocess
 import tempfile
 
 import dakota_release_candidate as candidate
@@ -207,7 +206,6 @@ def require_fresh_decision(expires):
 
 def execute(*, action, output, archive=None, run=None, attempt=None, pr=None):
     import dakota_native_origin as origin
-    from dakota_published_audit import read_inventory_file
 
     pin = object_json((ROOT / 'sources/dakota.json').read_bytes())
     foundation = candidate.providers.foundation_revision()
@@ -230,16 +228,11 @@ def execute(*, action, output, archive=None, run=None, attempt=None, pr=None):
                             attempt=int(os.environ['GITHUB_RUN_ATTEMPT']))
         output.mkdir(mode=0o700)
         native = output / CATALOG
-        subprocess.run(['syft', 'scan', target, '--scope', 'squashed', '-o', f'syft-json={native}'],
-                       env={**public, 'SYFT_CHECK_FOR_APP_UPDATE': 'false'}, cwd=public['HOME'],
-                       stdin=subprocess.DEVNULL, timeout=1500, check=True)
-        sbom, catalog_sha = read_inventory_file(native)
-        index = triage.indexed_packages(sbom, pin['nativeDigest'])
-        _, scan_sha = triage.scan_packages(public, native, catalog_sha, index, pin['nativeDigest'])
-        scan, observed = read_inventory_file(output / SCAN)
-        require(observed == scan_sha, 'Grype output changed')
+        sbom, _, hashes = triage.scan_image(public, target, native, pin['nativeDigest'])
+        scan, observed = triage.read_inventory_file(output / SCAN)
+        require(observed == hashes[SCAN], 'Grype output changed')
         result = assess(sbom, scan, pin, foundation, local_policy(), datetime.now(timezone.utc))
-        receipt = dict(result, **identity, sha256={CATALOG: catalog_sha, SCAN: scan_sha})
+        receipt = dict(result, **identity, sha256=hashes)
         (output / RECEIPT).write_bytes(canonical(receipt) + b'\n')
         check(result)
         return result

@@ -23,6 +23,86 @@ def sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+class HostedPreparation(unittest.TestCase):
+    # Run the hosted script with disposable inputs. Each pair must rendezvous
+    # before proceeding, so serial execution fails without timing the build.
+    command = """
+        git() { echo "$GITHUB_SHA"; }
+        nix() { echo "$PWD"; }
+        openssl() { touch "$7"; }
+        find() {
+            # Cleanup must also drain workers on a foreground error.
+            [[ ! -f kit.started || -f kit.finished ]]
+            [[ ! -f scan.started || -f scan.finished ]]
+            command find "$@"
+        }
+        meet() {
+            touch "$1.started"
+            for ((i=0; i<200; i++)); do
+                if [[ -f $2.started ]]; then return; fi
+                sleep 0.01
+            done
+            return 90
+        }
+        finish() {
+            touch "$1.finished"
+            [[ $FAIL != "$1" ]] || return 17
+        }
+        bash() {
+            case "$1" in
+                */prepare-kit.sh) meet kit fetch-base; mkdir "$2"; finish kit ;;
+                */upstream.sh)
+                    [[ -f importer.finished ]]
+                    if [[ $2 == base ]]; then meet fetch-base kit; else meet fetch-update scan; fi
+                    echo "$2" > "$4"
+                    finish "fetch-$2" ;;
+                */build-camera.sh) finish camera ;;
+                */build-dakota-iso.sh) finish iso ;;
+                *) return 91 ;;
+            esac
+        }
+        python3() {
+            case "$1" in
+                */host_importer.py) finish importer ;;
+                */native_layer.py) cp "$5" "$7" ;;
+                */type1-evidence.py)
+                    [[ $(<"$5") == "$3" ]]
+                    echo '{}' > "$7"
+                    echo certificate > "$9"
+                    if [[ $FAIL == mismatch && $3 == update ]]; then echo changed > "$9"; fi
+                    finish "$3" ;;
+                */dakota_security.py)
+                    [[ -f base.finished && $(<"$4") == base ]]
+                    meet scan fetch-update
+                    finish scan ;;
+                -IB) finish webcam ;;
+                */prepared-inputs.py) [[ $2 == seal ]]; touch "$3/prepared-inputs.json"; finish seal ;;
+                *) return 92 ;;
+            esac
+        }
+        source "$1" prepare
+    """
+
+    def test_overlaps_only_independent_work_and_checks_each_exit(self):
+        for failure in ("", "importer", "kit", "fetch-base", "base", "fetch-update", "update", "scan", "mismatch"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                env = dict(os.environ | CONTEXT, RUNNER_TEMP=directory, GITHUB_OUTPUT=str(root / "outputs"),
+                           GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="push", FAIL=failure,
+                           GITHUB_REF="refs/heads/fix/dakota-qualification/test")
+                result = subprocess.run(["bash", "-c", self.command, "test", ROOT / "scripts/dakota/qualify-hosted.sh"],
+                                        env=env, cwd=root, timeout=10, capture_output=True, text=True)
+                expected = {"": 0, "mismatch": 1}.get(failure, 17)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                self.assertFalse(list(root.glob("finite-dakota.*")))
+                for stage in ("webcam", "camera", "iso", "seal"):
+                    self.assertEqual((root / f"{stage}.finished").exists(), not failure, stage)
+                self.assertEqual((root / "finite-dakota-prepared").exists(), not failure)
+                self.assertEqual((root / "kit.finished").exists(), failure != "importer")
+                self.assertEqual((root / "scan.finished").exists(),
+                                 failure not in ("importer", "kit", "fetch-base", "base"))
+
+
 class PreparedInputs(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

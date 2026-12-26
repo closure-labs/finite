@@ -102,7 +102,13 @@ class ProviderChecks(unittest.TestCase):
         self.assertEqual(job['needs'], 'prepare')
         self.assertNotIn('environment', job)
         self.assertNotIn('permissions', job)
-        self.assertEqual(job['strategy'], {'fail-fast': False, 'matrix': {'provider': ['determinate', 'community']}})
+        self.assertIs(job['strategy']['fail-fast'], False)
+        self.assertEqual(job['name'], '${{ matrix.name }}')
+        self.assertEqual(job['env']['FINITE_NIX_PROVIDER'], '${{ matrix.provider }}')
+        matrix = job['strategy']['matrix']
+        self.assertEqual(set(matrix), {'include'})
+        self.assertCountEqual([(row['lane'], row['provider']) for row in matrix['include']],
+                              [('determinate', 'determinate'), ('community', 'community'), ('installer', 'community')])
         download, = [s for s in job['steps'] if 'actions/download-artifact@' in s.get('uses', '')]
         self.assertEqual(download['with']['artifact-ids'], '${{ needs.prepare.outputs.kit-id }}')
         self.assertEqual(download['with']['digest-mismatch'], 'error')

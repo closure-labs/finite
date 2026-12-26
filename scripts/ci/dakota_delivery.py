@@ -11,6 +11,7 @@ import dakota_release_attestation as attestation
 import dakota_release_candidate as candidate
 import dakota_release_transport as transport
 import dakota_security as security
+import dakota_triage as triage
 from dakota_release_candidate import REPOSITORY, require, matches
 from release_set import GitHubClient
 
@@ -112,8 +113,8 @@ def inspect(client, tag, release_id, temp):
     inventory = temp / 'finite-inventory'
     note, pin, foundation = audit.audit(client, verify_iso=True, vendor_output=temp / 'finite-vendor',
                                        output=inventory, tag=tag, release_id=release_id)
-    sbom, _ = audit.read_inventory_file(inventory / security.CATALOG)
-    scan, _ = audit.read_inventory_file(inventory / security.SCAN)
+    sbom, _ = triage.read_inventory_file(inventory / security.CATALOG)
+    scan, _ = triage.read_inventory_file(inventory / security.SCAN)
     result = security.assess(sbom, scan, pin, foundation['rev'], security.local_policy(), datetime.now(timezone.utc))
     security.check(result)
     return note, result['expiresAt']

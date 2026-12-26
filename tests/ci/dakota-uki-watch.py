@@ -354,17 +354,30 @@ class QualifiedImageTests(unittest.TestCase):
                 prepare = steps[host]['run']
                 self.assertLess(prepare.index('python3-seccomp'), prepare.index('python3 tests/dakota/tpm-qemu.py'))
 
-    def test_failed_installer_stops_community_lifecycle_but_keeps_diagnostics(self):
-        job = yaml.safe_load((ROOT / '.github/workflows/dakota-pilot.yml').read_text())['jobs']['uki']
+    def test_clean_installer_is_required_in_parallel_without_emitting_a_provider_receipt(self):
+        jobs = yaml.safe_load((ROOT / '.github/workflows/dakota-pilot.yml').read_text())['jobs']
+        job = jobs['uki']
+        self.assertFalse(job.get('continue-on-error', False))
+        self.assertIn('uki', jobs['package']['needs'])
+        self.assertEqual(jobs['package'].get('if', 'success()'), 'success()')
         steps = job['steps']
+        verify, = [s for s in steps if s.get('name') == 'Verify the embedded Nix kit']
         trial, = [s for s in steps if s.get('name') == 'Exercise the upstream installer on a clean Dakota UKI']
         lifecycle, = [s for s in steps if s.get('name') == 'Boot and qualify the selected UKI provider']
+        upload, = [s for s in steps if s.get('name') == 'Retain UKI qualification evidence']
         diagnostics, = [s for s in steps if s.get('name') == 'Retain disposable UKI VM diagnostics']
-        self.assertLess(steps.index(trial), steps.index(lifecycle))
-        self.assertEqual(trial['if'], "matrix.provider == 'community'")
-        self.assertFalse(trial.get('continue-on-error', False))
-        self.assertEqual(lifecycle.get('if', 'success()'), 'success()')
+        self.assertEqual(verify.get('if', 'success()'), 'success()')
+        for step in (trial, lifecycle, upload):
+            self.assertLess(steps.index(verify), steps.index(step))
+            self.assertFalse(step.get('continue-on-error', False))
+        self.assertEqual(trial['if'], "matrix.lane == 'installer'")
+        self.assertTrue(trial['run'].endswith('qualify-uki-providers.sh installer'))
+        self.assertEqual(lifecycle['if'], "matrix.lane != 'installer'")
+        self.assertTrue(lifecycle['run'].endswith('qualify-uki-providers.sh qualify'))
+        self.assertEqual(upload['if'], lifecycle['if'])
+        self.assertLess(steps.index(lifecycle), steps.index(upload))
         self.assertEqual(diagnostics['if'], 'failure()')
+        self.assertIn('${{ matrix.lane }}', diagnostics['with']['name'])
 
     def test_raw_iso_is_the_verified_pilot_and_summary_rejects_digest_drift(self):
         pilot = yaml.safe_load((ROOT / '.github/workflows/dakota-pilot.yml').read_text())

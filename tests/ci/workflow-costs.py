@@ -473,8 +473,11 @@ class Costs(unittest.TestCase):
             expanded = set()
             for job_id, job in jobs.items():
                 name = job.get('name', job_id)
-                providers = job.get('strategy', {}).get('matrix', {}).get('provider', [''])
-                expanded.update(name.replace('${{ matrix.provider }}', p) for p in providers)
+                matrix = job.get('strategy', {}).get('matrix', {})
+                if name == '${{ matrix.name }}':
+                    expanded.update(row['name'] for row in matrix['include'])
+                else:
+                    expanded.update(name.replace('${{ matrix.provider }}', p) for p in matrix.get('provider', ['']))
             with self.subTest(workflow=workflow):
                 self.assertEqual(set(roles), expanded)
                 self.assertEqual(len(set(roles.values())), len(expanded))
@@ -485,6 +488,8 @@ class Costs(unittest.TestCase):
         for workflow, event, name, expected, role in (
                 ('.github/workflows/build.yml', 'push', 'CI gate', 'source', 'gate'),
                 (costs.QUALIFICATION, 'push', 'Qualify stock Dakota with community Nix', 'qualification', 'stock-community'),
+                (costs.QUALIFICATION, 'push', 'Qualify the upstream installer on a clean Dakota UKI',
+                 'qualification', 'uki-installer'),
                 (costs.READY, 'workflow_run', 'queue', 'review', 'enqueue'),
                 (costs.DELIVERY, 'push', 'start', 'delivery', 'delivery-dispatch'),
                 (costs.ISO, 'push', 'Withdraw the approved exact Finite release', 'withdrawal', 'withdraw')):

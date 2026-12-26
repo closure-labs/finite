@@ -790,7 +790,12 @@ preparation receipt.
 | --- | --- |
 | `finite-validation-inputs` | Stock VMs and packaging, with the ISO and installer metadata |
 | `finite-validation-archives` | Both stock VMs for upgrade and rollback |
-| `finite-validation-kit` | Both UKI trials for the exact embedded Nix payload |
+| `finite-validation-kit` | Both UKI providers and the independent clean installer trial |
+
+The clean installer trial uses its own runner and emits no provider receipt.
+Packaging depends on all five VM jobs. The verifier checks the most recent
+installer job since the current preparation, including its kit download,
+kit verification and trial. A failed retry invalidates an earlier success.
 
 Use **Re-run failed jobs** while the required inputs remain available. After they
 expire, start a full qualification before merging. A retry after merge

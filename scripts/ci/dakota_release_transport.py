@@ -1,4 +1,5 @@
 """Stage and publish an exact, independently qualified Finite release."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 import hashlib
 from pathlib import Path
@@ -313,35 +314,51 @@ def check_draft(client, release, candidate, identity, publisher):
         raise ValueError('Finite draft identity or reserved tag changed')
 
 
-def upload_missing(client, release, candidate, identity, publisher, path, expected):
+def upload_missing(client, release, candidate, identity, publisher, paths, expected):
+    """Upload a single asset or a pair of parts. Reconcile only after all POSTs settle."""
     release_id = release['id']
-    for _ in range(2):
-        item = verify_inventory(client, release_id, expected, staging=True).get(path.name)
-        if item is not None and not starter_asset(item):
-            return
+
+    def upload(path):
         check_draft(client, release, candidate, identity, publisher)
-        if item is not None:
-            # GitHub can leave an empty `starter` after an upload fails. Only
-            # delete the exact ID after rereading its metadata on the owned draft.
-            if client.get_asset(item['id']) != item:
-                raise ValueError('Finite upload placeholder changed: ' + path.name)
-            client.delete_asset(item['id'])
-            if path.name in verify_inventory(client, release_id, expected, staging=True):
-                raise ValueError('Finite upload placeholder was replaced: ' + path.name)
-            check_draft(client, release, candidate, identity, publisher)
-        failure = None
         try:
             client.upload(release_id, path)
         except (RuntimeError, subprocess.SubprocessError) as error:
-            failure = error
-        item = verify_inventory(client, release_id, expected, staging=True).get(path.name)
-        if item is not None and not starter_asset(item):
+            # A lost response may still have committed the exact bytes.
+            return error
+
+    for _ in range(2):
+        pending = []
+        for path in paths:
+            item = verify_inventory(client, release_id, expected, staging=True).get(path.name)
+            if item is not None:
+                if not starter_asset(item):
+                    continue
+                # Never delete an in-flight sibling's placeholder. Recover
+                # serially, verifying the exact empty ID on the owned draft.
+                check_draft(client, release, candidate, identity, publisher)
+                if client.get_asset(item['id']) != item:
+                    raise ValueError('Finite upload placeholder changed: ' + path.name)
+                client.delete_asset(item['id'])
+                if path.name in verify_inventory(client, release_id, expected, staging=True):
+                    raise ValueError('Finite upload placeholder was replaced: ' + path.name)
+            pending.append(path)
+        if not pending:
             return
-        if item is None:
-            if failure is not None:
-                raise failure
-            break
-    raise ValueError('GitHub did not retain the uploaded Finite asset: ' + path.name)
+        if len(pending) == 1:
+            failures = [upload(pending[0])]
+        else:
+            with ThreadPoolExecutor(max_workers=2) as workers:
+                failures = list(workers.map(upload, pending))
+        remote = verify_inventory(client, release_id, expected, staging=True)
+        for path, failure in zip(pending, failures):
+            if path.name not in remote:
+                if failure is not None:
+                    raise failure
+                raise ValueError('GitHub did not retain the uploaded Finite asset: ' + path.name)
+        paths = [path for path in pending if starter_asset(remote[path.name])]
+        if not paths:
+            return
+    raise ValueError('GitHub did not retain the uploaded Finite asset: ' + paths[0].name)
 
 
 def publish(client, candidate, assets, publisher, receipt):
@@ -381,8 +398,13 @@ def publish(client, candidate, assets, publisher, receipt):
         if set(remote) != set(expected) | {receipt_name}:
             raise ValueError('Finite receipt exists for an incomplete or unexpected inventory')
     elif release['draft']:
+        parts, _ = asset_names(candidate['isoSize'], schema=PUBLICATION_SCHEMA)
         for name in expected:
-            upload_missing(client, release, candidate, identity, publisher, assets / name, expected)
+            if name not in parts:
+                upload_missing(client, release, candidate, identity, publisher, [assets / name], expected)
+        for index in range(0, len(parts), 2):
+            pair = [assets / name for name in parts[index:index + 2]]
+            upload_missing(client, release, candidate, identity, publisher, pair, expected)
         remote = verify_inventory(client, release_id, expected, complete=True)
     else:
         raise ValueError('Public Finite has no canonical publication receipt')
@@ -395,7 +417,7 @@ def publish(client, candidate, assets, publisher, receipt):
         with tempfile.TemporaryDirectory(prefix='finite-dakota-receipt-') as temporary:
             manifest = Path(temporary) / receipt_name
             manifest.write_bytes(publication_bytes(payload))
-            upload_missing(client, release, candidate, identity, publisher, manifest, expected)
+            upload_missing(client, release, candidate, identity, publisher, [manifest], expected)
         verify_inventory(client, release_id, expected, complete=True)
     else:
         live_publication(client, payload)

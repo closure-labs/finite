@@ -1,8 +1,9 @@
 """Check the newest public Finite GNOME pilot against its signed bootc origin."""
 import base64
+from concurrent.futures import ProcessPoolExecutor
 import hashlib
 import json
-import subprocess
+from multiprocessing import get_context
 import os
 import re
 from pathlib import Path
@@ -104,13 +105,6 @@ def qualified_pin(client, publication):
     return pin
 
 
-def read_inventory_file(path):
-    require(not path.is_symlink() and path.is_file() and 0 < path.stat().st_size <= 128 * 1024**2,
-            'Missing, irregular or oversized GNOME inventory')
-    raw = path.read_bytes()
-    return object_json(raw), hashlib.sha256(raw).hexdigest()
-
-
 def inventory(pin, publication, public, output):
     """Catalog the signed origin only. No ISO, installed Nix store or release decisions."""
     digest = pin['nativeDigest']
@@ -118,28 +112,11 @@ def inventory(pin, publication, public, output):
     output.mkdir(mode=0o700)
     native = output / 'sbom.syft.json'
     spdx = output / 'sbom.spdx.json'
-    # Pull by immutable manifest with an isolated home and no GitHub token.
-    subprocess.run(['syft', 'scan', 'registry:' + reference, '--scope', 'squashed',
-                    '-o', f'syft-json={native}', '-o', f'spdx-json={spdx}'],
-                   env={**public, 'SYFT_CHECK_FOR_APP_UPDATE': 'false'}, cwd=public['HOME'],
-                   stdin=subprocess.DEVNULL, timeout=1500, check=True)
-    document, syft_sha = read_inventory_file(native)
-    source, packages = document.get('source'), document.get('artifacts')
-    require(isinstance(source, dict) and source.get('type') == 'image'
-            and isinstance(source.get('metadata'), dict) and source['metadata'].get('manifestDigest') == digest,
-            'Syft source differs from the signed GNOME manifest')
-    require(isinstance(packages, list) and packages and all(isinstance(p, dict) for p in packages), 'Empty or malformed GNOME package inventory')
-    index = triage.indexed_packages(document, digest)
-    count = len(index)
-    del document, packages
-    exchange, spdx_sha = read_inventory_file(spdx)
-    require(isinstance(exchange.get('spdxVersion'), str) and exchange['spdxVersion'].startswith('SPDX-2.')
-            and exchange.get('SPDXID') == 'SPDXRef-DOCUMENT' and isinstance(exchange.get('packages'), list)
-            and exchange['packages'], 'Invalid GNOME SPDX inventory')
-    report, scan_sha = triage.scan_packages(public, native, syft_sha, index, digest)
+    document, report, hashes = triage.scan_image(public, 'registry:' + reference, native, digest, spdx=spdx)
+    count = len(document['artifacts'])
     receipt = {'schema': 2, 'triage': report, 'image': reference, 'release': publication['tag'],
                'qualificationMerge': publication['qualificationMerge'], 'packages': count,
-               'sha256': {native.name: syft_sha, spdx.name: spdx_sha, 'vulnerabilities.json': scan_sha}}
+               'sha256': hashes}
     (output / 'inventory.json').write_text(json.dumps(receipt, indent=2) + '\n')
     return count, report
 
@@ -167,9 +144,20 @@ def audit(client, *, output=None, verify_iso=False, vendor_output=None, tag=None
             origin.verify_origin(pin, ids, public)
         note = ''
         foundation = None
+        scan = None
         if verify_iso:
             foundation = qualified_source(client, publication, 'sources/foundation.json')
-            note += installer.verify_installer(publication, pin, foundation, public)
+            if output is None:
+                note += installer.verify_installer(publication, pin, foundation, public)
+            else:
+                # Curl and ORAS set file limits via preexec_fn, which needs a
+                # single-threaded caller. Spawn curl's worker, then close the
+                # pool and its management thread before running ORAS below.
+                isolated = origin.isolated_environment(Path(directory) / 'installer')
+                with ProcessPoolExecutor(max_workers=1, mp_context=get_context('spawn')) as worker:
+                    iso = worker.submit(installer.verify_installer, publication, pin, foundation, isolated)
+                    scan = inventory(pin, publication, public, output)
+                    note += iso.result()
         if vendor_output is not None:
             vendor_output.mkdir(mode=0o700)
             graph = vendor.verify(pin, public, vendor_output, publication)
@@ -177,7 +165,7 @@ def audit(client, *, output=None, verify_iso=False, vendor_output=None, tag=None
                      f'with {graph["elements"]} elements and {graph["sources"]} sources. '
                      'Build inputs can include dependencies absent from the deployed system.\n')
         if output is not None:
-            count, report = inventory(pin, publication, public, output)
+            count, report = scan if scan is not None else inventory(pin, publication, public, output)
             matches = report['matches']
             note += (f'- Syft identified {count} packages in the signed origin, '
                     f'{report["unknownVersions"]} with unknown versions.\n'

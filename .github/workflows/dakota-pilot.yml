@@ -180,14 +180,25 @@ jobs:
           retention-days: 7
 
   uki:
-    name: Qualify the Foundation UKI with ${{ matrix.provider }} Nix
+    name: ${{ matrix.name }}
     needs: prepare
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
-        provider: [determinate, community]
+        # The clean installer trial has its own disk and validation key. All
+        # three jobs check the same prepared kit, but only providers emit receipts.
+        include:
+          - name: Qualify the Foundation UKI with determinate Nix
+            provider: determinate
+            lane: determinate
+          - name: Qualify the Foundation UKI with community Nix
+            provider: community
+            lane: community
+          - name: Qualify the upstream installer on a clean Dakota UKI
+            provider: community
+            lane: installer
     env:
       FINITE_NIX_PROVIDER: ${{ matrix.provider }}
     steps:
@@ -231,11 +242,13 @@ jobs:
           FINITE_DAKOTA_PREPARED_RECEIPT_SHA256: ${{ needs.prepare.outputs.receipt-sha256 }}
         run: python3 scripts/native-installer/watch-memory.py bash scripts/dakota/qualify-uki-providers.sh prepare
       - name: Exercise the upstream installer on a clean Dakota UKI
-        if: matrix.provider == 'community'
+        if: matrix.lane == 'installer'
         run: python3 scripts/native-installer/watch-memory.py bash scripts/dakota/qualify-uki-providers.sh installer
       - name: Boot and qualify the selected UKI provider
+        if: matrix.lane != 'installer'
         run: python3 scripts/native-installer/watch-memory.py bash scripts/dakota/qualify-uki-providers.sh qualify
       - name: Retain UKI qualification evidence
+        if: matrix.lane != 'installer'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: finite-uki-${{ matrix.provider }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -246,7 +259,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: finite-vm-logs-${{ matrix.provider }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: finite-vm-logs-${{ matrix.lane }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/provider-qa/*-vm/*.log
             ${{ runner.temp }}/provider-qa/*-vm/*.records

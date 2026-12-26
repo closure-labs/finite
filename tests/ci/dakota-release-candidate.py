@@ -1,5 +1,6 @@
 """Verify deterministic local Dakota release staging and fail-closed evidence binding."""
 from copy import deepcopy
+from dataclasses import replace
 from datetime import datetime, timezone
 import hashlib
 import io
@@ -426,7 +427,7 @@ class DakotaCandidate(unittest.TestCase):
                 tests[phase][field] = original
         self.assertFalse(self.output.exists())
 
-    def test_provider_evidence_requires_every_successful_native_job_and_original_receipt(self):
+    def qualifier_jobs(self):
         qualification = json.loads(self.evidence['dakota-iso-qualification.json'])
         times = [f'2026-12-10T16:00:{second:02d}Z' for second in range(60)]
         jobs, artifacts, originals = [], [], {}
@@ -435,17 +436,23 @@ class DakotaCandidate(unittest.TestCase):
         workflow = yaml.safe_load((ROOT / candidate.WORKFLOW).read_text())['jobs']
         self.assertEqual(set(workflow['package']['needs']), {'prepare', 'stock', 'uki'})
 
-        def add_job(job, start, provider=''):
-            name = job['name'].replace('${{ matrix.provider }}', provider)
-            steps = [step['name'] for step in job['steps'] if 'name' in step]
+        def add_job(job, start, lane=''):
+            name = job['name'].replace('${{ matrix.provider }}', lane)
+            skip = {'failure()'}
+            if name == '${{ matrix.name }}':
+                row, = [item for item in job['strategy']['matrix']['include'] if item['lane'] == lane]
+                name = row['name']
+                skip.add("matrix.lane != 'installer'" if lane == 'installer' else "matrix.lane == 'installer'")
+            steps = [step['name'] for step in job['steps'] if 'name' in step and step.get('if') not in skip]
             jobs.append(dict(id=len(jobs) + 1, name=name, started_at=times[start], completed_at=times[start + len(steps)],
                              head_sha=ORIGIN.revision, run_id=ORIGIN.run, run_attempt=1, labels=['ubuntu-24.04'],
                              status='completed', conclusion='success',
                              steps=[dict(name=step, started_at=times[i], completed_at=times[i + 1],
                                          status='completed', conclusion='success') for i, step in enumerate(steps, start)]))
-            return next(step['started_at'] for step in jobs[-1]['steps'] if step['name'].startswith('Retain'))
+            return next((step['started_at'] for step in jobs[-1]['steps'] if step['name'].startswith('Retain')), None)
 
         add_job(workflow['prepare'], 0)
+        self.assertIsNone(add_job(workflow['uki'], 20, 'installer'))
         for provider, targets in qualification['providers'].items():
             uploads = {'stock': add_job(workflow['stock'], 20, provider),
                        'uki': add_job(workflow['uki'], 20, provider)}
@@ -455,8 +462,13 @@ class DakotaCandidate(unittest.TestCase):
                                       digest='sha256:' + 'a' * 64, workflow_run=origin, created_at=uploads[target],
                                       expires_at='2099-01-01T00:00:00Z'))
                 originals[name] = encoded(record)
-        self.client.api.return_value = dict(total_count=len(jobs), jobs=jobs)
         context = (candidate.stamp(times[0]), candidate.stamp(times[50])), artifacts
+        return jobs, context, qualification, originals
+
+    def test_provider_evidence_requires_every_successful_native_job_and_original_receipt(self):
+        jobs, context, qualification, originals = self.qualifier_jobs()
+        self.client.api.return_value = dict(total_count=len(jobs), jobs=jobs)
+        artifacts = context[1]
         args = self.client, ORIGIN, context, 1, qualification
         with patch.object(candidate, 'archive') as archive, patch.object(candidate, 'small') as small:
             small.side_effect = lambda *_: originals[archive.call_args.args[0]['name']]
@@ -466,12 +478,6 @@ class DakotaCandidate(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'job did not succeed'):
                 candidate.verify_qualifiers(*args)
             jobs[-1]['conclusion'] = 'success'
-            installer = next(step for job in jobs if 'community' in job['name']
-                             for step in job['steps'] if 'upstream installer' in step['name'])
-            installer['conclusion'] = 'skipped'
-            with self.assertRaisesRegex(ValueError, 'upstream installer'):
-                candidate.verify_qualifiers(*args)
-            installer['conclusion'] = 'success'
             # A valid activation from some other boot cannot replace this stock job's receipt.
             desktop = qualification['providers']['community']['stock']['result']['desktop']
             original = desktop['bootID']
@@ -482,6 +488,51 @@ class DakotaCandidate(unittest.TestCase):
             originals[artifacts[-1]['name']] = encoded({'replacement': True})
             with self.assertRaisesRegex(ValueError, 'receipt differs'):
                 candidate.verify_qualifiers(*args)
+
+    def test_clean_installer_must_succeed_after_preparation_and_before_packaging(self):
+        jobs, context, qualification, _ = self.qualifier_jobs()
+        prep, installer = jobs[:2]
+        self.client.api.return_value = dict(total_count=len(jobs), jobs=jobs)
+        args = self.client, ORIGIN, context, 1, qualification
+        for step in installer['steps']:
+            if step['name'].startswith(('Download', 'Verify', 'Exercise')):
+                with self.subTest(step=step['name']), patch.dict(step, conclusion='skipped'), \
+                        self.assertRaisesRegex(ValueError, 'step did not complete'):
+                    candidate.verify_qualifiers(*args)
+        for fields in (dict(started_at=prep['started_at']), dict(completed_at='2026-12-10T16:00:51Z')):
+            with self.subTest(fields=fields), patch.dict(installer, fields), \
+                    self.assertRaisesRegex(ValueError, 'timing'):
+                candidate.verify_qualifiers(*args)
+
+    def test_clean_installer_retries_require_the_latest_job_since_preparation(self):
+        jobs, context, qualification, originals = self.qualifier_jobs()
+        prep, installer = jobs[:2]
+        retry = dict(installer, run_attempt=2, id=27)
+        attempts = {1: jobs, 2: [], 3: []}
+
+        def read(path):
+            rows = attempts[int(path.split('/attempts/')[1].split('/')[0])]
+            return dict(total_count=len(rows), jobs=rows)
+
+        self.client.api.side_effect = read
+        args = self.client, replace(ORIGIN, attempt=3), context
+        with patch.object(candidate, 'archive') as archive, patch.object(candidate, 'small') as small:
+            small.side_effect = lambda *_: originals[archive.call_args.args[0]['name']]
+            candidate.verify_qualifiers(*args, 1, qualification)  # Packaging retry only.
+            attempts[2] = [retry]
+            with patch.dict(installer, conclusion='failure'):
+                candidate.verify_qualifiers(*args, 1, qualification)  # Installer fixed on retry.
+            for fields in (dict(conclusion='failure'), dict(conclusion='skipped'), dict(run_attempt=1),
+                           dict(head_sha='c' * 40), dict(run_id=ORIGIN.run + 1)):
+                with self.subTest(fields=fields), patch.dict(retry, fields), \
+                        self.assertRaisesRegex(ValueError, 'job did not succeed'):
+                    candidate.verify_qualifiers(*args, 1, qualification)
+            attempts[2] = [retry, retry]
+            with self.assertRaisesRegex(ValueError, 'ambiguous'):
+                candidate.verify_qualifiers(*args, 1, qualification)
+            attempts[2] = [dict(prep, run_attempt=2)]
+            with self.assertRaisesRegex(ValueError, 'Missing upstream installer'):
+                candidate.verify_qualifiers(*args, 2, qualification)
 
     def test_never_overwrites_existing_or_linked_destination(self):
         self.output.symlink_to(self.output.with_name('missing'))

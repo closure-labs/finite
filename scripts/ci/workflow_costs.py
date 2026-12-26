@@ -28,6 +28,7 @@ DAKOTA_ROLES = {
         'Prepare shared Nix validation inputs': 'qualification-prepare',
         **{f'Qualify stock Dakota with {p} Nix': f'stock-{p}' for p in ('community', 'determinate')},
         **{f'Qualify the Foundation UKI with {p} Nix': f'uki-{p}' for p in ('community', 'determinate')},
+        'Qualify the upstream installer on a clean Dakota UKI': 'uki-installer',
         'Package the qualified Nix providers': 'qualification-package',
     },
     READY: {'verify': 'verify-candidate', 'ready': 'request-review', 'queue': 'enqueue'},

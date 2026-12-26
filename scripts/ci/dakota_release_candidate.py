@@ -310,11 +310,14 @@ def verify_qualifiers(client, origin, context, prep_attempt, qualification, *, s
     window, artifacts = context
     attempts = {}
 
-    def job(name, attempt):
+    def jobs(attempt):
         if attempt not in attempts:
             path = f'actions/runs/{origin.run}/attempts/{attempt}/jobs'
             attempts[attempt] = inventory(client, path, 'jobs')
-        return native_job(attempts[attempt], name, origin.run, attempt, origin.revision)
+        return attempts[attempt]
+
+    def job(name, attempt):
+        return native_job(jobs(attempt), name, origin.run, attempt, origin.revision)
 
     prep = job('Prepare shared Nix validation inputs', prep_attempt)
     prepared = step_window(prep, 'Retain prepared Dakota validation inputs')
@@ -331,6 +334,23 @@ def verify_qualifiers(client, origin, context, prep_attempt, qualification, *, s
         else:
             now = datetime.now(timezone.utc)
         security.verify_upload(prep, artifacts, origin, prep_attempt, pin, foundation, policy, now)
+
+    # The clean trial emits no provider receipt. A partial retry may reuse it,
+    # but never skip a newer failure or reach behind the current preparation.
+    name = 'Qualify the upstream installer on a clean Dakota UKI'
+    for attempt in range(origin.attempt, prep_attempt - 1, -1):
+        if any(row.get('name') == name for row in jobs(attempt)):
+            installer = job(name, attempt)
+            break
+    else:
+        raise ValueError('Missing upstream installer trial for the current Dakota preparation')
+    restored = step_window(installer, "Download the current workflow run's prepared inputs")
+    checked = step_window(installer, 'Verify the embedded Nix kit')
+    trial = step_window(installer, 'Exercise the upstream installer on a clean Dakota UKI')
+    require(ready <= stamp(installer['started_at']) <= restored[0] <= restored[1] <= checked[0] <= checked[1]
+            <= trial[0] <= trial[1] <= stamp(installer['completed_at']) <= window[1],
+            'Upstream installer trial timing differs')
+
     for provider, targets in qualification['providers'].items():
         for target, receipt in targets.items():
             attempt = int(receipt['runAttempt'])
@@ -345,9 +365,6 @@ def verify_qualifiers(client, origin, context, prep_attempt, qualification, *, s
             restored = step_window(vm, "Download the current workflow run's prepared inputs")
             require(ready <= stamp(vm['started_at']) <= restored[0] <= restored[1] <= qualified[0]
                     <= qualified[1] <= upload[0] <= upload[1] <= window[1], 'Dakota provider evidence timing differs')
-            if target == 'uki' and provider == 'community':
-                installer = step_window(vm, 'Exercise the upstream installer on a clean Dakota UKI')
-                require(restored[1] <= installer[0] <= installer[1] <= qualified[0], 'Upstream installer trial timing differs')
             name = f'finite-{target}-{provider}-{origin.run}-{attempt}'
             artifact = native_artifact(artifacts, origin, name, upload, MAX_EVIDENCE)
             filename = f'{target}-qualification.json'

@@ -10,7 +10,8 @@ second audit of the published stable release.
 ## Release a reviewed candidate
 
 1. Start from an immutable `fix/dakota-qualification/` proposal. Wait for the
-   security check, both stock VM providers and both Foundation UKI jobs.
+   security check, both stock VM providers, both Foundation UKI providers
+   and the independent clean UKI installer trial.
    Check the exact SHA, boot trust, input changes and qualification receipts.
 2. An eligible Super Admin submits a GitHub **Comment** review on the head
    with `/decider approve <40-character SHA>`. For a routine bot proposal
@@ -33,8 +34,9 @@ second audit of the published stable release.
    the merge before signing, and verifies anonymous access to the signed
    candidate digest. Only the activation job can move the stable alias.
 4. The [publisher](../.github/workflows/dakota-iso-reconciliation.yml)
-   rescans the signed image and downloads the raw ISO once. It checks the
-   size and digest before splitting the image and staging the release. After
+   rescans the signed image while checking qualification and downloading
+   the raw ISO once. It verifies the ISO size and digest before splitting it.
+   Both paths must pass before the publisher writes to a draft. After
    attesting the receipt, it checks release policy, current approval and
    [scan validity](gnome-inventory.md#gate-a-canonical-finite-candidate)
    before making the immutable assets public. A separate read-only job
@@ -58,6 +60,44 @@ second audit of the published stable release.
    stable assets and origin. Only then does `activate` recheck the approval
    and inspection deadline, move `ghcr.io/closure-labs/finite:stable` by
    digest, verify anonymous access and update GitHub Latest last.
+
+## Where delivery spent time on [#887](https://github.com/closure-labs/finite/pull/887)
+
+GitHub job timestamps on 26 December 2026 UTC give **1h26m38s** from the
+first qualification job to packaging and **53m10s** from merge to activation.
+The full interval was **2h28m01s**, including review, queue and dispatch gaps.
+The first stable release required both the RC and stable workflows. Later
+releases take the direct stable path and verify the previous release.
+
+| Stage | Observed wall time | What determines the wait |
+| --- | ---: | --- |
+| [PR checks](https://github.com/closure-labs/finite/actions/runs/51869847747) | 4m39s | Ran during qualification |
+| [Shared preparation](https://github.com/closure-labs/finite/actions/runs/51869811624/job/160364039393) | 24m36s | 20m41s building and checking the inputs |
+| [Parallel VMs](https://github.com/closure-labs/finite/actions/runs/51869811624) | 59m41s | Community UKI ran the clean installer for 18m40s before its 37m27s lifecycle test. The next longest job took 31m04s |
+| [Packaging](https://github.com/closure-labs/finite/actions/runs/51869811624/job/160394136023) | 2m15s | Download verified inputs and retain the complete ISO |
+| [Merge queue](https://github.com/closure-labs/finite/actions/runs/51879542791) | 5m00s | Check the assembled commit and qualification evidence |
+| [Discovery](https://github.com/closure-labs/finite/actions/runs/51880259989) and [signing](https://github.com/closure-labs/finite/actions/runs/51880309555) | 4m59s | Verify the merge, rebuild, sign and dispatch |
+| [Release candidate](https://github.com/closure-labs/finite/actions/runs/51880768156) | 25m27s | Publish 15m35s, inspect 9m24s, request promotion 21s |
+| [Stable](https://github.com/closure-labs/finite/actions/runs/51883557232) | 22m29s | Publish 14m26s, inspect 6m07s, activate 1m49s |
+
+The separate installer runner could have removed about 18m40s from this
+qualification, at a cost of roughly three additional runner minutes for setup.
+Kit assembly now overlaps base preparation. The base scan overlaps update
+verification. The two imports stay serial and both certificates must match
+before camera or ISO work starts.
+
+The RC and stable staging steps took 14m31s and 13m04s. Each waited for
+the signed scan, then the ISO, then sequential uploads. The publisher now
+uploads at most two ISO parts at once. It reconciles each pair against the
+reserved draft after both transfers finish and writes the receipt last.
+Each inspection checks the public installer alongside the deployed image.
+Each scan refreshes the Grype database while Syft builds the catalog, then
+requires both before scanning. Approval, freshness, signature, vendor
+inventory, public asset and alias checks still gate activation.
+
+Compare subsequent runs by job and step. Network, disk and CPU contention
+can reduce these gains. Overlapping work in the same interval saves time
+only once.
 
 ## Verify the release tag
 
