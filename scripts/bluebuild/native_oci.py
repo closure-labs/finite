@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import stat
 import tarfile
 import tempfile
 
@@ -71,6 +72,9 @@ class Image:
     def close(self):
         self.archive.close()
 
+    def open_member(self, name):
+        return self.archive.extractfile(self.members[name])
+
     def read_json(self, name):
         member = self.members[name]
         if not 0 < member.size <= MAX_JSON:
@@ -110,7 +114,7 @@ def layer_file(path, files, existing_directories=()):
         directories.update(str(p) for p in name.parents if str(p) != '.')
     if names & directories:
         raise ValueError('OCI layer file is also used as a directory')
-    with tarfile.open(path, 'w', format=tarfile.PAX_FORMAT) as archive:
+    with tarfile.open(path, 'w', format=tarfile.PAX_FORMAT, copybufsize=1024**2) as archive:
         for name in sorted(directories - set(existing_directories), key=lambda value: (value.count('/'), value)):
             member = tarfile.TarInfo(name)
             member.type, member.mode = tarfile.DIRTYPE, 0o755
@@ -139,6 +143,13 @@ class DigestReader:
         return value
 
 
+def _candidate(index):
+    """Normalize only the local importer reference, never the transport index."""
+    local = json.loads(json.dumps(index))
+    local['manifests'][0].setdefault('annotations', {})['org.opencontainers.image.ref.name'] = 'candidate'
+    return encoded(local)
+
+
 def extract_layout(source, directory):
     """Decode OCI transport files without restoring their outer tar ownership.
 
@@ -158,9 +169,7 @@ def extract_layout(source, directory):
                     stream.write(block)
             if name.startswith('blobs/') and reader.digest.hexdigest() != name.rsplit('/', 1)[1]:
                 raise ValueError('OCI transport blob differs from its digest')
-        index = json.loads(json.dumps(image.index))
-        index['manifests'][0].setdefault('annotations', {})['org.opencontainers.image.ref.name'] = 'candidate'
-        (directory / 'index.json').write_bytes(encoded(index))
+        (directory / 'index.json').write_bytes(_candidate(image.index))
     finally:
         image.close()
     return f'oci:{directory}:candidate'
@@ -170,6 +179,55 @@ def descriptor(data, media_type):
     return {'mediaType': media_type, 'size': len(data), 'digest': 'sha256:' + hashlib.sha256(data).hexdigest()}
 
 
+def _extend(image, layer):
+    """Describe one new layer, retaining original descriptors and history."""
+    layer_desc = {'mediaType': LAYER, 'size': layer.stat().st_size, 'digest': 'sha256:' + sha256(layer)}
+    config = json.loads(json.dumps(image.config))
+    config['rootfs']['diff_ids'].append(layer_desc['digest'])
+    config.setdefault('history', []).append({'created': config.get('created', '1970-01-01T00:00:00Z'),
+                                            'created_by': 'Finite native image sealing'})
+    config_data = encoded(config)
+    config_desc = descriptor(config_data, CONFIG)
+    manifest = {**image.manifest, 'config': config_desc,
+                'layers': [*image.manifest['layers'], layer_desc]}
+    manifest_data = encoded(manifest)
+    manifest_desc = descriptor(manifest_data, MANIFEST)
+    index = {**image.index, 'manifests': [{**image.index['manifests'][0], **manifest_desc}]}
+    metadata = {blob_name(config_desc): config_data, blob_name(manifest_desc): manifest_data,
+                'index.json': encoded(index)}
+    # Preserve the deterministic archive order: sorted metadata, then the layer.
+    return index, manifest, config, {**dict(sorted(metadata.items())), blob_name(layer_desc): layer}
+
+
+def _member(name, data):
+    member = tarfile.TarInfo(name)
+    member.size = len(data) if isinstance(data, bytes) else data.stat().st_size
+    member.mode = 0o644
+    return member
+
+
+def _write_archive(image, output, files, existing_directories):
+    with tempfile.TemporaryDirectory(prefix='oci-layer-', dir=output.parent) as directory:
+        layer = Path(directory) / 'layer.tar'
+        layer_file(layer, files, existing_directories=existing_directories)
+        index, _, _, added = _extend(image, layer)
+        staged = Path(directory) / 'completed.oci.tar'
+        with tarfile.open(staged, 'w', format=tarfile.PAX_FORMAT, copybufsize=1024**2) as archive:
+            for name, member in sorted(image.members.items()):
+                if name in added:
+                    continue
+                with image.open_member(name) as stream:
+                    reader = DigestReader(stream)
+                    archive.addfile(member, reader)
+                    if name.startswith('blobs/') and reader.digest.hexdigest() != name.rsplit('/', 1)[1]:
+                        raise ValueError('Source OCI blob content differs from its digest')
+            for name, data in added.items():
+                with io.BytesIO(data) if isinstance(data, bytes) else data.open('rb') as stream:
+                    archive.addfile(_member(name, data), stream)
+        os.link(staged, output)
+        return index['manifests'][0]['digest']
+
+
 def append(source, output, files, existing_directories=()):
     """Append one deterministic OCI layer and rebind manifest/config/index."""
     source, output = Path(source), Path(output)
@@ -177,43 +235,88 @@ def append(source, output, files, existing_directories=()):
         raise ValueError('Refusing to replace a source image or completed archive')
     image = Image(source)
     try:
-        with tempfile.TemporaryDirectory(prefix='oci-layer-', dir=output.parent) as directory:
-            layer = Path(directory) / 'layer.tar'
+        return _write_archive(image, output, files, existing_directories)
+    finally:
+        image.close()
+
+
+def _regular(path, size):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != size:
+        raise ValueError('Expected a single-link regular OCI layout file of the declared size')
+    return path
+
+
+def _check_layout(directory, index, version):
+    for path in (directory, directory / 'blobs', directory / 'blobs/sha256'):
+        if not stat.S_ISDIR(path.lstat().st_mode):
+            raise ValueError('Expected private OCI layout directories')
+    for name, expected in [('index.json', _candidate(index)), ('oci-layout', version)]:
+        if _regular(directory / name, len(expected)).read_bytes() != expected:
+            raise ValueError('OCI layout metadata differs from its source')
+
+
+@dataclass(frozen=True)
+class _Layout:
+    """Canonical import view, retaining the source tar headers for final assembly."""
+    directory: Path
+    members: dict
+    index: dict
+    manifest: dict
+    config: dict
+    version: bytes
+
+    @property
+    def transport(self):
+        return f'oci:{self.directory}:candidate'
+
+    def open_member(self, name):
+        return _regular(self.directory / name, self.members[name].size).open('rb')
+
+    def append(self, output, files, existing_directories=()):
+        output = Path(output)
+        if os.path.lexists(output) or output.resolve().is_relative_to(self.directory.resolve()):
+            raise ValueError('Refusing to replace a layout member or completed archive')
+        _check_layout(self.directory, self.index, self.version)
+        return _write_archive(self, output, files, existing_directories)
+
+
+def append_layout(source, directory, files, existing_directories=()):
+    """Extend extract_layout's private copy for bootc without a tar round trip.
+
+    The importer sees a named candidate. Final assembly uses the original OCI
+    transport annotations, not that reference, and rehashes the inherited blobs.
+    """
+    directory = Path(directory)
+    image = Image(source)
+    try:
+        with image.open_member('oci-layout') as stream:
+            version = stream.read()
+        _check_layout(directory, image.index, version)
+        for name, member in image.members.items():
+            if name.startswith('blobs/') and sha256(_regular(directory / name, member.size)) != name.rsplit('/', 1)[1]:
+                raise ValueError('OCI layout blob differs from its digest')
+        with tempfile.TemporaryDirectory(prefix='oci-layer-', dir=directory) as temporary:
+            layer = Path(temporary) / 'layer.tar'
             layer_file(layer, files, existing_directories=existing_directories)
-            layer_hash = sha256(layer)
-            layer_desc = {'mediaType': LAYER, 'size': layer.stat().st_size, 'digest': 'sha256:' + layer_hash}
-            config = json.loads(json.dumps(image.config))
-            config['rootfs']['diff_ids'].append(layer_desc['digest'])
-            config.setdefault('history', []).append({'created': config.get('created', '1970-01-01T00:00:00Z'),
-                                                    'created_by': 'Finite native image sealing'})
-            config_data = encoded(config)
-            config_desc = descriptor(config_data, CONFIG)
-            manifest = {**image.manifest, 'config': config_desc,
-                        'layers': [*image.manifest['layers'], layer_desc]}
-            manifest_data = encoded(manifest)
-            manifest_desc = descriptor(manifest_data, MANIFEST)
-            index = {**image.index, 'manifests': [{**image.index['manifests'][0], **manifest_desc}]}
-            added = {blob_name(config_desc): config_data, blob_name(manifest_desc): manifest_data,
-                     'index.json': encoded(index)}
-            staged = Path(directory) / 'completed.oci.tar'
-            with tarfile.open(staged, 'w', format=tarfile.PAX_FORMAT) as archive:
-                for name, member in sorted(image.members.items()):
-                    if name == 'index.json' or name in added or name == blob_name(layer_desc):
-                        continue
-                    reader = DigestReader(image.archive.extractfile(member))
-                    archive.addfile(member, reader)
-                    if name.startswith('blobs/') and reader.digest.hexdigest() != name.rsplit('/', 1)[1]:
-                        raise ValueError('Source OCI blob content differs from its digest')
-                for name, data in sorted(added.items()):
-                    member = tarfile.TarInfo(name)
-                    member.size, member.mode = len(data), 0o644
-                    archive.addfile(member, io.BytesIO(data))
-                member = tarfile.TarInfo(blob_name(layer_desc))
-                member.size, member.mode = layer.stat().st_size, 0o644
-                with layer.open('rb') as stream:
-                    archive.addfile(member, stream)
-            os.link(staged, output)
-            return manifest_desc['digest']
+            index, manifest, config, added = _extend(image, layer)
+            members = image.members.copy()
+            for name, data in added.items():
+                member = _member(name, data)
+                if isinstance(data, bytes) and member.size > MAX_JSON:
+                    raise ValueError('OCI JSON exceeds its bounded size')
+                if name not in members:
+                    if isinstance(data, bytes):
+                        with (directory / name).open('xb') as stream:
+                            stream.write(data)
+                    else:
+                        os.link(data, directory / name)
+                members[name] = member
+            # Change only the private, previously checked candidate reference.
+            staged = Path(temporary) / 'index.json'
+            staged.write_bytes(_candidate(index))
+            staged.replace(directory / 'index.json')
+        return _Layout(directory, members, index, manifest, config, version)
     finally:
         image.close()
 

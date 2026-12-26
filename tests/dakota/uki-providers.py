@@ -160,13 +160,33 @@ class ProviderChecks(unittest.TestCase):
             [[ $FAIL != root ]] || return 18
             touch "$2"
         }
-        podman() {
-            [[ $(<stages) == base ]]
-            if [[ $1 == save ]]; then touch "$work/update.oci.tar"; fi
+        podman() { return 70; }
+        df() { echo 'fixture 0 0 90000000'; }
+        awk() {
+            if [[ $1 == *MemAvailable* ]]; then
+                if [[ $FAIL == serial ]]; then echo 100; else echo 9000000; fi
+            else
+                command awk "$@"
+            fi
         }
-        jq() { echo checked; }
+        jq() {
+            if [[ $* == *--slurpfile* && $FAIL == mismatch ]]; then return 21; fi
+            echo checked
+        }
         python3() {
             [[ $1 == */qualify-uki-vm.py && $(<"$kit/home.export") == exported ]]
+            if [[ $2 == bootstrap ]]; then
+                meet bootstrap update
+                touch bootstrap.finished
+                [[ $FAIL != bootstrap ]] || return 20
+                return 0
+            fi
+            [[ ! -e $key && $FINITE_UKI_QA_REVISION == "$GITHUB_SHA" ]]
+            if [[ $FAIL == serial ]]; then
+                [[ ! -e bootstrap.started && $* != *--bootstrap-dir* ]]
+            else
+                [[ -e bootstrap.finished && $* == *--bootstrap-dir* ]]
+            fi
             echo vm >> stages
         }
         source "$1" qualify
@@ -175,14 +195,23 @@ class ProviderChecks(unittest.TestCase):
         set -eu
         [[ -f home.finished && -f provider-qa/qualify-key.pem ]]
         while [[ $1 != --source ]]; do shift; done
-        [[ -f $2 ]]
-        name=${2##*/}
-        echo "${name%%.*}" >> stages
-        [[ $FAIL != "${name%%.*}" ]] || exit 19
+        [[ -f $2 && $2 == */base.oci.tar ]]
+        while [[ $1 != --dakota-qa-image ]]; do shift; done
+        echo "$2" >> stages
+        if [[ $2 == update && $FAIL != serial ]]; then
+            touch update.started
+            for ((i=0; i<200; i++)); do
+                if [[ -f bootstrap.started ]]; then break; fi
+                sleep 0.01
+            done
+            [[ -f bootstrap.started ]]
+        fi
+        [[ $FAIL != "$2" ]] || exit 19
         """
         for failure, code, stages in (('', 0, ['base', 'update', 'vm']), ('build', 17, []), ('query', 17, []),
                                       ('export', 17, []), ('root', 18, []), ('base', 19, ['base']),
-                                      ('update', 19, ['base', 'update'])):
+                                      ('update', 19, ['base', 'update']), ('bootstrap', 20, ['base', 'update']),
+                                      ('mismatch', 21, ['base', 'update']), ('serial', 0, ['base', 'update', 'vm'])):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 tools = root / 'uki-tools/bin'
@@ -205,6 +234,44 @@ class ProviderChecks(unittest.TestCase):
                 self.assertFalse(key.exists())
                 if failure == 'root':
                     self.assertTrue((root / 'home.finished').exists())
+                if failure in ('update', 'bootstrap'):
+                    self.assertTrue((root / 'bootstrap.finished').exists())
+
+    def test_update_marker_is_present_only_during_successor_boot(self):
+        revision = 'b' * 40
+        source = VM['GUEST']
+        start = source.index('if [[ -e $CREDENTIALS_DIRECTORY/finite-qa-revision')
+        script = source[start:source.index('\nfi\n', start) + 4]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'finite-qa-revision').write_text(revision)
+            marker = root / 'qa-update'
+            script = script.replace('/usr/share/finite/qa-update', '"$CREDENTIALS_DIRECTORY/qa-update"')
+            for content in (None, 'stale\n', revision + '\n', revision + '\n\n'):
+                if content is not None:
+                    marker.write_text(content)
+                for action in ('verify', 'stage', 'rollback', 'roundtrip'):
+                    with self.subTest(action=action, content=content):
+                        result = subprocess.run(['bash', '-euc', script, 'guest', action],
+                                                env=dict(os.environ, CREDENTIALS_DIRECTORY=directory),
+                                                capture_output=True)
+                        expected = content == revision + '\n' if action == 'rollback' else content is None
+                        self.assertEqual(result.returncode == 0, expected, result.stderr)
+
+    def test_revision_credential_is_bound_to_the_hosted_commit(self):
+        installed = VM['installed']
+        revision = 'c' * 40
+        credentials = Mock(return_value=[])
+        iso = dict(tpm=lambda path: contextlib.nullcontext([]), credentials=credentials)
+        with patch.dict(installed.__globals__, guest=Mock(), ISO=iso, apparmor_verifier=lambda: 'verifier'), \
+                patch.dict(os.environ, GITHUB_SHA=revision, FINITE_UKI_QA_REVISION=revision):
+            installed(ROOT, 'updated', 'rollback')
+            self.assertEqual(credentials.call_args.args[2]['finite-qa-revision'], revision)
+            installed(ROOT, 'missing-mok', 'verify', negative=True)
+            self.assertNotIn('finite-qa-revision', credentials.call_args.args[2])
+            os.environ['GITHUB_SHA'] = 'd' * 40
+            with self.assertRaisesRegex(ValueError, 'marker'):
+                installed(ROOT, 'updated', 'rollback')
 
     def test_only_overlay_receives_switch_authority(self):
         installed = VM['installed']

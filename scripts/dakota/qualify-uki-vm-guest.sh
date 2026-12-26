@@ -88,6 +88,20 @@ if ! "$BASH" "$verifier" --verify; then
 fi
 echo FINITE_UKI_VM_APPARMOR_ENFORCING
 
+# In the hosted lifecycle only the boot that requests rollback is running
+# the marked successor. Verify the marker has gone on the next boot.
+if [[ -e $CREDENTIALS_DIRECTORY/finite-qa-revision ]]; then
+    revision=$(cat "$CREDENTIALS_DIRECTORY/finite-qa-revision")
+    [[ $revision =~ ^[0-9a-f]{40}$ ]]
+    marker=/usr/share/finite/qa-update
+    if [[ $1 == rollback ]]; then
+        [[ -f $marker && ! -L $marker ]]
+        printf '%s\n' "$revision" | cmp - "$marker"
+    else
+        [[ ! -e $marker && ! -L $marker ]]
+    fi
+fi
+
 python3 - <<'PY'
 import json
 from pathlib import Path
