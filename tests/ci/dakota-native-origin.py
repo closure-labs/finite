@@ -11,6 +11,7 @@ from pathlib import Path
 import runpy
 import sys
 import tempfile
+from threading import Barrier
 import unittest
 from unittest.mock import Mock, patch
 
@@ -286,19 +287,46 @@ class OriginTriageTests(unittest.TestCase):
             with self.subTest(field=path), self.assertRaises(ValueError):
                 audit.triage.summarize(doc, DIGEST, self.packages, self.now)
 
-    def test_scanner_stops_after_update_failure_or_inventory_change(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(subprocess, 'run') as run:
-            native = Path(tmp) / 'sbom.syft.json'
-            native.write_bytes(b'changed')
-            args = {'HOME': tmp}, native, 'a' * 64, self.packages, DIGEST
-            run.side_effect = subprocess.CalledProcessError(1, 'grype')
-            with self.assertRaises(subprocess.CalledProcessError):
-                audit.triage.scan_packages(*args)
-            self.assertEqual(run.call_count, 1)
-            self.assertEqual(run.call_args.args[0], ['grype', 'db', 'update'])
-            run.side_effect = None
-            with self.assertRaisesRegex(ValueError, 'changed'):
-                audit.triage.scan_packages(*args)
+    def test_scanner_joins_both_inputs_and_rejects_failed_refresh_catalog_or_changed_bytes(self):
+        for failure in ('db', 'syft', 'tamper', None):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:
+                native = Path(tmp) / 'sbom.syft.json'
+                rendezvous = Barrier(2, timeout=5)
+                finished = set()
+
+                def scan(args, **options):
+                    if args[0] == 'syft' or args[:2] == ['grype', 'db']:
+                        step = 'syft' if args[0] == 'syft' else 'db'
+                        rendezvous.wait()
+                        if step == failure:
+                            raise subprocess.CalledProcessError(1, args)
+                        if step == 'syft':
+                            native.write_text(json.dumps(catalog()))
+                        else:
+                            self.assertEqual(args, ['grype', 'db', 'update'])
+                        finished.add(step)
+                        return
+                    self.assertEqual(finished, {'db', 'syft'})
+                    self.assertEqual(options['env']['GRYPE_DB_AUTO_UPDATE'], 'false')
+                    if failure == 'tamper':
+                        native.write_bytes(b'changed')
+                    options['stdout'].write(json.dumps(grype(self.now)).encode())
+
+                with patch.object(subprocess, 'run', side_effect=scan) as run:
+                    args = {'HOME': tmp}, 'registry:example@' + DIGEST, native, DIGEST
+                    if failure in ('db', 'syft'):
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            audit.triage.scan_image(*args)
+                        self.assertEqual(run.call_count, 2)
+                        self.assertFalse((native.parent / 'vulnerabilities.json').exists())
+                    elif failure:
+                        with self.assertRaisesRegex(ValueError, 'changed'):
+                            audit.triage.scan_image(*args)
+                    else:
+                        document, report, hashes = audit.triage.scan_image(*args)
+                        self.assertEqual(document, catalog())
+                        self.assertEqual(report['matches']['instances'], 0)
+                        self.assertEqual(set(hashes), {native.name, 'vulnerabilities.json'})
 
 
 class PublishedIntegrityTests(unittest.TestCase):
@@ -417,7 +445,7 @@ class PublishedIntegrityTests(unittest.TestCase):
         with (tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, self.env),
               patch.object(audit.attestation, 'read_attested_publication', return_value=self.publication),
               patch.object(audit, 'live_publication'), patch.object(origin, 'command') as registry,
-              patch.object(audit.subprocess, 'run') as scanner):
+              patch.object(subprocess, 'run') as scanner):
             output = Path(temporary) / 'checked'
             def scan(args, **kwargs):
                 self.assertEqual(registry.call_count, 2)
@@ -470,7 +498,7 @@ class PublishedIntegrityTests(unittest.TestCase):
         for document in ({**native, 'source': {'type': 'image', 'metadata': {'manifestDigest': 'sha256:' + 'b' * 64}}},
                          {**native, 'artifacts': []}, {**native, 'artifacts': [{}]}, native):
             with (self.subTest(document=document), tempfile.TemporaryDirectory() as temporary,
-                  patch.object(audit.subprocess, 'run'), patch.object(audit, 'read_inventory_file',
+                  patch.object(subprocess, 'run'), patch.object(audit.triage, 'read_inventory_file',
                   side_effect=[(document, 'a' * 64), ({}, 'b' * 64)])):
                 output = Path(temporary) / 'checked'
                 with self.assertRaises(ValueError):
@@ -541,6 +569,67 @@ class PublishedIntegrityTests(unittest.TestCase):
             self.assertEqual(verify.call_args.args[:3], (self.publication, self.pin, {'rev': 'd' * 40}))
             self.assertNotIn('GH_TOKEN', verify.call_args.args[3])
             live.assert_called_once_with(self.client, self.publication)
+
+    def test_combined_inspection_joins_isolated_installer_before_vendor_and_final_checks(self):
+        tag = 'v2026.12.24.1'
+        publication = dict(self.publication, tag=tag)
+        foundation = {'rev': 'd' * 40}
+        self.client.api.return_value = [dict(self.release, tag_name=tag, prerelease=False)]
+        now = datetime.now(timezone.utc)
+        report = audit.triage.summarize(grype(now), DIGEST, audit.triage.indexed_packages(catalog(), DIGEST), now)
+        for failure in ('inventory', 'installer', None):
+            with (self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, self.env),
+                  patch.object(audit.attestation, 'read_attested_publication', return_value=publication),
+                  patch.object(audit, 'qualified_source', side_effect=[self.pin, foundation]),
+                  patch.object(origin, 'verify_candidate') as candidate, patch.object(audit, 'live_publication') as live,
+                  patch.object(audit, 'ProcessPoolExecutor') as pool, patch.object(audit, 'inventory') as scan,
+                  patch.object(audit.vendor, 'verify') as vendor):
+                submit = pool.return_value.__enter__.return_value.submit
+                result = submit.return_value.result
+                result.return_value = '- installer verified\n'
+                if failure == 'installer':
+                    result.side_effect = ValueError(failure)
+
+                def inventory(pin, release, public, output):
+                    candidate.assert_called_once_with(self.pin, IDS, public)
+                    self.assertEqual((pin, release, output), (self.pin, publication, Path(tmp) / 'inventory'))
+                    self.assertEqual(pool.call_args.kwargs['mp_context'].get_start_method(), 'spawn')
+                    self.assertEqual(submit.call_args.args[:4], (audit.installer.verify_installer, publication, self.pin, foundation))
+                    isolated = submit.call_args.args[4]
+                    self.assertNotEqual(public['HOME'], isolated['HOME'])
+                    for env in (public, isolated):
+                        self.assertFalse(set(env) & {'GH_TOKEN', 'GITHUB_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN'})
+                    result.assert_not_called()
+                    if failure == 'inventory':
+                        raise ValueError(failure)
+                    return 1, report
+
+                def verify_vendor(*args):
+                    result.assert_called_once_with()
+                    pool.return_value.__exit__.assert_called_once()
+                    live.assert_not_called()
+                    return {'manifestDigest': IMAGE_ID, 'elements': 4, 'sources': 5}
+
+                scan.side_effect = inventory
+                vendor.side_effect = verify_vendor
+                options = dict(verify_iso=True, output=Path(tmp) / 'inventory', vendor_output=Path(tmp) / 'vendor',
+                               tag=tag, release_id=42)
+                if failure:
+                    with self.assertRaisesRegex(ValueError, failure):
+                        audit.audit(self.client, **options)
+                    pool.return_value.__exit__.assert_called_once()
+                    vendor.assert_not_called()
+                    live.assert_not_called()
+                    candidate.assert_called_once()
+                else:
+                    summary, _, _ = audit.audit(self.client, **options)
+                    for text in ('installer verified', '4 elements and 5 sources', 'Syft identified 1'):
+                        self.assertIn(text, summary)
+                    vendor.assert_called_once()
+                    live.assert_called_once_with(self.client, publication)
+                    self.assertEqual(candidate.call_count, 2)
+                scan.assert_called_once()
+                submit.assert_called_once()
 
     def test_read_only_protected_workflow_is_independent_of_decisions(self):
         workflow = '.github/workflows/dakota-published-audit.yml'

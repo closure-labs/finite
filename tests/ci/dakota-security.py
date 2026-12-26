@@ -7,6 +7,7 @@ import io
 import os
 from pathlib import Path
 import runpy
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -215,11 +216,13 @@ class CandidateSecurity(unittest.TestCase):
             gate.execute(**args)
         with patch.object(origin, 'verify_candidate', create=True) as verified, \
                 patch.dict(os.environ, GH_TOKEN='synthetic'), \
-                patch.object(gate.subprocess, 'run', side_effect=TimeoutError) as syft, self.assertRaises(TimeoutError):
+                patch.object(subprocess, 'run', side_effect=TimeoutError) as syft, self.assertRaises(TimeoutError):
             gate.execute(**args)
         self.assertEqual(verified.call_args.args[:2], (self.pin, (1, 2, 3)))
-        self.assertEqual(syft.call_args.args[0][2], 'registry:' + gate.IMAGE + '@' + self.pin['nativeDigest'])
-        self.assertNotIn('GH_TOKEN', syft.call_args.kwargs['env'])
+        catalog, = [call for call in syft.call_args_list if call.args[0][0] == 'syft']
+        self.assertEqual(catalog.args[0][2], 'registry:' + gate.IMAGE + '@' + self.pin['nativeDigest'])
+        for call in syft.call_args_list:
+            self.assertNotIn('GH_TOKEN', call.kwargs['env'])
 
     def test_security_artifact_matches_exact_preparation_step_bytes_and_attempt(self):
         producer = gate.candidate.Origin(123, 3, 4, 'b' * 40, 'fix/dakota-qualification/test', 'c' * 40)
@@ -248,7 +251,7 @@ class CandidateSecurity(unittest.TestCase):
             def download(*_, stdout, **kwargs):
                 stdout.write(data.getvalue())
 
-            with patch.object(gate.subprocess, 'run', side_effect=download):
+            with patch.object(subprocess, 'run', side_effect=download):
                 gate.verify_upload(job, [meta], producer, 2, self.pin, FOUNDATION, self.policy, WHEN)
 
         verify()

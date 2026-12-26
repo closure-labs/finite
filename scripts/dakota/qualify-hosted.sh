@@ -15,6 +15,9 @@ esac
 umask 077
 work=$(mktemp -d "$RUNNER_TEMP/finite-dakota.XXXXXXXX")
 cleanup() {
+	# A foreground failure must not remove inputs from a running kit build
+	# or scan. The success path checks each worker's status explicitly.
+	wait
 	# Staged Nix store directories retain their read-only modes.
 	find "$work" -type d -exec chmod u+w -- {} +
 	rm -rf --one-file-system -- "$work"
@@ -78,29 +81,34 @@ python3 scripts/dakota/host_importer.py
 bundle="$work/prepared"
 pilot="$bundle/pilot"
 mkdir -p -- "$pilot"
-for variant in base update; do
+prepare_archive() {
+	local variant=$1 output=$2
 	bash scripts/dakota/upstream.sh "$variant" --archive "$work/vendor.oci.tar"
-	output="$work/base.oci.tar"
-	if [[ $variant == update ]]; then output="$bundle/update.oci.tar"; fi
 	python3 scripts/dakota/native_layer.py --variant "$variant" --archive "$work/vendor.oci.tar" --output "$output"
 	rm -- "$work/vendor.oci.tar"
-done
+}
+# The offline kit depends only on pinned sources. Keep both imports serial
+# and allow at most one other task to share the runner with archive processing.
+bash scripts/dakota/prepare-kit.sh "$work/nix-provisioning" &
+kit_pid=$!
+prepare_archive base "$work/base.oci.tar"
+wait "$kit_pid"
 python3 scripts/dakota/type1-evidence.py --variant base --archive "$work/base.oci.tar" \
 	--receipt "$pilot/integrity.json" --certificate "$pilot/pilot.pem" --scratch "$work"
-python3 scripts/dakota/type1-evidence.py --variant update --archive "$bundle/update.oci.tar" \
-	--receipt "$evidence/iso-update-integrity.json" --certificate "$work/update.pem" --scratch "$work"
-cp -- "$evidence/iso-update-integrity.json" "$bundle/"
-cmp -- "$pilot/pilot.pem" "$work/update.pem"
-# Scan the verified, unmodified bootc manifest before committing to the ISO
-# build and the four VMs. Keep the scan outside the reusable preparation kit.
+# The scanner reads only the verified base. Finish both checks before
+# comparing the certificates or building anything against these archives.
 printf 'security=true\n' >>"$GITHUB_OUTPUT"
 scanner=$(nix build "${nix_args[@]}" --file lib/ci-tools.nix scanner-tools)
 PATH="$scanner/bin:$PATH" python3 scripts/ci/dakota_security.py prepare \
-	--archive "$work/base.oci.tar" --output "$RUNNER_TEMP/finite-candidate-security"
+	--archive "$work/base.oci.tar" --output "$RUNNER_TEMP/finite-candidate-security" &
+scan_pid=$!
+prepare_archive update "$bundle/update.oci.tar"
+python3 scripts/dakota/type1-evidence.py --variant update --archive "$bundle/update.oci.tar" \
+	--receipt "$evidence/iso-update-integrity.json" --certificate "$work/update.pem" --scratch "$work"
+wait "$scan_pid"
+cp -- "$evidence/iso-update-integrity.json" "$bundle/"
+cmp -- "$pilot/pilot.pem" "$work/update.pem"
 openssl x509 -in "$pilot/pilot.pem" -outform DER -out "$pilot/pilot.cer"
-# Package once with original modes and links. Only the installed ISO and
-# the independent UKI test runner need these bytes, never a second download.
-bash scripts/dakota/prepare-kit.sh "$work/nix-provisioning"
 # Build only against the verified base, before sealing either provider's inputs.
 python3 -IB tests/dakota/webcam-mok.py
 python3 -IB tests/dakota/webcam-kernel.py

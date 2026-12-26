@@ -4,6 +4,7 @@ import hashlib
 from pathlib import Path
 import sys
 import tempfile
+from threading import Barrier
 import unittest
 from unittest.mock import Mock, patch
 
@@ -265,6 +266,56 @@ class DakotaTransportTests(unittest.TestCase):
         self.assertEqual(len(self.client.creations), 1)
         self.assertEqual({name: self.client.inventory[name]['id'] for name in original_ids}, original_ids)
         self.assertEqual(self.client.promotions, [])
+
+    def test_pair_overlaps_and_settles_before_placeholder_recovery_or_receipt(self):
+        parts = [release.FINITE_ISO + f'.part{i:02}' for i in range(2)]
+        self.client.starters[parts[0]] = 1
+        self.client.uncertain_upload = parts[1]
+        upload = self.client.upload
+        rendezvous = Barrier(2, timeout=5)
+        attempts = []
+        completed = set()
+
+        def post(release_id, path):
+            if path.name == release.FINITE_ASSET:
+                self.assertEqual(completed, set(parts))
+            if path.name not in parts:
+                return upload(release_id, path)
+            if path.name in attempts:
+                self.assertEqual(completed, set(parts))
+                self.assertEqual(len(self.client.removed), 1)
+            else:
+                rendezvous.wait()
+                self.assertFalse(self.client.removed)
+            attempts.append(path.name)
+            try:
+                upload(release_id, path)
+            finally:
+                completed.add(path.name)
+
+        with patch.object(self.client, 'upload', side_effect=post):
+            self.stage()
+        self.assertCountEqual(attempts, [*parts, parts[0]])
+        self.assertEqual(self.client.promotions, [])
+
+    def test_changed_draft_or_corrupted_part_stops_before_receipt(self):
+        upload = self.client.upload
+        part = release.FINITE_ISO + '.part00'
+
+        def corrupt(release_id, path):
+            upload(release_id, path)
+            if path.name == part:
+                self.client.inventory[part]['digest'] = '0' * 64
+
+        with patch.object(self.client, 'upload', side_effect=corrupt), self.assertRaisesRegex(ValueError, 'differs'):
+            self.stage()
+        self.assertNotIn(release.FINITE_ASSET, self.client.uploaded)
+        self.client.inventory[part]['digest'] = digest(self.files[part])
+        self.client.record['body'] = 'changed'
+        with self.assertRaisesRegex(ValueError, 'reservation differs'):
+            self.stage()
+        self.assertNotIn(release.FINITE_ASSET, self.client.uploaded)
+        self.assertFalse(self.receipt.exists())
 
     def test_mismatched_or_placeholder_assets_prevent_promotion(self):
         payload = self.stage()

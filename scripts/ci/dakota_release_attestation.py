@@ -1,8 +1,10 @@
 """Attest and authenticate the exact Finite GNOME release receipt."""
 import argparse
+from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timezone
 import hashlib
 import json
+from multiprocessing import get_context
 import os
 from pathlib import Path
 import re
@@ -304,8 +306,13 @@ def main():
                      'publisherAttempt': int(os.environ['GITHUB_RUN_ATTEMPT']), 'publisherRevision': revision}
         with tempfile.TemporaryDirectory(prefix='finite-release-', dir=args.receipt.parent) as directory:
             assets = Path(directory) / 'media'
-            scan = security.execute(action='signed', run=run, attempt=attempt, pr=pr, output=Path(directory) / 'scan')
-            candidate = stage(client, run, attempt, pr, revision, assets)
+            # Both paths are read-only. The artifact reader installs file limits
+            # via preexec_fn, so it needs its own single-threaded process.
+            with ProcessPoolExecutor(max_workers=1, mp_context=get_context('spawn')) as worker:
+                media = worker.submit(stage, client, run, attempt, pr, revision, assets)
+                scan = security.execute(action='signed', run=run, attempt=attempt, pr=pr, output=Path(directory) / 'scan')
+                candidate = media.result()
+            security.require_fresh_decision(scan['expiresAt'])
             publish(client, finite_candidate(candidate, args.tag), assets, publisher, args.receipt)
         with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
             print('expires_at=' + scan['expiresAt'], file=output)

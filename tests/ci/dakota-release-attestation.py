@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -162,6 +163,63 @@ class DakotaReleaseAttestationTests(unittest.TestCase):
         for name in ('qualification_run', 'qualification_attempt', 'qualification_pr'):
             self.assertEqual(workflow['jobs']['publish']['env'][name.upper()], '${{ inputs.' + name + ' }}')
         self.assertEqual(publish['env']['SCAN_EXPIRES_AT'], '${{ steps.staged.outputs.expires_at }}')
+
+
+def stage_fixture(client, run, attempt, pr, revision, assets):
+    """Exercise the actual spawned process without any external reads."""
+    if (client.repository, run, attempt, pr, revision) != (attestation.REPOSITORY, 48583721178, 1, 639, 'a' * 40):
+        raise ValueError('Wrong qualification')
+    assets.mkdir()
+    if (assets.parent.parent / 'fail-media').exists():
+        raise ValueError('Invalid ISO')
+    return {k: finite()[k] for k in transport.CANDIDATE_KEYS | {'nativeImage'}}
+
+
+class StagingTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, GITHUB_OUTPUT=str(self.root / 'output'),
+                                     GITHUB_RUN_ID='44', GITHUB_RUN_ATTEMPT='1',
+                                     QUALIFICATION_RUN='48583721178', QUALIFICATION_ATTEMPT='1', QUALIFICATION_PR='639'))
+        self.enterContext(patch.object(sys, 'argv', ['publisher', 'stage', '--receipt',
+                                                     str(self.root / transport.FINITE_ASSET), '--tag', RC_TAG]))
+        self.enterContext(patch.object(attestation, 'protected_dispatch', return_value='a' * 40))
+        self.enterContext(patch.object(attestation, 'check_first_stable'))
+        self.enterContext(patch.object(candidate, 'stage', stage_fixture))
+        self.publish = self.enterContext(patch.object(attestation, 'publish'))
+        self.scan = self.enterContext(patch.object(attestation.security, 'execute'))
+
+    def test_stage_overlaps_scan_then_checks_freshness_before_writing(self):
+        deadline = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+
+        def scan(*, output, **options):
+            self.assertEqual(options, dict(action='signed', run=48583721178, attempt=1, pr=639))
+            end = time.monotonic() + 10
+            while not (output.parent / 'media').exists() and time.monotonic() < end:
+                time.sleep(0.01)
+            self.assertTrue((output.parent / 'media').is_dir())
+            self.publish.assert_not_called()
+            return {'expiresAt': deadline}
+
+        self.scan.side_effect = scan
+        attestation.main()
+        self.publish.assert_called_once()
+        self.assertEqual(self.publish.call_args.args[1], transport.candidate_fields(finite()))
+        self.assertEqual((self.root / 'output').read_text(), 'expires_at=' + deadline + '\n')
+
+    def test_no_draft_on_failed_scan_expired_decision_or_invalid_media(self):
+        self.scan.side_effect = ValueError('Blocked')
+        with self.assertRaisesRegex(ValueError, 'Blocked'):
+            attestation.main()
+        self.scan.side_effect = None
+        self.scan.return_value = {'expiresAt': '2020-01-01T00:00:00Z'}
+        with self.assertRaisesRegex(ValueError, 'expired'):
+            attestation.main()
+        (self.root / 'fail-media').touch()
+        with self.assertRaisesRegex(ValueError, 'Invalid ISO'):
+            attestation.main()
+        self.publish.assert_not_called()
+        self.assertEqual(list(self.root.iterdir()), [self.root / 'fail-media'])
 
 
 class DraftRecheckTests(unittest.TestCase):
