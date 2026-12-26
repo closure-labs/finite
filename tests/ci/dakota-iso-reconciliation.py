@@ -12,6 +12,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/ci'))
 import dakota_iso_reconciliation as worker
+from dakota_release_transport import tag_revision
 from governed_tree import governed
 
 
@@ -36,8 +37,7 @@ class DakotaIsoReconciliation(unittest.TestCase):
     @contextmanager
     def services(self, attested=PAYLOAD):
         provenance = SimpleNamespace(read_attested_publication=Mock(return_value=attested))
-        transport = SimpleNamespace(tag_revision=lambda value, _: value['qualificationMerge'],
-                                    validate_publication=Mock(side_effect=lambda value: value),
+        transport = SimpleNamespace(tag_revision=tag_revision, validate_publication=Mock(side_effect=lambda value: value),
                                     live_publication=Mock(return_value=PUBLISHED))
         with patch.dict(sys.modules, {'dakota_release_attestation': provenance, 'dakota_release_transport': transport}):
             yield provenance, transport
@@ -106,20 +106,20 @@ class DakotaIsoReconciliation(unittest.TestCase):
     def test_only_explicit_dispatch_can_propose_and_only_audited_rc_can_promote(self):
         workflow = yaml.safe_load((ROOT / worker.WORKFLOW).read_text())
         jobs = workflow['jobs']
-        self.assertTrue({'publish', 'promote', 'propose', 'revoke'} <= set(jobs))
-        self.assertNotIn('hardware-review', jobs)
+        options = workflow[True]['workflow_dispatch']['inputs']['operation']['options']
+        self.assertEqual(options, ['publish', 'promote', 'propose', 'revoke'])
+        self.assertEqual(set(jobs), set(options) | {'inspect', 'activate'})
         self.assertEqual(jobs['promote']['needs'], 'inspect')
         self.assertIn("needs.inspect.result == 'success'", jobs['promote']['if'])
         self.assertIn("endsWith(needs.inspect.outputs.tag, '-rc.1')", jobs['promote']['if'])
         self.assertIn("inputs.operation == 'promote'", jobs['inspect']['if'])
         self.assertIn('needs.inspect.outputs.release_id', str(jobs['promote']))
-        for job in ('propose',):
-            condition = jobs[job]['if']
-            self.assertIn("github.event_name == 'workflow_dispatch'", condition)
-            self.assertIn("inputs.operation == '" + job + "'", condition)
-            self.assertIn('github.ref_protected', condition)
-            self.assertNotIn('needs', jobs[job])
-            self.assertNotIn('||', condition)
+        condition = jobs['propose']['if']
+        self.assertIn("github.event_name == 'workflow_dispatch'", condition)
+        self.assertIn("inputs.operation == 'propose'", condition)
+        self.assertIn('github.ref_protected', condition)
+        self.assertNotIn('needs', jobs['propose'])
+        self.assertNotIn('||', condition)
         self.assertEqual(jobs['promote']['permissions'],
                          {'contents': 'read', 'attestations': 'read', 'actions': 'write'})
         self.assertNotIn('review-app-token', str(jobs['promote']))

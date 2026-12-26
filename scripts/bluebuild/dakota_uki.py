@@ -1,6 +1,5 @@
 """Reviewed Dakota boot inputs and the optional isolated upstream importer."""
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -38,13 +37,6 @@ def check_labels(labels, lock, revision=None):
             or not re.fullmatch('[0-9a-f]{40}', candidate)
             or (revision is not None and candidate != revision)):
         raise ValueError('Dakota candidate differs from the reviewed base, source revision or profile')
-
-
-def check_signing_workflow(identity):
-    workflow = identity['repository'] + '/.github/workflows/dakota-uki-candidate.yml@refs/heads/main'
-    if (os.environ.get('GITHUB_WORKFLOW_REF') != workflow or os.environ.get('GITHUB_EVENT_NAME') != 'workflow_dispatch'
-            or os.environ.get('GITHUB_REF_PROTECTED') != 'true'):
-        raise ValueError('Production Dakota signing requires the protected main candidate workflow')
 
 
 def check_apparmor(cmdline):

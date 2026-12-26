@@ -1,10 +1,5 @@
 name: Set up verified Cosign with bounded download retries
 description: Keep pinned Sigstore verification and allow transient downloads time to recover
-inputs:
-  cosign-release:
-    description: Exact Cosign release accepted by the pinned upstream installer
-    required: false
-    default: v3.1.6
 runs:
   using: composite
   steps:
@@ -12,4 +7,4 @@ runs:
       env:
         CURL_HOME: ${{ github.action_path }}/download
       with:
-        cosign-release: ${{ inputs.cosign-release }}
+        cosign-release: v3.1.6

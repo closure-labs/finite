@@ -13,7 +13,6 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/ci'))
 import dakota_verify_download as download
 import dakota_release_transport as transport
-import impact
 
 fixtures = runpy.run_path(str(ROOT / 'tests/ci/dakota-verify-inventory.py'))
 pilot = fixtures['pilot']
@@ -251,7 +250,7 @@ class ChannelDiscovery(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'superseded'):
                 audit.audit(self.client, tag='v2026.12.24.1')
             read.assert_not_called()
-            note = audit.audit(self.client, tag=self.stable['tag_name'], release_id=13)
+            note, _, _ = audit.audit(self.client, tag=self.stable['tag_name'], release_id=13)
             self.assertIn('candidate-' + pin['nativeDigest'][7:], note)
             self.assertEqual(candidate.call_count, 2)
             origin.assert_not_called()
@@ -273,9 +272,7 @@ class ChannelDiscovery(unittest.TestCase):
 
 
 class DownloadContract(unittest.TestCase):
-    def test_check_does_not_build_images(self):
-        self.assertEqual(impact.product_plan(['scripts/ci/dakota_verify_download.py']),
-                         {'checks': True, 'nix': False, 'profiles': []})
+    def test_download_verification_runs_in_source_checks(self):
         self.assertIn('python3 tests/ci/dakota-verify-download.py', (ROOT / 'lib/bluebuild-checks.nix').read_text())
 
 

@@ -10,18 +10,17 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from decision_controller import AUDIT_PROFILES, PUBLISHED_AUDIT, SCAN_PRODUCERS, audit_jobs
+from decision_controller import AUDIT_PROFILES, PUBLISHED_AUDIT, SCAN_PRODUCERS, audit_jobs, authority
 from github_api import GitHubReadError, get_json
 
 REPOSITORY = 'closure-labs/finite'
 REPOSITORY_ID = 1293375784
 TITLE = 'Maintainer decision pipeline health'
 MARKER = '<!-- finite-maintainer-decision-health:v1 -->'
-DECISION_PATH = re.compile(r'automation/decisions/(?:security|releases)/[0-9a-f]{64}\.json')
+DECISION_LEDGERS = '|'.join(map(re.escape, sorted(set(authority.KINDS.values()))))
+DECISION_PATH = re.compile(r'automation/decisions/(?:' + DECISION_LEDGERS + r')/[0-9a-f]{64}\.json')
 AUDIT_MAX_AGE = timedelta(hours=36)
 GNOME_WORKFLOW = 'dakota-published-audit.yml'
-# PR #775 enabled daily inventory after the December 20 schedule had passed.
-GNOME_INVENTORY_START = datetime(2026, 12, 20, 22, 13, 47, tzinfo=timezone.utc)
 GNOME_STEPS = ('Verify release provenance and the public signed bootc origin',
                'Retain the checked GNOME inventory')
 CONCLUSIONS = ('action_required', 'cancelled', 'failure', 'neutral', 'skipped', 'stale',
@@ -199,10 +198,8 @@ def gnome_audit_problem(prefix, repository, api, now):
     if (not isinstance(runs, list) or type(result.get('total_count')) is not int
             or result['total_count'] < 0 or len(runs) != min(1, result['total_count'])):
         raise HealthError('Invalid GNOME audit run listing')
-    missing = ('Finite GNOME has no completed daily inventory audit.'
-               if now - GNOME_INVENTORY_START >= AUDIT_MAX_AGE else None)
     if not runs:
-        return missing
+        return 'Finite GNOME has no completed daily inventory audit.'
     run = runs[0]
     if (not isinstance(run, dict) or run.get('path') != '.github/workflows/' + GNOME_WORKFLOW
             or run.get('event') != 'schedule' or run.get('head_branch') != 'main'
@@ -216,8 +213,6 @@ def gnome_audit_problem(prefix, repository, api, now):
     created, updated = timestamp(run.get('created_at'), now), timestamp(run.get('updated_at'), now)
     if created > updated:
         raise HealthError('Invalid scheduled GNOME audit timestamps')
-    if created < GNOME_INVENTORY_START:
-        return missing
     if run['conclusion'] != 'success':
         return f'The latest scheduled Finite GNOME audit concluded {run["conclusion"]}.'
 

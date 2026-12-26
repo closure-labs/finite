@@ -12,19 +12,9 @@ vm_tools=${FINITE_VM_FIRMWARE_DIR%/share/finite-vm/firmware}
 [[ $(git rev-parse HEAD) == "${GITHUB_SHA:?}" ]]
 if [[ $1 == prepare ]]; then
     mkdir -m 0700 "$work"
-    if [[ -n ${PREPARED_ARTIFACT_ID:-} ]]; then
-        prepared=$RUNNER_TEMP/finite-dakota-prepared
-        python3 scripts/dakota/prepared-inputs.py verify "$prepared"
-        source_kit=$prepared/nix-provisioning.tar.gz
-        sha256sum < "$source_kit" | cut -d' ' -f1 > "$work/kit.sha256"
-        tar --extract --same-permissions --no-same-owner --gzip --file "$source_kit" --directory "$work"
-        # This runner needs only the kit. Reclaim space occupied by the ISO and update.
-        rm -f -- "$prepared/pilot/iso/dakota-live.iso" "$prepared/update.oci.tar"
-    else
-        [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]
-        bash scripts/dakota/prepare-kit.sh "$kit"
-        tar -C "$work" -czf - nix-provisioning | sha256sum | cut -d' ' -f1 > "$work/kit.sha256"
-    fi
+    prepared=$RUNNER_TEMP/finite-dakota-prepared
+    python3 scripts/dakota/prepared-inputs.py verify-uki "$prepared" > "$work/kit.sha256"
+    tar --extract --same-permissions --no-same-owner --gzip --file "$prepared/nix-provisioning.tar.gz" --directory "$work"
     exit 0
 fi
 

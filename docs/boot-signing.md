@@ -8,9 +8,9 @@ uses [separate qualification and publication](ci-and-releases.md#finite-release-
 The production UKI/EFI signer is separate from Cosign image/release signing and
 from the existing akmods module-signing MOK. The dedicated GitHub environment
 `boot-signing` is restricted to branch `main` and holds only the secret
-`FINITE_BOOT_SIGNING_KEY`. SecretSpec's standalone `boot-signing` scope exposes
-only that key to an explicit signer child; ordinary shells and other signing
-scopes do not inherit it.
+`FINITE_BOOT_SIGNING_KEY`. No current workflow or SecretSpec scope requests
+this key. [UKI qualification](../experiments/dakota-foundation/uki/README.md#hosted-qualification)
+uses disposable keys. The released ISO uses Dakota's signed Type 1 boot files.
 
 Public identity:
 
@@ -112,7 +112,7 @@ mounts and EFI update. After the recovery-key boot, the VM booted the same
 production UKI twice to check graphical unlock and Escape-to-details.
 The stable workflow also required a successful upgrade and rollback.
 See the [implementation record](v0.9.0-implementation.md) and
-[retained ISO verification and withdrawal procedure](native-stable-promotion.md).
+[retained ISO verification procedure](native-stable-promotion.md).
 
 The disposable console rehearsal at `96befe78` passed with the production
 UKI command line and a temporary signing certificate. The first attempt

@@ -1,19 +1,17 @@
-name: Delivery and decision pipeline health
+name: Audit and decision pipeline health
 on:
   schedule:
     - cron: '47 */6 * * *'
   workflow_dispatch:
 permissions:
   contents: read
-  actions: read
 env:
   FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
-  FINITE_CI_VARS: ${{ toJSON(vars) }}
 jobs:
   reconcile:
     concurrency: finite-delivery-health
     if: >-
-      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
+      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.ref_protected &&
       vars.FINITE_REVIEW_APP_ID != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -24,25 +22,12 @@ jobs:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
         with:
-          cache-mode: none
-      - name: Generate short-lived repository-scoped review token
-        id: health-token
-        uses: $/.github/actions/review-app-token
-        with:
-          client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
-          private-key: ${{ secrets.DECIDER_KEY }}
-          reason: Finite human decision authority App
-          permissions: |
-            contents: read
-            pull-requests: read
-            actions: read
+          credential-resolver: 'true'
       - name: Generate the audit issue token
         id: review-token
-        if: always()
         uses: $/.github/actions/review-app-token
         with:
           client-id: ${{ vars.DECIDER_CLIENT || secrets.DECIDER_CLIENT }}
@@ -53,31 +38,7 @@ jobs:
             pull-requests: read
             actions: read
             issues: write
-      - name: Report delivery and publisher health
-        id: health
-        if: always() && steps.health-token.outcome == 'success'
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ steps.health-token.outputs.token }}
-        run: python3 scripts/ci/delivery-health.py
-      - name: Retain delivery health
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: delivery-health-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .bluebuild/delivery-health.json
-          retention-days: 30
-      - name: Report audit and human decision health independently
-        id: decision-health
-        if: always() && steps.review-token.outcome == 'success'
-        continue-on-error: true
+      - name: Report audit and human decision health
         env:
           GH_TOKEN: ${{ steps.review-token.outputs.token }}
         run: python3 scripts/ci/decision-health.py
-      - name: Require delivery and audit reports
-        if: always()
-        env:
-          HEALTH_OUTCOME: ${{ steps.health.outcome }}
-          AUDIT_OUTCOME: ${{ steps.decision-health.outcome }}
-        run: |
-          [[ $HEALTH_OUTCOME == success && $AUDIT_OUTCOME == success ]]

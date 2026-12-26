@@ -1,144 +1,80 @@
 # CI stage and cohort observations
 
-The observation endpoint remains `2026-10-30T05:01:17Z`. Keep the original
-rollout anchor `2026-10-23T05:01:17Z`; later producer revisions are separate
-cohorts and must not be attributed to the first VM tools rollout. Natural runs
-supply evidence. This change does not dispatch extra VM rounds.
+[Observe workflow costs](../.github/workflows/workflow-costs.yml) runs each
+Friday and on manual request. Both collect the preceding seven days. Download the
+`workflow-costs-<run>-<attempt>` artifact for the Markdown summary and the full
+JSON report. Its `window` includes the start and excludes the end. To collect
+the same window locally with an authenticated GitHub CLI, run
+`python3 scripts/ci/workflow-costs.py --receipts`.
 
-`vm-acceptance.sh` retains the historical combined `home-activation` interval.
-Its nested guest stages now separate startup checks, Homebrew setup, predecessor
-preparation and `home-init`; a separate host stage records persistence and
-customization fixtures. Initialization still runs once, with inherited
-`NIX_CONFIG` and its original stdin isolation. The guest EXIT trap records the
-active failed stage; unstarted stages are absent rather than zero. SSH loss can
-leave incomplete guest evidence. Host installation failures and cleanup have
-status-bearing timings. Complete acceptance occupancy includes cleanup and log
-export, so nested measurements must not be added to their parent intervals.
+## Reading the delivery table
 
-Main qualification records `image-acquisition` (immutable source tag copy),
-`installer-prepare`, `iso-build` and `vm-acceptance`. ISO construction includes
-installer-internal image transfer; it does not isolate that transfer from Lorax
-work. Failure statuses propagate unchanged. No installer or guest behavior is
-changed, and unseeded fresh installs and actual bootc activation remain required.
+The collector identifies jobs by workflow path and GitHub display name.
+Source validation, review requests, dispatches, RC promotion and
+withdrawals have separate roles. The qualification report distinguishes
+preparation, stock and UKI trials for each Nix provider, and packaging.
 
-Qualification phases probe usable KVM before Nix setup, image acquisition and ISO
-construction. The bounded probe checks Linux KVM API version 12, creates an empty
-VM descriptor and closes it without allocating guest memory or booting a guest.
-Missing devices, denied access and VM creation failures stop the phase and retain
-their distinct failure stages in `*-vm-host.json`, uploaded even on failure. A
-timeout may leave no probe receipt; the native step still records failure. The
-later VM launch retains its own KVM requirement.
+The delivery table includes runner time for the origin and ISO publication
+workflows on main. It appears only when publication work ran. Failed attempts
+and RC publication consume runner time. Only a completed, successful
+`activate` job in the ISO workflow counts as a stable activation. A retry can
+confirm an existing tag, so the count measures successful operations, including
+retries. The publisher's signed receipt identifies the actual release.
 
-Host receipts record kernel, CPU model, runner image and effective CPU/memory
-capacity using the same cgroup-aware detector as Nix setup. Missing capacity is
-explicitly unknown and does not create a new eligibility threshold. The expected
-guest remains QEMU q35 with SMM, KVM, two vCPUs and 4 GiB RAM. These observations
-do not establish resource contention, a speedup or complete guest bootability.
-See the [Linux KVM API](https://docs.kernel.org/virt/kvm/api.html) for the empty-VM
-probe's limits. Use natural qualification runs to observe rollout costs; this
-change dispatches no additional full VM rounds.
+Activation latency starts when GitHub creates the ISO workflow run and ends
+when its activation job completes. It includes queue and retry time. It excludes
+earlier qualification, review, origin signing and the first RC audit. The
+collector reports a nearest-rank p95 after 20 timed activations. Missing or
+inconsistent timestamps stay out of the latency sample.
 
-Stage receipts also record user/system CPU seconds and block input/output
-operation counts from terminated, waited-for child processes. These are
-`getrusage(RUSAGE_CHILDREN)` counter deltas, not bytes, device throughput or
-whole-runner utilization. Docker, BuildKit and other independent daemons are
-outside that scope; a low child CPU count cannot establish that those services
-were idle. Missing or decreasing counters remain unknown rather than zero.
-Command output and exit status remain unchanged when resource reads fail.
-Nested stages overlap their parents and must not be charged again. See
-[Python's resource usage reference](https://docs.python.org/3/library/resource.html#resource.getrusage).
+## Finding recurring work
 
-The host timing helper is a qualification input rather than an OS filesystem
-input. Later timing-only edits therefore preserve image identity while still
-invalidating qualification reuse and selecting both required premerge VM
-profiles. Updating this identity implementation has a one-time rollout cost
-because its own source remains hashed; retain that cohort separately.
+Compare runner seconds across jobs with the same workflow, event, role, profile
+and source revision. This measures elapsed runner occupancy. Queue time appears
+separately. A workflow can use several runners at once. Nested steps already
+contribute to their job's total, so adding them again overstates cost.
 
-The read-only collector joins native image and qualification-phase archives,
-limited to 16 archives of 8 MiB each per run and 40 archives per collection.
-Security phase receipts can prove inventory reuse; a fresh inventory alone
-does not prove eligibility or a miss. It verifies native run/source and
-archive digests, bounds expansion and reads only stage receipts. Expired,
-oversized, unmatched and missing receipts retain explicit coverage gaps.
-Candidate and tool identities are observations, not authorization. Native job
-IDs remain unique across attempts; duplicated receipts are deduplicated without
-charging their nested durations as additional runner occupancy.
+Failed, cancelled and active work stays visible. The collector counts copied
+job executions once across retries when their runner identity, timestamps,
+steps and results agree. The final job and intervals with a single active
+runner help locate delays. They cannot establish a complete critical path.
+Source proof observations record eligibility and reuse separately from job
+duration. A missing receipt leaves reuse unknown.
 
-Reports group workflow, event, profile, role and exact producer revision. They
-rank recurring work by runner occupancy with job frequency, medians, sole-runner
-occupancy and observed final-job counts. Sole-runner intervals provide a measured
-lower bound on workflow blocking time; partial or anomalous timing remains unknown. Final-job counts describe the workflow tail; they do not
-reconstruct the dependency DAG. Exact critical-path contribution remains unknown
-until dependency evidence is available. Reuse eligibility, hits and miss reasons
-are distinct: a missing receipt is unknown, and unavailable does not prove a
-context mismatch. Compare complete cohorts before changing installer runtime
-reuse or guest closure transport. Changing VM helpers invalidates their authenticated reuse context on first rollout;
-keep that reconstruction cohort separate. No savings or benchmark adoption is claimed.
+## Metadata coverage
 
-Source-proof rollout reports retain whole native source-job occupancy alongside
-the authenticated lookup observation. Cost cohorts separate exact revision,
-mode, eligibility, hit, reason, job outcome and workflow outcome. Setup, lookup,
-retention and cleanup are already inside native occupancy. Failed and active
-work remains in known cost; active elapsed time is censored and excluded from
-completed-job medians. Missing durations and eligibility remain unknown.
-Duplicate job projections are counted once, and conflicting projections fail.
-Only a successful source job within a completed successful workflow counts
-toward the five natural shadow comparisons. These observations neither activate
-reuse nor establish causal savings across revisions.
+The hosted collector uses the read-only audit App for high-volume run and job
+metadata. It uses the workflow's Actions read token for artifact listings and
+downloads. The [API budget analysis](ci-workflow-audit-2026-10-23.md) explains
+why the metadata reads have a separate allowance.
 
-Use bounded recent-run snapshots to prioritize improvements now; the seven-day endpoint does not block that work. Run the collector with `--receipts --rollout 2026-10-23T05:01:17Z` after the endpoint for the separate complete-window assessment. Include failed,
-cancelled, active and cleanup work and identify incomplete later cohorts.
-Automatic Cachix writing and Grype database transport remain disabled.
+The collector lists runs before requesting their jobs. It reads the newest
+runs first and limits the collection to 4,000 metadata reads, including
+pagination and attempt lookups. This leaves room for transport retries and
+other users of the App. A completed single-attempt run GitHub marks
+`skipped` stays in the run list without job or receipt lookups. Retried runs
+still need their earlier attempts, even if GitHub skipped the final attempt.
 
-## Rolling operations and bounded receipt coverage
+Check `metadataCoverage` before comparing totals. If GitHub rate-limits job
+reads or the collector reaches its limit, the summary flags incomplete
+coverage and `metadataCoverage.unavailableRunIds` lists every omitted run.
+The collector drops a run from all totals if any of its attempts could
+not be read. Retry after the quota resets for a fresh rolling window.
+An incomplete run listing, malformed pagination or other job read error
+fails collection.
 
-The Friday scheduled cost report now observes the preceding 14 days. Manual
-runs default to `window=rollout`, retaining the original October 23 anchor and
-October 30 endpoint; select `window=rolling` for a current operational snapshot.
-Rolling mode ignores the rollout input and repository rollout variable. The
-collector's original `--rollout` interface and historical reports are unchanged.
-JSON adds `windowMode` and explicit window boundaries; its existing baseline and
-observation fields remain available. The rolling Markdown summary names the
-operational window rather than claiming an incomplete seven-day experiment.
+## Receipt coverage
 
-The delivery table reports runner occupancy and successful promotion jobs for
-each of the four Finite profiles. Shared jobs remain in the broader cost totals.
-Elapsed delivery time starts when GitHub creates the run and ends when its
-promotion job completes. It includes queue and retry time. A successful retry
-may confirm a tag that already moved, so promotion jobs are a count of observed
-operations. The nearest-rank p95 is available after 20 timed promotions per
-profile. The shared payload cache totals count the consumer job once. An
-unavailable receipt leaves reuse unknown.
+The collector reads optional receipts newest first. It checks the source,
+run, attempt, archive digest, member names and unpacked sizes. A collection
+allows 256 artifact inventory page reads and 40 archive downloads, with at
+most 16 archives per run and 8 MiB per archive. A run must fit the remaining
+budget in full. Expired, oversized or failed transfers use their reserved
+slots. Smaller run sets can still fit after a larger one was skipped.
 
-Receipt selection remains newest-first, with at most 40 reserved archives,
-16 matching archives per run and 8 MiB per archive. A complete run set that fits
-the remaining budget can now be read even when fewer than 16 slots remain. A
-larger set is explicitly skipped while later smaller sets can still fit. Sets
-are never truncated: full and compact duplicate projections must still agree.
-Reservations include expired, oversized and failed transfers, so transport
-failure cannot create extra download allowance. Digest, source, attempt, member
-and expansion checks remain required.
-
-At most 256 logical receipt-inventory metadata page reads are attempted per collection,
-including empty inventories and partial pagination. The existing bounded GET
-retry policy still applies to each logical read. The ceiling exceeds the retained
-159-run census, without requiring a producer-workflow allowlist that could miss
-a new caller of a reusable workflow. Pagination may still exhaust the ceiling
-earlier, with explicit unknown coverage. This bounds the search for
-smaller sets; an incomplete inventory is never joined. `receiptInventoryReads`,
-`receiptInventoryReadLimit` and `receiptArchivesReserved` expose those limits.
-Per-run coverage distinguishes archive-budget and metadata-budget exclusions;
-a set not inventoried has an unknown selected count. Native job accounting does
-not depend on receipt coverage. Failed, cancelled and retried work still counts.
-These are coverage improvements, not representative sampling or measured CI
-speedups; unavailable stage details remain unknown.
-
-`receiptCollectionCoverage` summarizes complete and degraded optional receipt
-coverage, with counts for missing inventories, unmatched receipts and affected
-runs by reason. An invalid receipt or failed transfer discards that run's
-receipt enrichment. Native runner occupancy and per-profile promotion timings
-remain available. A failed primary run or job inventory still fails collection.
-The December 4 observation stopped when a payload timing fell outside its
-native job interval. The collector now records that reason and retains the
-native report while keeping the interval check in force.
-[December 4 observation](https://github.com/closure-labs/finite/actions/runs/47361274214)
+The JSON field `receiptCollectionCoverage` records complete and degraded run
+sets, unavailable inventories, unmatched receipts and failure reasons. When a
+receipt is invalid, the collector discards that run's extra measurements.
+Job timings and activation counts come directly from GitHub and remain
+available for runs with complete job listings. The report cannot authorize
+a release.

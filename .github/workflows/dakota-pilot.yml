@@ -10,8 +10,6 @@ concurrency:
   group: finite-dakota-qualification-${{ github.ref }}
   # Only a new push supersedes the branch head. Retrying an old run must not interrupt it.
   cancel-in-progress: ${{ github.event_name == 'push' && github.run_attempt == 1 }}
-env:
-  FINITE_CI_VARS: ${{ toJSON(vars) }}
 jobs:
   prepare:
     if: >-
@@ -22,16 +20,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     outputs:
-      artifact-id: ${{ steps.retain.outputs.artifact-id }}
+      iso-id: ${{ steps.retain.outputs.artifact-id }}
+      archives-id: ${{ steps.archives.outputs.artifact-id }}
+      kit-id: ${{ steps.kit.outputs.artifact-id }}
       attempt: ${{ steps.checkpoint.outputs.attempt }}
       receipt-sha256: ${{ steps.checkpoint.outputs.receipt-sha256 }}
     steps:
-      - name: Explain the qualification deadline
-        if: github.event_name == 'push'
-        run: |
-          message="Keep the PR for $GITHUB_SHA out of the merge queue until this entire run succeeds. A merge before qualification finishes makes this run ineligible for ISO publication."
-          echo "::notice::$message"
-          echo "$message" >>"$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -40,9 +34,7 @@ jobs:
           skip-if-available: "110G"
       - uses: $/.github/actions/setup-nix
         with:
-          cache-mode: none
           resource-mode: native-qualification
-          installer-tag: v3.25.0
       - uses: $/.github/actions/setup-cosign
       - name: Prepare the disposable Dakota ISO builder
         run: |
@@ -54,32 +46,19 @@ jobs:
           sudo setfacl -m "u:$(id -un):rw" /dev/fuse
           test -r /dev/fuse && test -w /dev/fuse
           sudo -n losetup --find >/dev/null
-      - name: Resolve the Dakota ISO host tools
-        run: |
           iso_tools=$(nix build --file scripts/dakota/provisioning-payload.nix 'iso-host-tools^out' --no-link --print-out-paths)
           test -x "$iso_tools/bin/just"
           printf '%s\n' "$iso_tools/bin" >>"$GITHUB_PATH"
-      - name: Check stock ISO and Nix provisioning contracts
+      # Offline contracts run in the required PR and merge-group Nix aggregate.
+      - name: Check the host-dependent ISO and Nix provisioning contracts
         run: |
           nix build --impure --no-link --no-update-lock-file --no-write-lock-file \
-            --file experiments/dakota-foundation/uki/apparmor.nix check overlay verifier
+            --file experiments/dakota-foundation/uki/apparmor.nix check
           bash tests/dakota/runtime.sh --noexec-payload
-          bash tests/dakota/community-payload.sh
-          bash tests/dakota/provider-storage.sh
-          bash tests/dakota/provider-switch.sh
-          python3 tests/dakota/native-layer.py
-          python3 tests/dakota/branding.py
-          python3 tests/dakota/type1.py
           python3 tests/dakota/iso.py
-          python3 tests/dakota/iso-handover.py
-          python3 tests/dakota/graphical-console.py
-          python3 tests/dakota/gnome-setup.py
-          python3 tests/dakota/graphical-install.py
           python3 tests/dakota/iso-installer.py
           python3 tests/dakota/session-mount.py
           bash tests/dakota/home-first-login.sh
-          python3 tests/dakota/prepared-inputs.py
-          python3 tests/dakota/package-qualification.py
           bash tests/dakota/iso-guest.sh
       - name: Prepare verified Dakota validation inputs
         id: checkpoint
@@ -103,12 +82,35 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: finite-validation-inputs-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/finite-dakota-prepared/
+          path: |
+            ${{ runner.temp }}/finite-dakota-prepared/pilot/
+            ${{ runner.temp }}/finite-dakota-prepared/iso-update-integrity.json
+            ${{ runner.temp }}/finite-dakota-prepared/prepared-inputs.json
           if-no-files-found: error
           retention-days: 3
           compression-level: 0
-      - name: Retain Dakota preparation evidence
-        if: always()
+      - name: Retain the stock upgrade and rollback archives
+        id: archives
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: finite-validation-archives-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/finite-dakota-prepared/*.oci.tar
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+      - name: Retain the embedded Nix kit for the UKI trials
+        id: kit
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: finite-validation-kit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/finite-dakota-prepared/nix-provisioning.tar.gz
+            ${{ runner.temp }}/finite-dakota-prepared/prepared-inputs.json
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+      - name: Retain Dakota preparation diagnostics
+        if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: finite-preparation-${{ github.run_id }}-${{ github.run_attempt }}
@@ -132,18 +134,16 @@ jobs:
       - uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
         with:
           skip-if-available: "110G"
-      - name: Check the prepared artifact reference
-        env:
-          PREPARED_ARTIFACT_ID: ${{ needs.prepare.outputs.artifact-id }}
-        run: '[[ $PREPARED_ARTIFACT_ID =~ ^[1-9][0-9]*$ ]]'
       - uses: $/.github/actions/setup-nix
         with:
-          cache-mode: none
           resource-mode: native-qualification
-          installer-tag: v3.25.0
       - uses: $/.github/actions/setup-vm-tools
       - name: Prepare the disposable VM host
+        env:
+          ISO_ID: ${{ needs.prepare.outputs.iso-id }}
+          ARCHIVES_ID: ${{ needs.prepare.outputs.archives-id }}
         run: |
+          [[ $ISO_ID =~ ^[1-9][0-9]*$ && $ARCHIVES_ID =~ ^[1-9][0-9]*$ ]]
           version=$(jq -er .version sources/dakota-determinate-successor.json)
           nix --version | grep -F "Determinate Nix $version)"
           sudo apt-get update
@@ -154,7 +154,7 @@ jobs:
       - name: Download the current workflow run's prepared inputs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          artifact-ids: ${{ needs.prepare.outputs.artifact-id }}
+          artifact-ids: ${{ needs.prepare.outputs.iso-id }},${{ needs.prepare.outputs.archives-id }}
           digest-mismatch: error
           merge-multiple: true
           path: ${{ runner.temp }}/finite-dakota-prepared/
@@ -163,7 +163,7 @@ jobs:
           NIX_PROVIDER: ${{ matrix.provider }}
           FINITE_DAKOTA_PREPARED_ATTEMPT: ${{ needs.prepare.outputs.attempt }}
           FINITE_DAKOTA_PREPARED_RECEIPT_SHA256: ${{ needs.prepare.outputs.receipt-sha256 }}
-        run: python3 scripts/native-installer/watch-memory.py bash scripts/dakota/qualify-hosted.sh qualify "$NIX_PROVIDER"
+        run: python3 scripts/native-installer/watch-memory.py bash scripts/dakota/qualify-hosted.sh stock "$NIX_PROVIDER"
       - name: Retain stock qualification evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -180,13 +180,80 @@ jobs:
           retention-days: 7
 
   uki:
-    name: Qualify the Foundation UKI
+    name: Qualify the Foundation UKI with ${{ matrix.provider }} Nix
     needs: prepare
-    uses: $/.github/workflows/dakota-community-nix.yml
-    with:
-      artifact-id: ${{ needs.prepare.outputs.artifact-id }}
-      attempt: ${{ needs.prepare.outputs.attempt }}
-      receipt-sha256: ${{ needs.prepare.outputs.receipt-sha256 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: [determinate, community]
+    env:
+      FINITE_NIX_PROVIDER: ${{ matrix.provider }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
+        with:
+          skip-if-available: "110G"
+      - uses: $/.github/actions/setup-nix
+        with:
+          resource-mode: native-qualification
+      - uses: $/.github/actions/setup-vm-tools
+      - uses: $/.github/actions/setup-cosign
+      - name: Prepare the disposable VM host
+        env:
+          KIT_ID: ${{ needs.prepare.outputs.kit-id }}
+        run: |
+          [[ $KIT_ID =~ ^[1-9][0-9]*$ ]]
+          sudo apt-get update
+          sudo apt-get install -y podman fuse-overlayfs uidmap swtpm e2fsprogs python3-seccomp
+          python3 tests/dakota/tpm-qemu.py
+          sudo modprobe fuse
+          sudo setfacl -m "u:$(id -un):rw" /dev/fuse /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          podman unshare true
+          [[ $(podman info --format '{{.Host.Security.Rootless}}') == true ]]
+          nix build --file lib/ci-tools.nix native-boot-tools --out-link "$RUNNER_TEMP/uki-tools"
+          upstream=$(bash scripts/dakota/upstream.sh base)
+          podman pull "$upstream"
+      - name: Download the current workflow run's prepared inputs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.kit-id }}
+          digest-mismatch: error
+          merge-multiple: true
+          path: ${{ runner.temp }}/finite-dakota-prepared/
+      - name: Verify the embedded Nix kit
+        env:
+          FINITE_DAKOTA_PREPARED_ATTEMPT: ${{ needs.prepare.outputs.attempt }}
+          FINITE_DAKOTA_PREPARED_RECEIPT_SHA256: ${{ needs.prepare.outputs.receipt-sha256 }}
+        run: python3 scripts/native-installer/watch-memory.py bash scripts/dakota/qualify-uki-providers.sh prepare
+      - name: Exercise the upstream installer on a clean Dakota UKI
+        if: matrix.provider == 'community'
+        run: python3 scripts/native-installer/watch-memory.py bash scripts/dakota/qualify-uki-providers.sh installer
+      - name: Boot and qualify the selected UKI provider
+        run: python3 scripts/native-installer/watch-memory.py bash scripts/dakota/qualify-uki-providers.sh qualify
+      - name: Retain UKI qualification evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: finite-uki-${{ matrix.provider }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/provider-qa/uki-qualification.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Retain disposable UKI VM diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: finite-vm-logs-${{ matrix.provider }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/provider-qa/*-vm/*.log
+            ${{ runner.temp }}/provider-qa/*-vm/*.records
+            ${{ runner.temp }}/provider-qa/*-vm/qualification.json
+            ${{ runner.temp }}/provider-qa/*-seal/sealed.json
+          if-no-files-found: warn
+          retention-days: 7
 
   package:
     name: Package the qualified Nix providers
@@ -197,17 +264,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
-        with:
-          skip-if-available: "45G"
       - name: Check the prepared artifact reference
         env:
-          PREPARED_ARTIFACT_ID: ${{ needs.prepare.outputs.artifact-id }}
+          PREPARED_ARTIFACT_ID: ${{ needs.prepare.outputs.iso-id }}
         run: '[[ $PREPARED_ARTIFACT_ID =~ ^[1-9][0-9]*$ ]]'
       - name: Download the current workflow run's prepared inputs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          artifact-ids: ${{ needs.prepare.outputs.artifact-id }}
+          artifact-ids: ${{ needs.prepare.outputs.iso-id }}
           digest-mismatch: error
           merge-multiple: true
           path: ${{ runner.temp }}/finite-dakota-prepared/
@@ -229,23 +293,13 @@ jobs:
           path: ${{ runner.temp }}/finite-dakota-evidence/
           if-no-files-found: error
           retention-days: 7
-      - name: 'Retain the Dakota-signed Type #1 physical pilot kit'
+      - name: Retain the installer metadata
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: finite-physical-pilot-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/finite-dakota-pilot/
-            !${{ runner.temp }}/finite-dakota-pilot/iso/dakota-live.iso
+          path: ${{ runner.temp }}/finite-dakota-pilot/
           if-no-files-found: error
           retention-days: 7
-          compression-level: 0
-      # The release publisher splits this image later. Upload the original
-      # bytes now, with a unique basename because raw uploads ignore "name".
-      - name: Stage the complete qualified ISO
-        run: |
-          image="$RUNNER_TEMP/finite-dakota-pilot/iso/dakota-live.iso"
-          [[ -f $image && ! -L $image ]]
-          ln -T -- "$image" "$RUNNER_TEMP/finite-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.iso"
       - name: Retain the complete qualified ISO
         id: complete-iso
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -267,18 +321,9 @@ jobs:
             printf '[Download the complete Dakota ISO](%s) (GitHub sign-in required, available for seven days).\n\n' "$ISO_URL"
             printf 'SHA-256 %s\n\n' "$ISO_SHA256"
             echo 'This CI download precedes the signed publication receipt. Use the immutable release for attested distribution.'
-          } >>"$GITHUB_STEP_SUMMARY"
-      - name: Record the ISO publication inputs
-        if: github.event_name == 'push'
-        run: |
-          {
-            echo '### Finite publication order'
-            echo "Wait for this run to succeed before queueing the reviewed PR for $GITHUB_SHA."
-            echo 'Delivery starts automatically on the protected merge. Verify these inputs in the workflow history.'
-            echo "Use qualification_run=$GITHUB_RUN_ID, qualification_attempt=$GITHUB_RUN_ATTEMPT and the merged PR number for qualification_pr."
-            echo
-            echo '1. **Promote the qualified Finite bootc origin** signs and verifies the candidate digest.'
-            echo '2. **Publish or withdraw Finite ISO** runs with operation=publish, then verifies public assets before activation.'
-            echo
-            echo 'Use the cutover issue for physical results. Merging a separate withdrawal PR withdraws the ISO.'
+            if [[ $GITHUB_EVENT_NAME == push ]]; then
+              echo
+              echo "Queue the reviewed PR for $GITHUB_SHA only after this run succeeds."
+              echo 'Delivery starts on the protected merge. For a missed event, run **Deliver reviewed Finite** on main with the merged PR number as **qualification_pr**.'
+            fi
           } >>"$GITHUB_STEP_SUMMARY"

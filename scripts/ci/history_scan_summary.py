@@ -2,6 +2,7 @@
 """Emit only fixed historical-scan verdicts and aggregate counts, never findings."""
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 
@@ -59,6 +60,22 @@ def summarize(status, report, candidate=None):
     return result
 
 
+def job_summary(result):
+    verdict = result['verdict']
+    text = f"### Historical secret audit — {verdict}\n\n"
+    if verdict == 'findings':
+        text += ("| Matches | Commits | Paths |\n| ---: | ---: | ---: |\n"
+                 f"| {result['findingCount']} | {result['distinctCommitCount']} | {result['distinctPathCount']} |\n\n")
+        if counts := result.get('provenanceCounts'):
+            text += (f"- {counts['canonicalPacketIdWithoutMainException']} packet IDs without an exception\n"
+                     f"- {counts['unclassifiedGenericKey']} unclassified generic key matches\n"
+                     f"- {counts['otherDefaultRule']} matches from other rules\n\n")
+        text += "Review privately using the ref snapshot and `docs/gitleaks-workflow.md`."
+    elif verdict != 'clean':
+        text += "The scan produced no reliable result. Check the audit logs and rerun."
+    return text + '\n'
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--status', type=int, required=True)
@@ -75,6 +92,9 @@ def main():
     if args.output:
         args.output.write_text(rendered + '\n')
         args.output.chmod(0o600)
+    if path := os.getenv('GITHUB_STEP_SUMMARY'):
+        with open(path, 'a') as stream:
+            stream.write(job_summary(result))
     print(rendered)
     return {'clean': 0, 'findings': 2, 'timeout': 124}.get(result['verdict'], 1)
 

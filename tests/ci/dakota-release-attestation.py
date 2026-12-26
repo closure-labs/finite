@@ -1,4 +1,5 @@
 """Exercise the trust boundary around a Finite GNOME publication receipt."""
+from datetime import datetime, timedelta, timezone
 import hashlib
 import os
 from pathlib import Path
@@ -154,24 +155,25 @@ class DakotaReleaseAttestationTests(unittest.TestCase):
         steps = workflow['jobs']['publish']['steps']
         policy, = [s for s in steps if s.get('id') == 'policy-token']
         self.assertEqual(policy['uses'], '$/.github/actions/review-app-token')
-        required = {k: 'read' for k in ('actions', 'administration', 'checks', 'contents', 'pull-requests')}
-        self.assertIn(yaml.safe_load(policy['with']['permissions']),
-                      (required, {**required, 'issues': 'read', 'members': 'read'}))
+        required = {k: 'read' for k in ('actions', 'administration', 'checks', 'contents', 'members', 'pull-requests')}
+        self.assertEqual(yaml.safe_load(policy['with']['permissions']), required)
         publish, = [s for s in steps if s.get('id') == 'published']
         self.assertEqual(publish['env']['FINITE_DAKOTA_SETTINGS_TOKEN'], '${{ steps.policy-token.outputs.token }}')
         for name in ('qualification_run', 'qualification_attempt', 'qualification_pr'):
-            self.assertEqual(publish['env'][name.upper()], '${{ inputs.' + name + ' }}')
+            self.assertEqual(workflow['jobs']['publish']['env'][name.upper()], '${{ inputs.' + name + ' }}')
+        self.assertEqual(publish['env']['SCAN_EXPIRES_AT'], '${{ steps.staged.outputs.expires_at }}')
 
 
 class DraftRecheckTests(unittest.TestCase):
     def setUp(self):
-        self.publication = {**PUBLICATION, 'schema': 2, 'assets': PUBLICATION['assets'][:-1]}
+        self.publication = finite()
         self.revision = PUBLICATION['publisherRevision']
         self.ids = (48583721178, 1, 639)
         self.enterContext(patch.dict(os.environ, GH_TOKEN='write-token', GITHUB_TOKEN='other-token',
                                      ACTIONS_ID_TOKEN_REQUEST_TOKEN='oidc', DOCKER_CONFIG='/private',
+                                     SCAN_EXPIRES_AT=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
                                      QUALIFICATION_RUN='48583721178', QUALIFICATION_ATTEMPT='1', QUALIFICATION_PR='639'))
-        self.pin = {'nativeImage': origin.IMAGE, 'release': PUBLICATION['baseRelease'],
+        self.pin = {'nativeImage': origin.FINITE_IMAGE, 'release': PUBLICATION['baseRelease'],
                     'digest': 'sha256:' + 'f' * 64, 'nativeDigest': PUBLICATION['baseManifest'],
                     'update': {'nativeDigest': PUBLICATION['updateManifest']}}
         self.verify = self.enterContext(patch.object(candidate, 'verify_producer'))
@@ -181,30 +183,30 @@ class DraftRecheckTests(unittest.TestCase):
             {'id': PUBLICATION['pilotArtifactId'], 'digest': PUBLICATION['pilotArtifactDigest']},
             {'id': PUBLICATION['evidenceArtifactId'], 'digest': PUBLICATION['evidenceArtifactDigest']},
             {'size_in_bytes': PUBLICATION['isoSize'], 'digest': 'sha256:' + PUBLICATION['isoSha256']})
-        self.origin = self.enterContext(patch.object(origin, 'verify_origin'))
+        self.origin = self.enterContext(patch.object(origin, 'verify_candidate'))
+        self.gate = self.enterContext(patch.object(attestation, 'promotion_authority'))
         self.get = self.enterContext(patch.object(attestation, 'get_json'))
         self.tip = {'name': 'main', 'protected': True, 'commit': {'sha': 'd' * 40}}
         self.get.side_effect = [self.tip, {'enabled': True}, self.tip]
 
     def test_new_publication_verifies_the_reviewed_pin_before_calling_the_release_gate(self):
-        publication = finite()
-        with (patch.object(origin, 'verify_candidate', create=True) as verify_candidate,
-              patch.object(attestation, 'promotion_authority') as gate):
-            self.get.side_effect = [self.tip]
-            with self.assertRaisesRegex(ValueError, 'differs from the current qualification'):
-                attestation.recheck_draft(publication, self.revision, 'read-token')
-            verify_candidate.assert_not_called()
-            gate.assert_not_called()
-            self.pin['nativeImage'] = transport.FINITE_IMAGE
-            self.get.side_effect = [self.tip, {'enabled': True}, self.tip]
-            with patch.object(origin, 'check_pin'):
-                attestation.recheck_draft(publication, self.revision, 'read-token')
-            self.origin.assert_not_called()
-            self.assertEqual(verify_candidate.call_args.args[:2], (self.pin, self.ids))
-            policy_client, reader, record = gate.call_args.args
-            self.assertEqual(policy_client.environment, reader.env)
-            self.assertEqual(policy_client.environment['GH_TOKEN'], 'read-token')
-            self.assertEqual(record, publication)
+        with patch.dict(self.pin, nativeImage=origin.IMAGE), self.assertRaisesRegex(
+                ValueError, 'differs from the current qualification'):
+            attestation.recheck_draft(self.publication, self.revision, 'read-token')
+        self.origin.assert_not_called()
+        self.gate.assert_not_called()
+        self.get.side_effect = [self.tip, {'enabled': True}, self.tip]
+        attestation.recheck_draft(self.publication, self.revision, 'read-token')
+        self.assertEqual(self.origin.call_args.args[:2], (self.pin, self.ids))
+        policy_client, reader, record = self.gate.call_args.args
+        self.assertEqual(policy_client.environment, reader.env)
+        self.assertEqual(policy_client.environment['GH_TOKEN'], 'read-token')
+        self.assertEqual(record, self.publication)
+
+    def test_scan_expiring_during_staging_prevents_publication(self):
+        with patch.dict(os.environ, SCAN_EXPIRES_AT='2020-12-31T23:59:59Z'), self.assertRaisesRegex(
+                ValueError, 'inspection expired'):
+            attestation.recheck_draft(self.publication, self.revision, 'read-token')
 
     def test_publish_entry_point_checks_the_verified_receipt_and_keeps_policy_token_out_of_the_writer(self):
         with (tempfile.TemporaryDirectory() as directory,
@@ -213,7 +215,7 @@ class DraftRecheckTests(unittest.TestCase):
                          GITHUB_WORKFLOW_REF=f'{attestation.REPOSITORY}/{attestation.WORKFLOW}@refs/heads/main',
                          GITHUB_EVENT_NAME='workflow_dispatch', FINITE_DAKOTA_SETTINGS_TOKEN='read-token',
                          GITHUB_OUTPUT=str(Path(directory) / 'output')),
-              patch.object(sys, 'argv', ['publisher', 'publish', '--receipt', 'receipt.json']),
+              patch.object(sys, 'argv', ['publisher', 'publish', '--receipt', transport.FINITE_ASSET, '--tag', RC_TAG]),
               patch.object(attestation.subprocess, 'check_output', return_value=self.revision),
               patch.object(attestation, 'verified_receipt', return_value=self.publication) as verify,
               patch.object(attestation, 'finalize') as finalize):
@@ -231,7 +233,7 @@ class DraftRecheckTests(unittest.TestCase):
             self.origin.side_effect = ValueError('missing signed origin')
             with self.assertRaisesRegex(ValueError, 'missing signed origin'):
                 attestation.main()
-            verify.assert_called_once_with(Path('receipt.json'))
+            verify.assert_called_once_with(Path(transport.FINITE_ASSET))
             self.assertEqual(self.verify.call_args.args[0].env['GH_TOKEN'], 'read-token')
             self.assertFalse((Path(directory) / 'output').exists())
 
@@ -285,6 +287,88 @@ class DraftRecheckTests(unittest.TestCase):
                 attestation.recheck_draft(self.publication, self.revision, 'read-token')
 
 
+class RcAuditTests(unittest.TestCase):
+    def setUp(self):
+        self.rc = finite()
+        self.ids = (self.rc['producerRun'], self.rc['producerAttempt'], self.rc['qualificationPr'])
+        self.sha = 'f' * 40
+        self.enterContext(patch.dict(os.environ, GITHUB_SHA=self.sha, RC_AUDIT='95:2'))
+        repo = dict(id=candidate.REPOSITORY_ID, full_name=candidate.REPOSITORY)
+        success = dict(status='completed', conclusion='success')
+        self.run = dict(id=95, run_attempt=2, path=attestation.WORKFLOW, event='workflow_dispatch',
+                        repository=repo, head_repository=repo, head_branch='main', head_sha=self.sha, **success)
+        now = datetime.now(timezone.utc)
+
+        def at(minute):
+            return (now - timedelta(minutes=10 - minute)).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+        # GitHub reports the actual workflow display names in the job API.
+        inspect = yaml.safe_load((candidate.ROOT / attestation.WORKFLOW).read_text())['jobs']['inspect']
+        check, = [step for step in inspect['steps'] if step.get('id') == 'inspected']
+        upload, = [step for step in inspect['steps'] if 'actions/upload-artifact@' in step.get('uses', '')]
+        self.job = dict(id=96, name=inspect.get('name', 'inspect'), run_id=95, run_attempt=2, head_sha=self.sha,
+                        started_at=at(0), completed_at=at(9), labels=['ubuntu-24.04'], steps=[
+                            dict(name=check['name'], started_at=at(1), completed_at=at(4), **success),
+                            dict(name=upload['name'], started_at=at(5), completed_at=at(8), **success)], **success)
+        self.prefix = f'finite-public-95-2-{RC_TAG}-42-'
+        deadline = now + timedelta(hours=1)
+        self.artifact = dict(id=97, name=self.prefix + str(int(deadline.timestamp())), size_in_bytes=500,
+                             digest='sha256:' + 'c' * 64, created_at=at(6), expires_at='2099-01-01T00:00:00Z',
+                             expired=False, workflow_run=dict(id=95, head_sha=self.sha, head_branch='main',
+                                                            repository_id=repo['id'], head_repository_id=repo['id']))
+        self.client = Mock()
+        self.client.api.side_effect = {
+            'actions/runs/95/attempts/2': self.run,
+            'actions/runs/95/attempts/2/jobs?per_page=100': dict(total_count=1, jobs=[self.job]),
+            'actions/runs/95/artifacts?per_page=100': dict(total_count=1, artifacts=[self.artifact]),
+        }.__getitem__
+        self.latest = self.enterContext(patch.object(audit, 'latest_pilot'))
+        self.latest.side_effect = lambda client, channel, **kw: (1, RC_TAG, 42) if channel == 'rc' else None
+        self.enterContext(patch.object(attestation, 'read_attested_publication', return_value=self.rc))
+
+    def check(self):
+        attestation.check_first_stable(self.client, STABLE_TAG, self.ids)
+
+    def test_initial_staging_requires_the_audited_rc_and_its_exact_producer(self):
+        self.check()
+        for ref in ('', '95', '95:0', '95:2/other'):
+            with self.subTest(ref=ref), patch.dict(os.environ, RC_AUDIT=ref), self.assertRaisesRegex(
+                    ValueError, 'exact RC audit'):
+                self.check()
+        for index in range(3):
+            ids = list(self.ids)
+            ids[index] += 1
+            with self.subTest(index=index), self.assertRaisesRegex(ValueError, 'qualification differs'):
+                attestation.check_first_stable(self.client, STABLE_TAG, tuple(ids))
+
+    def test_wrong_origin_failed_inspection_and_foreign_upload_are_rejected(self):
+        for target, changes in (
+            (self.run, dict(id=94)), (self.run, dict(run_attempt=1)), (self.run, dict(path='other.yml')),
+            (self.run, dict(head_sha='e' * 40)), (self.run, dict(conclusion='failure')),
+            (self.run, dict(head_repository={})), (self.run, dict(event='push')),
+            (self.job, dict(conclusion='failure')), (self.job, dict(run_attempt=1)),
+            (self.job['steps'][0], dict(conclusion='skipped')),
+            (self.job['steps'][1], dict(started_at=self.job['started_at'])),
+            (self.artifact, dict(name=self.artifact['name'].replace('-42-', '-45-'))),
+            (self.artifact, dict(name=self.artifact['name'].replace(RC_TAG, STABLE_TAG))),
+            (self.artifact, dict(expired=True)), (self.artifact, dict(created_at=self.job['started_at'])),
+            (self.artifact['workflow_run'], dict(id=94)),
+        ):
+            with self.subTest(changes=changes), patch.dict(target, changes), self.assertRaises(ValueError):
+                self.check()
+        with patch.dict(self.artifact, name=self.prefix + '1600000000'), self.assertRaisesRegex(
+                ValueError, 'inspection expired'):
+            self.check()
+
+    def test_rc_and_subsequent_stable_do_not_need_a_first_release_audit(self):
+        attestation.check_first_stable(self.client, RC_TAG, self.ids)
+        self.latest.assert_not_called()
+        self.latest.side_effect = None
+        self.latest.return_value = (1, 'v2026.12.23.1', 10)
+        attestation.check_first_stable(self.client, STABLE_TAG, self.ids)
+        self.client.api.assert_not_called()
+
+
 class StableAuthorityTests(unittest.TestCase):
     def setUp(self):
         self.reader = Mock()
@@ -292,6 +376,7 @@ class StableAuthorityTests(unittest.TestCase):
         self.latest = self.enterContext(patch.object(audit, 'latest_pilot'))
         self.rc = finite()
         self.approval = self.enterContext(patch.object(attestation, 'current_approval'))
+        self.audit = self.enterContext(patch.object(attestation, 'verify_rc_audit'))
         self.previous = self.enterContext(patch.object(attestation, 'read_attested_publication'))
         self.previous_pin = self.enterContext(patch.object(audit, 'qualified_pin'))
         self.alias = self.enterContext(patch.object(origin, 'verify_origin'))
@@ -310,15 +395,24 @@ class StableAuthorityTests(unittest.TestCase):
         self.approval.side_effect = ValueError('withdrawn')
         with self.assertRaisesRegex(ValueError, 'withdrawn'):
             self.gate()
+        self.audit.assert_not_called()
 
-    def test_first_stable_requires_attestation_for_identical_rc_bytes_not_matching_remote_ids(self):
+    def test_first_stable_requires_an_audit_for_identical_rc_bytes_not_matching_remote_ids(self):
         self.previous.return_value = self.rc
         self.latest.side_effect = [None, self.current_rc, None, self.current_rc]
         self.rc['assets'][0]['id'] += 10
+        self.current['publisherRevision'] = 'f' * 40
         self.gate()
         self.previous.assert_called_once_with(self.client, RC_TAG)
-        self.live.assert_called_once_with(self.client, self.rc)
+        self.audit.assert_called_once_with(self.reader, self.rc)
         self.update.assert_not_called()
+
+    def test_initial_activation_rechecks_the_rc_without_replaying_its_expiring_audit(self):
+        self.previous.return_value = self.rc
+        self.latest.side_effect = [None, self.current_rc, None, self.current_rc]
+        attestation.promotion_authority(self.client, self.reader, self.current, activating=True)
+        self.previous.assert_called_once_with(self.client, RC_TAG)
+        self.audit.assert_not_called()
 
     def test_initial_stable_rejects_wrong_identity_mismatched_receipts_or_new_release(self):
         self.previous.return_value = self.rc
@@ -335,6 +429,10 @@ class StableAuthorityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'order changed'):
             self.gate()
         self.latest.side_effect = [None, self.current_rc]
+        self.audit.side_effect = ValueError('missing audit')
+        with self.assertRaisesRegex(ValueError, 'missing audit'):
+            self.gate()
+        self.latest.side_effect = [None, self.current_rc]
         self.previous.side_effect = ValueError('missing attestation')
         with self.assertRaisesRegex(ValueError, 'missing attestation'):
             self.gate()
@@ -347,6 +445,7 @@ class StableAuthorityTests(unittest.TestCase):
             self.gate()
             self.update.assert_called_with(self.reader, self.current, self.previous.return_value)
             self.live.assert_called_with(self.client, self.previous.return_value)
+        self.audit.assert_not_called()
         self.update.return_value = False
         self.latest.side_effect = [self.prior, None]
         with self.assertRaisesRegex(ValueError, 'direct update'):
@@ -376,6 +475,7 @@ class StableAuthorityTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'unavailable'):
             self.gate()
         self.update.assert_not_called()
+        self.audit.assert_not_called()
 
     def test_earlier_rc_must_not_replace_a_newer_one(self):
         self.latest.side_effect = [None, None]
@@ -383,6 +483,7 @@ class StableAuthorityTests(unittest.TestCase):
         self.latest.side_effect = [None, self.current_rc]
         with self.assertRaisesRegex(ValueError, 'advance the RC'):
             self.gate(tag=RC_TAG, channel='rc')
+        self.audit.assert_not_called()
         self.update.assert_not_called()
 
 

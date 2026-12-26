@@ -512,7 +512,7 @@ touch scanned
                 self.assertRaises(mod.NoImageWork):
             mod.collect(7, Path('/unused'))
 
-    def test_security_decision_pushes_keep_source_checks_without_image_outputs(self):
+    def test_security_decision_pushes_keep_source_checks(self):
         import impact
         import security_admission
 

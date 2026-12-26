@@ -1,6 +1,4 @@
 name: Build Finite
-# Preserve the exact no-scan title consumed by historical audit and withdrawal callbacks.
-run-name: ${{ github.event_name == 'workflow_dispatch' && 'Build Finite [target:checks-only]' || 'Build Finite' }}
 
 on:
   pull_request:
@@ -12,10 +10,6 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# Bootstrap public options; setup-nix resolves them through SecretSpec.
-env:
-  FINITE_CI_VARS: ${{ toJSON(vars) }}
-
 permissions:
   contents: read
 
@@ -25,7 +19,7 @@ concurrency:
         github.ref == 'refs/heads/main' && github.event_name != 'pull_request' &&
         format('finite-main-{0}-{1}', github.sha, github.event_name) ||
         format('finite-validation-{0}-{1}', github.ref, github.event_name) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
+  cancel-in-progress: ${{ github.run_attempt == 1 && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
 
 jobs:
   review-event:
@@ -57,10 +51,20 @@ jobs:
       qualification-source: ${{ steps.preflight.outputs.source }}
       checks: ${{ steps.impact.outputs.checks }}
     steps:
+      - name: Reject bot build dispatches
+        run: |
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch && $GITHUB_ACTOR == *'[bot]' ]]; then
+            echo 'Build Finite rejects workflow dispatches by bot accounts' >&2
+            exit 2
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
+          # The assembled merge and its parents suffice. An unavailable
+          # base (e.g. a multi-commit push) selects the full aggregate.
+          fetch-depth: 2
+      - name: Check text and local Markdown links
+        run: python3 -I scripts/ci/repository-check.py
       - name: Reject stale governed validation trees
         id: preflight
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
@@ -68,21 +72,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FINITE_REVIEW_BOT_LOGIN: ${{ vars.FINITE_REVIEW_BOT_LOGIN }}
         run: python3 scripts/ci/validation-preflight.py --route-only
-      - name: Reject bot build dispatches
-        run: |
-          if [[ $GITHUB_EVENT_NAME == workflow_dispatch && $GITHUB_ACTOR == *'[bot]' ]]; then
-            echo 'Build Finite rejects workflow dispatches by bot accounts' >&2
-            exit 2
-          fi
       - id: impact
         run: python3 scripts/ci/impact.py
-      - name: Check text and local Markdown links
-        run: python3 -I scripts/ci/repository-check.py
 
   checks:
     name: Nix and runtime contracts
     needs: impact
-    if: needs.impact.outputs.checks == 'true'
+    if: needs.impact.outputs.checks == 'true' || needs.impact.outputs.qualification == 'true'
     runs-on: ubuntu-24.04
     # Allow cold evaluation to seed the Nix store cache. GitHub permits restores
     # from the same ref and base/default branches, not unrelated PR refs.
@@ -105,17 +101,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           QUALIFICATION_SOURCE: ${{ needs.impact.outputs.qualification-source }}
         run: python3 scripts/ci/validation-preflight.py --check-producer
-      - name: Ensure the workflow fixtures can read YAML
-        run: python3 -c 'import yaml' || (sudo apt-get update -qq && sudo apt-get install -y python3-yaml)
-      - name: Install checksum-pinned upstream Gitleaks
-        uses: $/.github/actions/setup-gitleaks
-      - name: Run real scanner and byte-authentication fixtures without credentials
-        run: |
-          export PATH="$RUNNER_TEMP/gitleaks:$PATH"
-          python3 tests/ci/gitleaks-workflow.py
-          python3 tests/ci/history-scan-summary.py
-          python3 tests/ci/history-finding-ids.py
-          python3 tests/ci/history-identifiers.py
       - uses: $/.github/actions/setup-nix
         with:
           cache-mode: checks

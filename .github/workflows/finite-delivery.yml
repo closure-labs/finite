@@ -7,15 +7,13 @@ on:
       qualification_pr:
         description: Retry an exact merged Finite qualification
         type: string
+        required: true
 permissions: {}
-env:
-  FINITE_CI_VARS: ${{ toJSON(vars) }}
 jobs:
   start:
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.ref_protected &&
-      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' &&
-      inputs.qualification_pr != ''))
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

@@ -208,7 +208,6 @@
     ci-source-update.package = applications.sourceUpdate;
     ci-trusted-update.package = applications.trustedUpdate;
     ci-repository-security-audit.package = applications.repositorySecurityAudit;
-    ci-github-actions-secrets.package = applications.githubActionsSecrets;
     ci-secrets-run.package = applications.ciSecretsRun;
     ci-secrets-options.package = applications.ciSecretsOptions;
     ci-lock-validate.package = applications.validateLocks;

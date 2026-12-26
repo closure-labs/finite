@@ -111,8 +111,7 @@ class Integrations(unittest.TestCase):
         self.assertEqual(len(signal['steps']), 1)
         self.assertEqual(set(signal['steps'][0]), {'run'})
         self.assertNotIn('${{', signal['steps'][0]['run'])
-        for name in ('impact',):
-            self.assertIn("github.event_name != 'pull_request_review'", jobs[name]['if'])
+        self.assertIn("github.event_name != 'pull_request_review'", jobs['impact']['if'])
         self.assertFalse((WORKFLOWS / 'decision-events.yml').exists())
         pr = document('codeql')['jobs']['analyze']
         self.assertNotIn('secrets.', str(pr))
@@ -163,10 +162,13 @@ class Integrations(unittest.TestCase):
     def test_all_decision_and_release_tokens_can_verify_the_pinned_team(self):
         for name in ('decision-authority', 'decision-proposals'):
             minted = 0
-            for job in document(name)['jobs'].values():
+            for job_id, job in document(name)['jobs'].items():
                 for step in job.get('steps', []):
                     self.assertFalse(uses(step, 'actions/create-github-app-token'), name)
                     if uses(step, REVIEW_APP):
+                        if job_id == 'queue-dependabot':
+                            self.assertEqual(permissions(step), {'contents': 'write', 'pull-requests': 'write'})
+                            continue
                         minted += 1
                         self.assertEqual(permissions(step)['members'], 'read', name)
             self.assertTrue(minted, name)

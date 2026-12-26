@@ -2,7 +2,6 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone, timedelta
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -77,11 +76,6 @@ def configuration(env=os.environ):
         if len(raw) > LIMIT:
             raise ValueError('Oversized Nix config')
         settings = decode(raw)
-    spec = importlib.util.spec_from_file_location('source_ci_options', Path(__file__).with_name('ci-options.py'))
-    options = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(options)
-    public = options.options(env)
-    public.pop('FINITE_SOURCE_PROOF_REUSE', None)
     cohort = identity(env)['toolCohort']
     checkout = subprocess.check_output(['git', 'rev-parse', 'HEAD'], stderr=subprocess.DEVNULL,
                                        text=True, timeout=5).strip()
@@ -97,7 +91,7 @@ def configuration(env=os.environ):
             raise ValueError('Unknown selected Nix setting')
         selected[key] = digest(settings[key]['value'])
     cohort = {**cohort, 'sourceRevision': checkout, 'nixVersion': version, 'pythonVersion': sys.version.split()[0],
-              'settingsSha256': selected, 'publicOptionsSha256': digest(public),
+              'settingsSha256': selected,
               'platform': {'os': env.get('RUNNER_OS'), 'arch': env.get('RUNNER_ARCH'), 'label': 'ubuntu-24.04'}}
     if cohort['platform']['os'] != 'Linux' or cohort['platform']['arch'] != 'X64':
         raise ValueError('Unsupported source platform')
@@ -119,7 +113,7 @@ def valid_configuration(value, head):
             and isinstance(cohort.get('lockSha256'), dict) and set(cohort['lockSha256']) == {'flake.lock', 'devenv.lock'}
             and isinstance(cohort.get('settingsSha256'), dict) and set(cohort['settingsSha256']) == set(SETTINGS)
             and all(isinstance(v, str) and re.fullmatch('[a-f0-9]{64}', v)
-                    for v in [*cohort['lockSha256'].values(), *cohort['settingsSha256'].values(), cohort.get('publicOptionsSha256')])
+                    for v in [*cohort['lockSha256'].values(), *cohort['settingsSha256'].values()])
             and cohort.get('platform') == {'os': 'Linux', 'arch': 'X64', 'label': 'ubuntu-24.04'})
 
 

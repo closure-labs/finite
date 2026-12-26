@@ -1,10 +1,16 @@
 """Exercise the validation-only Dakota input checkpoint on small fixtures."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
+
+import yaml
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -32,9 +38,7 @@ class PreparedInputs(unittest.TestCase):
         self.write_json("pilot/inputs.json", {"schema": 1, "sourceRevision": CONTEXT["GITHUB_SHA"],
                                              "runId": "42", "runAttempt": "2",
                                              "baseManifest": base, "updateManifest": update})
-        self.finite = pin["nativeImage"] == "ghcr.io/closure-labs/finite"
-        if self.finite:
-            (self.root / "base.oci.tar").write_bytes(b"candidate")
+        (self.root / "base.oci.tar").write_bytes(b"candidate")
         self.write_json("pilot/integrity.json", {"manifestDigest": base, "vendorManifestDigest": pin["digest"],
                                                  "archiveSha256": hashlib.sha256(b"candidate").hexdigest()})
         self.write_json("iso-update-integrity.json", {"manifestDigest": update, "vendorManifestDigest": pin["update"]["digest"],
@@ -50,19 +54,28 @@ class PreparedInputs(unittest.TestCase):
             "isoBytes": iso.stat().st_size, "type1IntegritySha256": sha256(self.root / "pilot/integrity.json"),
         })
 
-    def test_forward_archive_matches_input_and_only_appears_on_finite(self):
+    def test_both_stock_archives_are_required_for_forward_switches(self):
         archive = self.root / "base.oci.tar"
         archive.write_bytes(b"wrong")
         with self.assertRaises(ValueError):
             self.seal()
         archive.write_bytes(b"candidate")
-        inventory = CHECKPOINT["inventory"](self.root, False, finite=True)
-        self.assertEqual(inventory[archive.name]["sha256"], sha256(archive))
-        with self.assertRaises(ValueError):
-            CHECKPOINT["inventory"](self.root, False, finite=False)
         archive.unlink()
-        with self.assertRaises(ValueError):
-            CHECKPOINT["inventory"](self.root, False, finite=True)
+        with self.assertRaisesRegex(ValueError, "Missing member"):
+            self.seal()
+
+    def test_publication_limits_apply_before_the_vm_trials(self):
+        for name, limit in (("pilot/iso/dakota-live.iso", CHECKPOINT["MAX_PILOT"]),
+                            ("update.oci.tar", CHECKPOINT["MAX_PILOT"]),
+                            ("nix-provisioning.tar.gz", CHECKPOINT["MAX_KIT"]),
+                            ("pilot/iso/dakota-live.json", CHECKPOINT["MAX_EVIDENCE"])):
+            path = self.root / name
+            original = path.read_bytes()
+            with path.open("wb") as stream:
+                stream.truncate(limit + 1)
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "oversized"):
+                self.seal()
+            path.write_bytes(original)
 
     def test_requires_pinned_native_origin_and_installer_before_sealing(self):
         name = "pilot/iso/iso-integrity.json"
@@ -116,17 +129,54 @@ class PreparedInputs(unittest.TestCase):
     def seal(self):
         CHECKPOINT["seal"](self.root, CONTEXT)
         self.receipt_sha256 = sha256(self.root / CHECKPOINT["RECEIPT"])
+        # Stock jobs consume the ISO and both OCI archives.
+        (self.root / CHECKPOINT["KIT"]).unlink()
 
     def verify(self, context=CONTEXT, attempt="2"):
-        CHECKPOINT["verify"](self.root, context, attempt, self.receipt_sha256)
+        CHECKPOINT["verify"](self.root, context, attempt, self.receipt_sha256, "stock")
+
+    def test_workflow_distributes_only_authenticated_inputs_for_each_job(self):
+        CHECKPOINT["seal"](self.root, CONTEXT)
+        workflow = yaml.safe_load((ROOT / ".github/workflows/dakota-pilot.yml").read_text())["jobs"]
+        prepare = workflow["prepare"]
+        uploads = {step["id"]: step["with"] for step in prepare["steps"]
+                   if "id" in step and "actions/upload-artifact@" in step.get("uses", "")}
+        env = dict(os.environ | CONTEXT, FINITE_DAKOTA_PREPARED_ATTEMPT="2", GITHUB_RUN_ATTEMPT="3",
+                   FINITE_DAKOTA_PREPARED_RECEIPT_SHA256=sha256(self.root / CHECKPOINT["RECEIPT"]))
+        for role in ("stock", "uki", "package"):
+            with self.subTest(role=role), tempfile.TemporaryDirectory() as directory:
+                folder = Path(directory)
+                download, = [step["with"] for step in workflow[role]["steps"] if "artifact-ids" in step.get("with", {})]
+                self.assertIs(download["merge-multiple"], True)
+                self.assertEqual(download["digest-mismatch"], "error")
+                for reference in download["artifact-ids"].split(","):
+                    key = reference.removeprefix("${{ needs.prepare.outputs.").removesuffix(" }}")
+                    upload = uploads[prepare["outputs"][key].split(".")[1]]
+                    self.assertEqual(upload["retention-days"], 3)
+                    for pattern in upload["path"].splitlines():
+                        for source in self.root.glob(pattern.removeprefix("${{ runner.temp }}/finite-dakota-prepared/")):
+                            dest = folder / source.relative_to(self.root)
+                            (shutil.copytree if source.is_dir() else shutil.copyfile)(source, dest)
+                command = [sys.executable, ROOT / "scripts/dakota/prepared-inputs.py", "verify-" + role, folder]
+                result = subprocess.run(command, env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                kit = folder / CHECKPOINT["KIT"]
+                image = folder / "pilot/iso/dakota-live.iso"
+                self.assertEqual(kit.exists(), role == "uki")
+                self.assertEqual(image.exists(), role != "uki")
+                self.assertEqual(bool(list(folder.glob("*.oci.tar"))), role == "stock")
+                if role == "uki":
+                    self.assertEqual(result.stdout.strip(), sha256(kit))
+                target = kit if role == "uki" else image
+                target.write_bytes(b"modified")
+                self.assertNotEqual(subprocess.run(command, env=env, capture_output=True).returncode, 0)
 
     def test_records_exact_validation_inputs(self):
         self.seal()
         self.verify()
         receipt = json.loads((self.root / CHECKPOINT["RECEIPT"]).read_text())
         self.assertIs(receipt["validationOnly"], True)
-        expected = CHECKPOINT["FILES"] | ({"base.oci.tar"} if self.finite else set())
-        self.assertEqual(set(receipt["files"]), expected)
+        self.assertEqual(set(receipt["files"]), CHECKPOINT["FILES"])
         self.assertEqual(receipt["files"]["update.oci.tar"], {"sha256": sha256(self.root / "update.oci.tar"),
                                                             "bytes": (self.root / "update.oci.tar").stat().st_size})
         with self.assertRaisesRegex(ValueError, "Unexpected member"):
@@ -158,7 +208,7 @@ class PreparedInputs(unittest.TestCase):
 
     def test_rejects_inputs_changed_after_preparation(self):
         self.seal()
-        for name in ["update.oci.tar", "nix-provisioning.tar.gz", "pilot/iso/dakota-live.iso",
+        for name in ["update.oci.tar", "base.oci.tar", "pilot/iso/dakota-live.iso",
                      "pilot/pilot.pem"]:
             with self.subTest(name=name):
                 path = self.root / name

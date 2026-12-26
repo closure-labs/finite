@@ -7,8 +7,8 @@ tools offline. Each regular account gets an editable Home Manager flake.
 the packages for your desktop. The verified ISO is the only installation
 media you need.
 
-Use a spare x86-64-v3 UEFI machine with TPM 2.0, a blank test disk, and trusted
-rescue media. Hardware checks are optional and do not control release promotion.
+Use an x86-64-v3 UEFI machine with TPM 2.0, a blank disk and trusted
+rescue media. For optional hardware tests, use a spare machine.
 [Download and verify the image](#download-verify-and-install-dakota) before
 booting it. Moving from a previous installer, Vintage or Native requires
 [a clean installation from the ISO](gnome-transition.md). Back up the target
@@ -57,19 +57,22 @@ review. The publisher independently verifies the full ISO bytes.
 Opening a draft on a different qualification branch leaves a merged
 candidate eligible. Before merging changes to
 [qualification inputs](../scripts/ci/dakota_release_candidate.py#L36-L48),
-finish both publication steps for any candidate you still intend to publish.
+finish stable activation for any candidate you still intend to publish.
 Even a retry checks those inputs against the reviewed head, the publisher
 checkout and current protected `main`. Unrelated merges can proceed.
 
 The qualification workflow retains the ISO and evidence for seven days
-from each upload. Allow time for the public audit and stable publication
+from each upload. Allow time for the public audits and stable publication
 before the earliest required artifact expires. The security archive can
 expire hours before the ISO. Expired evidence requires fresh qualification.
-After merge, [automatic delivery](finite-delivery.md) signs the candidate,
-authenticates the release and verifies all public installer bytes.
-The first audited RC promotes automatically. The metadata archive excludes
-the ISO. Publication authenticates the separate raw download against the
-prepared byte count and SHA-256 before splitting it into release assets.
+After merge, [automatic delivery](finite-delivery.md) signs the candidate.
+The installer metadata archive excludes the ISO. The publisher verifies
+the separate raw ISO against the prepared byte count and SHA-256 before
+publishing its numbered parts. A read-only job verifies every public part
+and scans the signed image. For the first release, that RC audit triggers
+stable publication automatically. A separate audit of stable must pass
+before activation. See [recovery instructions](finite-delivery.md#recover-without-changing-the-candidate)
+if delivery stops.
 
 If an installer must be withdrawn, request `operation=propose` with the exact
 public `release_tag`. This opens a withdrawal PR or reopens the original
@@ -80,17 +83,16 @@ approved proposal withdraws that release and preserves the Git tag. To retry
 an interrupted withdrawal, use `operation=revoke` with the merged
 `pull_request` number.
 
-The workflow also retains `finite-validation-inputs-<run>-<attempt>` for
-three days after preparation. Its receipt identifies the exact ISO, update
-archive, and embedded Nix payload. The ISO metadata records the Foundation
-revision and archive digest. The separate Foundation UKI jobs use an internal
-copy of the Nix payload. Stock ISO jobs install from the ISO alone.
+Preparation retains [three uploads](ci-and-releases.md#failed-job-qualification-retries)
+for three days. One receipt identifies the ISO, both OCI archives and
+the embedded Nix payload. Stock guests install from the ISO alone and use
+the archives for update tests. The Foundation UKI jobs download just the
+payload and receipt. Packaging uses the ISO and metadata.
 
-To retry the VM on the same revision while the prepared artifact is still
-retained, use GitHub Actions **Re-run failed jobs**. The qualification job reads
-the original preparation receipt from that workflow run. Its `inputs.json`
-preserves the preparation attempt even when the physical pilot artifact name
-contains a later qualification attempt.
+Use GitHub Actions **Re-run failed jobs** while the required uploads remain
+available. Each job checks the original preparation receipt and the hashes
+of its own inputs. The installer metadata retains the preparation attempt
+in `inputs.json`, even when packaging succeeds on a later attempt.
 
 ## Check the published GNOME origin
 
@@ -104,7 +106,7 @@ and the Cosign signature binding that digest to the vendor and qualification.
 
 The check fails if the release is missing, its publication time is ambiguous,
 or the release or registry alias changes during verification. If a promotion
-is in progress, wait for both publication steps to finish and rerun the
+is in progress, wait for stable activation to finish and rerun the
 check. Otherwise compare the release receipt, the qualified source pin and
 the public alias before distributing the ISO. The audit has read access only.
 The daily check also scans packages in the signed image. Installer downloads
@@ -184,13 +186,11 @@ following commands in Bash. Keep this terminal open.
 
 ```bash
 verifier="$PWD/scripts/ci/dakota_verify_download.py"
-python3 "$verifier"
 ```
 
-The verifier selects stable first, then the newest RC, then the last GNOME
-pilot. GitHub Latest can still point to an older Dev build during cutover.
-Use the release URL returned by the verifier. To verify
-the first public stable build, replace `rc` with `stable` below.
+GitHub Latest can still point to an older Dev build. Use the stable channel
+below for installation and wait if it is unavailable.
+To test an RC on spare hardware, change `channel=stable` to `channel=rc`.
 
 ### Finite RC and stable downloads
 
@@ -201,7 +201,7 @@ release, verify them, then download every numbered part from that URL.
 ```bash
 (
   set -eu
-  channel=rc
+  channel=stable
   url=$(python3 "$verifier" --channel "$channel")
   echo "$url"
   tag=${url##*/}
@@ -471,11 +471,14 @@ preview moves, then close and reopen it to verify that capture resumes.
 
 ## Record the result
 
-For optional hardware testing, record the release tag, ISO digest, model,
-provider and [AppArmor results](#check-apparmor-after-installation).
-Omit private paths, usernames, keys and raw logs.
+Hardware checks are optional. They can reveal firmware or device problems
+that the hosted VMs cannot reproduce. Reporting a result does not trigger
+promotion or withdrawal. Record the release tag, ISO SHA-256, signed bootc
+digest, hardware model, Nix provider and results below, including the
+[AppArmor checks](#check-apparmor-after-installation). Omit private paths,
+usernames, keys and raw logs.
 
-Use a fresh installation of the exact RC throughout the physical test.
+Use a fresh installation of the same verified release throughout the test.
 Leave the bootc origin and deployments intact. The hosted VMs exercise
 updates and rollback. The [installed update procedure](finite-stable-updates.md)
 requires two compatible stable releases.
@@ -564,8 +567,8 @@ fixed-output derivation with substitution disabled.
 It reads the system resolver inside a sandbox without sending a DNS query.
 The guest verifies that the daemon follows the live resolver through its
 read-only `/run` mount and records `resolver-sandbox-verified`. Both stock
-receipts must include the graphical checks. Physical display, firmware and
-input compatibility still require a hardware test.
+receipts must include the graphical checks. Use the optional hardware checks
+to assess display, firmware and input compatibility on a particular machine.
 
 Each stock guest checks the files in the activated Home Manager generation
 and all its dependencies against the Nix store's registered archive hashes.

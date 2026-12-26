@@ -48,7 +48,7 @@ class LibraryCache(unittest.TestCase):
         self.assertEqual(verify['needs'], 'cache')
         for job in (build, verify):
             self.assertFalse(job['steps'][0]['with']['persist-credentials'])
-            self.assertEqual(job['steps'][1]['with']['cache-mode'], 'none')
+            self.assertEqual(job['steps'][1].get('with', {}).get('cache-mode', 'none'), 'none')
         upload = build['steps'][-1]
         self.assertEqual(json.dumps(workflow).count('secrets.'), 1)
         self.assertEqual(upload['if'], "steps.prepare.outputs.miss == 'true'")

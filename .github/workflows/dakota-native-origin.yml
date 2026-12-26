@@ -6,6 +6,7 @@ on:
       release_tag:
         description: Exact CalVer tag to deliver after anonymous candidate verification
         type: string
+        required: true
       qualification_run:
         description: Successful Dakota branch push run ID
         type: string
@@ -24,7 +25,6 @@ concurrency:
   group: finite-gnome-publication
   cancel-in-progress: false
 env:
-  FINITE_CI_VARS: ${{ toJSON(vars) }}
   QUALIFICATION_RUN: ${{ inputs.qualification_run }}
   QUALIFICATION_ATTEMPT: ${{ inputs.qualification_attempt }}
   QUALIFICATION_PR: ${{ inputs.qualification_pr }}
@@ -34,9 +34,9 @@ jobs:
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
       github.ref_protected && github.event_name == 'workflow_dispatch'
-    name: Verify protected merge, all four receipts and exact ISO
+    name: Verify protected merge, four provider receipts and ISO digest
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 20
     permissions:
       actions: read
       checks: read
@@ -49,14 +49,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: $/.github/actions/setup-nix
-        with:
-          cache-mode: none
       - name: Check the complete qualification using the ISO publisher's validator
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_native_origin.py qualify \
+          python3 scripts/ci/dakota_native_origin.py qualify \
             --run "$QUALIFICATION_RUN" --attempt "$QUALIFICATION_ATTEMPT" --pr "$QUALIFICATION_PR"
 
   promote:
@@ -80,8 +78,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
-        with:
-          cache-mode: none
       - name: Verify signed Dakota inputs and publish the native bootc update
         env:
           GH_TOKEN: ${{ github.token }}
@@ -91,7 +87,6 @@ jobs:
 
   deliver:
     needs: promote
-    if: github.ref_protected && inputs.release_tag != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

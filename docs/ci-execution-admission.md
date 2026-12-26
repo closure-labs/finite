@@ -52,7 +52,11 @@ separate admission run.
 - A Build Finite or CodeQL Advanced PR run that ends in `action_required`
   starts read-only discovery for that run. This also covers a held Build
   Finite review signal.
-- A successful Build Finite review signal rechecks held runs for that PR.
+- A successful Build Finite review signal rechecks held runs for the exact
+  reviewed head. Discovery starts no worker if the PR closed, changed heads,
+  or changed its target branch, or if the bounded source lookup finds no open
+  PR against `main`. Ambiguous origins and metadata errors still fail discovery.
+  A held run always requires one current matching PR.
 - Daily and manual trusted-main authority runs reconcile blocked official
   dependency PRs across the repository on either success or failure.
 

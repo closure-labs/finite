@@ -43,7 +43,9 @@ class RetryChecks(unittest.TestCase):
             self.assertIsNone(result['cache'])
             self.assertGreaterEqual(result['seconds'], 0)
             observation.setup('setup-start', env)
-            observation.setup('cache-selection', {**env, 'STORE_KEY': 'snapshot', 'STORE_HIT': 'true'})
+            observation.setup('cache-selection', {**env, 'STORE_KEY': 'snapshot', 'STORE_HIT': 'true',
+                                                  'GITHUB_STEP_SUMMARY': 'summary'})
+            self.assertIn('snapshot', Path('summary').read_text())
             observation.setup('setup-finish', {**env, 'SETUP_STATUS': 'success'})
             result = json.loads(Path('.bluebuild/nix-setup.json').read_text())
             self.assertEqual(result['cache']['STORE_KEY'], 'snapshot')
@@ -55,10 +57,9 @@ class RetryChecks(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Oversized'):
                 observation.write('large.json', {'payload': 'x' * observation.MAX_BYTES})
             self.assertFalse(Path('.bluebuild/large.json').exists())
-            observation.setup('setup-start', {'GITHUB_JOB': 'other'})
 
-    def test_explicit_diagnostic_setup_keeps_unknown_cache_distinct_from_a_miss(self):
-        env = {'GITHUB_JOB': 'phase', 'FINITE_NIX_OBSERVATION': 'true', 'GITHUB_RUN_ID': '12', 'GITHUB_RUN_ATTEMPT': '1'}
+    def test_setup_keeps_unknown_cache_distinct_from_a_miss(self):
+        env = {'GITHUB_JOB': 'checks', 'GITHUB_RUN_ID': '12', 'GITHUB_RUN_ATTEMPT': '1'}
         with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory):
             observation.setup('setup-start', env)
             observation.setup('cache-selection', env)
@@ -69,9 +70,6 @@ class RetryChecks(unittest.TestCase):
             observation.setup('cache-selection', {**env, 'STORE_HIT': 'false'})
             missed = json.loads(Path('.bluebuild/nix-setup.json').read_text())
             self.assertEqual(missed['cache']['STORE_HIT'], 'false')
-            Path('.bluebuild/nix-setup.json').unlink()
-            observation.setup('setup-start', {'GITHUB_JOB': 'phase'})
-            self.assertFalse(Path('.bluebuild/nix-setup.json').exists())
 
     def test_hosted_checks_root_successful_proofs_before_bounded_cache_gc(self):
         command = checks.check_command(DRV, {'GITHUB_ACTIONS': 'true', 'RUNNER_TEMP': '/tmp/runner'})
@@ -85,6 +83,7 @@ class RetryChecks(unittest.TestCase):
     def phases(self, evaluation=(), builds=(), result=DRV, source_env=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            self.checkout_uri = root.resolve().as_uri()
             # Real child processes prove that the evaluator exits before build,
             # while a retry can leave partial stdout that must be truncated.
             script = root / 'nix'
@@ -130,7 +129,7 @@ if phase == 'evaluation': print(state['result'])
         self.assertEqual(status, 0)
         self.assertEqual([c['phase'] for c in calls], ['evaluation', 'builds'])
         self.assertNotEqual(calls[0]['pid'], calls[1]['pid'])
-        self.assertEqual(calls[0]['args'][-1], '.#ci-checks.drvPath')
+        self.assertEqual(calls[0]['args'][-1], 'git+' + self.checkout_uri + '?shallow=1#ci-checks.drvPath')
         self.assertIn('--no-update-lock-file', calls[0]['args'])
         self.assertIn('--no-write-lock-file', calls[0]['args'])
         self.assertEqual(calls[1]['args'][-1], DRV + '^*')
@@ -375,7 +374,7 @@ class SourceProof(unittest.TestCase):
         cohort = {'sourceRevision': self.head, 'nixExecutable': '/nix/store/' + 'b' * 32 + '-determinate-nix/bin/nix',
                   'nixVersion': 'Determinate Nix 3.23.2', 'pythonVersion': '3.12.3', 'pythonExecutable': '/usr/bin/python3.12',
                   'lockSha256': {name: 'a' * 64 for name in ('flake.lock', 'devenv.lock')},
-                  'settingsSha256': {name: 'b' * 64 for name in proof.SETTINGS}, 'publicOptionsSha256': 'e' * 64,
+                  'settingsSha256': {name: 'b' * 64 for name in proof.SETTINGS},
                   'platform': {'os': 'Linux', 'arch': 'X64', 'label': 'ubuntu-24.04'}}
         self.config = {'schema': 1, 'cohort': cohort, 'fingerprint': proof.digest(cohort)}
         repo = {'id': 10, 'full_name': proof.REPOSITORY}
@@ -590,7 +589,7 @@ class SourceProof(unittest.TestCase):
             self.assertEqual(proof.configuration(env), current)
             self.assertEqual(proof.configuration({**env, 'GH_TOKEN': 'fixture-read-token'}), current)
             self.assertEqual(proof.configuration({**env, 'FINITE_SOURCE_PROOF_REUSE': 'shadow'}), current)
-            self.assertNotEqual(proof.configuration({**env, 'FINITE_REUSE_INVENTORY': 'true'}), current)
+            self.assertEqual(proof.configuration({**env, 'FINITE_GRYPE_DB_CACHE': 'true'}), current)
             Path('flake.lock').write_text('{"changed":true}')
             self.assertNotEqual(proof.configuration(env), current)
             del settings['sandbox']

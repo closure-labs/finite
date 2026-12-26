@@ -9,6 +9,7 @@ on:
       - lib/project-policy.nix
       - scripts/ci/bootc-cache.py
       - scripts/ci/devenv_cache.py
+      - scripts/ci/prepare-cache-uploader.sh
       - scripts/ci/runtime-cache.py
       - scripts/dakota/host_importer.py
       - sources/native-bootc.json
@@ -21,7 +22,6 @@ concurrency:
   group: finite-bootc-cache
   cancel-in-progress: false
 env:
-  FINITE_CI_VARS: ${{ toJSON(vars) }}
   RUNTIME_PROVIDER: bootc
 
 jobs:
@@ -39,20 +39,13 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
         with:
-          cache-mode: none
           resource-mode: native-qualification
       - name: Build the pinned host importer and check its binary and closure
         id: prepare
         run: python3 scripts/ci/bootc-cache.py prepare
       - name: Prepare the locked uploader without credentials
         if: steps.prepare.outputs.miss == 'true'
-        run: | # zizmor: ignore[github-env]
-          devenv=$(nix build --accept-flake-config .#devenv --no-update-lock-file --no-write-lock-file --no-link --print-out-paths)
-          [[ $devenv =~ ^/nix/store/[a-z0-9]{32}-devenv[^/[:space:]]*$ ]]
-          cachix=$(nix-store --query --requisites "$devenv" | grep -E '^/nix/store/[a-z0-9]{32}-cachix-[0-9.]+-bin$')
-          test -x "$devenv/bin/devenv"
-          test -x "$cachix/bin/cachix"
-          printf '%s\n' "$devenv/bin" >>"$GITHUB_PATH"
+        run: bash scripts/ci/prepare-cache-uploader.sh
       - name: Upload the checked importer on a cache miss
         if: steps.prepare.outputs.miss == 'true'
         env:
@@ -69,8 +62,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
-        with:
-          cache-mode: none
       - name: Require a signed substitution on a clean runner with builds disabled
         env:
           BOOTC_DIGEST: ${{ needs.cache.outputs.digest }}

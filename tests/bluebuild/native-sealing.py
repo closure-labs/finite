@@ -121,16 +121,12 @@ class DakotaProfile(unittest.TestCase):
                 with self.subTest(mismatch=mismatch), self.assertRaisesRegex(ValueError, 'boot input pins'):
                     module.verifier_pin(module.PROFILE, Path(directory))
 
-    def test_only_the_protected_dakota_workflow_can_authorize_its_profile(self):
-        module = sealer.dakota
-        identity = {'repository': 'closure-labs/finite'}
-        env = {'GITHUB_WORKFLOW_REF': 'closure-labs/finite/.github/workflows/dakota-uki-candidate.yml@refs/heads/main',
-               'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_REF_PROTECTED': 'true'}
-        with patch.dict(module.os.environ, env):
-            module.check_signing_workflow(identity)
-            for name in env:
-                with self.subTest(name=name), patch.dict(module.os.environ, {name: 'wrong'}), self.assertRaises(ValueError):
-                    module.check_signing_workflow(identity)
+    def test_sealer_rejects_production_signing_before_loading_any_input(self):
+        args = dict(validation_only=True, validation_key=Path('key'), validation_certificate=Path('cert'))
+        for changes, secret in (({'validation_only': False}, ''), ({}, 'production-key'),
+                                ({'validation_key': None}, ''), ({'validation_certificate': None}, '')):
+            with self.subTest(changes=changes, has_secret=bool(secret)), self.assertRaisesRegex(ValueError, 'disposable'):
+                sealer.seal_and_verify(argparse.Namespace(**(args | changes)), secret, Path('output'))
 
     def test_container_import_mounts_only_the_named_layout_and_repository(self):
         module = sealer.dakota

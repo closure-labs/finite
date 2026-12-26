@@ -155,7 +155,7 @@ def review_after_publication(authority, release):
 
 def revoke(number, bot, client, delete_client):
     from dakota_release_attestation import read_attested_publication
-    from dakota_release_transport import live_publication, validate_publication
+    from dakota_release_transport import live_publication, tag_revision, validate_publication
 
     if not positive(number):
         raise ValueError('Expected an exact merged Dakota withdrawal PR number')
@@ -196,9 +196,8 @@ def revoke(number, bot, client, delete_client):
             raise
     if not release_absent(client, payload):
         raise ValueError('GitHub still serves the exact withdrawn Dakota pilot release')
-    from dakota_release_transport import tag_revision
-    if client.tag_target(payload['tag']) != tag_revision(payload, payload):
-        raise ValueError('Dakota release withdrawal did not retain the exact publication tag')
+    if client.tag_target(payload['tag']) != tag_revision(payload):
+        raise ValueError('Dakota release withdrawal did not retain the exact release tag')
     return {'status': 'revoked', 'releaseId': payload['releaseId'], 'authority': authority}
 
 

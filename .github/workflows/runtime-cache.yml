@@ -20,6 +20,7 @@ on:
       - patches/nix/determinate-required-userns.patch
       - scripts/ci/runtime-cache.py
       - scripts/ci/devenv_cache.py
+      - scripts/ci/prepare-cache-uploader.sh
       - scripts/dakota/provisioning-payload.nix
       - scripts/dakota/check-provider-runtime.sh
       - scripts/bluebuild/check-native-nix-nars.py
@@ -35,14 +36,11 @@ permissions:
 concurrency:
   group: finite-runtime-cache
   cancel-in-progress: false
-env:
-  FINITE_CI_VARS: ${{ toJSON(vars) }}
-
 jobs:
   cache:
     if: >-
-      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.ref_protected &&
+      ((github.event_name == 'push' && github.sha == github.event.after) || github.event_name == 'workflow_dispatch')
     strategy:
       fail-fast: false
       matrix:
@@ -63,7 +61,6 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
         with:
-          cache-mode: none
           resource-mode: native-qualification
       - name: Realize and measure the pinned runtime without credentials
         id: prepare
@@ -72,14 +69,7 @@ jobs:
         run: bash scripts/dakota/check-provider-runtime.sh "$RUNTIME_PROVIDER"
       - name: Prepare the locked uploader without credentials
         if: steps.prepare.outputs.miss == 'true'
-        # The locked devenv wrapper supplies its own compatible Cachix daemon.
-        run: | # zizmor: ignore[github-env]
-          devenv=$(nix build --accept-flake-config .#devenv --no-update-lock-file --no-write-lock-file --no-link --print-out-paths)
-          [[ $devenv =~ ^/nix/store/[a-z0-9]{32}-devenv[^/[:space:]]*$ ]]
-          cachix=$(nix-store --query --requisites "$devenv" | grep -E '^/nix/store/[a-z0-9]{32}-cachix-[0-9.]+-bin$')
-          test -x "$devenv/bin/devenv"
-          test -x "$cachix/bin/cachix"
-          printf '%s\n' "$devenv/bin" >>"$GITHUB_PATH"
+        run: bash scripts/ci/prepare-cache-uploader.sh
       - name: Publish and verify the runtime closure
         if: steps.prepare.outputs.miss == 'true'
         env:
@@ -109,8 +99,6 @@ jobs:
           persist-credentials: false
       - if: env.RUNTIME_DIGEST != ''
         uses: $/.github/actions/setup-nix
-        with:
-          cache-mode: none
       - name: Substitute the matching runtime on a clean runner
         if: env.RUNTIME_DIGEST != ''
         env:

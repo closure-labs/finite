@@ -153,10 +153,13 @@ def run_checks(env=os.environ):
         if reuse is not None and reuse['hit'] is True:
             aggregate = reuse['producer']['aggregateDerivation']
             return 0
+        # The hosted source checkout needs one commit. Tell Nix not to
+        # compute a revision count from history we deliberately did not fetch.
+        flake = 'git+' + Path.cwd().as_uri() + '?shallow=1' if env.get('GITHUB_ACTIONS') == 'true' else '.'
         with phase('Evaluate aggregate') as record:
             with tempfile.TemporaryFile(mode='w+', encoding='utf-8') as output:
                 status = build(['nix', 'eval', '--accept-flake-config', '--no-update-lock-file',
-                                '--no-write-lock-file', '--raw', '.#ci-checks.drvPath'],
+                                '--no-write-lock-file', '--raw', flake + '#ci-checks.drvPath'],
                                stdout=output, observations=record['attempts'])
                 record['status'] = status
                 if status:

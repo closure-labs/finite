@@ -13,6 +13,7 @@ from unittest.mock import patch
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+PIN = json.loads((ROOT / '.github/actions/setup-gitleaks/pin.json').read_text())
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT/'scripts/ci'))
 import history_identifiers as identifiers
@@ -68,7 +69,7 @@ class RealScanner(unittest.TestCase):
         self.config=self.root/'config';self.config.write_bytes(snapshot.CONFIG)
         self.ignore=self.root/'ignore';self.report=self.root/'report';self.report.touch(mode=0o600)
         self.binary=shutil.which('gitleaks')
-        self.assertEqual(subprocess.check_output([self.binary,'version'],text=True).strip(),'8.30.1')
+        self.assertEqual(subprocess.check_output([self.binary,'version'],text=True).strip(),PIN['version'])
         self.public=hashlib.sha256(b'synthetic public identifier').hexdigest()
         self.commit('proof.json',json.dumps({'keyFingerprint':self.public},indent=2)+'\n')
 

@@ -184,20 +184,18 @@ the same revision string from the pin that was previously a literal.
 
 ## Upstream watcher
 
-The [organization worker](../.github/upstream/README.md) reuses the weekly
-observer and checks both Dakota providers independently. It requires further
-runtime tests before proposing a draft. During the seven-day shadow period
-the original schedules stay enabled.
+The [organization worker](../.github/upstream/README.md) runs the weekly
+observer against the legacy `sources/determinate-nix.json` pin and checks
+both Dakota providers independently. It requires further runtime tests
+before proposing a draft.
 
 `.github/workflows/update-determinate-nix.yml` checks upstream weekly. To
 refresh the evidence, run `gh workflow run update-determinate-nix.yml --ref main`
 in `closure-labs/finite`. Both triggers report evidence without resolving an
 installer, requesting queue credentials or opening a pull request.
-GNOME uses the separate `sources/dakota-determinate-successor.json` pin.
-
-Both scheduled and manual runs execute
-`finite-source-update native-backport-watch`, which is
-`scripts/ci/native-backport-watch.py`. The watcher is read-only and reports
+Scheduled and manual runs invoke `scripts/ci/native-backport-watch.py`
+directly against `sources/dakota-determinate-successor.json`, the pin
+used by the Dakota provisioning payload. The watcher reports
 `released` only when all four conditions hold, checked in this order:
 
 1. DeterminateSystems/nix-src#750 is closed. Either NixOS/nix#16722 is

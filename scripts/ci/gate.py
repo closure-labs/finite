@@ -10,8 +10,6 @@ def failures(needs, event):
         return [f'Unsupported validation event: {event!r}']
     if set(needs) != {'impact', 'checks', 'repository-secrets'}:
         return ['Unexpected source gate dependencies']
-    if any(needs['checks'].get('outputs', {}).values()):
-        return ['Unexpected image selection in source checks']
     # Native needs binds this real job to the same workflow execution/head.
     # A separate run, old receipt or historical scan cannot satisfy it.
     scan = needs.get('repository-secrets', {}).get('result')
@@ -19,14 +17,17 @@ def failures(needs, event):
     if scan != wanted:
         errors.append('Repository scan did not produce the required native job result')
     if needs['impact']['result'] != 'success':
-        errors.append(f'impact: expected success, got {needs["impact"]["result"]}')
+        errors.append('Source preflight or repository checks failed')
     if errors:
         return errors
-    selection = needs['impact'].get('outputs', {}).get('checks')
-    if selection not in ('true', 'false') or (event == 'workflow_dispatch' and selection != 'true'):
-        return ['Missing or invalid source selection']
-    checks = selection == 'true'
-    wanted = 'success' if checks else 'skipped'
+    outputs = needs['impact'].get('outputs', {})
+    selected = outputs.get('checks')
+    if selected not in ('true', 'false') or (event == 'workflow_dispatch' and selected != 'true'):
+        errors.append('Missing or invalid source selection')
+    qualification = outputs.get('qualification')
+    if event == 'merge_group' and qualification not in ('true', 'false'):
+        errors.append('Missing or invalid qualification route')
+    wanted = 'success' if selected == 'true' or qualification == 'true' else 'skipped'
     actual = needs['checks']['result']
     if actual != wanted:
         errors.append(f'checks: expected {wanted}, got {actual}')

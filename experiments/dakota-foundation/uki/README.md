@@ -2,12 +2,12 @@
 
 This x86-64 candidate adds a Unified Kernel Image (UKI) to the Dakota
 Foundation desktop. It keeps Dakota's shim, MokManager and signed systemd-boot.
-Finite signs the UKI containing Dakota's kernel and systemd stub, the
-branded initramfs, OS identity and command line. The signed command line
+Each VM trial signs the UKI with a disposable key. The UKI contains
+Dakota's kernel and systemd stub, the branded initramfs, OS identity
+and command line. The signed command line
 commits to the SHA-512 composefs digest of the operating system.
 Each candidate is imported again from its finished
-OCI archive and checked against that digest and the expected public signing
-certificate. The authenticated root and UKI cover the OS. User data and Nix
+OCI archive and checked against that digest and the trial certificate. The authenticated root and UKI cover the OS. User data and Nix
 state have their own storage and recovery requirements.
 [bootc sealed images](https://github.com/bootc-dev/bootc/blob/v1.17.5/docs/src/building/bootc-sealed-images.7.md)
 
@@ -138,51 +138,27 @@ experiments/dakota-foundation/build-xps9350-webcam-layer.sh \
   /path/to/signed/intel_cvs.ko /path/to/patched/libcamera.so.0.8
 ```
 
-The [candidate workflow](../../../.github/workflows/dakota-uki-candidate.yml)
-builds from protected `main`. Its first job seals with a disposable certificate
-and independently verifies the result. The signing job consumes the exact
-unsigned archive from that run, signs the UKI with the protected Finite Boot
-Signing key, and checks that the authenticated root matches preflight. It
-retains the signed OCI archive and its `sealed.json` receipt as a workflow
-artifact for hardware qualification.
+### Hosted qualification
 
-On a fresh machine, shim must trust the Dakota loader and the UKI signer.
-Check both enrollments before testing. The Finite production certificate is
-published in this repository. A disposable build requires its own certificate
-in the test VM. Production credentials belong exclusively to the protected
-signing job. [Finite boot signing identity](../../../sources/boot-signing.json)
+[Qualify Finite](../../../.github/workflows/dakota-pilot.yml) exercises
+both providers on disposable UKIs. The [trial script](../../../scripts/dakota/qualify-uki-providers.sh)
+creates a short-lived signing identity for each VM lifecycle and verifies
+each sealed archive against its independently imported root. CI uses no
+production boot key. Never enroll trial certificates on physical hardware.
 
-On an existing workstation with Secure Boot enabled and both certificates
-enrolled, skip Chairlift's **Enable Secure Boot** action. The following Bash
-commands inspect firmware state and MOK enrollment using the checked-out
-Finite public certificate. The temporary file holds a public certificate.
-
-```bash
-(
-    set -e
-    mokutil --sb-state
-    finite_der=$(mktemp)
-    trap 'rm -f -- "$finite_der"' EXIT
-    openssl x509 -in files/system/usr/share/finite/secure-boot/finite-boot.pem \
-        -outform DER -out "$finite_der"
-    for cert in /usr/lib/dakota/secure-boot/dakota-secure-boot.der "$finite_der"; do
-        mokutil --ignore-keyring --test-key "$cert" || true
-    done
-)
-```
-
-Look for `SecureBoot enabled` and `already enrolled` for each certificate.
-Dakota's enrollment helper can also refresh the ESP and create a firmware
-entry. [Dakota Secure Boot helper](https://github.com/projectbluefin/dakota/blob/6fa94a3d92def77aed4399b71bed0a1d50131c0c/files/secure-boot/dakota-secure-boot#L615-L630)
+The [released installer](../../../docs/dakota-physical-pilot.md) uses
+Dakota's signed Type 1 boot components. Use the attested RC and hardware
+checklist for physical acceptance. A UKI trial cannot authorize publication.
 
 ## Testing an archive
 
 Use a Linux x86-64 KVM host with rootless Podman, `swtpm`, `e2fsprogs`
 and the `seccomp` binding for `/usr/bin/python3` (`python3-seccomp` on Ubuntu).
-Run the VM test as a normal user. For a downloaded production candidate, put `dakota-uki.oci.tar` and
-`sealed.json` in the working directory. For a disposable candidate, supply
-its archive, receipt and public certificate. Choose a fresh work directory
-on a filesystem with space for the extracted OS and guest disks.
+Run the VM test as a normal user. Put the archive, receipt and matching
+public certificate in the working directory under the names below. For
+a retained production archive, verify the [published certificate fingerprint](../../../sources/boot-signing.json)
+first. Choose a fresh work directory on a filesystem with space for the
+extracted OS and guest disks.
 
 ```sh
 vm_tools=$(nix build --no-link --print-out-paths --file lib/ci-tools.nix vm-tools)
@@ -190,7 +166,7 @@ export PATH="$vm_tools/bin:$PATH"
 python3 tests/dakota/tpm-qemu.py
 python3 scripts/dakota/qualify-uki-vm.py \
     --archive dakota-uki.oci.tar --receipt sealed.json \
-    --certificate files/system/usr/share/finite/secure-boot/finite-boot.pem \
+    --certificate signer.pem \
     --vm-tools "$vm_tools" --work-dir "$PWD/dakota-uki-vm"
 ```
 
@@ -254,12 +230,5 @@ readiness marker. In this VM, use the same verified payload and provider
 to restore missing units on a compatible deployment.
 [Provisioning script](../../../scripts/dakota/provision-nix.sh)
 
-Before using an internal daily-driver disk, test the **production-signed**
-artifact on a spare disk through installation, encrypted boot with TPM and
-recovery unlock, GNOME login, Nix provisioning from an empty store, and
-`foundation home apply`. Install a second signed version and verify both the
-upgrade and rollback under Secure Boot. Confirm the expected UKI and strict
-root digest after each boot. Verify both daemon isolation and ordinary user
-access. Dakota signing would require upstream participation.
-[Foundation service qualification](../README.md#native-dakota-service-isolation)
-· [Dakota UKI tracking issue](https://github.com/projectbluefin/dakota/issues/2017)
+Follow the [Dakota UKI tracking issue](https://github.com/projectbluefin/dakota/issues/2017)
+for changes to the installer.

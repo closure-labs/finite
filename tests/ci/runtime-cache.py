@@ -63,11 +63,14 @@ class RuntimeWriter(unittest.TestCase):
         self.assertIn("github.repository == 'closure-labs/finite'", job['if'])
         self.assertIn("github.ref == 'refs/heads/main'", job['if'])
         tools, upload = job['steps'][-2:]
-        self.assertIn('.#devenv', tools['run'])
-        self.assertIn('nix-store --query --requisites "$devenv"', tools['run'])
+        self.assertEqual(tools['run'], 'bash scripts/ci/prepare-cache-uploader.sh')
+        uploader = (ROOT / 'scripts/ci/prepare-cache-uploader.sh').read_text()
+        self.assertIn('.#devenv', uploader)
+        self.assertIn('--no-update-lock-file --no-write-lock-file', uploader)
+        self.assertIn('nix-store --query --requisites "$devenv"', uploader)
         self.assertIn('bash scripts/dakota/check-provider-runtime.sh "$RUNTIME_PROVIDER"',
                       [step.get('run') for step in job['steps'][:-2] if 'if' not in step])
-        self.assertIn('test -x "$cachix/bin/cachix"', tools['run'])
+        self.assertIn('test -x "$cachix/bin/cachix"', uploader)
         self.assertEqual(upload['if'], "steps.prepare.outputs.miss == 'true'")
         self.assertEqual(upload['run'], 'python3 scripts/ci/runtime-cache.py push')
         self.assertEqual(upload['env']['FINITE_CACHIX_TOKEN'], '${{ secrets.CACHIX_AUTH_TOKEN }}')
@@ -84,7 +87,7 @@ class RuntimeWriter(unittest.TestCase):
         self.assertIn('!cancelled()', reader['if'])
         self.assertTrue(all(step['if'] == "env.RUNTIME_DIGEST != ''" for step in reader['steps']))
         self.assertIn("format('{0}-seconds', matrix.provider)", reader['steps'][-1]['env']['RUNTIME_BUILD_SECONDS'])
-        self.assertEqual(reader['steps'][1]['with']['cache-mode'], 'none')
+        self.assertEqual(reader['steps'][1].get('with', {}).get('cache-mode', 'none'), 'none')
         self.assertEqual(reader['steps'][-1]['run'], 'python3 scripts/ci/runtime-cache.py verify')
 
     def test_event_checkout_and_credential_boundaries(self):

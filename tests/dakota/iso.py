@@ -247,11 +247,9 @@ systemctl() {
         pin = json.loads((ROOT / "sources/dakota.json").read_bytes())
         self.assertGreater(pin["release"], pin["update"]["release"])
         self.assertNotEqual(pin["digest"], pin["update"]["digest"])
-        for workflow in ("dakota-community-nix.yml", "dakota-uki-candidate.yml"):
-            with self.subTest(workflow=workflow):
-                source = (ROOT / ".github/workflows" / workflow).read_text()
-                self.assertIn("upstream=$(bash scripts/dakota/upstream.sh base)", source)
-                self.assertNotIn("scripts/dakota/upstream.sh update", source)
+        source = (ROOT / ".github/workflows/dakota-pilot.yml").read_text()
+        self.assertIn("upstream=$(bash scripts/dakota/upstream.sh base)", source)
+        self.assertNotIn("scripts/dakota/upstream.sh update", source)
 
     def test_both_type1_deployments_require_native_layer_and_their_own_vendor(self):
         pin = json.loads((ROOT / "sources/dakota.json").read_bytes())

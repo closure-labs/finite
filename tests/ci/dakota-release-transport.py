@@ -46,10 +46,13 @@ class GitHub:
                 raise RuntimeError('lost the creation response')
             return deepcopy(self.record)
         if endpoint == f'releases/{self.id}' and method == 'PATCH':
-            assert data == {'draft': False, 'prerelease': False, 'make_latest': 'false'}
+            assert self.record['draft']
+            assert data == {'draft': False, 'prerelease': self.record['prerelease'], 'make_latest': 'false'}
             self.record.update(**data, immutable=True)
-            self.promotions.append((self.id, False))
+            self.promotions.append((self.id, data['prerelease']))
             self.tag = self.record['target_commitish']
+            if self.uncertain_promotion:
+                raise RuntimeError('lost the finalization response')
             return deepcopy(self.record)
         if endpoint == f'releases/{self.id}' and method == 'GET' and (self.record is not None or missing):
             return deepcopy(self.record)
@@ -92,14 +95,6 @@ class GitHub:
         del self.inventory[item['name']]
         self.removed.append((item['name'], asset_id))
 
-    def publish(self, release_id, *, prerelease):
-        assert release_id == self.id and self.record['draft'] and prerelease is True
-        self.promotions.append((release_id, prerelease))
-        self.record.update(draft=False, immutable=True)
-        self.tag = self.record['target_commitish']
-        if self.uncertain_promotion:
-            raise RuntimeError('lost the finalization response')
-
 
 class DakotaTransportTests(unittest.TestCase):
     def setUp(self):
@@ -112,7 +107,7 @@ class DakotaTransportTests(unittest.TestCase):
         self.recheck = Mock()
         self.publisher = {'publisherRun': 91, 'publisherAttempt': 1, 'publisherRevision': 'd' * 40}
         self.files = {
-            release.ISO + '.part00': b'abcd', release.ISO + '.part01': b'efg',
+            release.FINITE_ISO + '.part00': b'abcd', release.FINITE_ISO + '.part01': b'efg',
             'dakota-iso-qualification.json': b'{"schema":1}\n', 'iso-integrity.json': b'{"schema":1}\n',
         }
         self.candidate = {'producerRun': 84, 'producerAttempt': 2, 'qualificationPr': 639,
@@ -122,7 +117,8 @@ class DakotaTransportTests(unittest.TestCase):
                           'pilotArtifactId': 1, 'pilotArtifactDigest': 'sha256:' + '3' * 64,
                           'evidenceArtifactId': 2, 'evidenceArtifactDigest': 'sha256:' + '4' * 64,
                           'qualificationSha256': digest(self.files['dakota-iso-qualification.json'])}
-        checksums = f"{self.candidate['isoSha256']}  {release.ISO}\n" + ''.join(
+        self.finite('v2026.12.24.1-rc.1')
+        checksums = f"{self.candidate['isoSha256']}  {release.FINITE_ISO}\n" + ''.join(
             f'{digest(contents)}  {name}\n' for name, contents in sorted(self.files.items()))
         self.files['SHA256SUMS'] = checksums.encode()
         for name, content in self.files.items():
@@ -133,10 +129,6 @@ class DakotaTransportTests(unittest.TestCase):
 
     def finite(self, tag):
         self.candidate = release.finite_candidate({**self.candidate, 'nativeImage': release.FINITE_IMAGE}, tag)
-        for path in self.directory.glob(release.ISO + '.part*'):
-            path.rename(path.with_name(path.name.replace(release.ISO, release.FINITE_ISO)))
-        checksums = self.directory / 'SHA256SUMS'
-        checksums.write_text(checksums.read_text().replace(release.ISO, release.FINITE_ISO))
 
     def test_finite_rc_preserves_qualified_assets_and_is_idempotent(self):
         self.finite('v2026.12.24.1-rc.1')
@@ -163,9 +155,6 @@ class DakotaTransportTests(unittest.TestCase):
         self.finite('v2026.12.24.10')
         payload = self.stage()
         self.assertEqual(payload['channel'], 'stable')
-        self.assertNotEqual(payload['qualificationMerge'], payload['publisherRevision'])
-        self.assertEqual(self.client.record['target_commitish'], payload['publisherRevision'])
-        self.assertEqual(payload['qualificationMerge'], self.candidate['qualificationMerge'])
         self.assertFalse(self.client.record['prerelease'])
         self.assertEqual(self.client.record['make_latest'], 'false')
         self.recheck.side_effect = ValueError('approval withdrawn')
@@ -177,18 +166,13 @@ class DakotaTransportTests(unittest.TestCase):
         self.assertTrue(item['immutable'])
         self.assertFalse(item['prerelease'])
         self.assertEqual(self.client.promotions, [(42, False)])
-        self.assertEqual(self.client.tag, payload['publisherRevision'])
-        self.client.tag = payload['qualificationMerge']
-        with self.assertRaises(ValueError):
-            release.live_publication(self.client, payload)
-        self.client.tag = payload['publisherRevision']
         self.client.record['prerelease'] = True
         with self.assertRaises(ValueError):
             release.live_publication(self.client, payload)
 
     def test_publication_formats_channels_and_calver_cannot_be_mixed(self):
         with self.assertRaises(ValueError):
-            release.finite_candidate(self.candidate, 'v2026.12.24.1')
+            release.finite_candidate({k: v for k, v in self.candidate.items() if k not in release.FINITE_KEYS}, 'v2026.12.24.1')
         for tag in (None, 'v2026.02.29.1', 'v2026.12.24.0', 'v2026.12.24.01',
                     'v2026.12.24.1-rc.2', 'finite-gnome-pilot-84-2', 'v2026.12.24.1/../../other'):
             with self.subTest(tag=tag), self.assertRaises(ValueError):
@@ -212,23 +196,22 @@ class DakotaTransportTests(unittest.TestCase):
         self.assertIn(f"/blob/{self.publisher['publisherRevision']}/docs/dakota-physical-pilot.md",
                       self.client.creations[0]['body'])
         notes = self.client.creations[0]['body']
-        self.assertIn('sudo /etc/finite-nix/select-provider community', notes)
-        self.assertIn('finite-gnome-dakota-84-2.iso', notes)
-        self.assertIn('/actions/runs/84)', notes)
+        self.assertIn('--channel rc --receipts . --iso finite.iso', notes)
+        self.assertIn('/actions/runs/84/attempts/2', notes)
         self.assertNotIn('nix-provisioning.tar.gz', notes)
-        self.assertEqual(payload['schema'], 2)
-        self.assertEqual(payload['tag'], 'finite-gnome-pilot-84-2')
+        self.assertEqual(payload['schema'], 3)
+        self.assertEqual(payload['tag'], self.candidate['tag'])
         self.assertEqual([item['name'] for item in payload['assets']], sorted(self.files))
-        self.assertEqual(self.receipt.read_bytes(), self.client.uploaded[release.PUBLICATION_ASSET])
+        self.assertEqual(self.receipt.read_bytes(), self.client.uploaded[release.FINITE_ASSET])
         self.assertEqual(self.receipt.read_bytes(), release.publication_bytes(payload))
         self.assertTrue(self.receipt.read_bytes().endswith(b'}\n'))
-        self.assertNotIn(release.PUBLICATION_ASSET, [item['name'] for item in payload['assets']])
+        self.assertNotIn(release.FINITE_ASSET, [item['name'] for item in payload['assets']])
         with self.assertRaises(ValueError):
             release.live_publication(self.client, payload)
         self.client.uncertain_promotion = True
         item = release.finalize(self.client, payload, recheck=self.recheck)
         self.assertTrue(item['immutable'])
-        self.assertEqual(self.client.tag, self.candidate['qualificationMerge'])
+        self.assertEqual(self.client.tag, self.publisher['publisherRevision'])
         self.assertEqual(self.stage({**self.publisher, 'publisherRun': 92, 'publisherAttempt': 2}), payload)
         self.assertEqual(release.finalize(self.client, payload, recheck=self.recheck), item)
         self.recheck.assert_called_once_with(payload)
@@ -255,27 +238,11 @@ class DakotaTransportTests(unittest.TestCase):
         self.assertTrue(self.client.record['draft'])
         self.assertEqual(self.client.promotions, [])
 
-    def test_historical_publication_keeps_its_exact_inventory(self):
-        payload = self.stage()
-        kit = {'name': 'nix-provisioning.tar.gz', 'id': 9000, 'size': 3, 'sha256': digest(b'kit')}
-        legacy = {**payload, 'schema': 1, 'assets': [*payload['assets'], kit]}
-        self.assertEqual(release.validate_publication(legacy), legacy)
-        for wrong in ({**legacy, 'schema': 2}, {**payload, 'schema': 1}):
-            with self.assertRaisesRegex(ValueError, 'invalid asset inventory'):
-                release.validate_publication(wrong)
-        with self.assertRaisesRegex(ValueError, 'legacy Dakota pilot draft'):
-            release.finalize(self.client, legacy, recheck=self.recheck)
-        self.assertEqual(self.client.promotions, [])
-        self.client.record.update(draft=False, immutable=True)
-        self.client.tag = legacy['qualificationMerge']
-        self.client.inventory[kit['name']] = {'id': kit['id'], 'name': kit['name'], 'state': 'uploaded',
-                                              'digest': kit['sha256'], 'size': kit['size']}
-        receipt = release.publication_bytes(legacy)
-        self.client.inventory[release.PUBLICATION_ASSET].update(digest=digest(receipt), size=len(receipt))
-        self.assertEqual(release.live_publication(self.client, legacy)['id'], legacy['releaseId'])
-        self.client.inventory[kit['name']]['digest'] = '0' * 64
-        with self.assertRaisesRegex(ValueError, 'asset differs'):
-            release.live_publication(self.client, legacy)
+    def test_staging_rejects_a_noncanonical_candidate_before_any_write(self):
+        self.candidate = {k: v for k, v in self.candidate.items() if k not in release.FINITE_KEYS}
+        with self.assertRaisesRegex(ValueError, 'canonical Finite'):
+            self.stage()
+        self.assertEqual(self.client.creations, [])
 
     def test_separate_kit_never_staged_in_new_publication(self):
         (self.directory / 'nix-provisioning.tar.gz').write_bytes(b'kit')
@@ -285,8 +252,8 @@ class DakotaTransportTests(unittest.TestCase):
 
     def test_resumes_matching_draft_after_an_ambiguous_creation_and_failed_upload(self):
         self.client.uncertain_creation = True
-        self.client.uncertain_upload = release.ISO + '.part00'
-        self.client.fail_upload = release.ISO + '.part01'
+        self.client.uncertain_upload = release.FINITE_ISO + '.part00'
+        self.client.fail_upload = release.FINITE_ISO + '.part01'
         with self.assertRaisesRegex(RuntimeError, 'temporary upload error'):
             self.stage()
         self.assertTrue(self.client.record['draft'])
@@ -301,7 +268,7 @@ class DakotaTransportTests(unittest.TestCase):
 
     def test_mismatched_or_placeholder_assets_prevent_promotion(self):
         payload = self.stage()
-        name = release.ISO + '.part00'
+        name = release.FINITE_ISO + '.part00'
         original = self.client.inventory[name].copy()
         for changes in ({'digest': '0' * 64}, {'id': 999}, {'state': 'starter', 'size': 0, 'digest': None}):
             self.client.inventory[name] = original | changes
@@ -313,6 +280,23 @@ class DakotaTransportTests(unittest.TestCase):
             release.finalize(self.client, payload, recheck=self.recheck)
         self.assertTrue(self.client.record['draft'])
         self.assertEqual(self.client.promotions, [])
+
+    def test_stable_tag_uses_attested_publisher_after_unrelated_workflow_changes(self):
+        self.finite('v2026.12.24.1')
+        payload = self.stage()
+        merge, publisher = self.candidate['qualificationMerge'], self.publisher['publisherRevision']
+        self.assertNotEqual(merge, publisher)
+        self.assertEqual(payload['qualificationMerge'], merge)
+        self.assertEqual(self.client.record['target_commitish'], publisher)
+        self.client.record['target_commitish'] = merge
+        with self.assertRaisesRegex(ValueError, 'draft identity'):
+            release.finalize(self.client, payload, recheck=self.recheck)
+        self.client.record['target_commitish'] = publisher
+        release.finalize(self.client, payload, recheck=self.recheck)
+        self.assertEqual(self.client.tag, publisher)
+        self.client.tag = merge
+        with self.assertRaisesRegex(ValueError, 'immutable public release'):
+            release.live_publication(self.client, payload)
 
     def test_changed_draft_notes_or_tag_target_prevent_promotion(self):
         payload = self.stage()
@@ -327,21 +311,21 @@ class DakotaTransportTests(unittest.TestCase):
         self.assertEqual(self.client.promotions, [])
 
     def test_retries_only_verified_zero_byte_placeholders_for_products_and_receipt(self):
-        name = release.ISO + '.part00'
-        self.client.starters = {name: 1, release.PUBLICATION_ASSET: 2}
-        with self.assertRaisesRegex(ValueError, 'did not retain the uploaded Dakota pilot asset'):
+        name = release.FINITE_ISO + '.part00'
+        self.client.starters = {name: 1, release.FINITE_ASSET: 2}
+        with self.assertRaisesRegex(ValueError, 'did not retain the uploaded Finite asset'):
             self.stage()
-        placeholder = self.client.inventory[release.PUBLICATION_ASSET].copy()
-        self.assertEqual([name for name, _ in self.client.removed], [name, release.PUBLICATION_ASSET])
+        placeholder = self.client.inventory[release.FINITE_ASSET].copy()
+        self.assertEqual([name for name, _ in self.client.removed], [name, release.FINITE_ASSET])
         self.assertTrue(release.starter_asset(placeholder))
         self.assertNotIn(placeholder['id'], {asset_id for _, asset_id in self.client.removed})
         self.assertFalse(self.receipt.exists())
         payload = self.stage()
-        self.assertEqual(self.client.removed[-1], (release.PUBLICATION_ASSET, placeholder['id']))
+        self.assertEqual(self.client.removed[-1], (release.FINITE_ASSET, placeholder['id']))
         release.finalize(self.client, payload, recheck=self.recheck)
 
     def test_changed_nonempty_and_public_placeholders_are_preserved(self):
-        name = release.ISO + '.part00'
+        name = release.FINITE_ISO + '.part00'
         self.client.starters[name] = 2
         with self.assertRaises(ValueError):
             self.stage()
@@ -362,7 +346,7 @@ class DakotaTransportTests(unittest.TestCase):
         self.assertEqual(self.client.removed, initial)
 
     def test_malformed_products_and_existing_orphan_tag_never_create_a_release(self):
-        part = release.ISO + '.part01'
+        part = release.FINITE_ISO + '.part01'
         (self.directory / part).write_bytes(b'xyz')
         with self.assertRaisesRegex(ValueError, 'differs from its qualified input'):
             self.stage()
@@ -377,7 +361,7 @@ class DakotaTransportTests(unittest.TestCase):
         release.finalize(self.client, payload, recheck=self.recheck)
         self.client.record['body'] = 'Edited release notes'
         self.assertEqual(release.live_publication(self.client, payload)['id'], payload['releaseId'])
-        self.client.inventory[release.PUBLICATION_ASSET]['digest'] = '8' * 64
+        self.client.inventory[release.FINITE_ASSET]['digest'] = '8' * 64
         with self.assertRaises(ValueError):
             release.live_publication(self.client, payload, missing=True)
         self.client.record = None

@@ -303,23 +303,17 @@ class DakotaWatchTests(unittest.TestCase):
 
 
 class QualifiedImageTests(unittest.TestCase):
-    def test_summary_requires_signed_promotion_before_publication(self):
-        def workflow(name):
-            return yaml.safe_load((ROOT / f'.github/workflows/{name}.yml').read_text())
-
-        step = workflow('dakota-pilot')['jobs']['package']['steps'][-1]
-        self.assertEqual(step['if'], "github.event_name == 'push'")
-        with tempfile.TemporaryDirectory() as tmp:
-            output = Path(tmp) / 'summary.md'
-            env = dict(os.environ, GITHUB_RUN_ID='413', GITHUB_RUN_ATTEMPT='2', GITHUB_SHA='b' * 40,
-                       GITHUB_STEP_SUMMARY=str(output))
-            subprocess.run(['bash', '-eu', '-c', step['run']], env=env, check=True)
-            note = output.read_text()
-        self.assertLess(note.index(workflow('dakota-native-origin')['name']),
-                        note.index(workflow('dakota-iso-reconciliation')['name']))
-        for token in ('qualification_run=413', 'qualification_attempt=2', 'qualification_pr',
-                      'operation=publish', 'withdraws the ISO'):
-            self.assertIn(token, note)
+    def test_daily_observation_uses_the_read_only_upstream_checkout(self):
+        flow = yaml.safe_load((ROOT / '.github/workflows/upstream-health.yml').read_text())
+        self.assertIn('schedule', flow[True])
+        self.assertEqual(flow['permissions'], {'actions': 'read', 'contents': 'read'})
+        steps = flow['jobs']['freshness']['steps']
+        source, = [s for s in steps if 'actions/checkout@' in s.get('uses', '')]
+        self.assertIs(source['with']['persist-credentials'], False)
+        tracker, = [s for s in steps if 'dakota-uki-watch.py' in s.get('run', '')]
+        self.assertNotIn('env', tracker)
+        self.assertIn("steps." + source['id'] + ".outcome == 'success'", tracker['if'])
+        self.assertIn('!cancelled()', tracker['if'])
 
     def test_new_push_supersedes_only_its_own_qualification_branch(self):
         pilot = yaml.safe_load((ROOT / '.github/workflows/dakota-pilot.yml').read_text())
@@ -346,9 +340,9 @@ class QualifiedImageTests(unittest.TestCase):
         self.assertTrue(pattern.startswith('finite-{stock,uki}-{community,determinate}-'))
 
     def test_stock_and_uki_check_pinned_qemu_before_launch(self):
-        for workflow, job in [('dakota-pilot', 'stock'), ('dakota-community-nix', 'qualify')]:
-            with self.subTest(workflow=workflow):
-                spec = yaml.safe_load((ROOT / f'.github/workflows/{workflow}.yml').read_text())
+        spec = yaml.safe_load((ROOT / '.github/workflows/dakota-pilot.yml').read_text())
+        for job in ('stock', 'uki'):
+            with self.subTest(job=job):
                 steps = spec['jobs'][job]['steps']
                 tools, = [i for i, step in enumerate(steps) if step.get('uses') == '$/.github/actions/setup-vm-tools']
                 host, = [i for i, step in enumerate(steps) if step.get('name') == 'Prepare the disposable VM host']
@@ -356,13 +350,12 @@ class QualifiedImageTests(unittest.TestCase):
                              if step.get('name') == "Download the current workflow run's prepared inputs"]
                 self.assertLess(tools, host)
                 self.assertLess(host, download)
-                if job == 'stock':
-                    self.assertEqual(steps[download]['with']['digest-mismatch'], 'error')
+                self.assertEqual(steps[download]['with']['digest-mismatch'], 'error')
                 prepare = steps[host]['run']
                 self.assertLess(prepare.index('python3-seccomp'), prepare.index('python3 tests/dakota/tpm-qemu.py'))
 
     def test_failed_installer_stops_community_lifecycle_but_keeps_diagnostics(self):
-        job = yaml.safe_load((ROOT / '.github/workflows/dakota-community-nix.yml').read_text())['jobs']['qualify']
+        job = yaml.safe_load((ROOT / '.github/workflows/dakota-pilot.yml').read_text())['jobs']['uki']
         steps = job['steps']
         trial, = [s for s in steps if s.get('name') == 'Exercise the upstream installer on a clean Dakota UKI']
         lifecycle, = [s for s in steps if s.get('name') == 'Boot and qualify the selected UKI provider']
@@ -371,7 +364,7 @@ class QualifiedImageTests(unittest.TestCase):
         self.assertEqual(trial['if'], "matrix.provider == 'community'")
         self.assertFalse(trial.get('continue-on-error', False))
         self.assertEqual(lifecycle.get('if', 'success()'), 'success()')
-        self.assertEqual(diagnostics['if'], 'always()')
+        self.assertEqual(diagnostics['if'], 'failure()')
 
     def test_raw_iso_is_the_verified_pilot_and_summary_rejects_digest_drift(self):
         pilot = yaml.safe_load((ROOT / '.github/workflows/dakota-pilot.yml').read_text())
@@ -379,8 +372,8 @@ class QualifiedImageTests(unittest.TestCase):
         self.assertEqual(set(job['needs']), {'prepare', 'stock', 'uki'})
         steps = job['steps']
         i, = [i for i, step in enumerate(steps) if step.get('id') == 'complete-iso']
-        previous, stage, upload, summary = steps[i - 2:i + 2]
-        self.assertEqual(previous['name'], 'Retain the Dakota-signed Type #1 physical pilot kit')
+        previous, upload, summary = steps[i - 1:i + 2]
+        self.assertEqual(previous['name'], 'Retain the installer metadata')
         self.assertEqual(upload['uses'], previous['uses'])
         self.assertIs(upload['with']['archive'], False)
         self.assertEqual(upload['with']['if-no-files-found'], 'error')
@@ -388,21 +381,39 @@ class QualifiedImageTests(unittest.TestCase):
         self.assertEqual(summary['env']['ISO_SHA256'], '${{ steps.complete-iso.outputs.artifact-digest }}')
         self.assertEqual(summary['env']['ISO_URL'], '${{ steps.complete-iso.outputs.artifact-url }}')
         with tempfile.TemporaryDirectory() as tmp:
-            image = Path(tmp) / 'finite-dakota-pilot/iso/dakota-live.iso'
-            receipt = Path(tmp) / 'finite-dakota-evidence/dakota-iso-qualification.json'
+            prepared = Path(tmp) / 'finite-dakota-prepared'
+            image = prepared / 'pilot/iso/dakota-live.iso'
             output = Path(tmp) / 'summary.md'
             image.parent.mkdir(parents=True)
-            receipt.parent.mkdir()
             image.write_bytes(b'qualified disk image')
             digest = hashlib.sha256(image.read_bytes()).hexdigest()
-            receipt.write_text(json.dumps({'isoSha256': digest}))
+            for name in ('prepared-inputs.json', 'iso-update-integrity.json', 'pilot/inputs.json'):
+                (prepared / name).write_text('{}')
+            (Path(tmp) / 'receipt').write_text(json.dumps({'isoSha256': digest}))
             env = dict(os.environ, RUNNER_TEMP=tmp, GITHUB_RUN_ID='42', GITHUB_RUN_ATTEMPT='2',
+                       GITHUB_SHA='b' * 40, GITHUB_REPOSITORY='closure-labs/finite', GITHUB_ACTIONS='true',
+                       GITHUB_EVENT_NAME='push', GITHUB_REF='refs/heads/fix/dakota-qualification/test',
                        GITHUB_STEP_SUMMARY=str(output), ISO_URL='https://github.com/example/iso')
-            subprocess.run(['bash', '-ec', stage['run']], env=env, check=True)
+            # The checkpoint and provider validators have independent fixtures.
+            # Run the packaging and file movement with their successful result.
+            package = """
+                git() { echo "$GITHUB_SHA"; }
+                python3() {
+                    case "$1" in
+                      scripts/dakota/prepared-inputs.py) [[ $2 == verify-package ]] ;;
+                      scripts/ci/dakota_provider_evidence.py) cp "$RUNNER_TEMP/receipt" "$4" ;;
+                      *) return 2 ;;
+                    esac
+                }
+                source scripts/dakota/qualify-hosted.sh package
+            """
+            subprocess.run(['bash', '-ec', package], env=env, cwd=ROOT, check=True)
             path = upload['with']['path'].replace('${{ runner.temp }}', tmp).replace(
                 '${{ github.run_id }}', '42').replace('${{ github.run_attempt }}', '2')
             self.assertEqual(Path(path).name, 'finite-42-2.iso')
-            self.assertTrue(Path(path).samefile(image))
+            self.assertEqual(hashlib.sha256(Path(path).read_bytes()).hexdigest(), digest)
+            metadata = Path(previous['with']['path'].replace('${{ runner.temp }}', tmp))
+            self.assertEqual([p.name for p in metadata.rglob('*') if p.is_file()], ['inputs.json'])
             for invalid in ('', '0' * 64):
                 result = subprocess.run(['bash', '-ec', summary['run']], env=dict(env, ISO_SHA256=invalid))
                 self.assertNotEqual(result.returncode, 0)
@@ -410,6 +421,13 @@ class QualifiedImageTests(unittest.TestCase):
             subprocess.run(['bash', '-ec', summary['run']], env=dict(env, ISO_SHA256=digest), check=True)
             self.assertIn(env['ISO_URL'], output.read_text())
             self.assertIn(digest, output.read_text())
+            coordinator = yaml.safe_load((ROOT / '.github/workflows/finite-delivery.yml').read_text())
+            self.assertIn(coordinator['name'], output.read_text())
+            self.assertIn('qualification_pr', output.read_text())
+            output.unlink()
+            subprocess.run(['bash', '-ec', summary['run']], check=True,
+                           env=dict(env, ISO_SHA256=digest, GITHUB_EVENT_NAME='workflow_dispatch'))
+            self.assertNotIn('qualification_pr', output.read_text())
 
 
 class UpstreamVerificationTests(unittest.TestCase):

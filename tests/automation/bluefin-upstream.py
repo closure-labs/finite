@@ -469,7 +469,7 @@ class BluefinTests(unittest.TestCase):
         gh.write_text('#!' + shutil.which('bash') + '\n' +
                       """printf 'HTTP/2 200\\n\\n{"workflow_runs":[]}\\n'\n""")
         gh.chmod(0o755)
-        command = steps[-1]['run'].split()
+        command, = [s['run'].split() for s in steps if 'bluefin-upstream.py freshness' in s.get('run', '')]
         self.assertEqual(command[0], 'python3')
         result = subprocess.run([shutil.which('python3'), '-S', *command[1:]], cwd=ROOT,
                                 env={'PATH': str(self.root)}, capture_output=True, text=True, timeout=10)

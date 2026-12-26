@@ -40,6 +40,12 @@ def fresh(timestamp, now, hours):
     parsed = datetime.fromisoformat(timestamp)
     require(parsed.tzinfo is not None and -timedelta(minutes=5) <= now - parsed <= timedelta(hours=hours),
             'Stale or invalid GNOME scan timestamp')
+    return parsed + timedelta(hours=hours)
+
+
+def feed_deadline(db, now):
+    return min(fresh(stamp, now, 48) for stamp in (
+        db['status']['built'], *(db['providers'][provider]['captured'] for provider in ('github', 'govulndb', 'nvd', 'kev'))))
 
 
 def summarize(scan, digest, packages, now):
@@ -50,9 +56,7 @@ def summarize(scan, digest, packages, now):
     require(descriptor['name'] == 'grype' and text(descriptor['version']) and db['status']['valid'] is True,
             'Invalid GNOME scanner or database')
     fresh(descriptor['timestamp'], now, 1)
-    fresh(db['status']['built'], now, 48)
-    for provider in ('github', 'govulndb', 'nvd', 'kev'):
-        fresh(db['providers'][provider]['captured'], now, 48)
+    feed_deadline(db, now)
 
     distro = scan.get('distro')
     require(distro is None or isinstance(distro, dict), 'Invalid Grype distribution')

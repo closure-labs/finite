@@ -737,6 +737,19 @@ class ApprovalRecovery(unittest.TestCase):
     def build_worker(self, expected=(7, HEAD, HEAD)):
         return mod.run_checks(REPO, 17, BOT, 123, self.api, self.post, expected=expected)['checks']
 
+    def test_queue_selection_is_limited_to_a_current_ready_dependabot_build(self):
+        self.prepare_build()
+        self.api.pr.update(user=deepcopy(mod.dependency.BOT), draft=False)
+        def selected():
+            return mod.resolve_targets(REPO, 17, self.api, app_id=123).get('dependabot')
+        self.assertEqual(selected(), 7)
+        for changes in [{'draft': True}, {'auto_merge': {'enabled': True}}, {'state': 'closed'},
+                        {'user': dict(mod.dependency.BOT, id=42)}]:
+            with self.subTest(changes=changes), mock.patch.dict(self.api.pr, changes):
+                self.assertIsNone(selected())
+        with mock.patch.dict(self.api.pr['head'], sha=MERGE):
+            self.assertIsNone(selected())
+
     def test_successful_pr_build_recovers_only_its_head_and_never_supplies_approval(self):
         self.prepare_build()
         self.api.refs = [{'ref': 'refs/heads/gh-readonly-queue/main/pr-7-abcdef0',
@@ -1086,12 +1099,34 @@ class ApprovalRecovery(unittest.TestCase):
         events = collector.get('on', collector.get(True))
         self.assertEqual(events['pull_request_review']['types'], ['submitted', 'edited', 'dismissed'])
         self.assertEqual(events['merge_group']['types'], ['checks_requested'])
-        for job in authority['jobs'].values():
+        for name, job in authority['jobs'].items():
             for step in job['steps']:
                 if step.get('uses', '').startswith('actions/checkout@'):
-                    self.assertEqual(step['with']['ref'], 'main')
+                    expected = '${{ github.sha }}' if name == 'queue-dependabot' else 'main'
+                    self.assertEqual(step['with']['ref'], expected)
                     self.assertFalse(step['with']['persist-credentials'])
         self.assertEqual(discovery['steps'][-1]['env']['RECHECK_PR'], "${{ inputs.pull_request || '' }}")
+
+    def test_only_read_only_verification_can_start_the_isolated_queue_writer(self):
+        import yaml
+        job = yaml.safe_load((ROOT / '.github/workflows/decision-authority.yml').read_text())['jobs']['queue-dependabot']
+        self.assertEqual(job['needs'], 'discover')
+        self.assertEqual(job['permissions'], {'contents': 'read', 'pull-requests': 'read'})
+        self.assertIn('github.ref_protected', job['if'])
+        self.assertIn("needs.discover.outputs.dependabot != ''", job['if'])
+        self.assertEqual(job['env']['EXPECTED_HEAD'], '${{ github.event.workflow_run.head_sha }}')
+        steps = job['steps']
+        verify = next(i for i, step in enumerate(steps) if step.get('id') == 'pins')
+        self.assertIn('dependency_queue.py verify', steps[verify]['run'])
+        self.assertEqual(steps[verify]['env']['GH_TOKEN'], '${{ github.token }}')
+        self.assertNotIn('secrets.', json.dumps(steps[:verify + 1]))
+        token, request = steps[verify + 1:]
+        self.assertEqual(token['uses'], '$/.github/actions/review-app-token')
+        self.assertEqual(token['if'], "steps.pins.outputs.target != ''")
+        self.assertEqual(request['if'], token['if'])
+        self.assertEqual(request['env']['GH_TOKEN'], '${{ steps.queue-token.outputs.token }}')
+        self.assertEqual(request['env']['VERIFIED_TARGET'], '${{ steps.pins.outputs.target }}')
+        self.assertEqual(request['run'], 'python3 scripts/ci/dependency_queue.py queue')
 
     def test_workflow_exposes_main_only_manual_recheck_and_cheap_periodic_repair(self):
         import yaml

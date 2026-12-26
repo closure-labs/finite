@@ -98,6 +98,7 @@ def verify_origin(pin, ids, public):
 def promote(client, ids, revision, pin, work, public):
     check_pin(pin)
     image = pin['nativeImage']
+    require(image == FINITE_IMAGE, 'Only a canonical Finite candidate can be signed')
 
     def recheck():
         _, pins, *_ = qualification.verify_producer(client, *ids, revision)
@@ -125,22 +126,17 @@ def promote(client, ids, revision, pin, work, public):
     command([*copy, layout, 'docker://' + image + ':' + candidate],
             private, timeout=1500)
     verify_public_manifest(candidate, digest, public, image=image)
+    # Building and copying may outlive the original protected inputs. Check
+    # again before creating an OIDC signature for this qualification.
+    recheck()
     reference, annotations = signed_reference(pin, ids)
     if not signature_matches(pin, ids, public):
         # Only signing needs the GitHub OIDC request credential.
         signing = {**private, **{key: os.environ[key] for key in (
             'GITHUB_ACTIONS', 'ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN')}}
         command(['cosign', 'sign', '--yes', *annotations, reference], signing)
-        require(signature_matches(pin, ids, public), 'Native Dakota signature failed anonymous verification')
-
-    recheck()
-    # A renamed candidate must pass the independent public installer audit
-    # before a separate release job can activate it. Never move stable here.
-    if image == FINITE_IMAGE:
-        verify_candidate(pin, ids, public)
-        return
-    command([*copy, 'docker://' + reference, 'docker://' + IMAGE + ':stable'], private, timeout=600)
-    verify_origin(pin, ids, public)
+    # Only the independent post-publication activation job may move stable.
+    verify_candidate(pin, ids, public)
 
 
 def positive(text):
@@ -151,7 +147,7 @@ def positive(text):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('qualify', 'promote', 'verify'))
+    parser.add_argument('action', choices=('qualify', 'promote'))
     for arg in ('run', 'attempt', 'pr'):
         parser.add_argument('--' + arg, type=positive, required=True)
     args = parser.parse_args()
@@ -159,20 +155,17 @@ def main():
     require(args.attempt <= 999, 'Invalid qualification attempt')
     pin = qualification.object_json((ROOT / 'sources/dakota.json').read_bytes())
     check_pin(pin)
-    with tempfile.TemporaryDirectory(prefix='finite-native-origin-') as scratch:
-        work = Path(scratch)
-        public = isolated_environment(work / 'public')
-        if args.action == 'verify':
-            verifier = verify_candidate if pin['nativeImage'] == FINITE_IMAGE else verify_origin
-            verifier(pin, ids, public)
-        else:
-            revision = protected_revision()
-            client = GitHubClient(REPOSITORY)
-            if args.action == 'qualify':
-                candidate = qualification.stage(client, *ids, revision, work / 'media')
-                require(candidate['baseManifest'] == pin['nativeDigest'], 'Qualification used a different native image')
-            else:
-                promote(client, ids, revision, pin, work, public)
+    revision = protected_revision()
+    client = GitHubClient(REPOSITORY)
+    if args.action == 'qualify':
+        from dakota_release_transport import version
+        version(os.environ['RELEASE_TAG'])
+        candidate, _, _ = qualification.verify_candidate(client, *ids, revision)
+        require(candidate['baseManifest'] == pin['nativeDigest'], 'Qualification used a different native image')
+    else:
+        with tempfile.TemporaryDirectory(prefix='finite-native-origin-') as scratch:
+            work = Path(scratch)
+            promote(client, ids, revision, pin, work, isolated_environment(work / 'public'))
     print(f"Verified {args.action} for {pin['nativeImage']}@{pin['nativeDigest']}")
 
 

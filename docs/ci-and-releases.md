@@ -17,30 +17,41 @@ The canonical download is `finite.iso` and the signed stable origin is
 3. [Deliver reviewed Finite](../.github/workflows/finite-delivery.yml)
    starts from the protected merge. The origin workflow signs the candidate
    and the ISO publisher authenticates the complete public release.
-   The first stable release requires [physical acceptance](dakota-physical-pilot.md#record-the-result).
+   For the first stable release, a successful public RC audit triggers
+   promotion automatically. The publisher verifies the RC audit evidence
+   and inspects the public stable release before activating it.
 4. Check [daily inventory](../.github/workflows/dakota-published-audit.yml)
    separately. The scheduled job verifies the active alias. An explicit
    withdrawal proposal requires its own human decision.
 
 Follow the [publication and retry procedure](finite-delivery.md).
 Keep [qualification inputs](../scripts/ci/dakota_release_candidate.py) unchanged
-through both publication steps. An unrelated documentation merge can proceed.
+through stable activation. An unrelated documentation merge can proceed.
+If it changes the publisher SHA between the RC audit and stable dispatch,
+[check the draft and repeat the RC audit](finite-delivery.md#recover-without-changing-the-candidate).
 The VM retry window is shorter than the publication window. Check
 [which artifacts must still be available](#failed-job-qualification-retries).
 Read [installed closure measurements](gnome-closure-verification.md) alongside
 [origin package evidence](gnome-inventory.md). A scan can succeed with findings.
 
+## Workflow responsibilities
+
+| When | Work and purpose |
+| --- | --- |
+| Pull request or merge group | Build Finite checks the assembled source and calls the protected incoming scan. The GitHub App verifies human decisions independently. |
+| Execution hold or review change | CI admission can release a held run. A review event wakes the authority worker without producing a source gate result. Only the queue checks the final assembled qualification inputs. |
+| Main push | Source checks and CodeQL verify the merged tree. Input-specific cache jobs build and test public substitutes. Delivery starts only for an eligible reviewed merge. |
+| New candidate | Upstream discovery checks signed Dakota releases. A batch prepares the draft. Qualification tests both providers, then readiness requests review and can opt the verified head into protected auto-merge. |
+| Release | The signer and ISO publisher run with separate permissions. The first RC audit triggers promotion. Stable activation and withdrawal require independent evidence. |
+| Scheduled maintenance | Repository settings, secrets history, published inventory, audit freshness and upstream changes can drift without a commit. Cache pruning and cost reports use separate deletion and read permissions. |
+| Manual diagnostics | Go binary inspection and optional full public ISO verification provide evidence for investigation. Neither can satisfy qualification or activate a release. |
+
 ## Vintage and Native scope
 
-Hosted builds, branch diagnostics, candidate recovery and release
-publication have ended for Bluefin Classic and DX, including Vintage,
-Native and both Dev channels. The [former workflow](https://github.com/closure-labs/finite/blob/c1db61e58289333d0b4e943c31f3e83e9733781a/.github/workflows/build.yml)
-documents historical receipts. Do not rerun old publishers. Their workflow
-definitions and permissions come from the original revision.
-
-Daily security audits of existing images continue until registry retirement.
-[Verify or withdraw an existing Native Stable ISO](native-stable-promotion.md)
-through its separate administrative workflow. Moving to GNOME requires a
+Hosted builds, candidate recovery and publication have ended for Classic,
+DX, Vintage and Native. Existing images still receive daily security audits
+until registry retirement. Preserve the [Native ISO verification records](native-stable-promotion.md).
+Do not rerun a historical writer. Moving to GNOME requires a
 [clean installation](gnome-transition.md).
 
 For human findings decisions, start with [security review](security-review.md).
@@ -49,32 +60,32 @@ the one-time policy activation and release transition.
 
 ## Build and validate
 
-CodeQL scans Actions and Python on pull requests and main pushes, plus weekly
-and manual runs. The protected merge queue retains `CI gate` and maintainer
-authority. CodeQL has no queue trigger while it is not a required check; adding
-it to required checks must also restore that trigger. See the
-[recent census](ci-recent-census-2026-10-27.md) for the measured event duplication
-and effective-rule snapshot.
+[Build Finite](../.github/workflows/build.yml) validates pull requests,
+merge groups and pushes to main. Selection, text checks and local Markdown
+links share one checkout. The preflight checks governed files on PRs and
+queue entries. A two-commit fetch depth includes the parents of the test
+merge. The comparison includes both sides of a rename. A missing base,
+empty diff or unavailable comparison selects the full Nix aggregate.
+Nix evaluates a shallow checkout of the selected commit. The incoming
+and historical secret scans retain the full history they inspect.
 
-Every PR and merge group also runs the read-only `Incoming secret scan`
-Gitleaks job inside `Build Finite`; the required `CI gate` requires its success
-even for documentation-only changes. The separate historical audit leaves old
-findings visible as nonblocking debt. See [repository secret scanning](gitleaks-workflow.md)
-for exact range, failure handling and the accepted historical tradeoff.
+Only [known prose paths](../scripts/ci/impact.py) can skip Nix. Policy
+examples, test data and the tested App guide still run their contracts.
+The aggregate includes [real Gitleaks fixtures](gitleaks-workflow.md).
+Separately, the read-only incoming scan checks every PR and queue entry,
+including documentation, with tools from protected source. The required
+`CI gate` consumes that run's result directly. The historical audit tracks
+older findings separately.
 
-Draft and ready PRs may start validation before human merge review. The
-[trusted CI execution policy](ci-execution-admission.md) automatically approves
-GitHub execution holds for Decider and live Super Admin authors on the current
-PR head; it grants no merge or publication approval.
-If a late review leaves an old rejection visible, use the [approval recheck](approval-recheck.md) action; periodic metadata reconciliation also repairs stale authority checks.
+CodeQL checks Actions and Python on PRs and main pushes, weekly and on
+request. PRs run read-only. Only the branch job can write security events.
+CodeQL is outside the required merge-queue checks. If it becomes required,
+add the queue trigger with that policy change.
 
-[Build Finite](https://github.com/closure-labs/finite/actions/workflows/build.yml)
-validates pull requests, merge groups and main pushes. It records review
-events separately for maintainer authority. Each PR and assembled merge group
-runs the incoming secret scan, governed-tree checks, text and link checks, and
-the selected Nix/runtime contracts. A documentation-only change can skip the
-Nix aggregate. Missing comparison data selects full validation. Renames include
-both paths.
+The [trusted CI execution policy](ci-execution-admission.md) can release
+execution holds on the current head before human review. For a stale
+approval result, use [approval recheck](approval-recheck.md). Periodic
+reconciliation also refreshes stale observations.
 
 A manual **Build Finite** run always checks source. It accepts no release
 inputs and rejects bot dispatches. No build job has a registry writer,
@@ -139,25 +150,24 @@ a CPU/memory budget. The 2-CPU/4-GiB qualification guest receives one build job,
 two cores per job and one evaluation thread. See the
 [Nix workflow resource audit](nix-workflow-resources.md) for coverage and limits.
 
-The shared Nix setup applies the centralized public substituters and trust keys
-for both flakes and lightweight CI tools. The checks store and downloaded source
-trees use platform/dependency-generation keys. Checks generations bind the Nix and Tack locks,
-the tool-shell definition and SecretSpec source identity, so ordinary source commits
-do not repack the store. Nix still evaluates every current check derivation.
-Before restoring a store snapshot, setup compares the installed `ValidPaths`
-columns with the nine columns supported by cache-nix-action v7. When the
-schema differs or cannot be read, setup caches only source downloads.
-This preserves the provenance column in Determinate Nix 3.25.0.
-Successful check aggregates retain a temporary GC root through post-job save.
-Before a new snapshot is saved, garbage collection targets a 1 GiB store; rooted
-paths can prevent reaching that target. Explicit baseline benchmarks retain the
-old source-revision key and uncapped store for a faithful comparison.
-Only successful trusted main checks save shared store snapshots.
-Cache maintenance retains two main generations;
-PR and merge-queue jobs remain readers. GitHub restores are scoped to the current
-and base/default branches. The two v2 fallback snapshots remain until two distinct
-bounded generations exist, then maintenance can retire them. Registry credentials
-remain outside cached paths.
+The [shared Nix setup](../.github/actions/setup-nix/action.yml) configures the
+public substituters and trust keys for every job. Actions caching is opt-in.
+Only aggregate checks request `cache-mode: checks`. Check snapshots use the platform, Nix and
+Tack locks, tool-shell definition and SecretSpec source identity as their key.
+A miss can reuse the latest v3 snapshot for the same platform. Nix still
+evaluates every current check derivation.
+
+Before restoring a store snapshot, setup checks the installed `ValidPaths`
+columns against the nine supported by cache-nix-action v7. If the schema
+differs or cannot be read, setup caches only source downloads. This preserves
+the provenance column in Determinate Nix 3.25.0. An explicit `cache-mode: sources`
+restores only downloads. The default `none` skips both Actions caches.
+
+Only successful checks on main pushes and manual main builds save shared
+caches. PR and merge queue jobs can read them. Successful aggregates keep
+a temporary GC root through the save. Garbage collection targets a 1 GiB
+store before saving a snapshot. Rooted paths can prevent reaching that target.
+Registry credentials remain outside cached paths.
 
 VM validation uses the pinned `vm-tools` output from `lib/ci-tools.nix`, with the
 existing Determinate client and public binary caches. The shared setup action
@@ -177,32 +187,25 @@ Git and Python. The Foundation and lock updaters use the same
 [repository checker](../scripts/ci/repository-check.py) in text-only mode before
 they request PR credentials.
 
-Each job specifies one [Nix cache mode](nix-setup-profiles.md). Only the
-aggregate checks restore a store snapshot. Cache maintenance restores
-source downloads. Other jobs use public binary caches directly.
-
 The [runtime cache workflow](cachix-publication-policy.md#patched-nix-runtime)
-seeds the patched Determinate and community runtimes on relevant main pushes. Run it
-manually on main to retry. `FINITE_CACHIX_WRITER=true` independently enables
-the successful-main check writer for small, bounded check outputs. Keep this
-general writer disabled pending net savings.
+seeds the patched Determinate and community runtimes on relevant main pushes.
+Run it manually on protected main to retry. The optional check writer
+requires `FINITE_CACHIX_WRITER=true` and a successful **Build Finite** push
+or manual run on main. It realizes allowlisted check outputs at the exact
+build commit before loading the Cachix upload token.
 
 [Maintain trusted CI caches](../.github/workflows/cache-maintenance.yml)
-prunes Actions caches on `main` every six hours. Ordinary main pushes
-share dependency-keyed check caches and leave cleanup to this schedule.
-A manual maintenance dispatch or completion of a trusted manual build
-still requests immediate cleanup, even if a later build step failed.
-Retries of historical scheduled builds do the same. All cache cleanup
-requests share one lock and require a complete inventory before deletion.
-The maintenance schedule cannot publish to Cachix or prune qualified ISOs.
+prunes Actions caches every six hours or on manual dispatch from protected
+main. Cleanup requires a complete inventory. For each platform it keeps
+the two newest main check snapshots and Grype databases, and the newest
+main source download cache. It leaves other keys and branches alone.
+Only the cleanup job has Actions write permission. Scheduled and manual
+maintenance cannot publish to Cachix.
 
 Nix uses its native 15-second connection timeout, 60-second stalled-download
 timeout and three download attempts. The stall timeout measures inactivity,
 not total transfer duration. Verbose Nix output reports fetch and evaluation
 activity during checks; test and evaluation failures remain fatal.
-
-Source checks may report affected legacy profiles. The report never starts
-image assembly, qualification or publication.
 
 Hosted checks evaluate the aggregate derivation in one process, then build that
 exact derivation in a separate process. This releases the Home Manager evaluation
@@ -306,7 +309,9 @@ checks a successful push against the current Decider draft before marking
 it ready for human review. The protected queue rechecks qualification for
 the exact candidate and assembled inputs. See [qualification and retry
 instructions](dakota-physical-pilot.md#qualify-and-publish-an-image).
-The review workflow grants no approval and cannot enqueue or publish a release.
+For canonical inputs a separate App token can request protected auto-merge
+for the exact tested head. The human approval and both queue checks still
+have to pass. The readiness workflow cannot publish a release.
 
 [Dakota upstream check freshness](https://github.com/closure-labs/finite/actions/workflows/upstream-health.yml)
 runs daily at 07:11 UTC. It requires a signed resolution in the last 24
@@ -315,8 +320,7 @@ and also checks the latest completed scheduled batch
 within 36 hours, including proposal failures and pending trust reviews.
 A successful discovery or expedited dispatch cannot replace that batch.
 
-[Dakota stable installer UKI tracker](https://github.com/closure-labs/finite/actions/workflows/dakota-uki-watch.yml)
-reports the state of [Dakota #2017](https://github.com/projectbluefin/dakota/issues/2017),
+The same read-only job reports the state of [Dakota #2017](https://github.com/projectbluefin/dakota/issues/2017),
 the latest stable release, and boot-entry evidence from the installer’s source.
 The report distinguishes the release tag from the source revision and image
 digest used by a recent upstream stable ISO build when that receipt is available.
@@ -369,11 +373,12 @@ suppressions. Remove the projection when the pinned Actionlint supports native
 self-repository references. The [dependency review guide](dependency-review.md)
 covers action updates and nested dependencies.
 
-The [daily candidate](#daily-finite-candidate) uses a repository-scoped
-Decider token for PR creation. A successful Build Finite PR run on a Dependabot
-branch triggers the queue workflow. It reads the current PR for that head
-and uses a short-lived App token without Checks write permission to request
-protected auto-merge. The separate maintainer check remains mandatory.
+The [daily candidate](#daily-finite-candidate) and
+[Dependabot queue worker](dependency-review.md#human-merge-approval-remains-mandatory)
+use short-lived repository-scoped Decider tokens. A successful PR build
+selects only its own current Dependabot head. The queue worker validates
+the pin changes before minting its write token. Hosted workflows need no
+personal queue token.
 
 The checked-in policy at `automation/github/repository-security.json` describes
 the action allowlist, SHA pinning, default read-only token and repository
@@ -446,15 +451,15 @@ a change, resolve that with the administrator before proceeding.
 2. Under **Workflow permissions**, select **Read repository contents and
    packages permissions** and clear **Allow GitHub Actions to create and
    approve pull requests**. Reopen the page after saving and verify both
-   sections. The PR workflows use separate App or personal access tokens.
+   sections. PR writers use separate installation tokens.
 3. In **Settings → Environments**, check the full list for
    `native-iso-publication`. A single API 404 cannot establish absence.
    If absent, review the discrepancy against current repository policy.
    Under **Deployment branches and tags**, choose **Selected branches and tags**
    and allow only the branch `main`, with no tags or wildcards. Disable
    administrator bypass. Escalate any extra protections for review before
-   removing them. Keep secrets untouched. The [ISO withdrawal procedure](native-stable-promotion.md#revoke-a-published-stable-iso)
-   remains available for previously published media.
+   removing them. The security policy still audits this environment even
+   though no active job deploys to it.
 4. Repeat the administrator audit. Require a passing result with complete
    coverage and empty drift. Run **Audit repository security policy** on
    `main` to refresh the issue. If only the read-only App can inspect Actions,
@@ -481,28 +486,16 @@ Measure current job costs with
 
 ## SecretSpec and local tasks
 
-`secretspec.toml` declares credentials, signing keys, six CI pilot switches and the
-`FINITE_QUALIFIED_ISO_CHANNELS` selector. The selector defaults to `finite`;
-use comma-separated supported channel names or `all` for a broader rollout.
-The selector applies only to retained legacy ISO archives. Current
-source-only dispatches skip ISO pruning. If maintenance is needed, dispatch
-[Maintain trusted CI caches](../.github/workflows/cache-maintenance.yml)
-on `main`. Pruning requires two newer verified generations of the same profile.
+Hosted jobs receive only the public options they consume. The checks job
+reads `FINITE_SOURCE_PROOF_REUSE`. The existing-image audit reads
+`FINITE_REUSE_INVENTORY` and `FINITE_GRYPE_DB_CACHE`. The main-branch cache
+writer is gated by `FINITE_CACHIX_WRITER`. The
+[cache maintenance workflow](../.github/workflows/cache-maintenance.yml)
+can also prune Actions caches on a schedule or by manual dispatch on main.
 
-GitHub Actions supplies backend values through the `github-actions` environment
-provider; signing and authority tasks use the encrypted `local = "pass://"`
-provider locally. Cachix uses devenv’s built-in SecretSpec requirement with
-the system keyring, independently of those task profiles.
-The same explicit profile/scope names identify image signing,
-release signing, release publishing, repository reads, audit App credentials and
-trusted updates.
-GitHub scheduling guards still use repository variables before a job exists;
-runtime switches are resolved and validated by SecretSpec before use.
-
-Production repository overrides enabled inventory and whole-qualification reuse
-on October 15, 2026 after the two active variants passed hosted measurements.
-The general Cachix check writer and DB transport remain off. See the
-[measurements, activation receipt and rollback commands](new-os-reuse-results.md#production-activation).
+GitHub Actions supplies credential values through the `github-actions`
+environment provider. Local tasks use the encrypted `local = "pass://"`
+provider, with a separate system keyring for devenv’s Cachix integration.
 
 The pinned SecretSpec 0.19.1 CLI supports standalone profiles and scope filtering.
 Its checksum-pinned release package avoids compiling all of devenv just to resolve
@@ -560,11 +553,9 @@ The lock updater disables SecretSpec in an isolated temporary configuration
 and clears write credentials while refreshing public inputs. The developer
 configuration keeps its keyring requirement.
 
-The Dependabot queue workflow runs only from this repository's `main`.
-It executes only the protected main checkout and checks the live merge parents.
-Dependabot discovers remote action pins in both the Nix and Cosign composite
-action directories. These boundaries do not change update authorship, review
-eligibility, required checks or protected-branch approval policy.
+Dependabot checks workflow pins and the Nix, Cosign and App-token
+composite actions weekly. Its [queue worker](dependency-review.md#human-merge-approval-remains-mandatory)
+runs from protected main after a successful PR build.
 
 Populate a task-specific pass entry interactively, then run its task:
 
@@ -599,11 +590,14 @@ for up to three attempts in 45 seconds per GET. Source downloads through
 at 2, 4 and 8 seconds; a larger `Retry-After` is honored only if it fits within
 the budget. Authentication, permission and malformed-release errors fail without
 retrying. Missing future branches or HTTP 404 mirrors report no change; outages
-fail the update. The legacy Determinate workflow checks backport status on
-main weekly and on manual request. Both triggers are read-only. Prepare
-[legacy pin changes locally](native-nix-resume-backport.md#prepare-a-legacy-pin-change)
-and submit them for review. Pins change only after complete, nonempty asset
-downloads and metadata validation.
+fail the update.
+
+The [Determinate backport watcher](native-nix-resume-backport.md#upstream-watcher)
+runs weekly and on manual dispatch from main. It checks the Dakota runtime
+pin in `sources/dakota-determinate-successor.json`. After upstream issue,
+release and source checks pass, the watcher tests the released binary
+against a completed HTTP download that resumes with status 416. Both
+triggers are read-only. Pin changes require separate review.
 
 Lock generation preserves file content and appends a missing final newline
 before computing change outputs. Generated updates pass text checks before a
@@ -647,7 +641,7 @@ Two properties make this safe and are enforced, not assumed:
   is removed, GitHub rebuilds the entries behind it on a new ref.
 
 Each speculative entry validates its own assembled source tree. Production
-image work requires a GNOME qualification push or an unpublished Vintage branch run.
+image work requires a successful GNOME qualification push.
 
 The [CI optimization review](ci-optimization-review.md) records the 30-day
 baseline, confirmed causes, current bottlenecks and ranked follow-up work.
@@ -747,34 +741,12 @@ Flatpak and install, link and run a local Homebrew formula. See
 and [AppArmor after installation](dakota-physical-pilot.md#check-apparmor-after-installation)
 before relying on a particular app or formula.
 
-**Delivery and decision pipeline health** runs every six hours and on demand.
-Its read-only publisher monitor and its separate issue reporter run independently.
-The summary links the latest recorded qualification and promotion for
-the four legacy channels and reports failing jobs. Manual channels have no promotion
-deadline. Missing signed public audits still trigger alerts. Historical
-Native results link to exact VM and promotion attempts
-in the same bounded main build history. If the latest run skipped a phase,
-the summary still shows the last success. Check the published-image audit
-for public tag digests.
-Publisher identity artifacts bind each execution to its merged proposal, payload,
-version and native run attempt before preparation transfers. Health verifies the
-native artifact binding, SHA-256 and bounded JSON before reporting queued,
-running, environment approval wait, failed, partial or published states. Missing
-or uncorrelated legacy metadata reports unknown with inspection guidance.
-Failed, partial and unexplained missing publications make health fail even
-when builds succeeded. A [verified manual dispatch wait](release-set-controller.md#publisher-health-correlation)
-and a native environment approval wait are informational blockers. These observations
-never authorize approval or publication. See [publication recovery](release-set-controller.md#upload-and-publication-recovery).
-
-When the 150-build history is full and contains no routed publisher, the
-monitor can recover an older published pair through the exact merged
-decision PR. If the protected push skipped all three publication jobs, the
-monitor checks subsequent manual pair runs. It verifies the publisher's
-identity artifact, all three jobs, both public inventories and source tags.
-Ambiguous history or an expired identity leaves the publisher unverified.
-Treat the publisher records as historical evidence. Report any unexpected
-tag or asset change and preserve the original receipt. A monitoring failure
-does not authorize rerunning a legacy workflow.
+[Audit and decision pipeline health](../.github/workflows/delivery-health.yml)
+checks published audits and open decision requests every six hours and
+on demand. It reconciles one issue when a scheduled audit is missing,
+stale or unsuccessful, or when a decision needs attention. For a failure
+during delivery, review the failed job and follow
+[publication recovery](finite-delivery.md#recover-without-changing-the-candidate).
 
 GitHub authority, controller, release-journal and health metadata reads allow
 three attempts with 30-second attempt limits and a 45-second total budget.
@@ -786,14 +758,10 @@ the endpoint path, HTTP status, request ID and attempt, without response bodies
 or credentials. Mutations are never blindly retried; subsequent reconciliation
 checks remote state before another operation.
 
-The read-only **Observe workflow costs** workflow retains native run/attempt,
-source, job/profile and phase timings, including failed/cancelled work. It runs
-daily for the last 24 hours to limit API reads. A manual run can select the
-last 14 days or use a UTC rollout timestamp for a 14-day baseline
-and seven-day observation. Reports convey no approval authority and unavailable
-cache/retry/runner detail remains unknown. See the
-[October 23 audit](ci-workflow-audit-2026-10-23.md) for findings, candidate recovery
-constraints, native links and the remaining measurement gates.
+[Observe workflow costs](ci-observability.md) reports the preceding seven
+days on Fridays and on manual dispatch. It counts failed and cancelled
+work and distinguishes qualification, publishing and stable activation.
+Missing measurements remain unknown.
 
 ### Cosign download recovery
 
@@ -814,15 +782,23 @@ bad download is still rejected by the unchanged upstream verification.
 
 For GNOME, check each artifact's `expires_at` on the original run. The
 [qualification workflow](../.github/workflows/dakota-pilot.yml) retains
-`finite-validation-inputs-<run>-<attempt>` for **three days**.
-The stock guests, UKI trials and packaging all need that exact upload.
-Use **Re-run failed jobs** while the inputs remain available. After they
+three uploads for **three days** from preparation. Each name ends in
+`-<run>-<attempt>` and each consumer verifies its files against the same
+preparation receipt.
+
+| Upload | Required for |
+| --- | --- |
+| `finite-validation-inputs` | Stock VMs and packaging, with the ISO and installer metadata |
+| `finite-validation-archives` | Both stock VMs for upgrade and rollback |
+| `finite-validation-kit` | Both UKI trials for the exact embedded Nix payload |
+
+Use **Re-run failed jobs** while the required inputs remain available. After they
 expire, start a full qualification before merging. A retry after merge
 cannot make that merge eligible for publication.
 
-The ISO, physical pilot kit and evidence uploads have **seven days** each
+The ISO, installer metadata and evidence uploads have **seven days** each
 from their own uploads. A later packaging attempt cannot extend an earlier
-provider receipt. Complete both publication steps before the first required
+provider receipt. Complete stable activation before the first required
 artifact expires. A [Home Manager comparison](gnome-closure-verification.md)
 needs a single complete attempt even when the publisher can authenticate
 separate successful attempts.

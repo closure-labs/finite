@@ -350,13 +350,19 @@ def resolve_targets(repository, run_id, github=None, *, app_id=None):
         if type(app_id) is not int or app_id < 1:
             raise authority.AuthorityError('PR build recovery requires the configured review App ID')
         source = pr_build_source(api, repository, run_id, run)
-        if not source or not current_build_pull(source, api(f'repos/{repository}/pulls/{source["number"]}')):
-            return {'include': []}
+        result = {'include': []}
+        if not source:
+            return result
         number, head = source['number'], source['head']['sha']
+        pull = api(f'repos/{repository}/pulls/{number}')
+        if not current_build_pull(source, pull):
+            return result
+        if dependency.official(pull) and pull.get('draft') is False and pull.get('auto_merge') is None:
+            result['dependabot'] = number
         fingerprint = review_fingerprint(api, repository, number, head)
-        if not stale_review_check(api, repository, head, app_id, fingerprint, datetime.now(timezone.utc), grace=False):
-            return {'include': []}
-        return {'include': [{'number': number, 'head': head, 'target': head}]}
+        if stale_review_check(api, repository, head, app_id, fingerprint, datetime.now(timezone.utc), grace=False):
+            result['include'].append({'number': number, 'head': head, 'target': head})
+        return result
     targets = []
     for number, target in collector_targets(run, repository, api):
         pull = api(f'repos/{repository}/pulls/{number}')

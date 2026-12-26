@@ -166,6 +166,7 @@ def audit(client, *, output=None, verify_iso=False, vendor_output=None, tag=None
         else:
             origin.verify_origin(pin, ids, public)
         note = ''
+        foundation = None
         if verify_iso:
             foundation = qualified_source(client, publication, 'sources/foundation.json')
             note += installer.verify_installer(publication, pin, foundation, public)
@@ -200,14 +201,15 @@ def audit(client, *, output=None, verify_iso=False, vendor_output=None, tag=None
             origin.verify_origin(pin, ids, public)
         else:
             origin.verify_public_manifest('stable', pin['nativeDigest'], public)
-    return (f'### Finite published integrity verified\n\n'
-            f'[{tag}](https://github.com/{REPOSITORY}/releases/tag/{tag}) published {published.isoformat()}\n\n'
-            f'- Qualification [run {ids[0]}, attempt {ids[1]}](https://github.com/{REPOSITORY}/actions/runs/{ids[0]}/attempts/{ids[1]}) '
-            f'from PR #{ids[2]} at `{publication["qualificationMerge"]}`\n'
-            f'- Attested release receipt and immutable GitHub asset inventory verified\n'
-            f'- Anonymous `{pin["nativeImage"]}:{alias}` and qualification signature verified at `{pin["nativeDigest"]}`\n'
-            f'- Dakota `{pin["release"]}` with signed vendor digest `{pin["digest"]}`\n'
-            f'- Qualified update manifest `{publication["updateManifest"]}`\n' + note)
+    summary = (f'### Finite published integrity verified\n\n'
+               f'[{tag}](https://github.com/{REPOSITORY}/releases/tag/{tag}) published {published.isoformat()}\n\n'
+               f'- Qualification [run {ids[0]}, attempt {ids[1]}](https://github.com/{REPOSITORY}/actions/runs/{ids[0]}/attempts/{ids[1]}) '
+               f'from PR #{ids[2]} at `{publication["qualificationMerge"]}`\n'
+               f'- Attested release receipt and immutable GitHub asset inventory verified\n'
+               f'- Anonymous `{pin["nativeImage"]}:{alias}` and qualification signature verified at `{pin["nativeDigest"]}`\n'
+               f'- Dakota `{pin["release"]}` with signed vendor digest `{pin["digest"]}`\n'
+               f'- Qualified update manifest `{publication["updateManifest"]}`\n' + note)
+    return summary, pin, foundation
 
 
 def main():
@@ -232,8 +234,8 @@ def main():
     require((tag is None and identifier is None)
             or (tag and identifier and re.fullmatch(r'[1-9][0-9]{0,19}', identifier)),
             'Candidate verification requires an exact release tag and numeric release ID')
-    summary = audit(GitHubClient(REPOSITORY), output=output, verify_iso=verify_iso == 'true',
-                    vendor_output=vendor_output, tag=tag, release_id=int(identifier) if identifier else None)
+    summary, _, _ = audit(GitHubClient(REPOSITORY), output=output, verify_iso=verify_iso == 'true',
+                          vendor_output=vendor_output, tag=tag, release_id=int(identifier) if identifier else None)
     print(summary)
     with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as output:
         output.write(summary)

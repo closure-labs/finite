@@ -84,6 +84,41 @@ class WorkflowLint(unittest.TestCase):
             self.assertNotIn('finite-actionlint-', output.getvalue())
             self.assertEqual(workflow.read_bytes(), before)
 
+    def test_local_actions_and_reusable_workflows_have_live_callers(self):
+        # Start at event triggers. A pair of unused actions calling each
+        # other must not count as active. Check workflow_run names as well.
+        actions = (ROOT / '.github/actions').rglob('action.y*ml')
+        workflows = (ROOT / '.github/workflows').glob('*.y*ml')
+        documents = {path: mod.yaml.safe_load(path.read_text()) for path in [*actions, *workflows]}
+        events = {path: doc.get('on', doc.get(True)) for path, doc in documents.items() if 'jobs' in doc}
+        names = [documents[path]['name'] for path in events]
+        pending = []
+        for path, triggers in events.items():
+            if isinstance(triggers, str):
+                triggers = [triggers]
+            if set(triggers) - {'workflow_call'}:
+                pending.append(path)
+            if not isinstance(triggers, dict):
+                continue
+            for name in (triggers.get('workflow_run') or {}).get('workflows', []):
+                self.assertEqual(names.count(name), 1, f'{path.name} needs one workflow named {name}')
+        seen = set()
+        targets = {str((path.parent if path.name in ('action.yml', 'action.yaml') else path).relative_to(ROOT)): path
+                   for path in documents}
+        while pending:
+            path = pending.pop()
+            if path in seen:
+                continue
+            seen.add(path)
+            doc = documents[path]
+            jobs = list(doc['jobs'].values()) if 'jobs' in doc else [doc['runs']]
+            for job in jobs:
+                for call in [job, *job.get('steps', [])]:
+                    value = call.get('uses', '')
+                    if value.startswith('$/'):
+                        pending.append(targets[value[2:]])
+        self.assertEqual(set(documents) - seen, set())
+
     def test_lint_contract_keeps_zizmor_on_original_workflows(self):
         contract = (ROOT / 'lib/bluebuild-checks.nix').read_text()
         self.assertIn('python3 tests/ci/workflow-lint.py', contract)

@@ -7,6 +7,8 @@
   pkgs,
 }: let
   sources = import ./check-sources.nix {inherit lib;};
+  scanner = builtins.fromJSON (builtins.readFile ../.github/actions/setup-gitleaks/pin.json);
+  scannerArchive = pkgs.fetchurl {inherit (scanner) url sha256;};
   source = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [
@@ -92,6 +94,18 @@ in {
     bash tests/nix/nix-selinux.sh
     bash tests/bluebuild/vm-predecessor-home.sh
   '';
+  # Exercise the same fixed-output binary used for incoming and history scans.
+  # Fail before unittest discovery if the real engine is missing.
+  secret-scanning = check "secret-scanning" (with pkgs; [git gnugrep gnutar gzip jq (python3.withPackages (p: [p.pyyaml]))]) ''
+    mkdir "$TMPDIR/scanner"
+    tar -xzf ${scannerArchive} -C "$TMPDIR/scanner" gitleaks
+    export PATH="$TMPDIR/scanner:$PATH"
+    test "$(gitleaks version)" = "${scanner.version}"
+    python3 tests/ci/gitleaks-workflow.py
+    python3 tests/ci/history-scan-summary.py
+    python3 tests/ci/history-finding-ids.py
+    python3 tests/ci/history-identifiers.py
+  '';
   bluebuild = check "bluebuild-contracts" [pkgs.diffutils pkgs.gawk pkgs.git pkgs.glib pkgs.gnugrep pkgs.gnutar pkgs.xz pkgs.zstd pkgs.jq pkgs.openssl pkgs.sqlite applications.ciSecretsRun (import ./secretspec.nix {inherit pkgs;}) pkgs.yq-go (pkgs.python3.withPackages (p: [p.pyyaml]))] ''
     export PYTHONDONTWRITEBYTECODE=1
     export FINITE_TEST_DAKOTA_APPARMOR=${foundation.packages.${pkgs.stdenv.hostPlatform.system}.dakota-apparmor}
@@ -106,14 +120,9 @@ in {
     python3 tests/ci/github-api.py
     python3 tests/ci/publisher-health.py
     python3 tests/ci/release-readiness.py
-    python3 tests/ci/premerge-vm.py
     python3 tests/ci/vm-tools.py
     python3 tests/ci/vm-host.py
     python3 tests/ci/selection.py
-    python3 tests/ci/gitleaks-workflow.py
-    python3 tests/ci/history-scan-summary.py
-    python3 tests/ci/history-finding-ids.py
-    python3 tests/ci/history-identifiers.py
     python3 tests/ci/active-variants.py
     python3 tests/ci/release-selection.py
     python3 tests/ci/release-request.py
@@ -124,7 +133,6 @@ in {
     python3 tests/ci/ci-run-admission.py
     python3 tests/ci/decision-revocation.py
     python3 tests/ci/native-iso-reconciliation.py
-    python3 tests/ci/native-iso-recovery.py
     python3 tests/ci/native-iso-transport.py
     python3 tests/ci/dakota-native-origin.py
     python3 tests/ci/dakota-vendor-inventory.py
@@ -145,7 +153,6 @@ in {
     python3 tests/ci/dakota-release-candidate.py
     python3 tests/ci/dakota-release-transport.py
     python3 tests/ci/dakota-release-attestation.py
-    python3 tests/ci/dakota-uki-candidate.py
     python3 tests/dakota/package-qualification.py
     python3 tests/dakota/uki-providers.py
     bash tests/dakota/provider-switch.sh
@@ -288,6 +295,7 @@ in {
     shellcheck --exclude=SC1091 files/scripts/*.sh scripts/bluebuild/*.sh
     shellcheck -s bash files/installer/install_finite_fstab
     shellcheck scripts/workstation/capture-recovery.sh scripts/workstation/backup-local.sh scripts/native-installer/*.sh
+    shellcheck scripts/ci/prepare-cache-uploader.sh .github/actions/setup-gitleaks/install.sh
     shellcheck files/system/usr/libexec/finite/check-initramfs
   '';
   repository-security = check "repository-security" (with pkgs; [jq python3 applications.repositorySecurityAudit]) ''

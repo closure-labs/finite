@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """CI cost controls retain full checks and publication authority boundaries."""
-import importlib.util
 import sys
 from pathlib import Path
 import subprocess
@@ -20,8 +19,10 @@ class Savings(unittest.TestCase):
     def test_repository_checks_require_no_package_or_image_setup(self):
         command = 'python3 -I scripts/ci/repository-check.py'
         docs = workflow('build')['jobs']['impact']['steps']
-        self.assertTrue(docs[0]['uses'].startswith('actions/checkout@'))
-        self.assertEqual(docs[-1]['run'], command)
+        self.assertEqual([s['uses'].split('@')[0] for s in docs if 'uses' in s], ['actions/checkout'])
+        check = next(s for s in docs if s.get('run') == command)
+        self.assertNotIn('if', check)
+        self.assertFalse(check.get('continue-on-error'))
         steps = workflow('update-bluefin')['jobs']['dakota-proposal']['steps']
         validate = next(step for step in steps if step.get('name') == 'Validate generated text')
         self.assertEqual(validate['run'], command + ' --text-only')
@@ -78,16 +79,13 @@ class Savings(unittest.TestCase):
         self.assertNotIn('github.event_name', guard)
         steps = data['jobs']['reconcile']['steps']
         self.assertEqual(sum(s.get('uses') == '$/.github/actions/setup-nix' for s in steps), 1)
-        token = next(s for s in steps if s.get('id') == 'health-token')['with']
-        self.assertTrue(all(line.endswith(': read') for line in token['permissions'].splitlines()))
-        health = next(s for s in steps if s.get('id') == 'health')
-        self.assertEqual(health['env']['GH_TOKEN'], '${{ steps.health-token.outputs.token }}')
-        self.assertTrue(health['continue-on-error'])
-        self.assertNotIn('preparation', {step.get('id') for step in steps})
-        audit = next(s for s in steps if s.get('id') == 'decision-health')
-        self.assertIn('always()', audit['if'])
-        self.assertTrue(audit['continue-on-error'])
-        self.assertEqual(steps[-1]['if'], 'always()')
+        token, = [s for s in steps if s.get('uses') == '$/.github/actions/review-app-token']
+        self.assertEqual(yaml.safe_load(token['with']['permissions']),
+                         {'contents': 'read', 'pull-requests': 'read', 'actions': 'read', 'issues': 'write'})
+        audit = next(s for s in steps if s.get('run') == 'python3 scripts/ci/decision-health.py')
+        self.assertEqual(audit['env']['GH_TOKEN'], '${{ steps.review-token.outputs.token }}')
+        self.assertFalse(audit.get('continue-on-error'))
+        self.assertNotIn('scripts/ci/delivery-health.py', str(steps))
 
     def test_bounded_cache_does_not_repack_per_source_revision_or_allow_pr_writes(self):
         action = yaml.safe_load((ROOT / '.github/actions/setup-nix/action.yml').read_text())
@@ -97,7 +95,7 @@ class Savings(unittest.TestCase):
         self.assertEqual(cache['gc-max-store-size-linux'], '1G')
         self.assertIn("github.ref == 'refs/heads/main'", cache['save'])
         self.assertNotIn("github.event_name == 'pull_request'", cache['save'])
-        self.assertIn('nix-checks-v3-', cache['restore-prefixes-first-match'])
+        self.assertTrue(cache['restore-prefixes-first-match'].startswith('nix-checks-v3-'))
 
     def test_main_pushes_leave_actions_cache_cleanup_to_the_schedule(self):
         data = workflow('cache-maintenance')
@@ -105,14 +103,11 @@ class Savings(unittest.TestCase):
         self.assertEqual(set(triggers), {'schedule', 'workflow_dispatch', 'workflow_run'})
         self.assertEqual(triggers['schedule'], [{'cron': '19 */6 * * *'}])
         prune = data['jobs']['prune']
-        self.assertEqual(' '.join(prune['if'].split()), (
-            "github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && "
-            "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || "
-            "(github.event_name == 'workflow_run' && "
-            "github.event.workflow_run.path == '.github/workflows/build.yml' && "
-            "github.event.workflow_run.head_repository.full_name == github.repository && "
-            "github.event.workflow_run.head_branch == 'main' && "
-            "(github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch')))"))
+        self.assertIn("github.repository == 'closure-labs/finite'", prune['if'])
+        self.assertIn("github.ref == 'refs/heads/main'", prune['if'])
+        self.assertIn("github.ref_protected", prune['if'])
+        self.assertIn("github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'", prune['if'])
+        self.assertNotIn('workflow_run', prune['if'])
         self.assertEqual(prune['permissions'], {'contents': 'read', 'actions': 'write'})
         self.assertEqual(prune['steps'][-1]['run'], 'python3 scripts/ci/prune-ci-caches.py --apply')
         self.assertIn("github.event_name == 'workflow_run' &&", data['jobs']['publish']['if'])
@@ -120,46 +115,31 @@ class Savings(unittest.TestCase):
     def test_only_eligible_jobs_compete_for_their_own_maintenance_lock(self):
         data = workflow('cache-maintenance')
         self.assertNotIn('concurrency', data)
-        groups = {'prune': 'finite-cache-maintenance', 'publish': 'finite-cache-publish',
-                  'iso-prune': 'finite-qualified-iso-retention'}
+        groups = {'prune': 'finite-cache-maintenance', 'publish': 'finite-cache-publish'}
         self.assertEqual(set(data['jobs']), set(groups))
         for job, group in groups.items():
             with self.subTest(job=job):
                 self.assertEqual(data['jobs'][job]['concurrency'], {'group': group, 'cancel-in-progress': False})
 
-    def test_iso_cleanup_only_follows_successful_build_dispatches_or_manual_maintenance(self):
+    def test_cache_publication_requires_registered_source_and_protected_branch(self):
         data = workflow('cache-maintenance')
-        triggers = data.get('on', data.get(True))
-        self.assertIn('workflow_dispatch', triggers)
-        self.assertEqual(triggers['workflow_run'], {
-            'workflows': ['Build Finite'], 'branches': ['main'], 'types': ['completed']})
-        cleanup = data['jobs']['iso-prune']
-        self.assertEqual(' '.join(cleanup['if'].split()), (
-            "github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && "
-            "vars.FINITE_QUALIFIED_ISO_PRESERVATION == 'true' && "
-            "(github.event_name == 'workflow_dispatch' || "
-            "(github.event_name == 'workflow_run' && "
-            "github.event.workflow_run.path == '.github/workflows/build.yml' && "
-            "github.event.workflow_run.head_repository.full_name == github.repository && "
-            "github.event.workflow_run.head_branch == 'main' && "
-            "github.event.workflow_run.event == 'workflow_dispatch' && "
-            "github.event.workflow_run.conclusion == 'success' && "
-            "github.event.workflow_run.display_title != 'Build Finite [target:finite-native]' && "
-            "github.event.workflow_run.display_title != 'Build Finite [target:finite-native-dev]' && "
-            "github.event.workflow_run.display_title != 'Build Finite [target:checks-only]'))"))
-        self.assertIn("Build Finite [target:checks-only]", workflow('build')['run-name'])
-        self.assertEqual(cleanup['steps'][-1]['run'], 'python3 scripts/bluebuild/prune-qualified-isos.py --apply')
-
-    def test_v2_fallback_is_retired_only_after_two_bounded_dependency_generations(self):
-        spec = importlib.util.spec_from_file_location('cache_retention_fixture', ROOT / 'tests/ci/prune-ci-caches.py')
-        fixture = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(fixture)
-        old = [fixture.cache(i) for i in (1, 2)]
-        def bounded(i, ref='refs/heads/main'):
-            return dict(fixture.cache(i, ref=ref), key='nix-checks-v3-Linux-X64-' + f'{i:064x}')
-        self.assertEqual(fixture.prune.deletions(old + [bounded(3)]), [])
-        self.assertEqual(fixture.prune.deletions(old + [bounded(3), bounded(4, 'refs/pull/1/merge')]), [])
-        self.assertEqual([x['id'] for x in fixture.prune.deletions(old + [bounded(3), bounded(4), bounded(5)])], [1, 2, 3])
+        self.assertEqual(data[True]['workflow_run'], {
+            'workflows': [workflow('build')['name']], 'branches': ['main'], 'types': ['completed']})
+        publish = data['jobs']['publish']
+        self.assertIn("github.event.workflow_run.path == '.github/workflows/build.yml'", publish['if'])
+        self.assertIn('github.ref_protected', publish['if'])
+        self.assertEqual(publish['steps'][0]['with']['ref'], '${{ github.event.workflow_run.head_sha }}')
+        for name in ('runtime-cache', 'bootc-cache', 'libcamera-cache', 'xinux-cache'):
+            with self.subTest(workflow=name):
+                data = workflow(name)
+                cache = data['jobs']['cache']
+                self.assertIn('github.ref_protected', cache['if'])
+                self.assertIn('scripts/ci/prepare-cache-uploader.sh', data[True]['push']['paths'])
+                prepare, upload = cache['steps'][-2:]
+                self.assertEqual(prepare['run'], 'bash scripts/ci/prepare-cache-uploader.sh')
+                self.assertEqual(prepare['if'], upload['if'])
+                self.assertNotIn('secrets.', str(cache['steps'][:-1]))
+                self.assertNotIn('secrets.', str(data['jobs']['verify']))
 
 
 if __name__ == '__main__':

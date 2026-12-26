@@ -334,7 +334,9 @@ class Admission(unittest.TestCase):
                 with self.subTest(path=path, event=event, draft=draft):
                     self.pr['draft'] = draft
                     self.run.update(path=path, event=event)
+                    previous_reads = self.pr_reads
                     result = mod.discover(self.event, self.env, self.rules, self.api)
+                    self.assertEqual(self.pr_reads - previous_reads, 1)
                     self.assertEqual(result, {'include': [{'number': 7, 'head': HEAD, 'runs': [40]}]})
         self.run.update(conclusion='success')
         self.assertEqual(mod.discover(self.event, self.env, self.rules, self.api), {'include': []})
@@ -348,6 +350,54 @@ class Admission(unittest.TestCase):
             with self.subTest(event=name), self.assertRaisesRegex(ValueError, 'Unsupported'):
                 mod.discover(event, {**self.env, 'GITHUB_EVENT_NAME': name}, self.rules, self.api)
         self.assertEqual((self.pr_reads, self.run_reads, self.posts), (0, 0, []))
+
+    def test_only_successful_reviews_can_ignore_obsolete_origins(self):
+        def api(endpoint):
+            if '/pulls?state=open&base=main&head=' in endpoint:
+                return []
+            if '/actions/runs?' in endpoint:
+                self.fail('An obsolete review must not search for other held runs')
+            return self.api(endpoint)
+
+        for case in ('closed', 'moved', 'retargeted', 'no-open-pr'):
+            with self.subTest(case=case):
+                self.setUp()
+                self.run.update(event='pull_request_review', conclusion='success')
+                if case == 'closed':
+                    self.pr['state'] = 'closed'
+                elif case == 'moved':
+                    self.pr['head']['sha'] = 'b' * 40
+                elif case == 'retargeted':
+                    self.pr['base']['ref'] = 'release'
+                else:
+                    self.run['pull_requests'] = []
+                self.assertEqual(mod.discover(self.event, self.env, self.rules, api), {'include': []})
+                for event in ('pull_request_review', 'pull_request'):
+                    self.run.update(event=event, conclusion='action_required')
+                    with self.assertRaises(ValueError):
+                        mod.discover(self.event, self.env, self.rules, api)
+
+    def test_successful_reviews_still_require_unambiguous_native_metadata(self):
+        self.run.update(event='pull_request_review', conclusion='success')
+        self.pr['state'] = 'closed'
+        for change in ({'repository': {'id': 1, 'full_name': self.rules['repository']}},
+                       {'pull_requests': [{'number': 7}, {'number': 7}]}, {'pull_requests': [{}]},
+                       {'head_repository': {'id': 98, 'full_name': 'fork/finite'}},
+                       {'head_branch': 'another'}, {'head_sha': 'invalid'}, {'run_attempt': False}):
+            with self.subTest(change=change), patch.dict(self.run, change), self.assertRaises(ValueError):
+                mod.discover(self.event, self.env, self.rules, self.api)
+        for change in ({'number': 8}, {'base': {'repo': {'id': 1}, 'ref': 'main'}}, {'state': 'unknown'}):
+            with self.subTest(change=change), patch.dict(self.pr, change), self.assertRaises(ValueError):
+                mod.discover(self.event, self.env, self.rules, self.api)
+
+    def test_review_source_lookup_failure_is_not_an_empty_inventory(self):
+        self.run.update(event='pull_request_review', conclusion='success', pull_requests=[])
+        def unavailable(endpoint):
+            if '/pulls?' in endpoint:
+                raise RuntimeError('metadata unavailable')
+            return self.api(endpoint)
+        with self.assertRaisesRegex(RuntimeError, 'metadata unavailable'):
+            mod.discover(self.event, self.env, self.rules, unavailable)
 
     def test_discovery_does_not_approve_or_accept_incomplete_inventory(self):
         self.run.update(event='pull_request_review', conclusion='success')

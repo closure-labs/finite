@@ -1,4 +1,4 @@
-# Native Stable media and withdrawal
+# Verify retained Native Stable media
 
 Hosted production of Native Stable and Native Dev has ended. The signed
 `finite-native` and `finite-native-dev` tags still receive [daily security
@@ -43,53 +43,16 @@ with the publication receipt, then check the extracted ISO against
 signature](ci-and-releases.md#image-signing) on the recorded OCI digest.
 Stop if the evidence is missing or any check fails.
 
-## Revoke a published stable ISO
+## Review retained downloads
 
-For an earlier Native Stable build on protected main, the reconciler checks
-for a published ISO even if the run failed or was cancelled. It skips known
-source-only, Vintage and historical Native Dev run titles. This includes
-the explicit `finite-vintage-pair` target. Older runs without a target in the
-title and unrecognized titles still go through publication verification. An upload can
-finish before the final receipt is recorded. When it verifies the publication,
-Decider opens a withdrawal proposal under
-`automation/decisions/native-iso/<canonical-hash>.json`. Confirm
-that its production run, qualification attempt, artifact ID, archive digest,
-ISO SHA-256, and OCI digest identify the published media you intend to withdraw.
+The hosted Native ISO withdrawal workflow has retired. No workflow now
+opens withdrawal proposals or deletes these Actions artifacts. Retiring
+the workflow leaves existing downloads, signed tags and installed systems
+unchanged. Keep the original receipts and check the exact artifact ID
+separately from any [release or registry inventory](legacy-withdrawal.md).
 
-An active Super Admins team member with repository maintain or admin access
-submits a pull request review in the **Comment** state. Use the full 40-character
-head SHA of the withdrawal proposal as `<revision>`.
-
-```text
-/decider revoke-iso <revision>
-```
-
-Decider verifies the review author, their current team membership and repository
-permission, and GitHub's review commit against that exact PR head. If the head
-changes, submit a fresh review on the new revision. The protected merge queue
-lands the authorized proposal. The resulting push to `main` starts reconciliation,
-which verifies the merged response and deletes the exact Actions artifact by its
-ID. Retain the publication receipt and merged proposal as the audit trail.
-
-To recover a missed event, dispatch **Reconcile native stable ISO** on `main`.
-
-| Recovery | Workflow inputs |
-| --- | --- |
-| Open the proposal for a successful publication | `operation=propose`, `producer_run` set to the Build Finite run ID, and `promotion_attempt` set to the attempt that produced `native-iso-publication.json` |
-| Retry an approved withdrawal | `operation=revoke` and `pull_request` set to the exact merged withdrawal PR number |
-
-If the official archive was uploaded and its final receipt was lost, use the
-original archive upload attempt for `promotion_attempt`. The reconciler reads
-the original protected intent and verifies the uploaded bytes before proposing
-withdrawal. If GitHub retained the final receipt but reported its upload as
-failed or cancelled, use that receipt's attempt. The reconciler checks the
-receipt against the original intent and verifies the official archive before
-reusing it. If the failure happened before the archive upload, there is no
-hosted download to withdraw.
-
-Deletion permanently removes the hosted download. Copies already saved can
-still be used offline with their original signatures. Installed systems keep
-their current deployment and signed OCI update channel.
+For current Finite media, see [release operations](finite-delivery.md)
+and the [installation guide](dakota-physical-pilot.md).
 
 ## First stable publication
 

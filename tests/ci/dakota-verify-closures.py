@@ -15,7 +15,6 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/ci'))
 import dakota_verify_closures as verifier
-import impact
 
 
 FIXTURE = runpy.run_path(str(ROOT / 'tests/ci/dakota-release-candidate.py'))
@@ -242,12 +241,10 @@ class GuestEvidence(unittest.TestCase):
 
     def test_guest_probe_requires_fresh_qualification_without_legacy_images(self):
         path = 'scripts/dakota/home-store.py'
-        self.assertEqual(impact.product_plan([path]), {'checks': True, 'nix': True, 'profiles': []})
         self.assertTrue(path.startswith(verifier.candidate.INPUT_ROOTS))
 
     def test_offline_check_does_not_request_images_or_change_producer_inputs(self):
         path = 'scripts/ci/dakota_verify_closures.py'
-        self.assertEqual(impact.product_plan([path]), {'checks': True, 'nix': False, 'profiles': []})
         self.assertNotIn(path, verifier.candidate.INPUTS)
         self.assertFalse(path.startswith(verifier.candidate.INPUT_ROOTS))
         self.assertIn('python3 tests/ci/dakota-verify-closures.py', (ROOT / 'lib/bluebuild-checks.nix').read_text())

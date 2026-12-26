@@ -138,18 +138,11 @@ class Health(unittest.TestCase):
         self.assertNotIn(health.GNOME_WORKFLOW, health.SCAN_PRODUCERS)
         self.assertFalse(self.inspect()[0]['gnomeAuditFailed'])
 
-    def test_gnome_rollout_grace_applies_only_before_the_first_scheduled_inventory(self):
-        start = health.GNOME_INVENTORY_START
-        def problem(now):
-            return health.gnome_audit_problem('repos/' + REPO, REPO, self.api, now)
-        self.gnome.update(created_at=start.isoformat(), updated_at=(start + timedelta(hours=1)).isoformat(),
-                          conclusion='failure')
-        self.assertIn('failure', problem(start + timedelta(hours=2)))
-        self.gnome.update(created_at=(start - timedelta(hours=1)).isoformat(), conclusion='success')
-        for record in (self.gnome, None):
-            self.gnome = record
-            self.assertIsNone(problem(start + timedelta(hours=35)))
-            self.assertIn('no completed', problem(start + timedelta(hours=36)))
+    def test_missing_scheduled_inventory_alerts(self):
+        self.gnome = None
+        report, _ = self.inspect()
+        self.assertTrue(report['gnomeAuditFailed'])
+        self.assertIn('no completed', report['problems'][0])
 
     def test_gnome_freshness_uses_job_completion_and_both_required_steps(self):
         self.gnome['created_at'] = (NOW - timedelta(days=2)).isoformat()
@@ -307,8 +300,10 @@ class Health(unittest.TestCase):
 
     def test_stale_release_decision_and_72_hour_boundary(self):
         self.pulls = [self.pull(12, 72)]
-        self.files = {12: [{'filename': 'automation/decisions/releases/' + 'b' * 64 + '.json'}]}
-        self.assertEqual(self.inspect()[0]['pendingDecisionPRs'], [12])
+        for ledger in ('dakota-iso', 'releases'):
+            with self.subTest(ledger=ledger):
+                self.files = {12: [{'filename': f'automation/decisions/{ledger}/' + 'b' * 64 + '.json'}]}
+                self.assertEqual(self.inspect()[0]['pendingDecisionPRs'], [12])
 
     def test_repeated_unhealthy_report_does_not_create_or_update_issue(self):
         self.runs = []

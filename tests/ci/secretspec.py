@@ -15,11 +15,10 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = tomllib.loads((ROOT / 'secretspec.toml').read_text())
-FLAGS = {'FINITE_CACHIX_WRITER', 'FINITE_REUSE_INVENTORY',
-         'FINITE_GRYPE_DB_CACHE', 'FINITE_QUALIFICATION_REUSE', 'FINITE_QUALIFIED_ISO_PRESERVATION'}
+FLAGS = {'FINITE_CACHIX_WRITER', 'FINITE_REUSE_INVENTORY', 'FINITE_GRYPE_DB_CACHE'}
 SELECTOR = 'FINITE_QUALIFIED_ISO_CHANNELS'
 SOURCE_MODE = 'FINITE_SOURCE_PROOF_REUSE'
-PUBLIC_OPTIONS = FLAGS | {SELECTOR, SOURCE_MODE}
+PUBLIC_OPTIONS = FLAGS | {SOURCE_MODE}
 SPEC = importlib.util.spec_from_file_location('scoped_ci_options', ROOT / 'scripts/ci/ci-options.py')
 OPTIONS = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(OPTIONS)
@@ -31,25 +30,15 @@ class Manifest(unittest.TestCase):
     def test_current_workflow_and_catalog_choices_include_only_active_variants(self):
         channels = {'finite', 'finite-dev'}
         profiles = {'finite', 'finite-dev'}
-        vintage_tags = {'finite-vintage', 'finite-vintage-dev'}
         for path in (ROOT / '.github/workflows').glob('*.yml'):
             workflow = yaml.safe_load(path.read_text())
             inputs = (workflow.get(True, {}).get('workflow_dispatch') or {}).get('inputs', {})
+            if path.name == 'build.yml':
+                self.assertEqual(inputs, {})
             for name, value in inputs.items():
                 choices = value.get('options', [])
                 with self.subTest(workflow=path.name, input=name):
-                    if (path.name, name) == ('build.yml', 'target'):
-                        self.assertEqual(value['default'], 'checks-only')
-                        steps = {step.get('id'): step for step in workflow['jobs']['impact']['steps']}
-                        self.assertIn("inputs.target || 'checks-only'", steps['target']['env']['RELEASE_TARGET'])
-                        self.assertNotIn('release', steps)
-                        self.assertIn("inputs.target == 'finite-vintage-pair'", workflow['jobs']['release-prepare']['if'])
-                        self.assertNotIn('prepare_run', inputs)
-                        self.assertNotIn('reconcile', inputs)
-                        self.assertEqual(set(choices), vintage_tags | {
-                            'checks-only', 'finite-vintage-pair',
-                        })
-                    elif set(choices) & channels:
+                    if set(choices) & channels:
                         self.assertEqual(set(choices), profiles)
         audit = yaml.safe_load((ROOT / '.github/workflows/image-security.yml').read_text())
         self.assertEqual(set(audit['jobs']['audit']['strategy']['matrix']['channel']),
@@ -68,47 +57,45 @@ class Manifest(unittest.TestCase):
         self.assertEqual(set(OPTIONS.CHANNEL_PROFILES.values()), profiles)
         self.assertEqual(json.loads((ROOT / 'automation/qualification-recovery.json').read_text())['profiles'], {})
 
-    def test_workflows_bootstrap_options_without_unsupported_composite_context(self):
+    def test_workflows_scope_public_options_and_prepare_only_required_credential_resolvers(self):
         action = (ROOT / '.github/actions/setup-nix/action.yml').read_text()
-        self.assertNotRegex(action, r'\bvars\.')
+        self.assertNotIn('ci-options', action)
+        self.assertEqual(yaml.safe_load(action)['inputs']['credential-resolver']['default'], 'false')
+        consumers = {('build.yml', 'checks'): {SOURCE_MODE},
+                     ('image-security.yml', 'audit'): {'FINITE_REUSE_INVENTORY', 'FINITE_GRYPE_DB_CACHE'}}
         for path in (ROOT / '.github/workflows').glob('*.yml'):
             source = path.read_text()
-            if '$/.github/actions/setup-nix' not in source:
-                continue
-            with self.subTest(workflow=path.name):
-                values = yaml.safe_load(source).get('env', {})
-                self.assertEqual(values.get('FINITE_CI_VARS'), '${{ toJSON(vars) }}')
-                self.assertFalse((PUBLIC_OPTIONS - {SOURCE_MODE}) & values.keys())
-        build = yaml.safe_load((ROOT / '.github/workflows/build.yml').read_text())
-        self.assertEqual(build['jobs']['checks']['env'][SOURCE_MODE], '${{ vars.FINITE_SOURCE_PROOF_REUSE }}')
+            self.assertNotIn('FINITE_CI_VARS', source)
+            self.assertNotRegex(source, r'(?i)tojson\(\s*vars\s*\)')
+            workflow = yaml.safe_load(source)
+            self.assertFalse(PUBLIC_OPTIONS & workflow.get('env', {}).keys())
+            for name, job in workflow['jobs'].items():
+                with self.subTest(workflow=path.name, job=name):
+                    env = job.get('env', {})
+                    expected = consumers.pop((path.name, name), set())
+                    self.assertEqual(env.keys() & PUBLIC_OPTIONS, expected)
+                    for key in expected:
+                        self.assertEqual(env[key], '${{ vars.' + key + ' }}')
+                    steps = job.get('steps', [])
+                    users = [i for i, step in enumerate(steps)
+                             if 'review-app-token' in step.get('uses', '')
+                             or 'finite-ci-secrets-run' in step.get('run', '')]
+                    resolvers = [i for i, step in enumerate(steps)
+                                 if step.get('uses') == '$/.github/actions/setup-nix'
+                                 and step.get('with', {}).get('credential-resolver') == 'true']
+                    self.assertEqual(len(resolvers), int(bool(users)))
+                    if users:
+                        self.assertLess(resolvers[0], users[0])
+        self.assertFalse(consumers)
 
-    def test_public_bootstrap_matches_legacy_flags_for_all_combinations(self):
-        import itertools
-        for flags in itertools.product(('true', 'false', ''), repeat=len(FLAGS)):
-            values = dict(zip(sorted(FLAGS), flags))
-            for channel in ('', 'finite', 'finite-dev', 'all'):
-                legacy = {**values, SELECTOR: channel}
-                self.assertEqual(OPTIONS.options(legacy),
-                                 OPTIONS.options({'FINITE_CI_VARS': json.dumps(legacy)}))
-
-    def test_native_public_variables_preserve_flags_defaults_and_override_precedence(self):
+    def test_local_options_ignore_unrelated_variables_and_reject_invalid_switches(self):
         values = {key: 'true' for key in FLAGS}
-        values.update({SELECTOR: 'all', SOURCE_MODE: 'shadow', 'UNRELATED': 'not-exported'})
-        resolved = OPTIONS.options({'FINITE_CI_VARS': json.dumps(values)})
-        self.assertEqual(set(resolved), PUBLIC_OPTIONS)
-        self.assertTrue(all(resolved[key] == 'true' for key in FLAGS))
-        self.assertEqual(resolved[SELECTOR], 'finite,finite-dev')
-        self.assertEqual(resolved[SOURCE_MODE], 'off')
-        override = OPTIONS.options({'FINITE_CI_VARS': json.dumps(values), SOURCE_MODE: 'off',
-                                    'FINITE_REUSE_INVENTORY': 'false'})
-        self.assertEqual(override[SOURCE_MODE], 'off')
-        self.assertEqual(override['FINITE_REUSE_INVENTORY'], 'false')
-        self.assertEqual(OPTIONS.options({}), OPTIONS.options({'FINITE_CI_VARS': '{}'}))
-        for raw in ('[]', 'null', '{', '{"FINITE_CACHIX_WRITER":true}',
-                    '{"FINITE_CACHIX_WRITER":"false","FINITE_CACHIX_WRITER":"true"}',
-                    '{"FINITE_CACHIX_WRITER":"true\\nINJECTED=value"}'):
-            with self.subTest(raw=raw), self.assertRaises((ValueError, TypeError)):
-                OPTIONS.options({'FINITE_CI_VARS': raw})
+        values.update({SELECTOR: 'all', SOURCE_MODE: 'shadow', 'UNRELATED': 'ignored'})
+        self.assertEqual(OPTIONS.options(values), {**{key: 'true' for key in FLAGS}, SOURCE_MODE: 'shadow'})
+        self.assertEqual(OPTIONS.options({}), {**{key: 'false' for key in FLAGS}, SOURCE_MODE: 'off'})
+        for key in FLAGS:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                OPTIONS.options({key: 'true\nGH_TOKEN=bad'})
 
     def test_source_proof_mode_defaults_off_and_rejects_ambiguous_values(self):
         self.assertEqual(OPTIONS.options({})[SOURCE_MODE], 'off')
@@ -130,24 +117,15 @@ class Manifest(unittest.TestCase):
         upload = next(step for step in steps if step.get('name') == 'Publish allowlisted roots')
         self.assertEqual(upload['env'], {'FINITE_CACHIX_TOKEN': '${{ secrets.CACHIX_AUTH_TOKEN }}'})
         self.assertEqual(upload['run'], 'python3 scripts/ci/cache-publish.py push cache-roots.json')
-        self.assertTrue(any('.#devenv ' in step.get('run', '') for step in steps))
+        self.assertTrue(any('bash scripts/ci/prepare-cache-uploader.sh' in step.get('run', '')
+                            for step in steps[:steps.index(upload)]))
         self.assertFalse(any('cache-tools' in step.get('run', '') for step in steps))
         self.assertFalse(any('secrets.CACHIX_AUTH_TOKEN' in json.dumps(step) for step in steps if step is not upload))
 
-    def test_repository_pat_reaches_only_existing_updater_and_publishing_mappings(self):
-        pat = '${{ secrets.MERGE_QUEUE_PAT }}'
-        for path in (ROOT / '.github/workflows').glob('*.yml'):
+    def test_hosted_workflows_use_no_personal_queue_or_publishing_token(self):
+        for path in (ROOT / '.github/workflows').glob('*.y*ml'):
             with self.subTest(workflow=path.name):
-                self.assertNotIn('secrets.MERGE_QUEUE_TOKEN', path.read_text())
-                self.assertNotIn(pat, path.read_text())
-        dakota = (ROOT / '.github/workflows/update-bluefin.yml').read_text()
-        self.assertNotIn('MERGE_QUEUE_PAT', dakota)
-        self.assertNotIn('MERGE_QUEUE_TOKEN', dakota)
-        self.assertFalse((ROOT / '.github/workflows/update-kernel.yml').exists())
-        workflows = ROOT / '.github/workflows'
-        publisher = yaml.safe_load((workflows / 'build.yml').read_text())
-        self.assertNotIn('MERGE_QUEUE_PAT', json.dumps(publisher))
-        self.assertNotIn('RELEASE_PUBLISH_TOKEN', json.dumps(publisher))
+                self.assertNotRegex(path.read_text(), r'MERGE_QUEUE_(PAT|TOKEN)|RELEASE_PUBLISH_TOKEN')
 
     def test_default_devenv_profile_contains_no_signing_or_github_credentials(self):
         self.assertEqual(set(MANIFEST['profiles']['default']), PUBLIC_OPTIONS)
@@ -162,7 +140,7 @@ class Manifest(unittest.TestCase):
         self.assertNotIn('file:', (ROOT / 'secretspec.toml').read_text())
         for name in FLAGS:
             self.assertEqual(MANIFEST['profiles']['default'][name]['default'], 'false')
-        self.assertEqual(MANIFEST['profiles']['default'][SELECTOR]['default'], 'finite')
+        self.assertEqual(set(MANIFEST['scopes']['ci-options']['secrets']), PUBLIC_OPTIONS)
 
     def test_iso_pilot_requires_enablement_and_the_exact_selected_channel(self):
         enabled = {'FINITE_QUALIFIED_ISO_PRESERVATION': 'true'}
@@ -171,35 +149,34 @@ class Manifest(unittest.TestCase):
                 self.assertFalse(OPTIONS.iso_preservation_enabled(channel, {}))
                 self.assertEqual(OPTIONS.iso_preservation_enabled(profile, enabled), channel == 'finite')
         selected = {**enabled, SELECTOR: 'finite-dev'}
-        self.assertEqual(OPTIONS.options(selected)[SELECTOR], 'finite-dev')
+        self.assertNotIn(SELECTOR, OPTIONS.options(selected))
         self.assertFalse(OPTIONS.iso_preservation_enabled('finite', selected))
         self.assertTrue(OPTIONS.iso_preservation_enabled('finite-dev', selected))
         for channel in OPTIONS.CHANNEL_PROFILES:
             self.assertTrue(OPTIONS.iso_preservation_enabled(channel, {**enabled, SELECTOR: 'all'}))
 
-    def test_invalid_or_ambiguous_iso_scope_fails_before_export(self):
+    def test_invalid_or_ambiguous_local_iso_scope_is_rejected(self):
         for value in ('finite-next', 'finite-dev-next', 'finite,finite', 'finite-preview', 'all,finite', ',',
                       'finite-next\nCOSIGN_PRIVATE_KEY=injected'):
             with self.subTest(value=value), self.assertRaises(ValueError):
-                OPTIONS.options({SELECTOR: value})
+                OPTIONS.iso_preservation_enabled('finite', {SELECTOR: value})
         for value in ('unknown', 'finite-next', 'finite-dev-next', 'bluefin-next', 'bluefin-dx-next'):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 OPTIONS.iso_preservation_enabled(value, {})
 
     def test_new_profiles_are_standalone_canonical_and_narrow(self):
-        for profile in ('ci-options', 'boot-signing', 'image-signing', 'release-signing', 'release-publishing', 'release-set-publishing',
+        for profile in ('ci-options', 'image-signing', 'release-signing', 'release-publishing', 'release-set-publishing',
                         'repository-audit', 'repository-read', 'updater'):
             values = MANIFEST['profiles'][profile]
             self.assertFalse(values['defaults']['inherit'])
             self.assertEqual(set(values) - {'defaults'}, set(MANIFEST['scopes'][profile]['secrets']))
             self.assertTrue(all('ref' not in value for key, value in values.items() if key != 'defaults'))
         self.assertTrue(MANIFEST['profiles']['image-signing']['COSIGN_PRIVATE_KEY']['required'])
-        self.assertTrue(MANIFEST['profiles']['boot-signing']['FINITE_BOOT_SIGNING_KEY']['required'])
+        self.assertNotIn('boot-signing', MANIFEST['profiles'])
+        self.assertNotIn('boot-signing', MANIFEST['scopes'])
         self.assertTrue(MANIFEST['profiles']['release-signing']['COSIGN_PRIVATE_KEY']['required'])
         self.assertTrue(MANIFEST['profiles']['repository-read']['GH_TOKEN']['required'])
         self.assertTrue(MANIFEST['profiles']['repository-audit']['SECAUDIT_PEM']['required'])
-        self.assertEqual(MANIFEST['profiles']['github-actions']['MERGE_QUEUE_TOKEN']['ref']['item'],
-                         'GITHUB_ACTIONS_MERGE_QUEUE_TOKEN')
 
     def test_compatible_cli_is_pinned_without_replacing_committed_locks(self):
         package = (ROOT / 'lib/secretspec.nix').read_text()
@@ -244,7 +221,7 @@ class Resolution(unittest.TestCase):
                                '--scope', profile, '--provider', provider, '--reason', 'Finite fixture test',
                                '--', *command], env=env, text=True, capture_output=True, timeout=30)
 
-    def test_scoped_wrapper_discards_undeclared_cachix_backend_variables(self):
+    def test_scoped_wrapper_discards_undeclared_cache_and_signing_credentials(self):
         wrapper = shutil.which('finite-ci-secrets-run')
         if not wrapper:
             self.skipTest('The pinned contract check supplies the scoped wrapper')
@@ -253,11 +230,14 @@ class Resolution(unittest.TestCase):
                    if key not in DECLARED and not key.startswith('SECRETSPEC_')}
             env.update(FINITE_SOURCE_ROOT=str(ROOT), GITHUB_ACTIONS='true',
                        CACHIX_AUTH_TOKEN='fixture-legacy', FINITE_CACHIX_TOKEN='fixture-backend',
+                       FINITE_BOOT_SIGNING_KEY='fixture-boot',
                        HOME=temporary, XDG_CONFIG_HOME=temporary + '/config')
             result = subprocess.run([wrapper, 'ci-options', '--', sys.executable, '-c',
-                'import os; assert "CACHIX_AUTH_TOKEN" not in os.environ; assert "FINITE_CACHIX_TOKEN" not in os.environ'],
+                'import os; assert not {"CACHIX_AUTH_TOKEN", "FINITE_CACHIX_TOKEN", "FINITE_BOOT_SIGNING_KEY"} & os.environ.keys()'],
                 env=env, text=True, capture_output=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
+            retired = subprocess.run([wrapper, 'boot-signing', '--', 'true'], env=env, capture_output=True, timeout=30)
+            self.assertNotEqual(retired.returncode, 0)
 
     def test_options_default_false_without_credentials_and_strip_inherited_keys(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -265,7 +245,7 @@ class Resolution(unittest.TestCase):
                 'COSIGN_PRIVATE_KEY': 'fixture-only-private-key', 'SECAUDIT_PEM': 'fixture-only-app-key',
                 'CACHIX_AUTH_TOKEN': 'fixture-only-cache-token', 'MERGE_QUEUE_TOKEN': 'fixture-only-updater'})
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(json.loads(result.stdout), {**{name: 'false' for name in FLAGS}, SELECTOR: 'finite', SOURCE_MODE: 'off'})
+            self.assertEqual(json.loads(result.stdout), {**{name: 'false' for name in FLAGS}, SOURCE_MODE: 'off'})
             self.assertNotIn('fixture-only', result.stdout)
 
     def test_signers_accept_absent_empty_and_supplied_passwords_but_require_the_key(self):
@@ -301,9 +281,6 @@ class Resolution(unittest.TestCase):
             read = self.run_cli(directory, 'repository-read', values=values)
             self.assertEqual(read.returncode, 0, read.stderr)
             self.assertEqual(json.loads(read.stdout), {'GH_TOKEN': 'fixture-read'})
-            boot = self.run_cli(directory, 'boot-signing', values={**values, 'FINITE_BOOT_SIGNING_KEY': 'fixture-boot'})
-            self.assertEqual(boot.returncode, 0, boot.stderr)
-            self.assertEqual(json.loads(boot.stdout), {'FINITE_BOOT_SIGNING_KEY': 'fixture-boot'})
 
     def test_updater_derives_github_cli_token_only_inside_updater_scope(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -336,7 +313,7 @@ class Resolution(unittest.TestCase):
             directory = Path(temporary)
             marker = directory / 'child-ran'
             command = [sys.executable, '-c', 'from pathlib import Path; Path(' + repr(str(marker)) + ').touch()']
-            for profile in ('boot-signing', 'image-signing', 'release-signing', 'release-publishing', 'release-set-publishing', 'repository-read', 'repository-audit', 'updater'):
+            for profile in ('image-signing', 'release-signing', 'release-publishing', 'release-set-publishing', 'repository-read', 'repository-audit', 'updater'):
                 result = self.run_cli(directory, profile, command=command)
                 self.assertNotEqual(result.returncode, 0, profile)
                 self.assertFalse(marker.exists())
@@ -363,29 +340,19 @@ class Resolution(unittest.TestCase):
             requests = [json.loads(line) for line in log.read_text().splitlines()]
             self.assertEqual(requests, [['show', 'secretspec/finite/repository-read/GH_TOKEN']] * 2)
 
-    def test_options_only_github_export_does_not_mask_or_persist_secrets(self):
+    def test_local_options_do_not_export_credentials_or_job_environment(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             github_env = directory / 'github-env'
             result = self.run_cli(directory, 'ci-options', values={
                 'FINITE_REUSE_INVENTORY': 'true', 'COSIGN_PRIVATE_KEY': 'fixture-private',
                 'GITHUB_ACTIONS': 'true', 'GITHUB_ENV': str(github_env)},
-                command=[sys.executable, str(ROOT / 'scripts/ci/ci-options.py'), '--github-env'])
+                command=[sys.executable, str(ROOT / 'scripts/ci/ci-options.py')])
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout)['FINITE_REUSE_INVENTORY'], 'true')
-            self.assertEqual({line.split('=')[0] for line in github_env.read_text().splitlines()}, PUBLIC_OPTIONS)
-            self.assertNotIn('add-mask', result.stdout)
-            self.assertNotIn('fixture-private', github_env.read_text())
-            invalid = self.run_cli(directory, 'ci-options', values={'FINITE_REUSE_INVENTORY': 'true\nCOSIGN_PRIVATE_KEY=bad'},
-                                   command=[sys.executable, str(ROOT / 'scripts/ci/ci-options.py')])
-            self.assertNotEqual(invalid.returncode, 0)
-            before = github_env.read_text()
-            invalid_scope = self.run_cli(directory, 'ci-options', values={
-                SELECTOR: 'finite-next\nCOSIGN_PRIVATE_KEY=injected', 'GITHUB_ACTIONS': 'true',
-                'GITHUB_ENV': str(github_env)},
-                command=[sys.executable, str(ROOT / 'scripts/ci/ci-options.py'), '--github-env'])
-            self.assertNotEqual(invalid_scope.returncode, 0)
-            self.assertEqual(github_env.read_text(), before)
+            self.assertEqual(set(json.loads(result.stdout)), PUBLIC_OPTIONS)
+            self.assertNotIn('fixture-private', result.stdout)
+            self.assertFalse(github_env.exists())
 
 
 class PublishingWrapper(unittest.TestCase):
@@ -501,9 +468,7 @@ class UpdaterBoundaries(unittest.TestCase):
     GUARD = "github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main'"
     TOOL_NAMES = {
         'ci-update-locks': 'finite-update-locks', 'ci-lock-validate': 'finite-ci-validate-locks',
-        'ci-source-update': 'finite-source-update',
         'ci-foundation-update': 'finite-update-foundation',
-        'ci-github-actions-secrets': 'finite-github-actions-secrets',
     }
 
     def workflow(self, name):
@@ -545,23 +510,12 @@ class UpdaterBoundaries(unittest.TestCase):
         config = yaml.safe_load((ROOT / '.github/dependabot.yml').read_text())
         actions = next(item for item in config['updates'] if item['package-ecosystem'] == 'github-actions')
         directories = set(actions['directories'])
-        self.assertIn('/', directories)
+        expected = {'/'}
         for path in (ROOT / '.github/actions').glob('*/action.yml'):
             steps = yaml.safe_load(path.read_text())['runs']['steps']
             if any('uses' in step and not step['uses'].startswith(('./', '$/', 'docker://')) for step in steps):
-                self.assertIn('/' + str(path.parent.relative_to(ROOT)), directories)
-
-    def test_queue_runs_trusted_main_with_no_checks_write(self):
-        doc, job = self.workflow('queue-dependabot')
-        self.assertEqual(set(doc[True]), {'workflow_run'})
-        self.assertIn("conclusion == 'success'", job['if'])
-        checkout = next(step for step in job['steps'] if 'checkout@' in step.get('uses', ''))
-        self.assertEqual(checkout['with']['ref'], '${{ github.sha }}')
-        token = next(step for step in job['steps'] if step.get('id') == 'queue-token')
-        self.assertEqual(yaml.safe_load(token['with']['permissions']),
-                         {'actions': 'read', 'contents': 'write', 'pull-requests': 'write'})
-        self.assertNotIn('MERGE_QUEUE_PAT', str(job))
-        self.assertEqual(job['steps'][-1]['env']['GH_TOKEN'], '${{ steps.queue-token.outputs.token }}')
+                expected.add('/' + str(path.parent.relative_to(ROOT)))
+        self.assertEqual(directories, expected)
 
     def run_preparation(self, name, mode='valid'):
         _, job = self.workflow(name)
@@ -587,22 +541,19 @@ class UpdaterBoundaries(unittest.TestCase):
             return result, output.read_text() if output.exists() else ''
 
     def test_only_valid_immutable_tool_paths_are_exported_and_failures_stop_preparation(self):
-        for name in (*self.WORKFLOWS, 'update-bluefin'):
-            for mode in ('valid', 'failed-build', 'relative', 'empty', 'multiple', 'wrong-package'):
-                with self.subTest(workflow=name, mode=mode):
-                    result, output = self.run_preparation(name, mode)
-                    if mode == 'valid':
-                        self.assertEqual(result.returncode, 0, result.stderr)
-                        values = dict(line.split('=', 1) for line in output.splitlines())
-                        expected = {
-                            'update-bluefin': {'update', 'foundation', 'validate'},
-                            'update-determinate-nix': {'update'},
-                        }[name]
-                        self.assertEqual(set(values), expected)
-                        self.assertTrue(all(value.startswith('/nix/store/') for value in values.values()))
-                    else:
-                        self.assertNotEqual(result.returncode, 0)
-                        self.assertEqual(output, '')
+        name = 'update-bluefin'
+        for mode in ('valid', 'failed-build', 'relative', 'empty', 'multiple', 'wrong-package'):
+            with self.subTest(workflow=name, mode=mode):
+                result, output = self.run_preparation(name, mode)
+                if mode == 'valid':
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    values = dict(line.split('=', 1) for line in output.splitlines())
+                    expected = {'update', 'foundation', 'validate'}
+                    self.assertEqual(set(values), expected)
+                    self.assertTrue(all(value.startswith('/nix/store/') for value in values.values()))
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(output, '')
 
 
 if __name__ == '__main__':

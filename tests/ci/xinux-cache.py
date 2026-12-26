@@ -56,7 +56,7 @@ class XinuxCache(unittest.TestCase):
         self.assertEqual(verify['needs'], 'cache')
         for job in (build, verify):
             self.assertFalse(job['steps'][0]['with']['persist-credentials'])
-            self.assertEqual(job['steps'][1]['with']['cache-mode'], 'none')
+            self.assertEqual(job['steps'][1].get('with', {}).get('cache-mode', 'none'), 'none')
         self.assertEqual(verify['steps'][-1]['run'], 'python3 scripts/ci/xinux-cache.py verify')
         self.assertEqual(verify['steps'][-1]['env']['XINUX_DIGEST'], '${{ needs.cache.outputs.digest }}')
 

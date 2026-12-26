@@ -5,6 +5,11 @@ import os
 from pathlib import Path
 import re
 
+# Reject inputs that publication cannot carry before starting the VM matrix.
+MAX_PILOT = 8 * 1024**3
+MAX_KIT = 1024**3
+MAX_EVIDENCE = 1024**2
+
 STOCK_SCHEMA = 5
 FORWARD_SCHEMA = 6
 FORWARD_PHASES = ('forward-stage', 'forward-boot', 'forward-rollback')

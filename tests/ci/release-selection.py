@@ -21,7 +21,6 @@ class ReleaseSelection(unittest.TestCase):
         self.assertIn('workflow_dispatch', events)
         self.assertIsNone(events['workflow_dispatch'])
         self.assertNotIn('inputs.', json.dumps(BUILD))
-        self.assertIn('Build Finite [target:checks-only]', BUILD['run-name'])
         self.assertEqual(set(BUILD['jobs']), {
             'impact', 'checks', 'gate', 'repository-secrets', 'review-event'})
         self.assertEqual(set(BUILD['jobs']['gate']['needs']), {
@@ -87,8 +86,7 @@ class ReleaseSelection(unittest.TestCase):
         audit = yaml.safe_load((WORKFLOWS / 'image-security.yml').read_text())
         self.assertTrue(audit.get('on', audit.get(True))['schedule'])
         self.assertEqual(audit['permissions']['packages'], 'read')
-        admin = yaml.safe_load((WORKFLOWS / 'native-iso-reconciliation.yml').read_text())
-        self.assertIn('revoke', admin['jobs'])
+        self.assertFalse((WORKFLOWS / 'native-iso-reconciliation.yml').exists())
         for name, job in (('dakota-native-origin', 'promote'), ('dakota-iso-reconciliation', 'publish')):
             jobs = yaml.safe_load((WORKFLOWS / (name + '.yml')).read_text())['jobs']
             config = jobs[job]

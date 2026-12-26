@@ -104,11 +104,11 @@ class DownloadTests(unittest.TestCase):
         action = yaml.safe_load((ACTION / 'action.yml').read_text())
         runtime = json.loads((ROOT / 'sources/cosign-runtime.json').read_text())
         release = 'v' + runtime['version']
-        self.assertEqual(action['inputs']['cosign-release']['default'], release)
+        self.assertNotIn('inputs', action)
         steps = action['runs']['steps']
         self.assertEqual(len(steps), 1)
         self.assertTrue(pinned_installer(steps[0]['uses']), steps[0]['uses'])
-        self.assertEqual(steps[0]['with'], {'cosign-release': '${{ inputs.cosign-release }}'})
+        self.assertEqual(steps[0]['with'], {'cosign-release': release})
         self.assertEqual(steps[0]['env'], {'CURL_HOME': '${{ github.action_path }}/download'})
         self.assertNotIn('continue-on-error', steps[0])
         settings = dict(line.split(' = ') for line in (ACTION / 'download/.curlrc').read_text().splitlines()
@@ -129,28 +129,12 @@ class DownloadTests(unittest.TestCase):
         # Enumerate call sites so a duplicate cannot hide a missing caller.
         self.assertCountEqual([(path, job) for path, job, _step in calls], [
             ('dakota-pilot.yml', 'prepare'),
-            ('dakota-community-nix.yml', 'qualify'),
-            ('dakota-uki-candidate.yml', 'prepare'),
-            ('dakota-uki-candidate.yml', 'sign'),
+            ('dakota-pilot.yml', 'uki'),
             ('desktop-security-evidence.yml', 'evidence'),
         ])
         for workflow, job, step in calls:
-            if workflow == 'desktop-security-evidence.yml':
-                with self.subTest(workflow=workflow, job=job):
-                    self.assertEqual(step['with']['cosign-release'], release)
-
-    def test_changed_download_policy_keeps_vm_coverage_without_os_payload_rebuild(self):
-        import sys
-        sys.path.insert(0, str(ROOT / 'scripts/ci'))
-        import impact
-        spec = importlib.util.spec_from_file_location('cosign_vm_selection', ROOT / 'scripts/ci/vm-selection.py')
-        selector = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(selector)
-        for path in ('.github/actions/setup-cosign/action.yml', '.github/actions/setup-cosign/download/.curlrc'):
-            with self.subTest(path=path):
-                self.assertEqual(impact.classify([path]), {'checks': True, 'nix': False, 'profiles': []})
-                self.assertTrue(selector.required([path]))
-
+            with self.subTest(workflow=workflow, job=job):
+                self.assertNotIn('with', step)
 
 if __name__ == '__main__':
     unittest.main()

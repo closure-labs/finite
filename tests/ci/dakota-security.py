@@ -9,7 +9,6 @@ from pathlib import Path
 import runpy
 import sys
 import tempfile
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -187,6 +186,14 @@ class CandidateSecurity(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.assess(WHEN + timedelta(hours=2))
 
+    def test_activation_deadline_tracks_the_oldest_feed_or_first_review_to_expire(self):
+        self.assertEqual(self.assess()['expiresAt'], (WHEN + timedelta(hours=24)).isoformat())
+        self.scan['descriptor']['db']['providers']['kev']['captured'] = (WHEN - timedelta(hours=47)).isoformat()
+        self.assertEqual(self.assess()['expiresAt'], (WHEN + timedelta(hours=1)).isoformat())
+        self.review()
+        self.policy['dispositions'][0]['expiresAt'] = '2025-01-01T00:02:00Z'
+        self.assertEqual(self.assess()['expiresAt'], '2025-01-01T00:02:00+00:00')
+
     def test_incomplete_or_wrong_scanner_input_fails_closed(self):
         self.scan['matches'] = [self.match]
         for target, change in [(self.pin, dict(nativeImage=origin.IMAGE)),
@@ -202,14 +209,14 @@ class CandidateSecurity(unittest.TestCase):
         (directory / 'sources').mkdir()
         (directory / 'sources/dakota.json').write_bytes(gate.canonical(self.pin))
         self.enterContext(patch.object(gate, 'ROOT', directory))
-        args = SimpleNamespace(action='signed', run=1, attempt=2, pr=3, output=directory / 'scan')
+        args = dict(action='signed', run=1, attempt=2, pr=3, output=directory / 'scan')
         with patch.object(origin, 'verify_candidate', create=True, side_effect=ValueError('Unsigned')), \
                 self.assertRaisesRegex(ValueError, 'Unsigned'):
-            gate.execute(args)
+            gate.execute(**args)
         with patch.object(origin, 'verify_candidate', create=True) as verified, \
                 patch.dict(os.environ, GH_TOKEN='synthetic'), \
                 patch.object(gate.subprocess, 'run', side_effect=TimeoutError) as syft, self.assertRaises(TimeoutError):
-            gate.execute(args)
+            gate.execute(**args)
         self.assertEqual(verified.call_args.args[:2], (self.pin, (1, 2, 3)))
         self.assertEqual(syft.call_args.args[0][2], 'registry:' + gate.IMAGE + '@' + self.pin['nativeDigest'])
         self.assertNotIn('GH_TOKEN', syft.call_args.kwargs['env'])

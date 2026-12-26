@@ -17,20 +17,20 @@ on:
       qualification_attempt:
         description: Exact successful workflow attempt for publication
         type: string
-        default: '1'
       qualification_pr:
         description: Merged PR containing the exact qualified Dakota revision
         type: string
       release_tag:
         description: Exact CalVer tag to publish or public tag for promotion or withdrawal
         type: string
+      rc_audit:
+        description: Successful RC inspection run ID and attempt supplied by automatic promotion
+        type: string
       pull_request:
         description: Exact merged withdrawal PR for recovery
         type: string
 
 permissions: {}
-env:
-  FINITE_CI_VARS: ${{ toJSON(vars) }}
 concurrency:
   group: finite-gnome-publication
   cancel-in-progress: false
@@ -43,7 +43,10 @@ jobs:
     name: Publish the exact qualified Dakota ISO
     env:
       RELEASE_TAG: ${{ inputs.release_tag }}
-      RECEIPT_NAME: ${{ inputs.release_tag != '' && 'finite-publication.json' || 'finite-gnome-publication.json' }}
+      QUALIFICATION_RUN: ${{ inputs.qualification_run }}
+      QUALIFICATION_ATTEMPT: ${{ inputs.qualification_attempt }}
+      QUALIFICATION_PR: ${{ inputs.qualification_pr }}
+      RC_AUDIT: ${{ inputs.rc_audit }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     environment: release
@@ -66,35 +69,21 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
         with:
-          cache-mode: none
+          credential-resolver: 'true'
       - uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
         with:
           skip-if-available: "80G"
-      - name: Verify qualification and stage the exact public assets
+      - name: Scan the signed candidate, verify qualification and stage the exact public assets
+        id: staged
         env:
           GH_TOKEN: ${{ github.token }}
-          QUALIFICATION_RUN: ${{ inputs.qualification_run }}
-          QUALIFICATION_ATTEMPT: ${{ inputs.qualification_attempt }}
-          QUALIFICATION_PR: ${{ inputs.qualification_pr }}
         run: |
-          [[ $QUALIFICATION_RUN =~ ^[1-9][0-9]{0,19}$ && $QUALIFICATION_PR =~ ^[1-9][0-9]{0,19}$ ]]
-          [[ $QUALIFICATION_ATTEMPT =~ ^[1-9][0-9]{0,2}$ ]]
-          if [[ -n $RELEASE_TAG ]]; then
-            # The signed scan verifies the exact candidate manifest and signature before Syft.
-            nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_security.py signed \
-              --run "$QUALIFICATION_RUN" --attempt "$QUALIFICATION_ATTEMPT" --pr "$QUALIFICATION_PR" --output "$RUNNER_TEMP/finite-rescan"
-          else
-            nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_native_origin.py verify \
-              --run "$QUALIFICATION_RUN" --attempt "$QUALIFICATION_ATTEMPT" --pr "$QUALIFICATION_PR"
-          fi
-          assets=$(mktemp -d "$RUNNER_TEMP/finite-gnome-release.XXXXXXXX")
           nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_release_attestation.py stage \
-            --run "$QUALIFICATION_RUN" --attempt "$QUALIFICATION_ATTEMPT" --pr "$QUALIFICATION_PR" \
-            --assets "$assets/media" --tag "$RELEASE_TAG" --receipt "$RUNNER_TEMP/$RECEIPT_NAME"
+            --tag "$RELEASE_TAG" --receipt "$RUNNER_TEMP/finite-publication.json"
       - name: Attest the exact publication receipt from protected main
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
-          subject-path: ${{ runner.temp }}/${{ env.RECEIPT_NAME }}
+          subject-path: ${{ runner.temp }}/finite-publication.json
       - name: Mint read-only release policy and qualification token
         uses: $/.github/actions/review-app-token
         id: policy-token
@@ -107,7 +96,6 @@ jobs:
             administration: read
             checks: read
             contents: read
-            issues: read
             members: read
             pull-requests: read
       - name: Verify receipt provenance and publish the immutable release
@@ -116,27 +104,25 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FINITE_DAKOTA_ATTESTATION_TOKEN: ${{ github.token }}
           FINITE_DAKOTA_SETTINGS_TOKEN: ${{ steps.policy-token.outputs.token }}
-          QUALIFICATION_RUN: ${{ inputs.qualification_run }}
-          QUALIFICATION_ATTEMPT: ${{ inputs.qualification_attempt }}
-          QUALIFICATION_PR: ${{ inputs.qualification_pr }}
+          SCAN_EXPIRES_AT: ${{ steps.staged.outputs.expires_at }}
         run: |
           nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_release_attestation.py publish \
-            --tag "$RELEASE_TAG" --receipt "$RUNNER_TEMP/$RECEIPT_NAME"
+            --tag "$RELEASE_TAG" --receipt "$RUNNER_TEMP/finite-publication.json"
 
   inspect:
     needs: publish
     if: >-
       !cancelled() && github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
       github.ref_protected && github.event_name == 'workflow_dispatch' &&
-      ((needs.publish.result == 'success' && startsWith(needs.publish.outputs.tag, 'v')) ||
-      (inputs.operation == 'promote' && endsWith(inputs.release_tag, '-rc.1')))
+      (needs.publish.result == 'success' || inputs.operation == 'promote')
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     permissions:
       contents: read
       attestations: read
     outputs:
-      scanned_at: ${{ steps.inspected.outputs.scanned_at }}
+      expires_at: ${{ steps.inspected.outputs.expires_at }}
+      rc_audit: ${{ github.run_id }}:${{ github.run_attempt }}
       tag: ${{ steps.inspected.outputs.tag }}
       release_id: ${{ steps.inspected.outputs.release_id }}
     steps:
@@ -147,8 +133,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
-        with:
-          cache-mode: none
       - uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
         with:
           skip-if-available: "80G"
@@ -162,7 +146,7 @@ jobs:
       - name: Retain the verified public inventory
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: finite-public-${{ github.run_id }}-${{ github.run_attempt }}
+          name: finite-public-${{ github.run_id }}-${{ github.run_attempt }}-${{ steps.inspected.outputs.tag }}-${{ steps.inspected.outputs.release_id }}-${{ steps.inspected.outputs.expiry_epoch }}
           path: |
             ${{ runner.temp }}/finite-inventory
             ${{ runner.temp }}/finite-vendor
@@ -179,7 +163,6 @@ jobs:
     permissions:
       contents: write
       packages: write
-      actions: read
       attestations: read
     steps:
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
@@ -190,7 +173,7 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
         with:
-          cache-mode: none
+          credential-resolver: 'true'
       - name: Mint read-only release policy and qualification token
         uses: $/.github/actions/review-app-token
         id: policy-token
@@ -203,7 +186,6 @@ jobs:
             administration: read
             checks: read
             contents: read
-            issues: read
             members: read
             pull-requests: read
       - name: Recheck authority and move stable by verified digest before changing Latest
@@ -211,7 +193,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FINITE_DAKOTA_ATTESTATION_TOKEN: ${{ github.token }}
           FINITE_DAKOTA_SETTINGS_TOKEN: ${{ steps.policy-token.outputs.token }}
-          SCANNED_AT: ${{ needs.inspect.outputs.scanned_at }}
+          INSPECTION_EXPIRES_AT: ${{ needs.inspect.outputs.expires_at }}
           RELEASE_TAG: ${{ needs.inspect.outputs.tag }}
           RELEASE_ID: ${{ needs.inspect.outputs.release_id }}
         run: nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_delivery.py activate
@@ -236,16 +218,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: $/.github/actions/setup-nix
-        with:
-          cache-mode: none
       - name: Dispatch stable publication for the authenticated RC
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.inspect.outputs.tag }}
           RELEASE_ID: ${{ needs.inspect.outputs.release_id }}
-        run: |
-          nix develop --file lib/ci-tools.nix release --command python3 scripts/ci/dakota_delivery.py promote
+          INSPECTION_EXPIRES_AT: ${{ needs.inspect.outputs.expires_at }}
+          RC_AUDIT: ${{ needs.inspect.outputs.rc_audit }}
+        run: python3 scripts/ci/dakota_delivery.py promote
 
   propose:
     if: >-
@@ -266,7 +246,7 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
         with:
-          cache-mode: none
+          credential-resolver: 'true'
       - uses: $/.github/actions/review-app-token
         id: review-token
         with:
@@ -290,7 +270,7 @@ jobs:
   revoke:
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' &&
-      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'revoke'))
+      github.ref_protected && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'revoke'))
     name: Withdraw the approved exact Finite release
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -307,7 +287,7 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix
         with:
-          cache-mode: none
+          credential-resolver: 'true'
       - uses: $/.github/actions/review-app-token
         id: review-token
         with:

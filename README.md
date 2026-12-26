@@ -6,10 +6,10 @@ supplies a pinned Home Manager configuration for each account.
 
 ## Install Finite
 
-**The cutover requires a fresh ISO on a blank disk.** Back up your data
-and verify that you can restore it before you
-start. Moving from Vintage, Native, Dev or an earlier GNOME pilot requires a clean
-installation. The GitHub **Latest** badge can point to a legacy image.
+**Install Finite from the verified stable ISO on a blank disk.** Back up
+your data and verify that you can restore it before you start. Moving from
+Vintage, Native, Dev or an earlier GNOME pilot requires a clean installation.
+The GitHub **Latest** badge can point to a legacy image.
 
 1. From a trusted checkout of `main`, run
    `python3 scripts/ci/dakota_verify_download.py --channel stable`.

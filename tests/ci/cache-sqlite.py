@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -98,58 +99,74 @@ class Configuration(unittest.TestCase):
                     with self.assertRaises(ValueError): helper.verify()
                     self.assertEqual(stdout.getvalue(), '')
 
-    def test_restore_precedes_resolver_realization_and_secret_mapping(self):
+    def test_restore_precedes_resolver_realization(self):
         steps = yaml.safe_load((ROOT / '.github/actions/setup-nix/action.yml').read_text())['runs']['steps']
         def index(name):
             return next(i for i, step in enumerate(steps) if step['name'] == name)
-        validate = index('Validate public CI options before cache selection')
         timeout = index('Check Nix store schema and bound SQLite CLI waits')
         store = index('Restore Nix checks snapshot')
         sources = index('Restore Nix source downloads only')
         resolver = index('Prepare pinned scoped SecretSpec resolver')
-        canonical = index('Resolve declared CI options with SecretSpec')
-        mapper = index('Map declared GitHub Actions secrets')
-        self.assertLess(validate, timeout)
         self.assertLess(timeout, store)
         self.assertLess(timeout, sources)
         self.assertLess(max(store, sources), resolver)
-        self.assertLess(resolver, canonical)
-        self.assertLess(canonical, mapper)
-        self.assertEqual(steps[validate]['run'], 'python3 scripts/ci/ci-options.py --github-env')
+        self.assertEqual(steps[resolver]['if'], "inputs.credential-resolver == 'true'")
         self.assertEqual(steps[timeout]['id'], 'snapshot')
         # No build/realization before restoration: source cache can now help the
         # resolver, and no recent resolver daemon write races the checkpoint.
         self.assertFalse(any('nix build' in step.get('run', '') for step in steps[:store]))
 
-    def test_explicit_cache_modes_and_schema_fallback(self):
-        action = yaml.safe_load((ROOT / '.github/actions/setup-nix/action.yml').read_text())
-        steps = action['runs']['steps']
-        self.assertTrue(action['inputs']['cache-mode']['required'])
-        self.assertEqual(steps[0]['env'], {'NIX_CACHE_MODE': '${{ inputs.cache-mode }}'})
-        conditions = {step['id']: step['if'] for step in steps if 'id' in step and 'if' in step}
-        self.assertEqual(conditions['snapshot'], "inputs.cache-mode == 'checks'")
-        self.assertEqual(conditions['store-cache'], "steps.snapshot.outputs.compatible == 'true'")
-        self.assertEqual(conditions['source-cache'],
-                         "inputs.cache-mode == 'sources' || steps.snapshot.outputs.compatible == 'false'")
-        for mode in ('', 'baseline', 'checks', 'none', 'sources', 'checks\nOTHER=value'):
-            with self.subTest(mode=mode):
-                # The Nix builder supplies Bash on PATH, outside /bin and /usr/bin.
-                result = subprocess.run(['bash', '-eu', '-c', steps[0]['run']],
-                                        env={'PATH': os.environ['PATH'], 'NIX_CACHE_MODE': mode},
-                                        capture_output=True)
-                self.assertEqual(result.returncode, 0 if mode in ('checks', 'none', 'sources') else 2)
 
-    def test_all_callers_choose_cache_and_only_source_checks_request_store(self):
-        snapshots = []
+class SetupCache(unittest.TestCase):
+    def setUp(self):
+        self.action = yaml.safe_load((ROOT / '.github/actions/setup-nix/action.yml').read_text())
+        self.steps = {s['id']: s for s in self.action['runs']['steps'] if 'id' in s}
+
+    def evaluate(self, expression, mode, **github):
+        expression = expression.removeprefix('${{').removesuffix('}}').strip()
+        expression = expression.replace('inputs.cache-mode', 'inputs.cache_mode')
+        expression = expression.replace('&&', ' and ').replace('||', ' or ')
+        return bool(eval(expression, {'__builtins__': {}}, {
+            'inputs': SimpleNamespace(cache_mode=mode), 'github': SimpleNamespace(**github)}))
+
+    def test_only_checks_probe_the_schema_and_fall_back_to_source_downloads(self):
+        self.assertEqual(self.action['inputs']['cache-mode']['default'], 'none')
+        for mode in ('checks', 'sources', 'none', 'unknown'):
+            requested = mode == 'checks'
+            self.assertEqual(self.evaluate(self.steps['snapshot']['if'], mode), requested)
+            for compatible in ('true', 'false') if requested else ('',):
+                for key, expected in (('store-cache', compatible == 'true'),
+                                      ('source-cache', mode == 'sources' or compatible == 'false')):
+                    with self.subTest(mode=mode, restore=key, compatible=compatible):
+                        condition = self.steps[key]['if'].replace('steps.snapshot.outputs.compatible', repr(compatible))
+                        self.assertEqual(self.evaluate(condition, mode), expected)
+
+    def test_validate_all_callers_and_limit_shared_cache_writes_to_trusted_checks(self):
+        readers = []
         for path in (ROOT / '.github/workflows').glob('*.yml'):
-            for name, job in yaml.safe_load(path.read_text())['jobs'].items():
+            for job_id, job in yaml.safe_load(path.read_text())['jobs'].items():
                 for step in job.get('steps', []):
-                    if step.get('uses') == '$/.github/actions/setup-nix':
-                        mode = step['with']['cache-mode']
-                        self.assertIn(mode, ('checks', 'sources', 'none'))
-                        if mode == 'checks':
-                            snapshots.append((path.name, name))
-        self.assertEqual(snapshots, [('build.yml', 'checks')])
+                    if step.get('uses') != '$/.github/actions/setup-nix':
+                        continue
+                    inputs = step.get('with', {})
+                    self.assertFalse(set(inputs) - self.action['inputs'].keys(), (path.name, job_id))
+                    self.assertIn(inputs.get('credential-resolver', 'false'), ('true', 'false'))
+                    self.assertIn(inputs.get('resource-mode', 'runner'), ('runner', 'native-qualification'))
+                    mode = inputs.get('cache-mode', 'none')
+                    self.assertIn(mode, ('checks', 'sources', 'none'))
+                    if mode != 'none':
+                        readers.append((path.name, job_id, mode))
+        self.assertCountEqual(readers, [('build.yml', 'checks', 'checks'),
+                                        ('cache-maintenance.yml', 'publish', 'sources')])
+        save = self.steps['store-cache']['with']['save']
+        self.assertEqual(self.steps['source-cache']['with']['save'], save)
+        for mode in ('checks', 'sources', 'none', 'unknown'):
+            for ref in ('refs/heads/main', 'refs/pull/1/merge'):
+                for event in ('push', 'schedule', 'workflow_dispatch', 'pull_request', 'merge_group'):
+                    for repository in ('closure-labs/finite', 'other/finite'):
+                        expected = (mode == 'checks' and ref == 'refs/heads/main' and repository == 'closure-labs/finite'
+                                    and event in ('push', 'workflow_dispatch'))
+                        self.assertEqual(self.evaluate(save, mode, ref=ref, event_name=event, repository=repository), expected)
 
 
 @unittest.skipUnless(CLI, 'The Nix contract check supplies sqlite3')

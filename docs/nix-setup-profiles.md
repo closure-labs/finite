@@ -1,13 +1,20 @@
-# Nix cache selection
+# Nix setup and cache selection
 
-Every call to `setup-nix` declares one `cache-mode`. The action rejects
-unknown or missing values before installation.
+The [shared setup action](../.github/actions/setup-nix/action.yml) sizes Nix
+for the runner, verifies its settings and configures the public substituters.
+Only two callers request an Actions cache.
 
-| Mode | Caller | Restored data |
-| --- | --- | --- |
-| `checks` | Build Finite runtime checks | Bounded store snapshot, falling back to sources on schema mismatch |
-| `sources` | Cache maintenance | Source downloads only |
-| `none` | Other jobs | No GitHub Actions cache |
+| Cache mode | Caller | Restores | Saves |
+| --- | --- | --- | --- |
+| `none` (default) | Controllers, builders and clean verification jobs | Nothing | Never |
+| `checks` | Build Finite aggregate | Store snapshot, or downloads alone if SQLite schemas differ | Successful canonical main pushes and manual main builds |
+| `sources` | Optional Cachix writer | Source downloads only | Never |
 
-Only trusted main pushes, schedules and manual runs can save caches.
-Resource limits are selected independently with `resource-mode`.
+The cache selection also controls the aggregate's setup observations.
+The [cache tests](../tests/ci/cache-sqlite.py) validate inputs across every
+workflow and check both the fallback and writer conditions.
+
+Use `resource-mode: native-qualification` for the tighter builder budget.
+Jobs that mint App tokens request `credential-resolver: 'true'` so setup
+prepares the pinned SecretSpec wrapper before a key is supplied. Neither
+option grants cache write access.

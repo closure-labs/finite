@@ -15,6 +15,21 @@ in {
   vm-firmware = source [../tests/bluebuild/vm-firmware.sh ../scripts/bluebuild/prepare-vm-firmware.sh];
   dependency-update-contracts = source ([../tests/automation ../scripts/ci/http-get.py] ++ nixInputs);
   dependency-locks = source nixInputs;
-  workflow-lint = source [../.github ../sources/cosign-runtime.json ../lib/bluebuild-checks.nix ../scripts/ci/lint-workflows.py ../tests/ci/workflow-lint.py ../tests/ci/cosign-download.py ../scripts/ci/impact.py ../scripts/ci/image_identity.py ../scripts/ci/vm-selection.py ../files/scripts ../files/installer ../files/system/usr/libexec/finite/check-initramfs ../scripts/bluebuild ../scripts/workstation/capture-recovery.sh ../scripts/workstation/backup-local.sh ../scripts/native-installer];
+  secret-scanning = source [
+    ../.github/actions/setup-gitleaks
+    ../.github/security
+    ../.github/workflows/build.yml
+    ../.github/workflows/incoming-secret-scan.yml
+    ../.github/workflows/repository-secret-history.yml
+    ../automation
+    ../lib/bluebuild-checks.nix
+    ../scripts/ci
+    ../scripts/bluebuild
+    ../tests/ci/gitleaks-workflow.py
+    ../tests/ci/history-scan-summary.py
+    ../tests/ci/history-finding-ids.py
+    ../tests/ci/history-identifiers.py
+  ];
+  workflow-lint = source [../.github ../sources/cosign-runtime.json ../lib/bluebuild-checks.nix ../scripts/ci/lint-workflows.py ../scripts/ci/prepare-cache-uploader.sh ../tests/ci/workflow-lint.py ../tests/ci/cosign-download.py ../files/scripts ../files/installer ../files/system/usr/libexec/finite/check-initramfs ../scripts/bluebuild ../scripts/workstation/capture-recovery.sh ../scripts/workstation/backup-local.sh ../scripts/native-installer];
   repository-security = source [../automation/github ../tests/automation/repository-security.sh ../tests/fixtures/repository-security ../scripts/ci/repository-security-audit.py];
 }

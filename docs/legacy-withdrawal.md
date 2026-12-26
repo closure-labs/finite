@@ -41,9 +41,9 @@ because they can include unpublished release metadata.
 
 Require independent evidence before requesting any action.
 
-1. Authenticate the immutable Finite release candidate and verify that an
-   authorized hardware tester passed the exact ISO and manifest. Confirm
-   there is no later failed test or withdrawal.
+1. Authenticate the immutable Finite release candidate. Verify the successful
+   protected public inspection and its inventory for the exact RC release
+   ID, ISO and signed manifest. Check for a subsequent withdrawal.
 2. Verify the immutable stable release has the same attested ISO, manifest
    and qualification. Check GitHub Latest by ID and tag and independently
    authenticate the public `ghcr.io/closure-labs/finite:stable` digest.
