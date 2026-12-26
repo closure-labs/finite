@@ -105,14 +105,6 @@ class PolicyReader:
     def api(self, endpoint):
         return get_json(f'repos/{REPOSITORY}/{endpoint}', environment=self.env)
 
-    def protected_tip(self):
-        branch = self.api('branches/main')
-        sha = branch.get('commit', {}).get('sha')
-        if (branch.get('name') != 'main' or branch.get('protected') is not True
-                or not isinstance(sha, str) or not SHA.fullmatch(sha)):
-            raise ValueError('Cannot confirm the protected main revision')
-        return sha
-
 
 def require_immutable_releases(reader):
     settings = reader.api('immutable-releases')
@@ -257,7 +249,7 @@ def promotion_authority(client, reader, publication, *, activating=False):
 def recheck_draft(publication, revision, token):
     """Bind the attested draft to fresh merge, producer and signed-origin evidence."""
     import dakota_native_origin as origin
-    from dakota_release_candidate import require, verify_producer
+    from dakota_release_candidate import protected_tip, require, verify_producer
 
     ids = publication['producerRun'], publication['producerAttempt'], publication['qualificationPr']
     inputs = ('QUALIFICATION_RUN', 'QUALIFICATION_ATTEMPT', 'QUALIFICATION_PR')
@@ -266,7 +258,7 @@ def recheck_draft(publication, revision, token):
             'Attested Dakota draft differs from the protected dispatch')
     with tempfile.TemporaryDirectory(prefix='finite-gnome-prepublish-') as directory:
         reader = PolicyReader(token, directory)
-        tip = reader.protected_tip()
+        tip = protected_tip(reader)
         # Use the same checks as staging without downloading the ISO again.
         producer, pins, _, pilot, evidence, image = verify_producer(reader, *ids, revision)
         pin = pins['dakota.json']
@@ -285,7 +277,7 @@ def recheck_draft(publication, revision, token):
         client.environment = reader.env.copy()
         promotion_authority(client, reader, publication)
         require_immutable_releases(reader)
-        require(reader.protected_tip() == tip, 'Protected main moved during the final Dakota check; retry the draft')
+        require(protected_tip(reader) == tip, 'Protected main moved during the final Dakota check. Retry the draft.')
         security.require_fresh_decision(os.environ['SCAN_EXPIRES_AT'])
 
 

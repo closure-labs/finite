@@ -23,7 +23,7 @@ PIN = {'nativeImage': delivery.transport.FINITE_IMAGE, 'digest': 'sha256:' + 'a'
 CURRENT = dict(schema=3, channel='stable', tag=TAG, releaseId=33, producerRun=511,
                producerAttempt=1, qualificationPr=30, qualificationMerge=REVISION, baseManifest=PIN['nativeDigest'])
 PULL = dict(number=30, merge_commit_sha=REVISION, merged=True, merged_at='2026-12-24T01:11:00Z')
-FIRST = dict(CURRENT, tag=RC, channel='rc', releaseId=32)
+FIRST = dict(CURRENT, tag=RC, channel='rc', releaseId=32, publisherRevision=REVISION, sourceRevision='a' * 40)
 
 
 def workflow(name):
@@ -89,17 +89,43 @@ class Delivery(unittest.TestCase):
             self.assertEqual(plan.call_args.args[1:], (REVISION, 30))
             self.assertEqual(dispatch.call_args.args[1:], ('dakota-native-origin.yml', IDS, RC))
 
-    def test_audited_rc_selects_the_same_producer_once(self):
-        self.latest.side_effect = [None, (1, RC, 32), (2, TAG, 33)]
+    def test_superseded_rc_cannot_request_publication_or_reinspection(self):
+        self.latest.side_effect = [(2, TAG, 33)]
         self.previous.return_value = FIRST
-        self.assertEqual(delivery.promote(self.client, RC, 32), (IDS, TAG))
         with self.assertRaises(ValueError):
-            delivery.promote(self.client, RC, 32)
+            delivery.promote(self.client, RC, 32, REVISION)
         self.latest.side_effect = [None, (1, RC, 33)]
         with self.assertRaisesRegex(ValueError, 'Superseded'):
-            delivery.promote(self.client, RC, 32)
+            delivery.promote(self.client, RC, 32, REVISION)
         with self.assertRaises(ValueError):
-            delivery.promote(self.client, TAG, 33)
+            delivery.promote(self.client, TAG, 33, REVISION)
+        self.client.api.assert_not_called()
+
+    def test_changed_main_reinspects_once_only_for_unchanged_qualification_inputs(self):
+        self.latest.side_effect = lambda _, channel, **kwargs: (1, RC, 32) if channel == 'rc' else None
+        self.previous.return_value = FIRST
+        live = 'e' * 40
+        inputs = {'sources/dakota.json': ('100644', 'c' * 40)}
+        with (patch.object(delivery.candidate, 'protected_tip', return_value=live),
+              patch.object(delivery.candidate, 'checkout_tree', return_value=inputs) as tree):
+            delivery.promote(self.client, RC, 32, REVISION)
+            self.assertEqual([call.args[0] for call in self.client.api.call_args_list[:2]],
+                             ['git/commits/' + FIRST['sourceRevision'], 'git/commits/' + live])
+            self.client.api.assert_called_with('actions/workflows/dakota-iso-reconciliation.yml/dispatches',
+                'POST', {'ref': 'main', 'inputs': {'operation': 'promote', 'release_tag': RC}})
+            deadline = datetime.now(timezone.utc) + timedelta(hours=1)
+            with patch.dict(os.environ, RC_AUDIT='791:1', INSPECTION_EXPIRES_AT=deadline.isoformat()):
+                delivery.promote(self.client, RC, 32, live)
+            self.client.api.assert_called_with('actions/workflows/dakota-iso-reconciliation.yml/dispatches',
+                'POST', {'ref': 'main', 'inputs': {**delivery.inputs(IDS, TAG), 'operation': 'publish', 'rc_audit': '791:1'}})
+            self.client.reset_mock()
+            with self.assertRaisesRegex(ValueError, 'moved again'):
+                delivery.promote(self.client, RC, 32, 'b' * 40)
+            for revision in (REVISION, live):
+                tree.side_effect = [inputs, {**inputs, delivery.candidate.WORKFLOW: ('100644', 'f' * 40)}]
+                with self.assertRaisesRegex(ValueError, 'new qualification PR'):
+                    delivery.promote(self.client, RC, 32, revision)
+            self.assertTrue(all(len(call.args) == 1 for call in self.client.api.call_args_list))
 
     def test_promotion_dispatches_only_with_fresh_exact_inspection(self):
         self.latest.side_effect = lambda _, channel, **kwargs: (1, RC, 32) if channel == 'rc' else None
@@ -108,7 +134,8 @@ class Delivery(unittest.TestCase):
         with (patch.dict(os.environ, RELEASE_TAG=RC, RELEASE_ID='32', RC_AUDIT='772:2',
                          INSPECTION_EXPIRES_AT=deadline.isoformat()),
               patch.object(delivery, 'GitHubClient', return_value=self.client),
-              patch.object(delivery.attestation, 'protected_dispatch') as protected,
+              patch.object(delivery.attestation, 'protected_dispatch', return_value=REVISION) as protected,
+              patch.object(delivery.candidate, 'protected_tip', return_value=REVISION),
               patch.object(sys, 'argv', ['delivery', 'promote'])):
             for invalid in (dict(RC_AUDIT=''), dict(RC_AUDIT='772:0'), dict(RC_AUDIT='772:2:3'),
                             dict(INSPECTION_EXPIRES_AT='2020-12-31T23:59:59Z'), dict(RELEASE_ID='42')):
