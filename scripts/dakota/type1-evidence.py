@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -84,9 +85,14 @@ def verify(archive, receipt, certificate, scratch, variant, *, retain_camera_roo
             raise ValueError("Unexpected Dakota bootable-root digest")
         shutil.rmtree(work / "repo")
 
-        subprocess.run(["umoci", "unpack", "--rootless", "--image", f"{work / 'oci'}:candidate",
-                        work / "bundle"], check=True)
+        # Only the filesystem is consumed. Repacking and runtime bundle
+        # metadata are unnecessary for the boot inputs and camera checks.
+        started = time.monotonic()
         rootfs = work / "bundle/rootfs"
+        rootfs.parent.mkdir(mode=0o700)
+        subprocess.run(["umoci", "raw", "unpack", "--rootless", "--image", f"{work / 'oci'}:candidate",
+                        rootfs], check=True)
+        print(f"Finite Type 1 timing {variant}-unpack {time.monotonic() - started:.3f}s", flush=True)
         kernel, initrd, loader, fwupd, der = boot_inputs(rootfs)
         check_fwupd_shim(rootfs)
         branding.check_root(rootfs, selected)

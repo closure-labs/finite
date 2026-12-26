@@ -401,6 +401,29 @@ check_home_unit() {
   step=$label
 }
 
+# Diagnostics only. Restrict the journal to this login's unit and process
+# lifetime. Report offsets of observed messages, never paths or journal text.
+# The service can fetch and build concurrently. Missing events map to -1.
+login_metrics() {
+  local start=$1 unit=$2 end
+  end=$(session systemctl --user show -P ExecMainExitTimestampMonotonic "$unit") || return 1
+  [[ $start =~ ^[1-9][0-9]{0,14}$ && $end =~ ^[1-9][0-9]{0,14}$ && $end -ge $start ]] || return 1
+  timeout 10 journalctl --boot --quiet --no-pager --lines=20000 --output=json --output-fields=MESSAGE \
+    "_UID=$uid" "_SYSTEMD_USER_UNIT=$unit" _TRANSPORT=stdout |
+    jq -nr --argjson start "$start" --argjson end "$end" '
+      def ms: (. - $start) / 1000 | floor;
+      reduce inputs as $row ({copies:0, builds:0, lastCopy:-1, lastBuild:-1, activation:-1};
+        ($row.MESSAGE // "") as $msg |
+        ($row.__MONOTONIC_TIMESTAMP | tonumber) as $t |
+        if $t < $start or $t > $end or ($msg | type) != "string" then .
+        elif ($msg | startswith("copying path ")) then .copies += 1 | .lastCopy = ($t | ms)
+        elif ($msg | startswith("building ") and contains(".drv")) then .builds += 1 | .lastBuild = ($t | ms)
+        elif .activation == -1 and ($msg | startswith("Starting Home Manager activation") or startswith("Activating "))
+          then .activation = ($t | ms)
+        else . end)
+      | [($end | ms), .copies, .builds, .lastCopy, .lastBuild, .activation] | join(" ")'
+}
+
 # Check the installed bytes against the daemon registrations. Local outputs
 # may be unsigned. --no-trust scopes this read-only check to content and
 # leaves the daemon's signature requirements for substitutions intact.
@@ -592,6 +615,9 @@ if [[ $phase == begin || $phase == desktop ]]; then
   if [[ $phase == desktop ]]; then
     step=activation-pending
     session /usr/bin/test ! -e "$home/.config/home-manager/.finite-activation-pending"
+    if metrics=$(login_metrics "$started" "$unit" 2>/dev/null); then
+      printf '\nFINITE_DAKOTA_LOGIN_MS %s\n' "$metrics" >&2
+    fi
   else
     step=activation-missing-pending
     session /usr/bin/test -f "$home/.config/home-manager/.finite-activation-pending"
@@ -642,7 +668,9 @@ receipt=$(jq -cn --arg revision "$revision" --argjson activated "$activated" \
 if [[ $phase == desktop ]]; then
   printf '\nFINITE_DAKOTA_BOOT_STAGE apparmor-compatibility-verified\n' >&2
   step='home-closure'
+  printf '\nFINITE_DAKOTA_BOOT_STAGE foundation-closure-started\n' >&2
   emit_home_closure "$home" /dev/virtio-ports/org.finite.qualification
+  printf '\nFINITE_DAKOTA_BOOT_STAGE foundation-closure-finished\n' >&2
   step=apparmor-audit
   check_apparmor_audit
   jq -cn --arg boot "$(< /proc/sys/kernel/random/boot_id)" --arg provider "$provider" --argjson foundation "$receipt" \

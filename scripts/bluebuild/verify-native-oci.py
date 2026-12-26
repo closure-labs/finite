@@ -136,12 +136,18 @@ def verify(args):
     # a bad archive. Insecure build storage does not relax installed fs-verity.
     with tempfile.TemporaryDirectory(prefix='finite-native-import-', dir=getattr(args, 'temporary_root', None)) as directory:
         work = Path(directory)
-        layout = oci.extract_layout(archive, work / 'oci')
-        imported = import_root(bootc, layout, work / 'repo', lock if container else None)
+        with dakota.timing('verification-layout'):
+            layout = oci.extract_layout(archive, work / 'oci')
+        with dakota.timing('verification-import'):
+            imported = import_root(bootc, layout, work / 'repo', lock if container else None)
         shutil.rmtree(work / 'repo')
         # Unpack separately from the importer. Neither this tree's ownership
         # nor Docker's mounted metadata is used to compute the authenticated root.
-        run(['umoci', 'unpack', '--rootless', '--image', f'{work / "oci"}:candidate', work / 'bundle'])
+        if profile == dakota.PROFILE and validation_only and getattr(args, 'rootfs_only', False):
+            with dakota.timing('verification-unpack'):
+                dakota.unpack_validation_root(work)
+        else:
+            run(['umoci', 'unpack', '--rootless', '--image', f'{work / "oci"}:candidate', work / 'bundle'])
         rootfs = work / 'bundle/rootfs'
         uki_dir = rootfs / 'boot/EFI/Linux'
         ukis = sorted(uki_dir.glob('*.efi'))
@@ -149,6 +155,8 @@ def verify(args):
             raise ValueError('Completed image has no independent UKI directory')
         if profile == dakota.PROFILE:
             dakota.check_boot_files(rootfs, lock, work, sealed=True)
+            if getattr(args, 'qa_image', None):
+                dakota.check_update_marker(rootfs, args.revision if args.qa_image == 'update' else None)
             if ukis != [uki_dir / (lock['kernelRelease'] + '.efi')]:
                 raise ValueError('Dakota final image must contain exactly its pinned Type 2 UKI')
         verified = []

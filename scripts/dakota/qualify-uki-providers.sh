@@ -23,28 +23,50 @@ fi
 umask 077
 key=$work/$1-key.pem
 cert=$work/$1-cert.pem
-# Drain the Home Manager export on a foreground failure as well.
+# Drain the Home Manager export or bootstrap worker on a foreground failure.
 trap 'wait; rm -f -- "$key"' EXIT
 "$tools/bin/openssl" req -x509 -newkey rsa:2048 -noenc -sha256 -days 2 \
     -subj '/CN=Disposable Dakota provider test/' -keyout "$key" -out "$cert"
 seal() {
-    local name=$1
+    local name=$1 source=$1
+    local -a role=()
+    if [[ $name != installer ]]; then
+        source=base
+        role=(--dakota-qa-image "$name")
+    fi
     "$tools/bin/python3" scripts/bluebuild/seal-native.py --profile finite-dakota-foundation \
         --revision "$GITHUB_SHA" --epoch "$(git show -s --format=%ct HEAD)" --tools "$tools" \
-        --source "$work/$name.oci.tar" --work "$work/$name-seal" --output "$work/$name-sealed.oci.tar" \
+        --source "$work/$source.oci.tar" --work "$work/$name-seal" --output "$work/$name-sealed.oci.tar" "${role[@]}" \
         --dakota-importer-container --validation-only --validation-key "$key" --validation-certificate "$cert"
     jq -e --arg rev "$GITHUB_SHA" '
         .sourceRevision == $rev and .validationOnly == true and
         .integrity.validationOnly == true and .integrity.strictVerity == true
     ' "$work/$name-seal/sealed.json"
-    rm -- "$work/$name.oci.tar"
+}
+bootstrap=()
+seal_with_bootstrap() {
+    local worker='' free_kib available_kib
+    # The installer filesystem uses only the pinned upstream. Leave room
+    # for the imports plus the 28 GiB sparse disk and the outer memory guard.
+    free_kib=$(df -Pk "$work" | awk 'END {print $4}')
+    available_kib=$(awk '$1 == "MemAvailable:" {print $2}' /proc/meminfo)
+    if (( free_kib >= 64*1024*1024 && available_kib >= 6*1024*1024 )); then
+        python3 scripts/dakota/qualify-uki-vm.py bootstrap --work-dir "$work/bootstrap" &
+        worker=$!
+        bootstrap=(--bootstrap-dir "$work/bootstrap")
+    else
+        echo 'Preparing the installer disk serially due to limited host resources'
+    fi
+    seal "$1"
+    rm -- "$key"
+    if [[ -n $worker ]]; then wait "$worker"; fi
 }
 run_vm() {
     local name=$1
     shift
     python3 scripts/dakota/qualify-uki-vm.py \
         --archive "$work/$name-sealed.oci.tar" --receipt "$work/$name-seal/sealed.json" \
-        --certificate "$cert" --vm-tools "$vm_tools" --work-dir "$work/$name-vm" "$@"
+        --certificate "$cert" --vm-tools "$vm_tools" --work-dir "$work/$name-vm" "${bootstrap[@]}" "$@"
 }
 
 if [[ $1 == installer ]]; then
@@ -52,7 +74,8 @@ if [[ $1 == installer ]]; then
     mkdir -m 0755 "$work/installer-kit"
     bash scripts/dakota/community-payload.sh "$work/installer-kit" --installer-only
     bash experiments/dakota-foundation/build-uki-root.sh "$work/installer.oci.tar" --community-installer
-    seal installer
+    seal_with_bootstrap installer
+    rm -- "$work/installer.oci.tar"
     run_vm installer --installer-trial "$work/installer-kit"
     rm -- "$work/installer-sealed.oci.tar"
     exit 0
@@ -79,15 +102,16 @@ home_pid=$!
 bash experiments/dakota-foundation/build-uki-root.sh "$work/base.oci.tar"
 wait "$home_pid"
 seal base
-# Add a harmless, image-owned marker so the second sealed root really differs
-# even when no new Dakota release is available.
-mkdir "$work/update"
-printf 'FROM localhost/finite-dakota-foundation-uki-root:%s\nCOPY marker /usr/share/finite/qa-update\n' \
-    "$GITHUB_SHA" > "$work/update/Containerfile"
-printf '%s\n' "$GITHUB_SHA" > "$work/update/marker"
-podman build --pull=never --network=none -t localhost/finite-uki-qa-update "$work/update"
-podman save --format oci-archive --output "$work/update.oci.tar" localhost/finite-uki-qa-update
-seal update
+# Both seals independently verify the same unsigned source. Only the
+# successor carries the marker in its authenticated kernel relocation layer.
+seal_with_bootstrap update
+jq -e --slurpfile base "$work/base-seal/sealed.json" '
+    .sourceArchiveSha256 == $base[0].sourceArchiveSha256 and
+    .certificateDerSha256 == $base[0].certificateDerSha256 and
+    .bootableRootDigest != $base[0].bootableRootDigest
+' "$work/update-seal/sealed.json"
+rm -- "$work/base.oci.tar"
+export FINITE_UKI_QA_REVISION=$GITHUB_SHA
 run_vm base --update-archive "$work/update-sealed.oci.tar" --update-receipt "$work/update-seal/sealed.json" \
     --provider "$provider" --provisioning-kit "$kit" --provider-roundtrip
 

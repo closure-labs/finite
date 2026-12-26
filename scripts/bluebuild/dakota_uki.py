@@ -1,9 +1,12 @@
 """Reviewed Dakota boot inputs and the optional isolated upstream importer."""
+from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 
 import native_oci as oci
 
@@ -11,6 +14,37 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/dakota'))
 PROFILE = 'finite-dakota-foundation'
 CERT = 'usr/share/finite/secure-boot/finite-boot.pem'
+UPDATE_MARKER = 'usr/share/finite/qa-update'
+
+
+@contextmanager
+def timing(phase):
+    start = time.monotonic()
+    try:
+        yield
+    finally:
+        print(f'Finite UKI timing {phase} {time.monotonic() - start:.3f}s', flush=True)
+
+
+def unpack_validation_root(work):
+    """Extract into a fresh private directory. No repack metadata is consumed."""
+    bundle = work / 'bundle'
+    bundle.mkdir(mode=0o700)
+    subprocess.run(['umoci', 'raw', 'unpack', '--rootless', '--image', f'{work / "oci"}:candidate',
+                    bundle / 'rootfs'], check=True)
+
+
+def check_update_marker(root, revision=None):
+    """A marker is allowed only in the independently verified QA successor."""
+    path = root / UPDATE_MARKER
+    if path.parent.resolve() != path.parent or not path.parent.is_dir():
+        raise ValueError('Expected a contained Dakota marker directory')
+    if revision is None:
+        if os.path.lexists(path):
+            raise ValueError('Unexpected Dakota update marker in base')
+    elif (not re.fullmatch('[0-9a-f]{40}', revision) or path.is_symlink() or not path.is_file()
+          or path.stat().st_size != 41 or path.read_bytes() != (revision + '\n').encode()):
+        raise ValueError('Missing or changed Dakota update marker')
 
 
 def source_pin(root=ROOT):

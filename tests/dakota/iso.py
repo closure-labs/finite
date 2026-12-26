@@ -12,6 +12,7 @@ import runpy
 import stat
 import subprocess
 import tempfile
+from threading import Event
 import time
 from types import SimpleNamespace
 import unittest
@@ -22,6 +23,92 @@ HARNESS = runpy.run_path(str(ROOT / "scripts/dakota/qualify-dakota-iso.py"))
 INSTALL = runpy.run_path(str(ROOT / "scripts/dakota/qualify-iso-install.py"))
 MOK = runpy.run_path(str(ROOT / "scripts/dakota/dakota-mok-console.py"))
 SHIM_GUID = HARNESS["ISO"]["MOK_GUID"]
+
+
+class StockTimingTests(unittest.TestCase):
+    def test_login_metrics_use_only_unit_lifetime_and_never_forward_messages(self):
+        script = ROOT / "scripts/dakota/qualify-iso-home.sh"
+        command = r"""
+source "$1"
+uid=1000
+session() {
+  [[ "$*" == 'systemctl --user show -P ExecMainExitTimestampMonotonic finite-home-first-login.service' ]] || return 1
+  echo 10000000
+}
+timeout() {
+  [[ "$*" == '10 journalctl --boot --quiet --no-pager --lines=20000 --output=json --output-fields=MESSAGE _UID=1000 _SYSTEMD_USER_UNIT=finite-home-first-login.service _TRANSPORT=stdout' ]] || return 1
+  cat
+}
+login_metrics 1000000 finite-home-first-login.service
+"""
+        rows = [(500000, "copying path before"), (1001000, "copying path /private"),
+                (2000000, "building '/private.drv'..."), (2500000, [10, 20]),
+                (3000555, "copying path /private2"), (4000000, "Starting Home Manager activation"),
+                (5000000, "Activating private"), (12000000, "building 'after.drv'")]
+        for events, expected in ((rows, "9000 2 1 2000 1000 3000\n"), ([], "9000 0 0 -1 -1 -1\n")):
+            stream = "\n".join(json.dumps({"__MONOTONIC_TIMESTAMP": str(t), "MESSAGE": msg}) for t, msg in events)
+            result = subprocess.run(["bash", "-c", command, "qa", script], input=stream, text=True,
+                                    capture_output=True, check=True)
+            self.assertEqual((result.stdout, result.stderr), (expected, ""))
+
+    def test_login_diagnostics_are_numeric_bounded_and_reported_once(self):
+        prefix = b"FINITE_DAKOTA_LOGIN_MS "
+        for invalid in (b"9000 1 0 10 -1 100", b"9000 1 0 10 -1 100 private\n",
+                        b"4200001 0 0 -1 -1 -1\n", b"9000 2 0 9001 -1 -1\n",
+                        b"9000 0 0 -1 50 -1\n", b"9000 20000 1 100 200 300\n"):
+            self.assertIsNone(HARNESS["login_timing"](prefix + invalid))
+        guest_type = HARNESS["InstalledGuest"]
+        guest = guest_type.__new__(guest_type)
+        guest.phase, guest.stages = "desktop", []
+        guest.output = (b"FINITE_DAKOTA_BOOT_STAGE foundation-login-started\nprivate text\n"
+                        b"FINITE_DAKOTA_LOGIN_MS 9000 2 1 2000 1000 3000\r\n"
+                        b"FINITE_DAKOTA_BOOT_STAGE foundation-login-finished\n"
+                        b"FINITE_DAKOTA_BOOT_STAGE foundation-closure-started\n"
+                        b"FINITE_DAKOTA_BOOT_STAGE foundation-closure-finished\n")
+        with contextlib.redirect_stdout(io.StringIO()) as log, patch("time.monotonic", side_effect=[0, 8, 9, 11]):
+            guest.check_failure()
+            guest.check_failure()
+        self.assertNotIn("private", log.getvalue())
+        self.assertEqual(log.getvalue().count("Dakota Foundation timing service_ms=9000 copy_lines=2 build_lines=1 "
+                                              "last_copy_at_ms=2000 last_build_at_ms=1000 activation_at_ms=3000"), 1)
+        self.assertIn("online-login-wait seconds=8.00", log.getvalue())
+        self.assertIn("home-closure seconds=2.00", log.getvalue())
+
+    def test_update_media_overlaps_installer_and_is_joined_on_either_failure(self):
+        overlap = HARNESS["install_with_update"]
+        for failure in (None, "installer", "media", "both"):
+            started, installing, finished = Event(), Event(), Event()
+
+            def media(archive, receipt, work):
+                self.assertEqual((archive, receipt, work), ("archive", "receipt", "work"))
+                started.set()
+                self.assertTrue(installing.wait(5))
+                finished.set()
+                if failure in ("media", "both"):
+                    raise ValueError("media")
+                return ["read-only disk"]
+
+            def install():
+                self.assertTrue(started.wait(5))
+                installing.set()
+                if failure in ("installer", "both"):
+                    raise ValueError("installer")
+                return "private"
+
+            with self.subTest(failure=failure), patch.dict(overlap.__globals__, media=media), \
+                    contextlib.redirect_stdout(io.StringIO()) as log:
+                if failure == "both":
+                    with self.assertRaisesRegex(ValueError, "media") as error:
+                        overlap(install, "archive", "receipt", "work")
+                    self.assertEqual(str(error.exception.__context__), "installer")
+                elif failure:
+                    with self.assertRaisesRegex(ValueError, failure):
+                        overlap(install, "archive", "receipt", "work")
+                else:
+                    self.assertEqual(overlap(install, "archive", "receipt", "work"), ("private", ["read-only disk"]))
+                self.assertTrue(finished.is_set())
+                self.assertIn("timing installer seconds=", log.getvalue())
+                self.assertNotIn("private", log.getvalue())
 
 
 class DakotaMokConsoleTests(unittest.TestCase):

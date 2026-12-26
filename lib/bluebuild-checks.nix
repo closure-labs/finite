@@ -155,6 +155,7 @@ in {
     python3 tests/ci/dakota-release-attestation.py
     python3 tests/dakota/package-qualification.py
     python3 tests/dakota/uki-providers.py
+    python3 tests/dakota/uki-bootstrap.py
     bash tests/dakota/provider-switch.sh
     bash tests/dakota/provider-storage.sh
     bash tests/dakota/community-payload.sh
