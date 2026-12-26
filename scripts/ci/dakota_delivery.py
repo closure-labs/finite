@@ -119,11 +119,27 @@ def inspect(client, tag, release_id, temp):
     return note, result['expiresAt']
 
 
-def promote(client, tag, release_id):
+def promote(client, tag, release_id, revision):
     require(transport.release_channel(tag) == 'rc' and not audit.latest_pilot(client, 'stable', allow_missing=True),
             'Only the first stable release can be promoted from an RC')
     receipt = checked_publication(client, tag, release_id)
-    return producer(receipt), tag.removesuffix('-rc.1')
+    live = candidate.protected_tip(client)
+    if live != receipt['publisherRevision']:
+        # A new inspection can refresh the audit, never the producer inputs.
+        reviewed = candidate.checkout_tree(client, client.api('git/commits/' + receipt['sourceRevision']))
+        require(reviewed and reviewed == candidate.checkout_tree(client, client.api('git/commits/' + live)),
+                'Qualification inputs changed on main. Start a new qualification PR for a new RC.')
+    if live != revision:
+        # Dispatch resolves main at request time. Only the original publisher
+        # may request a replacement inspection, so moving main cannot loop.
+        require(revision == receipt['publisherRevision'],
+                'Main moved again during RC inspection. Retry promotion once main settles.')
+        client.api('actions/workflows/dakota-iso-reconciliation.yml/dispatches', 'POST',
+                   {'ref': 'main', 'inputs': {'operation': 'promote', 'release_tag': tag}})
+        return
+    security.require_fresh_decision(os.environ['INSPECTION_EXPIRES_AT'])
+    dispatch(client, 'dakota-iso-reconciliation.yml', producer(receipt), tag.removesuffix('-rc.1'),
+             rc_audit=os.environ['RC_AUDIT'])
 
 
 def make_latest(client, receipt):
@@ -224,9 +240,7 @@ def main():
                 print(f'expires_at={expires}', file=output)
                 print(f'expiry_epoch={int(datetime.fromisoformat(expires).timestamp())}', file=output)
         elif cmd == 'promote':
-            ids, stable = promote(client, tag, int(os.environ['RELEASE_ID']))
-            security.require_fresh_decision(os.environ['INSPECTION_EXPIRES_AT'])
-            dispatch(client, 'dakota-iso-reconciliation.yml', ids, stable, rc_audit=os.environ['RC_AUDIT'])
+            promote(client, tag, int(os.environ['RELEASE_ID']), revision)
         else:
             with tempfile.TemporaryDirectory() as directory:
                 reader = attestation.PolicyReader(token, directory)

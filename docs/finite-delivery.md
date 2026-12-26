@@ -103,9 +103,14 @@ gh workflow run finite-delivery.yml --ref main -f qualification_pr="$merged_pr"
 ```
 
 If the first public RC still awaits promotion, check for an existing stable
-draft or tag first. Stop on a conflicting reservation. When the RC audit
-has expired or `main` advanced between inspection and dispatch, a new stable
-publisher needs a fresh inspection at its own SHA. Set `verified_rc` to the
+draft or tag first. Stop on a conflicting reservation. If qualification
+inputs changed after the RC was built, open a fresh qualification PR.
+Its new RC supersedes the old one without moving the existing tag.
+
+If an unrelated merge advances `main` during the original RC inspection,
+promotion automatically requests one new inspection on the updated revision.
+If `main` moves again, the audit expires, or the branch changes between
+the final check and dispatch, retry after `main` settles. Set `verified_rc` to the
 exact public RC tag and repeat the audit on protected `main`. The workflow
 supplies the qualification identifiers and `rc_audit` automatically after
 inspection succeeds.

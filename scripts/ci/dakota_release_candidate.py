@@ -184,6 +184,14 @@ def verify_merge_authority(client, merge, merged):
              'successful maintainer authority check for the exact merged commit')
 
 
+def protected_tip(client):
+    protected = client.api('branches/main')
+    current_sha = protected.get('commit', {}).get('sha')
+    require(protected.get('name') == 'main' and protected.get('protected') is True
+            and matches(COMMIT, current_sha), 'Dakota publication requires a protected main revision')
+    return current_sha
+
+
 def verify_merge(client, origin, pull, main_sha):
     merged = stamp(pull.get('merged_at'))
     reviews = client.api(f'pulls/{origin.pull_request}/reviews?per_page=100')
@@ -215,10 +223,7 @@ def verify_merge(client, origin, pull, main_sha):
         job = native_job(jobs, name, merge_run, merge_attempt, origin.merge)
         require(stamp(job['completed_at']) <= merged, 'Dakota merge-group gate completed after the merge')
 
-    protected = client.api('branches/main')
-    current_sha = protected.get('commit', {}).get('sha')
-    require(protected.get('name') == 'main' and protected.get('protected') is True
-            and matches(COMMIT, current_sha), 'Dakota publication requires a protected main revision')
+    current_sha = protected_tip(client)
     if main_sha != current_sha:
         # A failed job can resume on its original workflow SHA even after an
         # unrelated merge. Require that SHA and the same inputs on live main.
