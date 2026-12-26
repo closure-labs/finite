@@ -1,0 +1,83 @@
+--- a/src/libstore/filetransfer.cc
++++ b/src/libstore/filetransfer.cc
+@@ -9,6 +9,7 @@
+ #include "nix/util/logging.hh"
+ #include "nix/util/util.hh"
+ #include "nix/util/socket.hh"
++#include "nix/util/split.hh"
+
+ #include "nix/store/s3-url.hh"
+ #include <optional>
+@@ -51,6 +52,7 @@
+     ProxyAuthRequired = 407,
+     RequestTimeout = 408,
+     Gone = 410,
++    RangeNotSatisfiable = 416,
+     TooManyRequests = 429,
+     NotImplemented = 501,
+     ServiceUnavailable = 503,
+@@ -303,6 +305,10 @@
+          */
+         std::optional<uint32_t> retryAfterMs;
+
++        /** Accept only one unambiguous unsatisfied Content-Range per response. */
++        bool sawContentRange = false;
++        std::optional<curl_off_t> unsatisfiedRangeLength;
++
+         curl_off_t bytesReceived = 0;
+
+         /**
+@@ -534,6 +540,8 @@
+                 acceptRanges = false;
+                 hasContentEncoding = false;
+                 retryAfterMs = std::nullopt;
++                sawContentRange = false;
++                unsatisfiedRangeLength.reset();
+                 bytesReceived = 0;
+                 appendCurrentUrl();
+             } else {
+@@ -562,6 +570,17 @@
+                             result.immutableUrl = match.str(1);
+                         else
+                             debug("got invalid link header '%s'", value);
++                    }
++
++                    else if (name == "content-range") {
++                        auto value = toLower(trim(line.substr(i + 1)));
++                        std::string_view rest = value;
++                        if (!sawContentRange && splitPrefix(rest, "bytes */") && !rest.empty()
++                            && rest.find_first_not_of("0123456789") == rest.npos)
++                            unsatisfiedRangeLength = string2Int<curl_off_t>(rest);
++                        else
++                            unsatisfiedRangeLength.reset();
++                        sawContentRange = true;
+                     }
+
+                     else if (name == "retry-after") {
+@@ -1028,7 +1047,13 @@
+                 httpStatus = std::to_underlying(HttpStatus::NotModified);
+             }
+
+-            bool succeeded = !callbackException && code == CURLE_OK && successfulStatuses.count(httpStatus);
++            // A completed GET can lose the final chunk terminator. A retry at
++            // EOF may return 416. Content-Length only describes the error body.
++            bool resumedAtEnd = request.method == HttpMethod::Get && writtenToSink > 0
++                                && httpStatus == HttpStatus::RangeNotSatisfiable
++                                && unsatisfiedRangeLength == writtenToSink;
++            bool succeeded = !callbackException && code == CURLE_OK
++                             && (resumedAtEnd || successfulStatuses.count(httpStatus));
+
+             /* If this attempt failed, classify the failure following
+                the OpenTelemetry HTTP conventions for `error.type`: the
+@@ -1074,8 +1099,9 @@
+
+             else if (succeeded) {
+                 result.cached = (httpStatus == HttpStatus::NotModified);
+-                curl_off_t dlSize = 0;
+-                curl_easy_getinfo(req, CURLINFO_SIZE_DOWNLOAD_T, &dlSize);
++                curl_off_t dlSize = writtenToSink;
++                if (!resumedAtEnd)
++                    curl_easy_getinfo(req, CURLINFO_SIZE_DOWNLOAD_T, &dlSize);
+                 act().progress(dlSize, dlSize);
+                 done = true;
+                 callback(std::move(result));

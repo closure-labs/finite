@@ -28,7 +28,8 @@ if [[ $# == 4 ]]; then
 fi
 git -C "$repo" diff --quiet HEAD -- experiments/dakota-foundation "${camera_inputs[@]}" \
     scripts/dakota/branding.py scripts/dakota/dakota_apparmor.py files/dakota/apparmor/ files/dakota/branding/ files/system/usr/share/finite/finite-logo.png \
-    .tack/ lib/project-policy.nix sources/{foundation,boot-signing,dakota,dakota-determinate-successor,dakota-community-nix}.json \
+    .tack/ lib/project-policy.nix sources/{foundation,boot-signing,dakota,dakota-community-nix}.json \
+    scripts/dakota/{determinate-runtime.nix,determinate_stable.py} \
     flake.nix flake.lock scripts/dakota/provisioning-payload.nix lib/{native,community}-nix-backport.nix \
     patches/nix/ "$certificate" || {
     echo 'Commit the image inputs before building a revision-labeled UKI root.' >&2
@@ -58,7 +59,12 @@ if [[ ${2:-} == --community-installer ]]; then
     variant=(--build-arg "ROOT_IMAGE=$upstream@$digest" --build-arg NIX_MODE=community-installer)
     tag=localhost/finite-dakota-foundation-uki-root:community-installer-$revision
 else
-    pin=$repo/sources/dakota-determinate-successor.json
+    # Hosted UKI trials reuse the release already authenticated in the offline kit.
+    if [[ -z ${FINITE_DETERMINATE_RELEASE:-} ]]; then
+        python3 -I "$repo/scripts/dakota/determinate_stable.py" "$context"
+        export FINITE_DETERMINATE_RELEASE="$context/stable.json"
+    fi
+    pin=$FINITE_DETERMINATE_RELEASE
     # Evaluate the same patched outputs as the kit without realizing either
     # closure. The clean installer trial has a different, unmodified Nix executable.
     community_pin=$repo/sources/dakota-community-nix.json

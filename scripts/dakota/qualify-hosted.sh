@@ -87,7 +87,7 @@ prepare_archive() {
 	python3 scripts/dakota/native_layer.py --variant "$variant" --archive "$work/vendor.oci.tar" --output "$output"
 	rm -- "$work/vendor.oci.tar"
 }
-# The offline kit depends only on pinned sources. Keep both imports serial
+# The kit resolves stable once and records it for both providers. Keep imports serial
 # and allow at most one other task to share the runner with archive processing.
 bash scripts/dakota/prepare-kit.sh "$work/nix-provisioning" &
 kit_pid=$!

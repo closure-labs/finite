@@ -38,23 +38,23 @@ class Gates(unittest.TestCase):
             results = [*pulls, [{'name': name} for name in ('2.36.9', '2.37.0', '2.40.0-rc1')]]
             with patch.object(nix, 'read', side_effect=results) as read:
                 merged = MERGED in pulls
-                self.assertEqual(nix.upstream_release(True), '2.37.0' if merged else None)
+                self.assertEqual(nix.community_release(), '2.37.0' if merged else None)
                 self.assertEqual(read.call_count, 3 if merged else 2)
 
-    def test_determinate_requires_a_later_stable_release(self):
-        issue = dict(state='closed', closed_at='2026-01-01T01:00:00Z')
-        old = dict(tag_name='v3.25.0', published_at=issue['closed_at'], draft=False, prerelease=False)
-        new = dict(old, tag_name='v3.26.0', published_at='2026-01-02T00:00:00Z')
-        for releases, expected in (([old], None), ([dict(new, prerelease=True)], None), ([old, new], '3.26.0')):
-            with patch.object(nix, 'read', side_effect=[OPEN, MERGED, issue, releases]):
-                self.assertEqual(nix.upstream_release(False), expected)
+    def test_determinate_scheduler_id_never_repins_gnome(self):
+        with (patch.object(nix, 'read') as read, patch.object(nix, 'load') as load,
+              patch.object(nix, 'run') as run, patch('builtins.print') as report):
+            self.assertIsNone(nix.candidate('finite-nix-determinate'))
+            self.assertIn('stable', report.call_args.args[0])
+            read.assert_not_called()
+            load.assert_not_called()
+            run.assert_not_called()
 
     def test_no_build_on_unchanged_release(self):
-        for community, path in ((True, nix.COMMUNITY), (False, nix.DETERMINATE)):
-            with (patch.object(nix, 'upstream_release', return_value=prepare.load(path)['version']),
-                  patch.object(nix, 'run') as run):
-                self.assertIsNone(nix.provider_candidate(community))
-                run.assert_not_called()
+        with (patch.object(nix, 'community_release', return_value=prepare.load(nix.COMMUNITY)['version']),
+              patch.object(nix, 'run') as run):
+            self.assertIsNone(nix.candidate('finite-nix-community'))
+            run.assert_not_called()
 
     def test_no_legacy_update_on_failed_proof(self):
         report = dict(status='not-released', conditions={'behaviourProof': {'ran': True, 'met': False}})
@@ -69,7 +69,7 @@ class Gates(unittest.TestCase):
             fixture = dict(status='pass', version='nix-prefetch-url (Nix) ' + version)
             with patch.object(nix, 'run', side_effect=[json.dumps(fixture), '{}']) as run, patch('builtins.print'):
                 with self.assertRaises(ValueError) if version.endswith('0') else contextlib.nullcontext():
-                    nix.stock_proof(Path('/stock'), '2.36.1', community=True)
+                    nix.stock_proof(Path('/stock'), '2.36.1')
                 self.assertEqual(run.call_count, 1 if version.endswith('0') else 2)
         fixture = dict(status='pass', version='nix-prefetch-url (Determinate Nix 3.25.0) 2.36.1')
         with patch.object(nix, 'run', side_effect=[json.dumps(fixture), '{}']) as run, patch('builtins.print'):
@@ -112,25 +112,17 @@ class Transformations(unittest.TestCase):
             shutil.copyfile(ROOT / path, path)
 
     def test_dakota_transfer_preserves_other_guards(self):
-        for community, file in ((True, nix.COMMUNITY), (False, nix.DETERMINATE)):
-            pin = prepare.load(ROOT / file)
-            if not pin['nativeBackport'] or pin['nativeBackport'].get('transfer') == 'upstream':
-                continue
-            provider = 'community' if community else 'determinate'
-            self.copy('lib/community-nix-backport.nix', 'lib/native-nix-backport.nix',
-                      f'patches/nix/{provider}-required-userns.patch', 'tests/dakota/community-payload.sh',
-                      'scripts/dakota/runtime-payload.sh', 'scripts/dakota/provisioning-payload.nix')
-            module, _ = nix.switch_transfer(community, pin, '9.0.0', 'b' * 40, 'nar', 'a' * 64)
-            self.assertEqual(pin['nativeBackport']['transfer'], 'upstream')
-            text = Path(module).read_text()
-            for guard in ('importLockPatch', 'importPathPatch', 'userNamespacePatch', 'FINITE_DAKOTA_NO_KVM'):
-                self.assertIn(guard, text)
-            if community:
-                self.assertNotIn('completed-resume-416.patch', text)
-            else:
-                self.assertIn('if fromRelease then "" else "patch', text)
-                self.assertIn('completed-resume-416.patch', text)  # Still needed by legacy.
-                self.assertIn('backport.revision', Path('scripts/dakota/provisioning-payload.nix').read_text())
+        pin = prepare.load(ROOT / nix.COMMUNITY)
+        if not pin['nativeBackport'] or pin['nativeBackport'].get('transfer') == 'upstream':
+            return
+        self.copy('lib/community-nix-backport.nix', 'patches/nix/community-required-userns.patch',
+                  'tests/dakota/community-payload.sh')
+        module, _ = nix.switch_transfer(pin, '9.0.0', 'b' * 40, 'nar', 'a' * 64)
+        self.assertEqual(pin['nativeBackport']['transfer'], 'upstream')
+        text = Path(module).read_text()
+        for guard in ('importLockPatch', 'importPathPatch', 'userNamespacePatch', 'FINITE_DAKOTA_NO_KVM'):
+            self.assertIn(guard, text)
+        self.assertNotIn('completed-resume-416.patch', text)
 
     def test_camera_removes_only_the_library_override(self):
         self.copy(*(hardware.CAMERA + file for file in ('ci-libcamera.sh', 'ci-libcamera-check.sh', 'install.sh',

@@ -122,8 +122,28 @@ boot_stage nix-witness-verified
 jq -e --arg provider "$provider" '.provider == $provider' "$control/runtime.json" >/dev/null
 if [[ $provider == community ]]; then
   [[ ! -e /etc/systemd/system/finite-nix-companion.socket && ! -e $control/determinate-nixd ]]
+  [[ ! -e /var/lib/finite-nix/bin/determinate-nixd ]]
 else
   systemctl is-active --quiet finite-nix-companion.socket
+  [[ $(/var/lib/finite-nix/bin/determinate-nixd version) == "Determinate Nix $(jq -er .version "$control/runtime.json")" ]]
+  if [[ $phase == begin ]]; then
+    # Exercise both real socket restarts offline in this disposable guest.
+    # Reuse the authenticated generation, even on the day it was released.
+    (
+      exec 9>/var/lib/finite-nix/.provision.lock
+      flock -n 9
+      umask 022
+      python3 -I - <<'PY'
+import sys
+sys.path.insert(0, '/var/lib/finite-nix/upgrader/scripts/dakota')
+import determinate_activate as transaction
+control = transaction.STATE / 'control'
+transaction.activate(control / 'runtime.json', control / 'determinate-nixd')
+PY
+    ) >&2
+    /var/lib/finite-nix/bin/determinate-nixd rollback >&2
+    nix_as "${accounts[0]}" nix-store --check-validity "$witness" >&2
+  fi
 fi
 systemctl is-active --quiet finite-nix-daemon.service
 cmp "$state/runtime.json" "$control/runtime.json"

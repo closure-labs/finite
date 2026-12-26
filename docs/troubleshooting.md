@@ -93,6 +93,10 @@ These checks assume a pilot ISO with embedded Nix and Foundation.
 Earlier installers require a [clean installation](gnome-transition.md)
 to use the current setup.
 
+If `nix --version` reports Determinate but `sudo determinate-nixd upgrade`
+cannot find the command, follow the [in-place upgrade instructions](dakota-physical-pilot.md#upgrade-determinate-nix-in-place).
+Earlier native installations can add the command without reseeding the store.
+
 ### Check the installed system
 
 The [Finite GNOME installer with Foundation](dakota-physical-pilot.md)

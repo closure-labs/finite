@@ -39,6 +39,8 @@
       ../patches/nix/determinate-rejected-import-lock.patch
       ../patches/nix/community-required-userns.patch
       ../patches/nix/determinate-required-userns.patch
+      ../patches/nix/determinate-required-userns-split.patch
+      ../patches/nix/determinate-completed-resume-416.patch
       ../sources
       ../cosign.pub
       ../VERSION
@@ -155,6 +157,9 @@ in {
     python3 tests/ci/dakota-release-attestation.py
     python3 tests/dakota/package-qualification.py
     python3 tests/dakota/uki-providers.py
+    python3 tests/dakota/determinate-stable.py
+    python3 tests/dakota/determinate-activate.py
+    python3 tests/dakota/determinate-upgrade.py
     bash tests/dakota/provider-switch.sh
     bash tests/dakota/provider-storage.sh
     bash tests/dakota/community-payload.sh

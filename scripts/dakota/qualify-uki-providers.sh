@@ -71,7 +71,8 @@ nix-store --query --requisites "$home" > "$work/requisites"
 mapfile -t paths < "$work/requisites"
 nix-store --export "${paths[@]}" > "$kit/home.export"
 
-bash experiments/dakota-foundation/build-uki-root.sh "$work/base.oci.tar"
+FINITE_DETERMINATE_RELEASE="$kit/determinate-nix.json" \
+    bash experiments/dakota-foundation/build-uki-root.sh "$work/base.oci.tar"
 seal base
 # Add a harmless, image-owned marker so the second sealed root really differs
 # even when no new Dakota release is available.
