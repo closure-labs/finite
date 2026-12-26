@@ -37,10 +37,6 @@ if [[ $1 != prepare ]]; then
 		cp -- "$prepared/iso-update-integrity.json" "$pilot/inputs.json" "$prepared/prepared-inputs.json" "$evidence/"
 		python3 scripts/ci/dakota_provider_evidence.py "$prepared" "$RUNNER_TEMP/finite-dakota-receipts" \
 			"$evidence/dakota-iso-qualification.json" --verifier sources/dakota-uki-verifier.json
-		# A raw upload takes its name from the file. Keep the metadata ZIP small.
-		image="$RUNNER_TEMP/finite-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.iso"
-		[[ ! -e $image && ! -L $image ]]
-		mv -T -- "$pilot/iso/dakota-live.iso" "$image"
 		mv -nT -- "$pilot" "$physical"
 		[[ ! -e $pilot ]]
 		exit 0
@@ -87,14 +83,23 @@ prepare_archive() {
 	python3 scripts/dakota/native_layer.py --variant "$variant" --archive "$work/vendor.oci.tar" --output "$output"
 	rm -- "$work/vendor.oci.tar"
 }
-# The offline kit depends only on pinned sources. Keep both imports serial
-# and allow at most one other task to share the runner with archive processing.
-bash scripts/dakota/prepare-kit.sh "$work/nix-provisioning" &
+# Keep Nix builds serial while fetching the base. Hold the pinned Home
+# tools until export-foundation.sh independently resolves and checks them.
+(
+	bash scripts/dakota/prepare-kit.sh "$work/nix-provisioning"
+	nix build --file scripts/dakota/home-tools.nix --impure --out-link "$work/foundation-home-tools" \
+		--no-update-lock-file --no-write-lock-file --max-jobs 1 --cores 2
+) &
 kit_pid=$!
 prepare_archive base "$work/base.oci.tar"
 wait "$kit_pid"
+# The base no longer needs the vendor staging file. Overlap the next
+# download with its import, then join before the second import and scan.
+prepare_archive update "$bundle/update.oci.tar" &
+update_pid=$!
 python3 scripts/dakota/type1-evidence.py --variant base --archive "$work/base.oci.tar" \
-	--receipt "$pilot/integrity.json" --certificate "$pilot/pilot.pem" --scratch "$work"
+	--receipt "$pilot/integrity.json" --certificate "$pilot/pilot.pem" --scratch "$work" --retain-camera-root
+wait "$update_pid"
 # The scanner reads only the verified base. Finish both checks before
 # comparing the certificates or building anything against these archives.
 printf 'security=true\n' >>"$GITHUB_OUTPUT"
@@ -102,7 +107,6 @@ scanner=$(nix build "${nix_args[@]}" --file lib/ci-tools.nix scanner-tools)
 PATH="$scanner/bin:$PATH" python3 scripts/ci/dakota_security.py prepare \
 	--archive "$work/base.oci.tar" --output "$RUNNER_TEMP/finite-candidate-security" &
 scan_pid=$!
-prepare_archive update "$bundle/update.oci.tar"
 python3 scripts/dakota/type1-evidence.py --variant update --archive "$bundle/update.oci.tar" \
 	--receipt "$evidence/iso-update-integrity.json" --certificate "$work/update.pem" --scratch "$work"
 wait "$scan_pid"
@@ -112,7 +116,9 @@ openssl x509 -in "$pilot/pilot.pem" -outform DER -out "$pilot/pilot.cer"
 # Build only against the verified base, before sealing either provider's inputs.
 python3 -IB tests/dakota/webcam-mok.py
 python3 -IB tests/dakota/webcam-kernel.py
-bash scripts/dakota/xps9350-webcam/build-camera.sh "$work/base.oci.tar" "$work/nix-provisioning/xps9350-webcam"
+bash scripts/dakota/xps9350-webcam/build-camera.sh --verified-root "$work/camera-root" "$work/nix-provisioning/xps9350-webcam"
+find "$work/camera-root" -type d ! -writable -exec chmod u+w -- {} +
+rm -rf --one-file-system -- "$work/camera-root"
 python3 -IB tests/dakota/webcam-signing.py "$work/nix-provisioning/xps9350-webcam"
 tar -C "$work" -czf "$bundle/nix-provisioning.tar.gz" nix-provisioning
 bash scripts/dakota/build-dakota-iso.sh --archive "$work/base.oci.tar" \

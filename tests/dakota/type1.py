@@ -17,6 +17,31 @@ from native_oci import CONFIG, descriptor, encoded
 
 
 class Type1BootTests(unittest.TestCase):
+    def test_camera_root_stays_in_private_scratch_and_only_comes_from_base(self):
+        keep = EVIDENCE["keep_camera_root"]
+        with tempfile.TemporaryDirectory() as temp:
+            scratch = Path(temp).resolve() / "scratch"
+            unpacked = scratch / "bundle/rootfs"
+            unpacked.mkdir(parents=True)
+            destination = scratch / "camera-root"
+            outside = scratch.parent / "outside"
+            outside.mkdir()
+            linked = scratch / "link"
+            linked.symlink_to(unpacked)
+            for invalid in (outside, linked):
+                with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                    keep(invalid, scratch)
+            destination.symlink_to(outside)
+            with self.assertRaises(ValueError):
+                keep(unpacked, scratch)
+            destination.unlink()
+            with self.assertRaisesRegex(ValueError, "verified base"):
+                EVIDENCE["verify"](None, None, None, scratch, "update", retain_camera_root=True)
+            inode = unpacked.stat().st_ino
+            keep(unpacked, scratch)
+            self.assertFalse(unpacked.exists())
+            self.assertEqual(destination.stat().st_ino, inode)
+
     def test_qualify_only_the_exact_base_importer_in_isolation(self):
         verifier = EVIDENCE["verified_importer"]
         pin = json.loads((ROOT / "sources/dakota.json").read_text())

@@ -9,27 +9,30 @@ import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import stock_archives
 from dakota_provider_evidence import MAX_EVIDENCE, MAX_KIT, MAX_PILOT, foundation_revision, validate_foundation_media
 
 
 RECEIPT = "prepared-inputs.json"
-MEDIA = frozenset({
+ISO = "pilot/iso/dakota-live.iso"
+METADATA = frozenset({
     "iso-update-integrity.json",
     "pilot/inputs.json",
     "pilot/integrity.json",
-    "pilot/iso/dakota-live.iso",
     "pilot/iso/dakota-live.json",
     "pilot/iso/dakota-live.repart.json",
     "pilot/iso/iso-integrity.json",
     "pilot/pilot.cer",
     "pilot/pilot.pem",
 })
+MEDIA = METADATA | {ISO}
 ARCHIVES = {"base.oci.tar", "update.oci.tar"}
 KIT = "nix-provisioning.tar.gz"
 LIMITS = {name: MAX_PILOT for name in ARCHIVES | {"pilot/iso/dakota-live.iso"}}
 LIMITS[KIT] = MAX_KIT
 FILES = MEDIA | ARCHIVES | {KIT}
-CONSUMERS = {"stock": MEDIA | ARCHIVES, "uki": {KIT}, "package": MEDIA}
+CONSUMERS = {"stock": MEDIA | ARCHIVES, "uki": {KIT}, "package": METADATA}
 DIRECTORIES = {"pilot", "pilot/iso"}
 
 
@@ -63,7 +66,7 @@ def inventory(root, allowed):
     files = {}
     for path in sorted(root.rglob("*")):
         name = path.relative_to(root).as_posix()
-        if not path.is_symlink() and name in DIRECTORIES and path.is_dir() and MEDIA <= allowed:
+        if not path.is_symlink() and name in DIRECTORIES and path.is_dir() and METADATA <= allowed:
             continue
         if path.is_symlink() or name not in allowed or not path.is_file():
             raise ValueError("Unexpected member in Dakota prepared inputs")
@@ -122,6 +125,30 @@ def seal(root, environment):
         destination.write(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
 
 
+def move_image(source, destination):
+    # Both locations are under RUNNER_TEMP. Never replace another download.
+    if source.is_symlink() or not source.is_file() or not 0 < source.stat().st_size <= MAX_PILOT:
+        raise ValueError("Missing or invalid raw Dakota ISO")
+    os.link(source, destination)
+    source.unlink()
+
+
+def pack(root, environment):
+    context = producer(environment)
+    stock_archives.pack(root)
+    # archive: false uses the basename as the permanent artifact name.
+    move_image(root / ISO, root.parent / f"finite-{context['runId']}-{context['runAttempt']}.iso")
+
+
+def restore_stock(root, environment, attempt):
+    context = producer(environment)
+    if (not re.fullmatch(r"[1-9][0-9]*", attempt) or int(attempt) > int(context["runAttempt"])
+            or any(p.is_symlink() or not p.is_dir() for p in (root, root / "pilot", root / "pilot/iso"))):
+        raise ValueError("Invalid stock preparation attempt or directory")
+    move_image(root / f"finite-{context['runId']}-{attempt}.iso", root / ISO)
+    stock_archives.restore(root)
+
+
 def verify(root, environment, attempt, receipt_sha256, consumer):
     current = producer(environment)
     if (not re.fullmatch(r"[1-9][0-9]*", attempt) or int(attempt) > int(current["runAttempt"])
@@ -140,20 +167,35 @@ def verify(root, environment, attempt, receipt_sha256, consumer):
             or not isinstance(files, dict) or files.keys() != FILES
             or actual != {name: files[name] for name in expected}):
         raise ValueError("The Dakota prepared input receipt differs from its producer run, attempt, or files")
+    if consumer == "package":
+        # The stock VMs hash the actual bytes. Packaging binds GitHub's raw
+        # upload digest to that same authenticated checkpoint and ISO receipt.
+        image = files[ISO]
+        media = read_json(root / "pilot/iso/iso-integrity.json")
+        digest = environment.get("FINITE_DAKOTA_ISO_SHA256", "")
+        if (not re.fullmatch(r"[0-9a-f]{64}", digest) or type(image.get("bytes")) is not int
+                or not 0 < image["bytes"] <= MAX_PILOT or image["sha256"] != digest
+                or media.get("isoSha256") != digest or media.get("isoBytes") != image["bytes"]):
+            raise ValueError("Raw ISO upload differs from the sealed Dakota image")
     return actual
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("seal", "verify-stock", "verify-uki", "verify-package"))
+    parser.add_argument("operation", choices=("seal", "pack", "verify-stock", "verify-uki", "verify-package"))
     parser.add_argument("inputs", type=Path)
     args = parser.parse_args()
     try:
         if args.operation == "seal":
             seal(args.inputs, os.environ)
+        elif args.operation == "pack":
+            pack(args.inputs, os.environ)
         else:
             consumer = args.operation.removeprefix("verify-")
-            files = verify(args.inputs, os.environ, os.environ.get("FINITE_DAKOTA_PREPARED_ATTEMPT", ""),
+            attempt = os.environ.get("FINITE_DAKOTA_PREPARED_ATTEMPT", "")
+            if consumer == "stock":
+                restore_stock(args.inputs, os.environ, attempt)
+            files = verify(args.inputs, os.environ, attempt,
                            os.environ.get("FINITE_DAKOTA_PREPARED_RECEIPT_SHA256", ""), consumer)
             if consumer == "uki":
                 print(files[KIT]["sha256"])

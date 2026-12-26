@@ -2,9 +2,9 @@
 # Read the build inputs from the same verified deployment as the stock ISO.
 # Keep the signing key out of the image, build sandbox and Nix store.
 set -euo pipefail
-[[ $# == 2 ]] || { echo "Usage: $0 DAKOTA_BASE_OCI_TAR OUTPUT_DIRECTORY" >&2; exit 2; }
+[[ $# == 2 ]] || { echo "Usage: $0 DAKOTA_BASE_OCI_TAR_OR_ROOTFS OUTPUT_DIRECTORY" >&2; exit 2; }
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-archive=$(realpath -e -- "$1")
+image=$(realpath -e -- "$1")
 output=$(realpath -m -- "$2")
 work=$(mktemp -d)
 container=
@@ -14,14 +14,26 @@ cleanup() {
 }
 trap cleanup EXIT
 
-id=$(podman pull --quiet "oci-archive:$archive")
-[[ $id =~ ^[0-9a-f]{64}$ ]]
-container=$(podman create --pull=never --network=none --entrypoint /usr/bin/true "$id")
-[[ $container =~ ^[0-9a-f]{64}$ ]]
+if [[ -d $image ]]; then
+    [[ $image == "$1" && ! -L $1 ]]
+else
+    id=$(podman pull --quiet "oci-archive:$image")
+    [[ $id =~ ^[0-9a-f]{64}$ ]]
+    container=$(podman create --pull=never --network=none --entrypoint /usr/bin/true "$id")
+    [[ $container =~ ^[0-9a-f]{64}$ ]]
+fi
 kver=$(jq -er '.kernelRelease | select(test("^[0-9]+[.][0-9]+[.][0-9]+$"))' \
     "$here/../../../sources/dakota-uki-verifier.json")
 for path in config vmlinuz kernel/drivers/media/pci/intel/ipu-bridge.ko.zst; do
-    podman cp "$container:/usr/lib/modules/$kver/$path" "$work/"
+    if [[ -n $container ]]; then
+        podman cp "$container:/usr/lib/modules/$kver/$path" "$work/"
+    else
+        # Never follow image links on the host. Nix checks all three pinned
+        # digests again before adding these inputs to the build sandbox.
+        input=$image/usr/lib/modules/$kver/$path
+        [[ -f $input && $(realpath -e -- "$input") == "$input" ]]
+        cp --no-dereference -- "$input" "$work/"
+    fi
     [[ -f $work/${path##*/} && ! -L $work/${path##*/} ]]
 done
 # Keep the Nix runtime of sign-file reachable until the signing step finishes.

@@ -20,7 +20,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     outputs:
-      iso-id: ${{ steps.retain.outputs.artifact-id }}
+      metadata-id: ${{ steps.retain.outputs.artifact-id }}
+      iso-id: ${{ steps.complete-iso.outputs.artifact-id }}
+      iso-sha256: ${{ steps.complete-iso.outputs.artifact-digest }}
       archives-id: ${{ steps.archives.outputs.artifact-id }}
       kit-id: ${{ steps.kit.outputs.artifact-id }}
       attempt: ${{ steps.checkpoint.outputs.attempt }}
@@ -77,6 +79,8 @@ jobs:
             ${{ runner.temp }}/finite-candidate-security/vulnerabilities.json
           if-no-files-found: error
           retention-days: 7
+      - name: Separate the raw ISO and deduplicate the stock archives
+        run: python3 scripts/dakota/prepared-inputs.py pack "$RUNNER_TEMP/finite-dakota-prepared"
       - name: Retain prepared Dakota validation inputs
         id: retain
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -89,12 +93,30 @@ jobs:
           if-no-files-found: error
           retention-days: 3
           compression-level: 0
+      - name: Retain the prepared Dakota ISO
+        id: complete-iso
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ runner.temp }}/finite-${{ github.run_id }}-${{ github.run_attempt }}.iso
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+      - name: Check the raw upload against the sealed image
+        env:
+          ISO_ID: ${{ steps.complete-iso.outputs.artifact-id }}
+          ISO_SHA256: ${{ steps.complete-iso.outputs.artifact-digest }}
+        run: |
+          [[ $ISO_ID =~ ^[1-9][0-9]*$ && $ISO_SHA256 =~ ^[0-9a-f]{64}$ ]]
+          jq -e --arg sha "$ISO_SHA256" '.files["pilot/iso/dakota-live.iso"].sha256 == $sha' \
+            "$RUNNER_TEMP/finite-dakota-prepared/prepared-inputs.json" >/dev/null
       - name: Retain the stock upgrade and rollback archives
         id: archives
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: finite-validation-archives-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/finite-dakota-prepared/*.oci.tar
+          path: |
+            ${{ runner.temp }}/finite-dakota-prepared/base.oci.tar
+            ${{ runner.temp }}/finite-dakota-prepared/update.oci.delta
           if-no-files-found: error
           retention-days: 3
           compression-level: 0
@@ -140,10 +162,11 @@ jobs:
       - uses: $/.github/actions/setup-vm-tools
       - name: Prepare the disposable VM host
         env:
+          METADATA_ID: ${{ needs.prepare.outputs.metadata-id }}
           ISO_ID: ${{ needs.prepare.outputs.iso-id }}
           ARCHIVES_ID: ${{ needs.prepare.outputs.archives-id }}
         run: |
-          [[ $ISO_ID =~ ^[1-9][0-9]*$ && $ARCHIVES_ID =~ ^[1-9][0-9]*$ ]]
+          [[ $METADATA_ID =~ ^[1-9][0-9]*$ && $ISO_ID =~ ^[1-9][0-9]*$ && $ARCHIVES_ID =~ ^[1-9][0-9]*$ ]]
           version=$(jq -er .version sources/dakota-determinate-successor.json)
           nix --version | grep -F "Determinate Nix $version)"
           sudo apt-get update
@@ -154,7 +177,7 @@ jobs:
       - name: Download the current workflow run's prepared inputs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          artifact-ids: ${{ needs.prepare.outputs.iso-id }},${{ needs.prepare.outputs.archives-id }}
+          artifact-ids: ${{ needs.prepare.outputs.metadata-id }},${{ needs.prepare.outputs.iso-id }},${{ needs.prepare.outputs.archives-id }}
           digest-mismatch: error
           merge-multiple: true
           path: ${{ runner.temp }}/finite-dakota-prepared/
@@ -279,12 +302,12 @@ jobs:
           persist-credentials: false
       - name: Check the prepared artifact reference
         env:
-          PREPARED_ARTIFACT_ID: ${{ needs.prepare.outputs.iso-id }}
+          PREPARED_ARTIFACT_ID: ${{ needs.prepare.outputs.metadata-id }}
         run: '[[ $PREPARED_ARTIFACT_ID =~ ^[1-9][0-9]*$ ]]'
       - name: Download the current workflow run's prepared inputs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          artifact-ids: ${{ needs.prepare.outputs.iso-id }}
+          artifact-ids: ${{ needs.prepare.outputs.metadata-id }}
           digest-mismatch: error
           merge-multiple: true
           path: ${{ runner.temp }}/finite-dakota-prepared/
@@ -296,6 +319,7 @@ jobs:
           path: ${{ runner.temp }}/finite-dakota-receipts/
       - name: Bind the four provider receipts to the prepared kit
         env:
+          FINITE_DAKOTA_ISO_SHA256: ${{ needs.prepare.outputs.iso-sha256 }}
           FINITE_DAKOTA_PREPARED_ATTEMPT: ${{ needs.prepare.outputs.attempt }}
           FINITE_DAKOTA_PREPARED_RECEIPT_SHA256: ${{ needs.prepare.outputs.receipt-sha256 }}
         run: bash scripts/dakota/qualify-hosted.sh package
@@ -313,25 +337,18 @@ jobs:
           path: ${{ runner.temp }}/finite-dakota-pilot/
           if-no-files-found: error
           retention-days: 7
-      - name: Retain the complete qualified ISO
-        id: complete-iso
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          path: ${{ runner.temp }}/finite-${{ github.run_id }}-${{ github.run_attempt }}.iso
-          archive: false
-          if-no-files-found: error
-          retention-days: 7
       - name: Verify and link the complete qualified ISO
         env:
-          ISO_SHA256: ${{ steps.complete-iso.outputs.artifact-digest }}
-          ISO_URL: ${{ steps.complete-iso.outputs.artifact-url }}
+          ISO_SHA256: ${{ needs.prepare.outputs.iso-sha256 }}
+          ISO_ID: ${{ needs.prepare.outputs.iso-id }}
         run: |
-          [[ $ISO_SHA256 =~ ^[0-9a-f]{64}$ && -n $ISO_URL ]]
+          [[ $ISO_SHA256 =~ ^[0-9a-f]{64}$ && $ISO_ID =~ ^[1-9][0-9]*$ ]]
+          ISO_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts/$ISO_ID"
           jq -e --arg sha "$ISO_SHA256" '.isoSha256 == $sha' \
             "$RUNNER_TEMP/finite-dakota-evidence/dakota-iso-qualification.json" >/dev/null
           {
             echo '### Finite qualification image'
-            printf '[Download the complete Dakota ISO](%s) (GitHub sign-in required, available for seven days).\n\n' "$ISO_URL"
+            printf '[Download the complete Dakota ISO](%s) (GitHub sign-in required, available for seven days from preparation).\n\n' "$ISO_URL"
             printf 'SHA-256 %s\n\n' "$ISO_SHA256"
             echo 'This CI download precedes the signed publication receipt. Use the immutable release for attested distribution.'
             if [[ $GITHUB_EVENT_NAME == push ]]; then

@@ -23,7 +23,8 @@ fi
 umask 077
 key=$work/$1-key.pem
 cert=$work/$1-cert.pem
-trap 'rm -f -- "$key"' EXIT
+# Drain the Home Manager export on a foreground failure as well.
+trap 'wait; rm -f -- "$key"' EXIT
 "$tools/bin/openssl" req -x509 -newkey rsa:2048 -noenc -sha256 -days 2 \
     -subj '/CN=Disposable Dakota provider test/' -keyout "$key" -out "$cert"
 seal() {
@@ -63,15 +64,20 @@ chmod 0755 "$kit"
 install -m 0644 scripts/dakota/{test-provider-switch,qualify-uki-home}.sh \
     tests/nix/completed-resume-416.py \
     scripts/bluebuild/check-native-nix-nars.py "$kit/"
-home=$(nix build --file scripts/dakota/qualify-uki-home.nix --no-link --print-out-paths \
-    --no-update-lock-file --no-write-lock-file --impure)
-[[ $home =~ ^/nix/store/[0-9a-z]{32}-home-manager-generation$ ]]
-printf '%s\n' "$home" > "$kit/home"
-nix-store --query --requisites "$home" > "$work/requisites"
-mapfile -t paths < "$work/requisites"
-nix-store --export "${paths[@]}" > "$kit/home.export"
-
+# Home Manager writes only to the test kit and its own requisites list.
+# Overlap it with the unsigned build, then seal both images in sequence.
+(
+    home=$(nix build --file scripts/dakota/qualify-uki-home.nix --no-link --print-out-paths \
+        --no-update-lock-file --no-write-lock-file --impure)
+    [[ $home =~ ^/nix/store/[0-9a-z]{32}-home-manager-generation$ ]]
+    printf '%s\n' "$home" > "$kit/home"
+    nix-store --query --requisites "$home" > "$work/requisites"
+    mapfile -t paths < "$work/requisites"
+    nix-store --export "${paths[@]}" > "$kit/home.export"
+) &
+home_pid=$!
 bash experiments/dakota-foundation/build-uki-root.sh "$work/base.oci.tar"
+wait "$home_pid"
 seal base
 # Add a harmless, image-owned marker so the second sealed root really differs
 # even when no new Dakota release is available.

@@ -119,6 +119,93 @@ class ProviderChecks(unittest.TestCase):
         self.assertNotIn('prepare-kit.sh', source)
         self.assertIn('--provider-roundtrip', source)
 
+    def test_unsigned_root_and_home_export_overlap_before_sequential_seals(self):
+        # Require both builders to start before either can finish. The fixture
+        # runs the hosted script with no real keys, container engine or KVM.
+        harness = r"""
+        git() { echo "$GITHUB_SHA"; }
+        install() { :; }
+        wait() { touch waiting.started; builtin wait "$@"; }
+        meet() {
+            touch "$1.started"
+            for ((i=0; i<200; i++)); do
+                if [[ -f $2.started ]]; then return; fi
+                sleep 0.01
+            done
+            return 90
+        }
+        nix() {
+            meet home root
+            [[ $FAIL != build ]] || return 17
+            printf '/nix/store/%032d-home-manager-generation\n' 0
+        }
+        nix-store() {
+            if [[ $1 == --query ]]; then
+                [[ $FAIL != query ]] || return 17
+                echo "$3"
+            else
+                [[ $1 == --export && $2 == "$(<"$kit/home")" ]]
+                # Hold the export until its parent joins it, including on
+                # unsigned build failure, before the cleanup trap drops the key.
+                meet export waiting
+                [[ -f $key ]]
+                echo exported
+                touch home.finished
+                [[ $FAIL != export ]] || return 17
+            fi
+        }
+        bash() {
+            [[ $1 == */build-uki-root.sh ]]
+            meet root home
+            [[ $FAIL != root ]] || return 18
+            touch "$2"
+        }
+        podman() {
+            [[ $(<stages) == base ]]
+            if [[ $1 == save ]]; then touch "$work/update.oci.tar"; fi
+        }
+        jq() { echo checked; }
+        python3() {
+            [[ $1 == */qualify-uki-vm.py && $(<"$kit/home.export") == exported ]]
+            echo vm >> stages
+        }
+        source "$1" qualify
+        """
+        seal = r"""
+        set -eu
+        [[ -f home.finished && -f provider-qa/qualify-key.pem ]]
+        while [[ $1 != --source ]]; do shift; done
+        [[ -f $2 ]]
+        name=${2##*/}
+        echo "${name%%.*}" >> stages
+        [[ $FAIL != "${name%%.*}" ]] || exit 19
+        """
+        for failure, code, stages in (('', 0, ['base', 'update', 'vm']), ('build', 17, []), ('query', 17, []),
+                                      ('export', 17, []), ('root', 18, []), ('base', 19, ['base']),
+                                      ('update', 19, ['base', 'update'])):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                tools = root / 'uki-tools/bin'
+                tools.mkdir(parents=True)
+                for tool, script in [('virt-fw-vars', 'exit 0'), ('openssl', 'exit 0'), ('python3', seal)]:
+                    (tools / tool).write_text('#!' + shutil.which('bash') + '\n' + script)
+                    (tools / tool).chmod(0o700)
+                (root / 'provider-qa/nix-provisioning').mkdir(parents=True)
+                (root / 'provider-qa/kit.sha256').write_text('a' * 64)
+                key = root / 'provider-qa/qualify-key.pem'
+                key.touch()
+                (root / 'stages').touch()
+                env = dict(os.environ, RUNNER_TEMP=directory, GITHUB_SHA='1' * 40, GITHUB_RUN_ID='42',
+                           GITHUB_RUN_ATTEMPT='1', FINITE_NIX_PROVIDER='community', FAIL=failure,
+                           FINITE_VM_FIRMWARE_DIR=str(tools.parent / 'share/finite-vm/firmware'))
+                result = subprocess.run(['bash', '-c', harness, 'test', ROOT / 'scripts/dakota/qualify-uki-providers.sh'],
+                                        env=env, cwd=root, timeout=10, capture_output=True, text=True)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertEqual((root / 'stages').read_text().splitlines(), stages)
+                self.assertFalse(key.exists())
+                if failure == 'root':
+                    self.assertTrue((root / 'home.finished').exists())
+
     def test_only_overlay_receives_switch_authority(self):
         installed = VM['installed']
         verifier = 'test verifier'

@@ -782,15 +782,24 @@ bad download is still rejected by the unchanged upstream verification.
 
 For GNOME, check each artifact's `expires_at` on the original run. The
 [qualification workflow](../.github/workflows/dakota-pilot.yml) retains
-three uploads for **three days** from preparation. Each name ends in
-`-<run>-<attempt>` and each consumer verifies its files against the same
-preparation receipt.
+three temporary input archives for **three days** from preparation.
+Each name ends in `-<run>-<preparation-attempt>`. The separate raw ISO
+has **seven days** from its original preparation upload. Every consumer
+verifies its inputs against the same preparation receipt.
 
 | Upload | Required for |
 | --- | --- |
-| `finite-validation-inputs` | Stock VMs and packaging, with the ISO and installer metadata |
-| `finite-validation-archives` | Both stock VMs for upgrade and rollback |
+| `finite-validation-inputs` | Installer metadata and checkpoint for the stock VMs and packaging |
+| `finite-<run>-<preparation-attempt>.iso` | Both stock VMs and the publisher |
+| `finite-validation-archives` | Base OCI and the byte ranges needed to rebuild the previous deployment for both stock VMs |
 | `finite-validation-kit` | Both UKI providers and the independent clean installer trial |
+
+Each stock runner reconstructs the second archive using the shared OCI
+layers from the first. It checks both complete archives and the raw ISO for
+exact byte count and SHA-256 before starting the VM. Packaging compares
+the original ISO upload digest with the authenticated checkpoint, installer
+metadata and provider receipts. The summary links that same upload only
+after successful qualification. A raw ISO on a failed run is unqualified.
 
 The clean installer trial uses its own runner and emits no provider receipt.
 Packaging depends on all five VM jobs. The verifier checks the most recent
