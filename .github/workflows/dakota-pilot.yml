@@ -38,8 +38,6 @@ jobs:
       - uses: $/.github/actions/setup-cosign
       - name: Prepare the disposable Dakota ISO builder
         run: |
-          version=$(jq -er .version sources/dakota-determinate-successor.json)
-          nix --version | grep -F "Determinate Nix $version)"
           sudo apt-get update
           sudo apt-get install -y podman fuse-overlayfs uidmap zstd
           sudo modprobe fuse
@@ -144,8 +142,6 @@ jobs:
           ARCHIVES_ID: ${{ needs.prepare.outputs.archives-id }}
         run: |
           [[ $ISO_ID =~ ^[1-9][0-9]*$ && $ARCHIVES_ID =~ ^[1-9][0-9]*$ ]]
-          version=$(jq -er .version sources/dakota-determinate-successor.json)
-          nix --version | grep -F "Determinate Nix $version)"
           sudo apt-get update
           sudo apt-get install -y swtpm tesseract-ocr tesseract-ocr-eng python3-seccomp
           python3 tests/dakota/tpm-qemu.py

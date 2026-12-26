@@ -592,12 +592,14 @@ the budget. Authentication, permission and malformed-release errors fail without
 retrying. Missing future branches or HTTP 404 mirrors report no change; outages
 fail the update.
 
-The [Determinate backport watcher](native-nix-resume-backport.md#upstream-watcher)
-runs weekly and on manual dispatch from main. It checks the Dakota runtime
-pin in `sources/dakota-determinate-successor.json`. After upstream issue,
-release and source checks pass, the watcher tests the released binary
-against a completed HTTP download that resumes with status 416. Both
-triggers are read-only. Pin changes require separate review.
+The [runtime cache workflow](../.github/workflows/runtime-cache.yml) checks
+the latest stable Determinate release daily. Manual runs and relevant main
+pushes also cover community Nix. The writer verifies the source revision
+and companion against the upstream release lock, checks the patched runtime
+and passes the same resolution to the clean reader. Each GNOME kit resolves
+stable once and carries the exact release offline. The [workstation upgrade
+command](dakota-physical-pilot.md#upgrade-determinate-nix-in-place) uses the
+same resolver and Nix expression. Hosts upgrade on request.
 
 Lock generation preserves file content and appends a missing final newline
 before computing change outputs. Generated updates pass text checks before a

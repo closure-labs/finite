@@ -15,14 +15,12 @@ nix_stub="${test_root}/nix"
 } >"${nix_stub}"
 chmod 0755 "${nix_stub}"
 
-for pin in determinate-nix dakota-determinate-successor; do
-	source_pin="${repo_root}/sources/${pin}.json"
-	minimum="$(jq -er .minimumRuntimeVersion "${source_pin}")"
-	version="$(jq -er .version "${source_pin}")"
-	printf '%s\n' 3.25.0 "${minimum}" "${version}" | sort --version-sort --check=silent
-	FINITE_TEST_NIX_VERSION="nix (Determinate Nix ${version}) 2.35.6" \
-		bash "${checker}" "${minimum}" "${nix_stub}" >/dev/null
-done
+source_pin="${repo_root}/sources/determinate-nix.json"
+minimum="$(jq -er .minimumRuntimeVersion "${source_pin}")"
+version="$(jq -er .version "${source_pin}")"
+printf '%s\n' 3.25.0 "${minimum}" "${version}" | sort --version-sort --check=silent
+FINITE_TEST_NIX_VERSION="nix (Determinate Nix ${version}) 2.35.6" \
+	bash "${checker}" "${minimum}" "${nix_stub}" >/dev/null
 
 FINITE_TEST_NIX_VERSION='nix (Determinate Nix 3.25.1) 2.35.6' \
 	bash "${checker}" 3.25.0 "${nix_stub}" >/dev/null

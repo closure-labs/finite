@@ -439,6 +439,52 @@ Stop if verification fails. A valid origin signature alone cannot identify
 the installer. [Verify the complete ISO](#check-the-image-and-choose-a-provider)
 before writing installation media.
 
+## Upgrade Determinate Nix in place
+
+On native Finite GNOME, check that `cat /nix/.finite-provider` prints
+`determinate` and `test /nix -ef /var/home/nix` succeeds. The installer
+ships the latest stable Determinate release available when the offline
+kit was assembled. You can upgrade it independently of the OS.
+
+If your installation predates the command, run this once from a trusted
+checkout of Finite containing the [installer](../scripts/dakota/install-determinate-upgrader.sh).
+It adds the command without replacing your current Nix runtime.
+
+```bash
+sudo bash scripts/dakota/install-determinate-upgrader.sh
+```
+
+Finish active builds before upgrading. The check only compares versions.
+The upgrade needs network access and restarts the shared daemon after
+the replacement is ready.
+
+```bash
+determinate-nixd version
+sudo determinate-nixd upgrade --check
+sudo determinate-nixd upgrade
+nix --version
+nix store info --store daemon
+```
+
+If sudo cannot find the command, use
+`sudo /var/lib/finite-nix/bin/determinate-nixd upgrade`. The installer
+leaves sudo policy and unrelated programs in `/usr/local/bin` alone.
+
+Finite supplies this command because the daemon and clients use a shared
+runtime outside the upstream installer's default profile. It checks the
+release lock, builds or substitutes the patched client and library, and
+switches them with the matching Determinate companion. It rejects
+prereleases and downgrades. If a new release needs incompatible patch
+changes, the build stops before the service switch. Refresh the command
+from an updated Finite checkout after those changes land.
+
+If the new daemon fails its health check, Finite attempts to restore the
+old runtime. Run `sudo determinate-nixd rollback` to return to the previous
+generation or recover an interrupted switch. This changes only the runtime.
+Keep backups of the Nix store, database and profiles. Community Nix,
+private-mount pilots and the experimental Foundation UKI use separate
+provisioning paths.
+
 ## Existing installations
 
 After the first two compatible Finite stable releases, follow the

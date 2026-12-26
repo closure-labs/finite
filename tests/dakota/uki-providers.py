@@ -324,20 +324,21 @@ journalctl() {
 
     def test_native_root_checks_both_runtime_paths_before_build(self):
         source = (ROOT / 'experiments/dakota-foundation/build-uki-root.sh').read_text()
-        check = source[source.index('    pin=$repo'):source.index('    podman build --tag')]
-        determinate = '/nix/store/' + 'a' * 32 + '-determinate-nix-3.25.0'
+        check = source[source.index('    pin=$FINITE_DETERMINATE_RELEASE'):source.index('    podman build --tag')]
+        determinate = '/nix/store/' + 'a' * 32 + '-determinate-nix-4.1.2'
         community = '/nix/store/' + 'b' * 32 + '-nix-2.36.1'
         installer = '/nix/store/' + 'c' * 32 + '-nix-2.36.1'
         with tempfile.TemporaryDirectory() as directory:
             sources = Path(directory) / 'sources'
             sources.mkdir()
-            (sources / 'dakota-determinate-successor.json').write_text(json.dumps(dict(version='3.25.0')))
+            (sources / 'stable.json').write_text(json.dumps(dict(version='4.1.2')))
             for declared, evaluated, native in ((community, community, determinate), (community, installer, determinate),
                                                 (installer, installer, determinate), (community, community, community)):
                 (sources / 'dakota-community-nix.json').write_text(json.dumps(
                     dict(version='2.36.1', runtime=declared, installer=dict(runtime=installer))))
                 command = """
                     repo=$PWD
+                    FINITE_DETERMINATE_RELEASE=$PWD/sources/stable.json
                     NIX_PATHS=$1
                     nix() { [[ $* == *communityRuntime.outPath* ]] || exit 1; echo "$NIX_PATHS"; }
                 """ + check

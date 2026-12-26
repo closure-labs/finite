@@ -19,7 +19,7 @@ SPEC.loader.exec_module(runtime)
 cache = runtime.cache
 ENV = {'RUNTIME_PROVIDER': 'determinate', 'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': 'closure-labs/finite',
        'GITHUB_EVENT_NAME': 'push', 'GITHUB_REF': 'refs/heads/main', 'GITHUB_SHA': 'c' * 40}
-VERSION = json.loads((ROOT / 'sources/dakota-determinate-successor.json').read_text())['version']
+VERSION = '9.12.5'
 CLI = '/nix/store/' + 'a' * 32 + '-determinate-nix-' + VERSION
 LIB = '/nix/store/' + 'b' * 32 + '-determinate-nix-store-' + VERSION
 PAIR = [{'drvPath': path + '.drv', 'outputPath': path} for path in [CLI, LIB]]
@@ -39,7 +39,10 @@ class RuntimeWriter(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.summary = Path(temp.name) / 'summary'
         self.outputs = Path(temp.name) / 'outputs'
+        resolution = Path(temp.name) / 'stable.json'
+        resolution.write_text(json.dumps({'version': VERSION}))
         env = patch.dict(os.environ, dict(ENV, GITHUB_STEP_SUMMARY=str(self.summary),
+                                          FINITE_DETERMINATE_RELEASE=str(resolution),
                                           GITHUB_OUTPUT=str(self.outputs)), clear=True)
         env.start()
         self.addCleanup(env.stop)
@@ -47,10 +50,11 @@ class RuntimeWriter(unittest.TestCase):
     def test_workflow_has_no_pr_or_credentialed_reader(self):
         workflow = yaml.safe_load((ROOT / '.github/workflows/runtime-cache.yml').read_text())
         triggers = workflow[True]
-        self.assertEqual(set(triggers), {'push', 'workflow_dispatch'})
+        self.assertEqual(set(triggers), {'push', 'workflow_dispatch', 'schedule'})
         self.assertEqual(triggers['push']['branches'], ['main'])
         self.assertTrue({'lib/native-nix-backport.nix', 'scripts/dakota/provisioning-payload.nix',
-                         'sources/dakota-determinate-successor.json', 'sources/dakota-community-nix.json',
+                         'scripts/dakota/determinate_stable.py', 'scripts/dakota/determinate-runtime.nix',
+                         'sources/dakota-community-nix.json',
                          'lib/community-nix-backport.nix', 'patches/nix/community-completed-resume-416.patch',
                          'patches/nix/community-required-userns.patch', 'patches/nix/completed-resume-416.patch',
                          'patches/nix/determinate-required-userns.patch', 'scripts/dakota/check-provider-runtime.sh',
@@ -78,14 +82,17 @@ class RuntimeWriter(unittest.TestCase):
         reader = workflow['jobs']['verify']
         self.assertEqual(reader['needs'], 'cache')
         for lane in (job, reader):
-            self.assertEqual(lane['strategy'], {'fail-fast': False, 'matrix': {'provider': ['determinate', 'community']}})
+            self.assertFalse(lane['strategy']['fail-fast'])
+            self.assertIn("github.event_name == 'schedule' && '[\"determinate\"]'", lane['strategy']['matrix']['provider'])
+            self.assertIn('["determinate","community"]', lane['strategy']['matrix']['provider'])
             self.assertEqual(lane['env']['RUNTIME_PROVIDER'], '${{ matrix.provider }}')
-        self.assertEqual(set(job['outputs']), {'determinate-digest', 'community-digest',
+        self.assertEqual(set(job['outputs']), {'stable', 'determinate-digest', 'community-digest',
                                                'determinate-seconds', 'community-seconds'})
         self.assertIn("format('{0}-digest', matrix.provider)", upload['env']['RUNTIME_DIGEST'])
         self.assertIn("format('{0}-digest', matrix.provider)", reader['env']['RUNTIME_DIGEST'])
         self.assertIn('!cancelled()', reader['if'])
-        self.assertTrue(all(step['if'] == "env.RUNTIME_DIGEST != ''" for step in reader['steps']))
+        self.assertTrue(all(step['if'].startswith("env.RUNTIME_DIGEST != ''") for step in reader['steps']))
+        self.assertEqual(reader['steps'][-2]['env']['STABLE'], '${{ needs.cache.outputs.stable }}')
         self.assertIn("format('{0}-seconds', matrix.provider)", reader['steps'][-1]['env']['RUNTIME_BUILD_SECONDS'])
         self.assertEqual(reader['steps'][1].get('with', {}).get('cache-mode', 'none'), 'none')
         self.assertEqual(reader['steps'][-1]['run'], 'python3 scripts/ci/runtime-cache.py verify')
@@ -93,6 +100,10 @@ class RuntimeWriter(unittest.TestCase):
     def test_event_checkout_and_credential_boundaries(self):
         with patch.object(cache, 'query', return_value=ENV['GITHUB_SHA']) as query:
             runtime.boundary('prepare')
+            with patch.dict(os.environ, GITHUB_EVENT_NAME='schedule'):
+                runtime.boundary('prepare')
+                with patch.dict(os.environ, RUNTIME_PROVIDER='community'), self.assertRaises(ValueError):
+                    runtime.boundary('prepare')
             for key, value in [('RUNTIME_PROVIDER', 'payload'), ('RUNTIME_PROVIDER', ''),
                                ('GITHUB_REF', 'refs/heads/fix/dakota-qualification/trial'),
                                ('GITHUB_REPOSITORY', 'fork/finite'), ('GITHUB_EVENT_NAME', 'pull_request'),
