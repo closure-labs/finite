@@ -54,7 +54,19 @@ def archive_manifest(archive, pin, variant):
     return native_layer.verify(archive, pin, variant)
 
 
-def verify(archive, receipt, certificate, scratch, variant):
+def keep_camera_root(rootfs, scratch):
+    # The root must stay in private scratch, outside both the kit and the
+    # checkpoint. Rename on the same filesystem without copying the image.
+    destination = scratch / "camera-root"
+    if (not rootfs.is_dir() or rootfs.resolve() != rootfs or not rootfs.is_relative_to(scratch)
+            or os.path.lexists(destination)):
+        raise ValueError("Expected a contained camera root and a fresh destination")
+    rootfs.rename(destination)
+
+
+def verify(archive, receipt, certificate, scratch, variant, *, retain_camera_root=False):
+    if retain_camera_root and variant != "base":
+        raise ValueError("Only the verified base can supply the camera root")
     pin = json.loads((ROOT / "sources/dakota.json").read_text())
     selected = pin if variant == "base" else pin["update"]
     archive_hash = oci.sha256(archive)
@@ -105,8 +117,10 @@ def verify(archive, receipt, certificate, scratch, variant):
             lock = json.loads((ROOT / "sources/dakota-uki-verifier.json").read_bytes())
             verified_importer.check_root(rootfs, pin, lock)
         files = {str(path.relative_to(rootfs)): oci.sha256(path) for path in (kernel, initrd, loader)}
-    if oci.sha256(archive) != archive_hash or oci.sha256(bootc) != importer_hash:
-        raise ValueError("Dakota archive or importer changed during verification")
+        if oci.sha256(archive) != archive_hash or oci.sha256(bootc) != importer_hash:
+            raise ValueError("Dakota archive or importer changed during verification")
+        if retain_camera_root:
+            keep_camera_root(rootfs, scratch)
 
     with certificate.open("xb") as stream:
         stream.write(pem)
@@ -134,7 +148,9 @@ if __name__ == "__main__":
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--variant", choices=("base", "update"), required=True)
+    parser.add_argument("--retain-camera-root", action="store_true")
     for flag in ("archive", "receipt", "certificate", "scratch"):
         parser.add_argument(f"--{flag}", required=True, type=Path)
     args = parser.parse_args()
-    verify(args.archive, args.receipt, args.certificate, args.scratch, args.variant)
+    verify(args.archive, args.receipt, args.certificate, args.scratch, args.variant,
+           retain_camera_root=args.retain_camera_root)

@@ -25,9 +25,10 @@ The service retries the driver on the next boot. Keep Secure Boot enabled.
 
 ## Image build
 
-The hosted qualifier and local ISO builder call `build-camera.sh` against
-the verified base OCI archive. Both Nix providers receive the same offline
-kit. Nix uses the repository lock and pinned upstream source archives.
+The hosted qualifier keeps the verified Type #1 base filesystem in private
+scratch for `build-camera.sh` and removes it before packaging. Local ISO builds
+import the verified base OCI archive. Both Nix providers receive the same
+offline kit. Nix uses the repository lock and pinned upstream source archives.
 
 - `ci-kernel.nix` reads the kernel release and expected SHA-256 digests from
   `sources/dakota-uki-verifier.json`. It checks the Dakota kernel, its BTF

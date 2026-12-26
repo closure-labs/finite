@@ -142,6 +142,11 @@ class Transformations(unittest.TestCase):
         for path in hardware.use_stock_camera('a' * 64, 'b' * 64, 'v0.8.1'):
             if not path.endswith('.md'):
                 subprocess.run(['bash', '-n', path], check=True)
+        build = Path(hardware.CAMERA + 'ci-libcamera.sh').read_text()
+        self.assertNotIn('ci-libcamera.nix', build)
+        self.assertIn('--rootfs', build)
+        self.assertIn('oci-archive:', build)
+        self.assertEqual(build.count('"${target[@]}"'), 2)
         boot = Path(hardware.CAMERA + 'prepare-webcam').read_text()
         self.assertNotIn('printf \'LD_LIBRARY_PATH=', boot)
         self.assertIn('modprobe intel_cvs', boot)

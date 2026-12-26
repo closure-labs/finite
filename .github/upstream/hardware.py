@@ -35,11 +35,10 @@ def use_stock_camera(camera, base, version):
         'ci-libcamera.sh', 'ci-libcamera-check.sh', 'install.sh', 'prepare-webcam', 'README.md')]
     phase = 'scripts/dakota/qualify-iso-phase.sh'
     replace(build, 'Check the rebuilt library', 'Check the stock library')
-    section(build, 'built=$(nix build', 'id=$(podman pull', '')
-    replace(build, '[[ $id =~ ^[0-9a-f]{64}$ ]]', '''[[ $id =~ ^[0-9a-f]{64}$ ]]
-podman run --rm --pull=never --network=none --read-only --cap-drop=all \\
-    --security-opt=no-new-privileges --entrypoint /usr/bin/cat "$id" \\
-    "/usr/lib/x86_64-linux-gnu/$soname" > "$work/$soname"''')
+    section(build, 'built=$(nix build', 'podman run --rm', '''podman run --rm --network=none --http-proxy=false --read-only --cap-drop=all \\
+    --security-opt=no-new-privileges "${target[@]}" -c 'exec /usr/bin/cat "$1"' bash \\
+    "/usr/lib/x86_64-linux-gnu/$soname" > "$work/$soname"
+''')
     for path in (check, install):
         replace(path, OLD_CAMERA, camera)
         replace(path, OLD_BASE, base)
