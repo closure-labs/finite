@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Install and boot the independently verified Dakota UKI in disposable QEMU guests."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from functools import cache
 import hashlib
@@ -9,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import shutil
 import stat
 import subprocess
 import sys
@@ -60,7 +62,8 @@ def sparse(path, gib):
 @contextmanager
 def timing(phase):
     # Log only fixed phase names and elapsed seconds, never guest output.
-    if phase not in {'bootstrap', 'handoff', 'archives', 'firmware', 'media', 'install', 'fresh', 'missing-mok',
+    if phase not in {'bootstrap', 'handoff', 'archives', 'firmware', 'media', 'install', 'install-with-media',
+                     'fresh', 'missing-mok',
                      'stage', 'updated', 'rolled-back', 'roundtrip', 'installer-install', 'installer-verify'}:
         raise ValueError('Unknown UKI timing phase')
     start = time.monotonic()
@@ -216,6 +219,55 @@ def run_install(work):
         '-drive', 'if=none,id=candidate,format=raw,readonly=on,file=candidate.oci.tar',
         '-device', 'virtio-blk-pci,drive=candidate,serial=finite-uki-archive',
     ], 1200)
+
+
+def can_overlap_media(work, kit):
+    # Budget 4 GiB for QEMU, 3 GiB for the host guard and 1 GiB for mkfs.
+    # The sparse target and the installer's archive copy need room to grow
+    # alongside the full kit and its 512 MiB filesystem allowance.
+    try:
+        if ISO['ISO']['available_mib']() < 8 * 1024 or work.is_relative_to(kit):
+            return False
+        size = int(subprocess.check_output(['du', '-sb', '--', kit], text=True, timeout=60).split()[0])
+        return size > 0 and shutil.disk_usage(work).free >= 24 * 1024**3 + size + 512 * 1024**2
+    except (OSError, ValueError, IndexError, StopIteration, subprocess.SubprocessError):
+        return False
+
+
+def install_with_media(work, args, cert):
+    def install():
+        run_install(work)
+        (work / 'installer.raw').unlink()
+        with timing('firmware'):
+            make_firmware(work, args.vm_tools.resolve(strict=True), cert)
+
+    def build():
+        with timing('media'):
+            return ISO['provisioning_media'](media, work) if media else []
+
+    media = args.provisioning_kit or args.installer_trial
+    if media:
+        media = media.resolve(strict=True)
+    disk = work / 'provision-nix.raw'
+    if os.path.lexists(disk):
+        raise FileExistsError(disk)
+    try:
+        # The small installer-only payload stays serial. The provider kit
+        # writes its own disk, which is never attached to the installer.
+        if not args.provisioning_kit or not can_overlap_media(work, media):
+            install()
+            return build()
+        with timing('install-with-media'), ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(build)
+            try:
+                install()
+            finally:
+                kit = result.result()
+            return kit
+    except BaseException:
+        # The worker has stopped, so even a partly built disk can be removed.
+        disk.unlink(missing_ok=True)
+        raise
 
 
 def make_firmware(work, vmtools, cert):
@@ -475,13 +527,7 @@ def qualify(args):
             prepare(work, pin)
     # A new target for every lifecycle, including when the installer was built early.
     sparse(work / 'target.raw', 40)
-    run_install(work)
-    (work / 'installer.raw').unlink()
-    with timing('firmware'):
-        make_firmware(work, args.vm_tools.resolve(strict=True), cert)
-    media = args.provisioning_kit or args.installer_trial
-    with timing('media'):
-        kit = ISO['provisioning_media'](media.resolve(strict=True), work) if media else []
+    kit = install_with_media(work, args, cert)
     if args.installer_trial:
         result = {'installer': installer_trial(work, base, kit)}
     else:

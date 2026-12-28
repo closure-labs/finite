@@ -185,6 +185,50 @@ class FinalImport(unittest.TestCase):
                                                       f'{work / "oci"}:candidate', work / 'bundle'])
 
 
+class CanonicalCleanup(unittest.TestCase):
+    def test_drain_cleanup_before_verification_even_when_writing_fails(self):
+        for failure in (None, 'cleanup', 'write'):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temp:
+                work = Path(temp)
+                barrier = Barrier(2, timeout=5)
+                finished = []
+
+                def remove(path):
+                    self.assertEqual(path, work / 'canonical-root')
+                    barrier.wait()
+                    finished.append('cleanup')
+                    if failure == 'cleanup':
+                        raise OSError('cleanup')
+
+                def write():
+                    with sealer.release_canonical(work, direct=True, keep=False):
+                        barrier.wait()
+                        if failure == 'write':
+                            raise OSError('write')
+
+                with patch.object(sealer.oci, 'can_overlap', return_value=True), \
+                        patch.object(sealer.shutil, 'rmtree', side_effect=remove):
+                    if failure:
+                        with self.assertRaisesRegex(OSError, failure):
+                            write()
+                    else:
+                        write()
+                self.assertEqual(finished, ['cleanup'])
+
+    def test_serial_and_debug_paths(self):
+        for direct, keep in ((True, False), (False, False), (False, True)):
+            with self.subTest(direct=direct, keep=keep), tempfile.TemporaryDirectory() as temp:
+                work = Path(temp)
+                repo, layout = work / 'canonical-root', work / 'layout-canonical-root'
+                repo.mkdir()
+                layout.mkdir()
+                with patch.object(sealer.oci, 'can_overlap', return_value=False), \
+                        patch.object(sealer, 'ThreadPoolExecutor', side_effect=AssertionError), \
+                        sealer.release_canonical(work, direct=direct, keep=keep):
+                    self.assertEqual(repo.exists(), keep)
+                    self.assertEqual(layout.exists(), direct or keep)
+
+
 class PairedSealing(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

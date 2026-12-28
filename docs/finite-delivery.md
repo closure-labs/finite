@@ -153,7 +153,7 @@ the scratch filesystem every two seconds. Other processes can affect both.
 The [shared runner](https://github.com/closure-labs/finite/actions/runs/51927823231/job/160549768534)
 started with 85 GiB free and spent 168 seconds removing preinstalled tools.
 Preparation used 46 GiB of additional scratch at peak. This job now skips
-that cleanup with 80 GiB available. Both VM job types retain the 110 GiB
+that cleanup with 80 GiB available. Stock VM jobs retain the 110 GiB
 threshold. Check the minimum free space in the runner summary when sizing
 future changes.
 
@@ -171,6 +171,26 @@ its own canonical layout, signature and final verification. The final
 import and unpack read the same fresh final layout concurrently and must
 both finish before signed sections are checked. Low available memory or
 disk space selects serial verification or a second unsigned extraction.
+
+## Shared inputs and UKI jobs after [#892](https://github.com/closure-labs/finite/pull/892)
+
+In [qualification](https://github.com/closure-labs/finite/actions/runs/51989222707),
+preparation took 23m40s. Type 1 verification now writes each validated
+blob into a private OCI layout as it hashes the archive. The independent
+security scan and both archive identity checks still run. While BuildStream
+builds the ISO tools, the job stages and verifies inputs outside its checkout.
+Assembly waits for both paths and rechecks the patched builder.
+
+Community and Determinate spent 122 and 110 seconds on runner cleanup.
+UKI jobs now reclaim the large SDKs first and run the full cleanup if
+less than 100 GiB is free. After each canonical import, cleanup can run
+during signing and archiving. It must succeed before final verification.
+
+Each provider spent about 80 seconds creating its provisioning disk
+after installation. With sufficient memory and scratch space, the VM job
+now builds this disk during installation and firmware setup. Only the
+installed guest gets the read-only disk. The installer-only trial stays
+serial. The timer `install-with-media` includes the concurrent phases.
 
 ## Verify the release tag
 

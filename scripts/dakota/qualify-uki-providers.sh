@@ -91,6 +91,7 @@ install -m 0644 scripts/dakota/{test-provider-switch,qualify-uki-home}.sh \
     scripts/bluebuild/check-native-nix-nars.py "$kit/"
 # Home Manager writes only to the test kit and its own requisites list.
 # Overlap it with the unsigned build, then seal both images in sequence.
+start=$SECONDS
 (
     home=$(nix build --file scripts/dakota/qualify-uki-home.nix --no-link --print-out-paths \
         --no-update-lock-file --no-write-lock-file --impure)
@@ -99,9 +100,11 @@ install -m 0644 scripts/dakota/{test-provider-switch,qualify-uki-home}.sh \
     nix-store --query --requisites "$home" > "$work/requisites"
     mapfile -t paths < "$work/requisites"
     nix-store --export "${paths[@]}" > "$kit/home.export"
+    printf 'Finite UKI timing home-export %ss\n' "$((SECONDS - start))"
 ) &
 home_pid=$!
 bash experiments/dakota-foundation/build-uki-root.sh "$work/base.oci.tar"
+printf 'Finite UKI timing unsigned-build %ss\n' "$((SECONDS - start))"
 wait "$home_pid"
 # Both seals check the unsigned source. Only the successor carries the
 # marker in its authenticated kernel relocation layer.

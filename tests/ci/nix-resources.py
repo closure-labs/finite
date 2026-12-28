@@ -52,10 +52,20 @@ class Resources(unittest.TestCase):
         self.assertFalse((workflows / 'native-qualification-inputs.yml').exists())
         self.assertFalse((workflows / 'image.yml').exists())
         pilot = yaml.safe_load((workflows / 'dakota-pilot.yml').read_text())
-        for name, threshold in (('prepare', '80G'), ('stock', '110G'), ('uki', '110G')):
+        for name, threshold in (('prepare', '80G'), ('stock', '110G')):
             cleanup, = [step for step in pilot['jobs'][name]['steps']
                         if step.get('uses', '').startswith('hastd/free-disk-space@')]
             self.assertEqual(cleanup['with']['skip-if-available'], threshold)
+        uki = pilot['jobs']['uki']['steps']
+        partial, fallback = (step for step in uki if step.get('uses', '').startswith('hastd/free-disk-space@'))
+        self.assertEqual(partial['uses'], fallback['uses'])
+        self.assertEqual(partial['with']['skip-if-available'], '100G')
+        self.assertIn('/opt/hostedtoolcache/Python', partial['with']['exclude'].split())
+        self.assertNotIn('/usr/local/lib/android', partial['with']['exclude'].split())
+        self.assertEqual(fallback['with'], {'skip-if-available': '100G'})
+        self.assertNotIn('if', fallback)
+        self.assertLess(uki.index(fallback), next(i for i, step in enumerate(uki)
+                                                if step.get('uses') == '$/.github/actions/setup-nix'))
         for name in ('prepare', 'stock'):
             steps = pilot['jobs'][name]['steps']
             setup = next(step for step in steps if step.get('uses') == '$/.github/actions/setup-nix')

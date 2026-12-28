@@ -25,6 +25,91 @@ MOK = runpy.run_path(str(ROOT / "scripts/dakota/dakota-mok-console.py"))
 SHIM_GUID = HARNESS["ISO"]["MOK_GUID"]
 
 
+class IsoBuilderTests(unittest.TestCase):
+    def test_pinned_tools_overlap_private_staging_and_join_before_assembly_or_cleanup(self):
+        program = (ROOT / "scripts/dakota/build-dakota-iso.sh").read_text()
+        helpers = program[program.index("die() {"):program.index("camera=()")]
+        cleanup = program[program.index("cleanup() {"):program.index("trap cleanup EXIT")] + "trap cleanup EXIT\n"
+        stage = program[program.index("in_builder() ("):program.index("media=$build/out")]
+        mocks = r"""
+root=$1 failure=$2 fixture=$PWD work=$PWD/scratch source=$work/upstream
+mkdir -p "$source/scripts"
+touch "$work/finite-ipu7.der"
+cat > "$source/scripts/live_iso.py" <<'PY'
+def sandbox_command(origin):
+    return ["python3", "/usr/libexec/dakota-live-iso/build.py", "/image", "/out", origin]
+def run(command):
+    assert command == ["python3", "/build/iso-installer.py", "kit", command[3], command[4],
+                       "/usr/libexec/dakota-live-iso/build.py", "/image", "/out", "test"]
+    assert len(command[3]) == 64 and len(command[4]) == 40
+PY
+archive=$work/archive payload=$work/kit camera=()
+touch "$archive" "$payload"
+archive_sha=$(hash_file "$archive")
+origin=test payload_sha=kit revision=revision manifest=sha256:manifest
+bst_image=pinned
+export BST_RUNNER=bad BST_FLAGS=bad BST_FLAGS_OVERRIDE=bad BST_PODMAN_EXTRA_ARGS=bad
+meet() {
+    for ((i=0; i<200; i++)); do
+        if [[ -f $1 ]]; then return; fi
+        sleep 0.01
+    done
+    return 90
+}
+wait() { touch "$work/joining"; builtin wait "$@"; }
+just() {
+    [[ $* == "bst build iso/tools.bst" && $PWD == "$source" && $BST2_IMAGE == pinned ]]
+    [[ $BUILD_SECURE_BOOT_SIGNING == false && $BUILD_GAMING == false ]]
+    [[ ! -v BST_RUNNER && ! -v BST_FLAGS && ! -v BST_FLAGS_OVERRIDE && ! -v BST_PODMAN_EXTRA_ARGS ]]
+    touch "$work/tools-started"
+    meet "$work/joining"
+    [[ ! -e .build-iso ]]
+    if [[ $failure == collision ]]; then mkdir .build-iso; fi
+    if [[ $failure == changed ]]; then echo changed >scripts/live_iso.py; fi
+    mkdir scripts/live_iso
+    echo 'raise AssertionError("unexpected package import")' > scripts/live_iso/__init__.py
+    touch "$fixture/tools-finished"
+    [[ $failure != tools ]] || return 17
+}
+bash() {
+    [[ $1 == */export-foundation.sh && $2 != "$source/"* && ! -e $work/joining ]]
+    meet "$work/tools-started"
+    [[ $failure != export ]] || return 18
+    touch "$2/foundation.export.gz"
+}
+python3() {
+    if [[ $1 == */vendor_oci.py ]]; then
+        [[ $2 == "$archive" && $3 != "$source/"* && ! -e $work/joining ]]
+        [[ $failure != extract ]] || return 19
+        if [[ $failure == archive ]]; then echo changed > "$archive"; fi
+        mkdir -p "$3/blobs/sha256"
+        echo '{"manifests":[{"digest":"sha256:manifest"}]}' > "$3/index.json"
+        printf -v config "%064d" 1
+        printf '{"config":{"digest":"sha256:%s"}}' "$config" > "$3/blobs/sha256/manifest"
+        jq -n '{os:"linux", architecture:"amd64", config:{Labels:{"containers.bootc":"1",
+          "org.opencontainers.image.source":"https://github.com/closure-labs/finite",
+          "org.opencontainers.image.title":"Finite","org.opencontainers.image.revision":"revision"}}}' \
+            > "$3/blobs/sha256/$config"
+    else
+        [[ $PWD == "$source" && -f $fixture/tools-finished && $BST2_IMAGE == pinned ]]
+        [[ -f .build-iso/work/foundation.export.gz && -f .build-iso/work/nix-provisioning.tar.gz ]]
+        [[ -f .build-iso/image/index.json && -f .build-iso/work/finite-assets/finite-ipu7.der ]]
+        command python3 "$@"
+        touch "$fixture/assembled"
+    fi
+}
+"""
+        for failure, code in (("", 0), ("tools", 17), ("export", 18), ("extract", 19),
+                              ("archive", 1), ("changed", 1), ("collision", 1)):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                result = subprocess.run(["bash", "-euo", "pipefail", "-c", helpers + mocks + cleanup + stage,
+                                         "qa", ROOT, failure], cwd=directory, capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertFalse((Path(directory) / "scratch").exists())
+                self.assertTrue((Path(directory) / "tools-finished").exists())
+                self.assertEqual((Path(directory) / "assembled").exists(), not failure)
+
+
 class StockTimingTests(unittest.TestCase):
     def test_login_metrics_use_only_unit_lifetime_and_never_forward_messages(self):
         script = ROOT / "scripts/dakota/qualify-iso-home.sh"

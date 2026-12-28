@@ -230,9 +230,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
+      # The two providers used about 75 GiB including setup on #892. Reclaim
+      # the large SDKs first and avoid walking unrelated tool caches if possible.
+      - name: Reclaim large SDKs for UKI scratch
+        uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
         with:
-          skip-if-available: "110G"
+          skip-if-available: "100G"
+          exclude: >-
+            /etc/skel /home/packer /opt/az /opt/google /opt/microsoft /opt/pipx
+            /opt/hostedtoolcache/CodeQL /opt/hostedtoolcache/PyPy /opt/hostedtoolcache/Python
+            /opt/hostedtoolcache/Ruby /opt/hostedtoolcache/go /opt/hostedtoolcache/node
+            /usr/lib/firefox /usr/lib/google-cloud-sdk /usr/lib/jvm /usr/lib/llvm-*
+            /usr/local/aws-cli /usr/local/aws-sam-cli /usr/local/lib/node_modules
+            /usr/local/share/chromium /usr/local/share/powershell /usr/share/miniconda
+      - name: Recheck UKI scratch and run full cleanup if needed
+        uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
+        with:
+          skip-if-available: "100G"
       - uses: $/.github/actions/setup-nix
         with:
           resource-mode: native-qualification

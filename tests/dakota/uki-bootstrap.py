@@ -8,11 +8,107 @@ import os
 from pathlib import Path
 import runpy
 import tempfile
+from threading import Barrier
 import unittest
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 VM = runpy.run_path(str(ROOT / 'scripts/dakota/qualify-uki-vm.py'))
+
+
+class ProvisioningMedia(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.media = self.root / 'kit'
+        self.media.mkdir()
+        self.work = self.root / 'vm'
+        self.work.mkdir()
+        self.installer = self.work / 'installer.raw'
+        self.disk = self.work / 'provision-nix.raw'
+        self.args = argparse.Namespace(provisioning_kit=self.media, installer_trial=None, vm_tools=self.root)
+
+    def test_overlap_requires_room_for_guest_and_kit_and_disjoint_paths(self):
+        probe = VM['can_overlap_media']
+        needed = 24 * 1024**3 + 512 * 1024**2 + 123
+        for mib, free, kit, expected in ((8192, needed, self.media, True),
+                                          (8191, needed, self.media, False),
+                                          (8192, needed - 1, self.media, False),
+                                          (8192, needed, self.root, False)):
+            with self.subTest(mib=mib, free=free, kit=kit), \
+                    patch.dict(VM['ISO']['ISO'], available_mib=lambda: mib), \
+                    patch('subprocess.check_output', return_value='123 kit'), \
+                    patch('shutil.disk_usage', return_value=argparse.Namespace(free=free)):
+                self.assertIs(probe(self.work, kit), expected)
+        with patch.dict(VM['ISO']['ISO'], available_mib=Mock(side_effect=OSError)):
+            self.assertFalse(probe(self.work, self.media))
+
+    def test_worker_and_installer_overlap_join_and_propagate_either_failure(self):
+        for failures in ((), ('install',), ('media',), ('install', 'media')):
+            self.installer.touch()
+            barrier = Barrier(2, timeout=5)
+            completed = []
+            devices = ['-drive', 'id=nixkit,readonly=on']
+
+            def finish(name):
+                barrier.wait()
+                completed.append(name)
+                if name in failures:
+                    raise ValueError(name)
+
+            def build(source, work):
+                self.assertEqual((source, work), (self.media, self.work))
+                self.disk.touch(exist_ok=False)
+                finish('media')
+                return devices
+
+            def guest(work, phase, arguments, seconds):
+                self.assertEqual((work, phase, seconds), (self.work, 'install', 1200))
+                self.assertEqual([arguments[i + 1].split('file=')[-1] for i, arg in enumerate(arguments)
+                                  if arg == '-drive'], ['installer.raw', 'target.raw', 'candidate.oci.tar'])
+                finish('install')
+
+            firmware = Mock()
+            install = VM['install_with_media']
+            with self.subTest(failures=failures), patch.dict(VM['ISO'], provisioning_media=build), \
+                    patch.dict(install.__globals__, guest=guest, make_firmware=firmware,
+                               can_overlap_media=Mock(return_value=True)):
+                if failures:
+                    with self.assertRaisesRegex(ValueError, failures[-1]) as raised:
+                        install(self.work, self.args, 'cert')
+                    if len(failures) == 2:
+                        self.assertEqual(str(raised.exception.__context__), 'install')
+                    self.assertFalse(self.disk.exists())
+                else:
+                    self.assertIs(install(self.work, self.args, 'cert'), devices)
+                    self.disk.unlink()
+                self.assertCountEqual(completed, ['install', 'media'])
+                self.assertEqual(self.installer.exists(), 'install' in failures)
+                if 'install' in failures:
+                    firmware.assert_not_called()
+                else:
+                    firmware.assert_called_once_with(self.work, self.root, 'cert')
+
+    def test_serial_fallback_and_clean_trial_build_media_only_after_install(self):
+        for trial in (False, True):
+            self.installer.touch()
+            firmware = Mock()
+            probe = Mock(return_value=False)
+            if trial:
+                self.args.provisioning_kit, self.args.installer_trial = None, self.media
+
+            def build(source, work):
+                self.assertFalse(self.installer.exists())
+                firmware.assert_called_once()
+                return ['kit']
+
+            install = VM['install_with_media']
+            with self.subTest(trial=trial), patch.dict(VM['ISO'], provisioning_media=build), \
+                    patch.dict(install.__globals__, run_install=Mock(), make_firmware=firmware,
+                               can_overlap_media=probe, ThreadPoolExecutor=Mock(side_effect=AssertionError)):
+                self.assertEqual(install(self.work, self.args, 'cert'), ['kit'])
+                self.assertEqual(probe.call_count, 0 if trial else 1)
 
 
 class Bootstrap(unittest.TestCase):

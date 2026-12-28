@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Seal a validation-only OCI archive with an isolated disposable key."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import datetime
 import hashlib
 import importlib.util
@@ -169,6 +171,29 @@ def seal(args, secret, *, pair=None):
         os.link(staged, destination)
 
 
+@contextmanager
+def release_canonical(work, *, direct, keep):
+    """Discard only the completed import repo while writing the signed image."""
+    def cleanup():
+        with dakota.timing('canonical-repo-cleanup'):
+            shutil.rmtree(work / 'canonical-root')
+
+    if keep:
+        yield
+    elif direct and oci.can_overlap(work):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            task = pool.submit(cleanup)
+            try:
+                yield
+            finally:
+                task.result()  # No final verification or publication on failure.
+    else:
+        cleanup()
+        if not direct:
+            shutil.rmtree(work / 'layout-canonical-root')
+        yield
+
+
 def seal_and_verify(args, secret, output, *, pair=None):
     if secret or not args.validation_only or not args.validation_key or not args.validation_certificate:
         raise ValueError('Validation requires explicit disposable credentials and no production key')
@@ -287,33 +312,30 @@ def seal_and_verify(args, secret, output, *, pair=None):
     with dakota.timing('canonical-import'):
         digest = verification.import_root(bootc, layout, work / 'canonical-root',
                                           pin if args.dakota_importer_container else None)
-    if not args.keep_work:
-        shutil.rmtree(work / 'canonical-root')
-        if not direct:
-            shutil.rmtree(work / 'layout-canonical-root')
-    cmdline = work / 'cmdline'
-    cmdline.write_text(kernel_arguments(root, digest, profile=args.profile) + '\n')
-    if is_dakota:
-        # Leave the pinned initramfs in the composefs root for independent verification.
-        branded = work / 'tmp/finite-initramfs.img'
-        branded.write_bytes(dakota.branded_initrd(initrd, pin))
-        initrd = branded
-    unsigned_uki = work / 'unsigned.efi'
-    run(['ukify', '--config=/dev/null', 'build', '--linux=' + str(kernel), '--initrd=' + str(initrd),
-         '--stub=' + str(stub), '--uname=' + release, '--os-release=@' + str(regular(root, 'usr/lib/os-release')),
-         '--cmdline=@' + str(cmdline), '--output=' + str(unsigned_uki)],
-        env=dict(os.environ, SOURCE_DATE_EPOCH=str(args.epoch)))
-    if is_dakota and not args.keep_work:
-        branded.unlink()
-    sign_efi(unsigned_uki, signed_uki, key_data, certificate, args.epoch)
-    uki_files = [oci.File(f'boot/EFI/Linux/{release}.efi', signed_uki)]
-    with dakota.timing('sealed-archive'):
-        parents = existing_parents(root, uki_files)
-        if direct:
-            canonical.append(output, uki_files, existing_directories=parents)
-            shutil.rmtree(work / 'oci')
-        else:
-            oci.append(unsigned_root, output, uki_files, existing_directories=parents)
+    with release_canonical(work, direct=direct, keep=args.keep_work):
+        cmdline = work / 'cmdline'
+        cmdline.write_text(kernel_arguments(root, digest, profile=args.profile) + '\n')
+        if is_dakota:
+            # Leave the pinned initramfs in the composefs root for independent verification.
+            branded = work / 'tmp/finite-initramfs.img'
+            branded.write_bytes(dakota.branded_initrd(initrd, pin))
+            initrd = branded
+        unsigned_uki = work / 'unsigned.efi'
+        run(['ukify', '--config=/dev/null', 'build', '--linux=' + str(kernel), '--initrd=' + str(initrd),
+             '--stub=' + str(stub), '--uname=' + release, '--os-release=@' + str(regular(root, 'usr/lib/os-release')),
+             '--cmdline=@' + str(cmdline), '--output=' + str(unsigned_uki)],
+            env=dict(os.environ, SOURCE_DATE_EPOCH=str(args.epoch)))
+        if is_dakota and not args.keep_work:
+            branded.unlink()
+        sign_efi(unsigned_uki, signed_uki, key_data, certificate, args.epoch)
+        uki_files = [oci.File(f'boot/EFI/Linux/{release}.efi', signed_uki)]
+        with dakota.timing('sealed-archive'):
+            parents = existing_parents(root, uki_files)
+            if direct:
+                canonical.append(output, uki_files, existing_directories=parents)
+                shutil.rmtree(work / 'oci')
+            else:
+                oci.append(unsigned_root, output, uki_files, existing_directories=parents)
     if not args.keep_work:
         # Only a paired base retains the unsigned tree across final validation.
         # Under pressure fall back to unpacking the source again for the update.
@@ -353,7 +375,8 @@ def seal_and_verify(args, secret, output, *, pair=None):
             signed_loader.unlink()
         for name in ('unsigned.efi', 'kernel.efi', 'cmdline'):
             (work / name).unlink()
-    print('Native archive sealed and independently verified; validationOnly=' + str(args.validation_only).lower())
+    print('Native archive sealed and independently verified; validationOnly=' + str(args.validation_only).lower(),
+          flush=True)
 
 
 def main():
