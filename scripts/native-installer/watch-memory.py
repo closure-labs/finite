@@ -22,6 +22,7 @@ def report(start, memory, baseline, lowest):
         fields.append(f'min_available_mib={memory // 1024}')
     if baseline is not None and lowest is not None:
         fields.append(f'peak_scratch_growth_mib={(baseline - lowest) // 1024**2}')
+        fields.append(f'min_free_mib={lowest // 1024**2}')
     line = 'Finite runner ' + ' '.join(fields)
     print(line, flush=True)
     if summary := os.environ.get('GITHUB_STEP_SUMMARY'):

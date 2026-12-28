@@ -148,6 +148,30 @@ checks and closure verification still run independently of these diagnostics.
 The runner summary samples available RAM and the change in free space on
 the scratch filesystem every two seconds. Other processes can affect both.
 
+## Shared preparation and sealing after [#891](https://github.com/closure-labs/finite/pull/891)
+
+The [shared runner](https://github.com/closure-labs/finite/actions/runs/51927823231/job/160549768534)
+started with 85 GiB free and spent 168 seconds removing preinstalled tools.
+Preparation used 46 GiB of additional scratch at peak. This job now skips
+that cleanup with 80 GiB available. Both VM job types retain the 110 GiB
+threshold. Check the minimum free space in the runner summary when sizing
+future changes.
+
+After each Type 1 import, repository cleanup can overlap filesystem
+extraction. The camera build uses the verified base after its security
+scan succeeds, while the previous deployment finishes verification. The
+unsigned module stays in private scratch. Both deployments must pass
+and their certificates must match before signing and kit assembly.
+
+The [Community UKI job](https://github.com/closure-labs/finite/actions/runs/51927823231/job/160558909760)
+spent 116 seconds repeating the unsigned extraction. A single validation
+process can now move its own private unsigned bundle to the successor.
+Both seals recheck the archive hash, boot inputs and marker. Each gets
+its own canonical layout, signature and final verification. The final
+import and unpack read the same fresh final layout concurrently and must
+both finish before signed sections are checked. Low available memory or
+disk space selects serial verification or a second unsigned extraction.
+
 ## Verify the release tag
 
 The CalVer tag points to `publisherRevision`, the exact protected main

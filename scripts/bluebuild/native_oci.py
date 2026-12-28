@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import stat
 import tarfile
 import tempfile
@@ -19,6 +20,17 @@ MANIFEST = 'application/vnd.oci.image.manifest.v1+json'
 CONFIG = 'application/vnd.oci.image.config.v1+json'
 LAYER = 'application/vnd.oci.image.layer.v1.tar'
 MAX_JSON = 16 * 1024**2
+
+
+def can_overlap(work, *, free_gib=32):
+    """Leave room for both trees and the hosted memory guard."""
+    try:
+        available = re.search(r'^MemAvailable:[ \t]+([0-9]{1,18})[ \t]+kB$',
+                              Path('/proc/meminfo').read_text(), re.MULTILINE)
+        return (available is not None and int(available[1]) >= 6 * 1024**2
+                and shutil.disk_usage(work).free >= free_gib * 1024**3)
+    except (OSError, UnicodeError):
+        return False
 
 
 def encoded(value):
