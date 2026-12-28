@@ -11,9 +11,9 @@ Track [NixOS/nix#16722](https://github.com/NixOS/nix/pull/16722),
 [DeterminateSystems/nix-src#750](https://github.com/DeterminateSystems/nix-src/issues/750).
 The source pinned by
 [Determinate 3.25.0](https://github.com/DeterminateSystems/determinate/releases/tag/v3.25.0)
-still lacks the completed-download recovery. The installer-version assertion
-couples the installer to the patched runtime until a released fix passes both
-the transfer fixture and the signed-NAR guest check.
+still lacks the completed-download recovery. Finite GNOME selects the
+latest stable release at kit assembly and on each requested upgrade.
+Only the legacy image installer keeps its separate version assertion.
 
 ## Community Nix on Finite GNOME
 
@@ -184,18 +184,11 @@ the same revision string from the pin that was previously a literal.
 
 ## Upstream watcher
 
-The [organization worker](../.github/upstream/README.md) runs the weekly
-observer against the legacy `sources/determinate-nix.json` pin and checks
-both Dakota providers independently. It requires further runtime tests
-before proposing a draft.
-
-`.github/workflows/update-determinate-nix.yml` checks upstream weekly. To
-refresh the evidence, run `gh workflow run update-determinate-nix.yml --ref main`
-in `closure-labs/finite`. Both triggers report evidence without resolving an
-installer, requesting queue credentials or opening a pull request.
-Scheduled and manual runs invoke `scripts/ci/native-backport-watch.py`
-directly against `sources/dakota-determinate-successor.json`, the pin
-used by the Dakota provisioning payload. The watcher reports
+The [runtime cache workflow](../.github/workflows/runtime-cache.yml) follows
+stable Determinate releases for GNOME daily. The [organization worker](../.github/upstream/README.md)
+still checks the legacy `sources/determinate-nix.json` pin and community
+Nix independently. It requires further runtime tests before proposing a draft.
+The legacy watcher in `scripts/ci/native-backport-watch.py` reports
 `released` only when all four conditions hold, checked in this order:
 
 1. DeterminateSystems/nix-src#750 is closed. Either NixOS/nix#16722 is

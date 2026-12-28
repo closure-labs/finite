@@ -18,17 +18,21 @@ on:
       - patches/nix/community-required-userns.patch
       - patches/nix/completed-resume-416.patch
       - patches/nix/determinate-required-userns.patch
+      - patches/nix/determinate-required-userns-split.patch
+      - patches/nix/determinate-completed-resume-416.patch
       - scripts/ci/runtime-cache.py
       - scripts/ci/devenv_cache.py
       - scripts/ci/prepare-cache-uploader.sh
       - scripts/dakota/provisioning-payload.nix
+      - scripts/dakota/determinate-runtime.nix
+      - scripts/dakota/determinate_stable.py
       - scripts/dakota/check-provider-runtime.sh
       - scripts/bluebuild/check-native-nix-nars.py
       - tests/nix/community-resume-416.py
       - tests/nix/completed-resume-416.py
       - sources/dakota-community-nix.json
-      - sources/dakota-determinate-successor.json
-      - sources/determinate-nix.json
+  schedule:
+    - cron: '29 9 * * *'
   workflow_dispatch:
 
 permissions:
@@ -40,17 +44,19 @@ jobs:
   cache:
     if: >-
       github.repository == 'closure-labs/finite' && github.ref == 'refs/heads/main' && github.ref_protected &&
-      ((github.event_name == 'push' && github.sha == github.event.after) || github.event_name == 'workflow_dispatch')
+      ((github.event_name == 'push' && github.sha == github.event.after) ||
+       github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
     strategy:
       fail-fast: false
       matrix:
-        provider: [determinate, community]
+        provider: ${{ fromJSON(github.event_name == 'schedule' && '["determinate"]' || '["determinate","community"]') }}
     env:
       RUNTIME_PROVIDER: ${{ matrix.provider }}
     runs-on: ubuntu-24.04
     timeout-minutes: 200
     # Matrix jobs merge their outputs. Each writer emits only its own keys.
     outputs:
+      stable: ${{ steps.resolve.outputs.stable }}
       determinate-digest: ${{ steps.prepare.outputs.determinate-digest }}
       determinate-seconds: ${{ steps.prepare.outputs.determinate-seconds }}
       community-digest: ${{ steps.prepare.outputs.community-digest }}
@@ -62,7 +68,15 @@ jobs:
       - uses: $/.github/actions/setup-nix
         with:
           resource-mode: native-qualification
-      - name: Realize and measure the pinned runtime without credentials
+      - name: Resolve the stable source and verify the companion once
+        if: matrix.provider == 'determinate'
+        id: resolve
+        run: |
+          release=$(mktemp -d "$RUNNER_TEMP/finite-stable.XXXXXXXX")
+          python3 -I scripts/dakota/determinate_stable.py "$release"
+          echo "FINITE_DETERMINATE_RELEASE=$release/stable.json" >> "$GITHUB_ENV"
+          echo "stable=$(jq -c . "$release/stable.json")" >> "$GITHUB_OUTPUT"
+      - name: Realize and measure the selected runtime without credentials
         id: prepare
         run: python3 scripts/native-installer/watch-memory.py python3 scripts/ci/runtime-cache.py prepare
       - name: Check the selected CLI before loading upload credentials
@@ -86,7 +100,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        provider: [determinate, community]
+        provider: ${{ fromJSON(github.event_name == 'schedule' && '["determinate"]' || '["determinate","community"]') }}
     env:
       RUNTIME_PROVIDER: ${{ matrix.provider }}
       RUNTIME_DIGEST: ${{ needs.cache.outputs[format('{0}-digest', matrix.provider)] }}
@@ -99,6 +113,13 @@ jobs:
           persist-credentials: false
       - if: env.RUNTIME_DIGEST != ''
         uses: $/.github/actions/setup-nix
+      - name: Reuse the writer's release even if upstream has moved
+        if: env.RUNTIME_DIGEST != '' && matrix.provider == 'determinate'
+        env:
+          STABLE: ${{ needs.cache.outputs.stable }}
+        run: |
+          jq -e . <<<"$STABLE" > "$RUNNER_TEMP/stable.json"
+          echo "FINITE_DETERMINATE_RELEASE=$RUNNER_TEMP/stable.json" >> "$GITHUB_ENV"
       - name: Substitute the matching runtime on a clean runner
         if: env.RUNTIME_DIGEST != ''
         env:

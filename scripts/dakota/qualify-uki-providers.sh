@@ -101,7 +101,8 @@ install -m 0644 scripts/dakota/{test-provider-switch,qualify-uki-home}.sh \
     nix-store --export "${paths[@]}" > "$kit/home.export"
 ) &
 home_pid=$!
-bash experiments/dakota-foundation/build-uki-root.sh "$work/base.oci.tar"
+FINITE_DETERMINATE_RELEASE="$kit/determinate-nix.json" \
+    bash experiments/dakota-foundation/build-uki-root.sh "$work/base.oci.tar"
 wait "$home_pid"
 # Both seals check the unsigned source. Only the successor carries the
 # marker in its authenticated kernel relocation layer.

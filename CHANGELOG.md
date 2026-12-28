@@ -11,7 +11,9 @@ Development version: `0.8.6-dev`. The next stable release is 0.8.6.
 - Let `fwupd` stage Dakota's signed shim for Secure Boot firmware updates on
   Finite GNOME, including systems that boot through the fallback EFI path.
 - Configure the Lunar Lake XPS 13 9350 webcam and WirePlumber on Finite GNOME first boot. The ISO now includes the signed Intel CVS driver and patched libcamera. Confirm the camera key during Secure Boot enrollment.
-- Update Determinate Nix to 3.25.0 for images, Dakota and CI. Both image paths share the completed-download recovery patch.
+- Follow stable Determinate Nix releases on Finite GNOME. Existing native
+  installations can [upgrade in place and roll back](docs/dakota-physical-pilot.md#upgrade-determinate-nix-in-place).
+  Legacy images retain 3.25.0 and the shared completed-download recovery patch.
 - Use `/var/home/nix` for fresh Finite GNOME stores and provide an explicit
   migration for legacy storage. Test community and Determinate Nix separately
   on the stock ISO and Foundation UKI.

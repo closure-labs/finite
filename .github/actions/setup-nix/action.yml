@@ -36,7 +36,6 @@ runs:
         ACTIONS_ID_TOKEN_REQUEST_URL: ""
         ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
       with:
-        source-tag: v3.25.0
         extra-conf: |
           max-jobs = ${{ steps.resources.outputs.max-jobs }}
           cores = ${{ steps.resources.outputs.cores }}

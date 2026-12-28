@@ -11,7 +11,6 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
-import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/ci'))
@@ -255,20 +254,6 @@ class Watch(unittest.TestCase):
                     self.assertEqual(watch.main(), 0)
                 self.assertEqual(output.read_text(), f'status={status}\nreleased=false\nversion=\n')
                 self.assertEqual(summary.read_text(), report['summary'] + '\n')
-
-    def test_weekly_and_manual_checks_only_run_the_backport_watcher(self):
-        workflow = yaml.safe_load((ROOT / '.github/workflows/update-determinate-nix.yml').read_text())
-        self.assertEqual(set(workflow[True]), {'schedule', 'workflow_dispatch'})
-        self.assertEqual(workflow['permissions'], {'contents': 'read'})
-        checkout, setup, check = workflow['jobs']['watch']['steps']
-        self.assertTrue(checkout['uses'].startswith('actions/checkout@'))
-        self.assertFalse(checkout['with']['persist-credentials'])
-        self.assertEqual(setup['uses'], '$/.github/actions/setup-nix')
-        self.assertEqual(check['env'], {'GH_TOKEN': '${{ github.token }}'})
-        self.assertEqual(check['run'], 'python3 -I scripts/ci/native-backport-watch.py --pin sources/dakota-determinate-successor.json')
-        for forbidden in ('secrets.', 'MERGE_QUEUE', 'create-pull-request', 'ci-trusted-update',
-                          'ci-github-actions-secrets', 'FINITE_RETIRE_NATIVE_BACKPORT'):
-            self.assertNotIn(forbidden, json.dumps(workflow))
 
 
 class Reproducer(unittest.TestCase):

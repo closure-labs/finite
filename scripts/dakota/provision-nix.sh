@@ -19,8 +19,8 @@ verify_seed_ownership() {
     die 'the installed Nix runtime closure contains non-root-owned files; rebuild or restore the private store from a trusted source'
 }
 
-# Both providers use a source-pinned runtime and a patched store library.
-# Only Determinate also starts a separately pinned companion.
+# Check the resolved source and patched store library for this kit.
+# Determinate also runs the companion from the same stable release.
 verify_runtime_receipt() {
   local provider=$1 runtime=$2 pin=$3 receipt=$4 package version library
   case $provider in
@@ -52,7 +52,7 @@ verify_runtime_receipt() {
        .runtime == $pin[0].runtime and .runtime != $pin[0].installer.runtime and
        (has("companionSha256") | not)
      end)
-  ' "$receipt" >/dev/null || die 'the Nix payload differs from the reviewed provider or source pins'
+  ' "$receipt" >/dev/null || die 'the Nix payload differs from the provider or source receipt'
 }
 
 verify_runtime_files() {
@@ -183,7 +183,7 @@ validate_data() {
   fi
   if [[ -e $control/runtime.json ]]; then
     cmp -s "$receipt" "$control/runtime.json" ||
-      die 'the installed Nix runtime differs; a runtime migration must be qualified separately'
+      die 'the installer cannot overwrite an active runtime. For Finite GNOME Determinate use sudo determinate-nixd upgrade'
   fi
 }
 
@@ -246,6 +246,12 @@ start_native_mount() {
 stop_native_preparation() {
   if [[ -f /usr/lib/systemd/system/finite-nix-prepare.service ]]; then
     systemctl stop finite-nix-prepare.service
+  fi
+}
+
+install_upgrader() {
+  if $native && [[ $provider == determinate && ! -e /usr/libexec/finite-nix-prepare-executables ]]; then
+    bash "$kit/upgrader/scripts/dakota/install-determinate-upgrader.sh" --provision
   fi
 }
 
@@ -382,6 +388,7 @@ if [[ -f $control/ready ]]; then
   # /etc is deployment-specific. A rollback can lack the other deployment's units.
   if [[ -f $units/finite-nix-daemon.service && -f $units/finite-nix-daemon.socket &&
         ( $provider == community || -f $units/finite-nix-companion.socket ) ]]; then
+    install_upgrader
     systemctl enable --now "${sockets[@]}"
     timeout 60 "$state/bin/nix" store ping --store daemon
     exit 0
@@ -487,4 +494,5 @@ if $migrate; then
 fi
 systemctl enable --now "${sockets[@]}"
 timeout 60 "$state/bin/nix" store ping --store daemon
+install_upgrader
 touch "$control/ready"

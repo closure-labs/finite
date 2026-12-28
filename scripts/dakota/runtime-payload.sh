@@ -4,13 +4,12 @@ set -euo pipefail
 stage=${1:?staging root required}
 source_payload=${2:?locked Dakota Nix payload required}
 [[ $# == 2 && $source_payload =~ ^/nix/store/[0-9a-z]{32}-finite-dakota-nix-payload$ ]]
-root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
-pin=$root/sources/dakota-determinate-successor.json
+pin=$source_payload/determinate-nix.json
 target=$stage/usr/lib/finite/dakota-nix/payload
 [[ -d $stage && ! -e $target ]]
-cmp -- "$pin" "$source_payload/determinate-nix.json"
-version=$(jq -er '.version | select(. == "3.25.0")' "$pin")
-companion_url=$(jq -er '.determinateNixd.url' "$pin")
+jq -e --slurpfile stable "${FINITE_DETERMINATE_RELEASE:?}" \
+  '($stable | length) == 1 and (. * $stable[0]) == .' "$pin" >/dev/null
+version=$(jq -er '.version | select(test("^[0-9]+[.][0-9]+[.][0-9]+$"))' "$pin")
 companion_sha=$(jq -er '.determinateNixd.sha256 | select(test("^[0-9a-f]{64}$"))' "$pin")
 [[ $(jq -er '.determinateNixd.version' "$pin") == "$version" ]]
 
@@ -35,15 +34,13 @@ for binary in nix nix-store nix-daemon; do
   [[ -x $seed/store/${runtime##*/}/bin/$binary ]]
 done
 
-work=$(mktemp -d "${stage%/*}/runtime.XXXXXX")
-trap 'rm -rf -- "$work"' EXIT
-curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-  --retry 3 --max-time 180 --output "$work/determinate-nixd" "$companion_url"
-printf '%s  %s\n' "$companion_sha" "$work/determinate-nixd" | sha256sum --check >&2
+companion=${FINITE_DETERMINATE_RELEASE%/*}/determinate-nixd
+printf '%s  %s\n' "$companion_sha" "$companion" | sha256sum --check >&2
 mkdir -p -- "$target"
 cp -a -- "$seed/store" "$target/store"
 install -m 0444 -- "$seed/registration" "$target/registration"
-install -D -m 0555 -- "$work/determinate-nixd" "$stage/usr/bin/determinate-nixd"
+install -D -m 0555 -- "$companion" "$stage/usr/bin/determinate-nixd"
+install -m 0444 -- "$pin" "$stage/determinate-nix.json"
 jq --arg version "$version" --arg companionHash "$companion_sha" \
   '. + {provider: "determinate", version: $version, companionSha256: $companionHash}' "$seed/runtime.json" >"$target/runtime.json"
 printf 'determinate\n' > "$target/provider"

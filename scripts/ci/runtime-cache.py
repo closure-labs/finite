@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Seed only the pinned patched Nix runtime from a trusted main checkout."""
+"""Seed the resolved Nix runtime and library from a trusted main checkout."""
 import argparse
 import hashlib
 import json
@@ -20,13 +20,13 @@ NIX_ARGS = ['--impure', '--no-update-lock-file', '--no-write-lock-file',
 
 
 class Provider(NamedTuple):
-    pin: str
+    pin: str | None
     attributes: tuple[str, str]
     names: tuple[str, str]
 
 
 PROVIDERS = {
-    'determinate': Provider('sources/dakota-determinate-successor.json',
+    'determinate': Provider(None,
                             ('runtime', 'library'), ('determinate-nix', 'determinate-nix-store')),
     'community': Provider('sources/dakota-community-nix.json',
                           ('communityRuntime', 'communityLibrary'), ('nix', 'nix-store')),
@@ -39,7 +39,9 @@ def boundary(mode):
         raise ValueError('Unknown runtime provider')
     revision = env.get('GITHUB_SHA', '')
     if (env.get('GITHUB_ACTIONS') != 'true' or env.get('GITHUB_REPOSITORY') != 'closure-labs/finite'
-            or env.get('GITHUB_REF') != 'refs/heads/main' or env.get('GITHUB_EVENT_NAME') not in ('push', 'workflow_dispatch')
+            or env.get('GITHUB_REF') != 'refs/heads/main'
+            or env.get('GITHUB_EVENT_NAME') not in ('push', 'workflow_dispatch', 'schedule')
+            or (env.get('GITHUB_EVENT_NAME') == 'schedule' and env['RUNTIME_PROVIDER'] != 'determinate')
             or not re.fullmatch('[0-9a-f]{40}', revision)
             or cache.query(['git', 'rev-parse', '--verify', 'HEAD']) != revision):
         raise ValueError('Runtime publication requires the exact trusted main checkout')
@@ -59,7 +61,10 @@ def identities():
     selected = cache.decode(cache.query(['nix', 'eval', *NIX_ARGS, '--json', '--apply', expression]))
     if not isinstance(selected, list) or len(selected) != 2:
         raise ValueError('Expected one runtime and its store library')
-    version = cache.decode((cache.ROOT / provider.pin).read_text())['version']
+    pin = cache.ROOT / provider.pin if provider.pin else Path(os.environ['FINITE_DETERMINATE_RELEASE'])
+    version = cache.decode(pin.read_text())['version']
+    if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
+        raise ValueError('Invalid runtime version')
     for identity, name in zip(selected, provider.names):
         if (not isinstance(identity, dict) or set(identity) != {'drvPath', 'outputPath'}
                 or not all(isinstance(path, str) and cache.STORE.fullmatch(path) for path in identity.values())

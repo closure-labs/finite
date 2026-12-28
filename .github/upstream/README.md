@@ -21,7 +21,7 @@ shared patch.
 
 ## Nix transfer recovery
 
-All three IDs use read-only GitHub access, Python 3.11+, Nix with flakes,
+The two retirement recipes use read-only GitHub access, Python 3.11+, Nix with flakes,
 Git, Bash and jq. Community and Determinate do not have to ship the fix
 together. The built-in fixture requires an exact completed-length retry
 and rejects ambiguous or malformed 416 responses. Each stock runtime
@@ -38,13 +38,13 @@ create a diff.
   It checks the latest numeric release tag, the pinned source and the
   original x86-64 runtime from a trusted cache. It updates the community
   pin, build and packaging test together.
-* `finite-nix-determinate` requires a stable nix-src release newer than
-  the closure of DeterminateSystems/nix-src#750, a matching installer,
-  companion and cached runtime. It pins Dakota's flake by commit and
-  verifies the NAR hash. The legacy build can keep its original shared
-  input, source hashes and transfer patch.
+* `finite-nix-determinate` remains available to existing schedulers. It
+  reports that Finite GNOME follows the latest stable Determinate release
+  and leaves the checkout unchanged. The [stable resolver](../../scripts/dakota/determinate_stable.py)
+  checks the release, source commit and companion against the upstream
+  lock at build time.
 
-The Dakota IDs retire only the transfer patch. The `nativeBackport.transfer`
+The community recipe retires only the transfer patch. The `nativeBackport.transfer`
 field becomes `upstream`. The payload receipt records the retained namespace
 patch and the unchanged transfer source digest. Rebuilding still enforces
 the namespace, import-lock, BLAKE3 and KVM controls. The exact runtime must
@@ -88,9 +88,9 @@ For seven consecutive days, compare the worker's Dakota issue, build and
 installer observations with the UKI step in `upstream-health.yml`. Record
 links to matching runs and resolve discrepancies. Confirm that a shadow
 candidate produces no write. Check a weekly report against the legacy
-`sources/determinate-nix.json` pin. The local `update-determinate-nix.yml`
-checks a different pin, `sources/dakota-determinate-successor.json`, and
-must keep its own schedule.
+`sources/determinate-nix.json` pin. Finite GNOME now checks for new
+Determinate releases in the daily [runtime cache job](../workflows/runtime-cache.yml).
+The weekly legacy check remains independent.
 
 After the observations match, remove only the duplicate UKI step from
 `upstream-health.yml` and update the workflow assertion in

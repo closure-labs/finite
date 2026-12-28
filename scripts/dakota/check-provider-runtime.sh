@@ -3,7 +3,7 @@
 # fixture's keys, trust settings and downloaded paths in disposable stores.
 set -euo pipefail
 cd "$(dirname -- "${BASH_SOURCE[0]}")/../.."
-[[ $# == 1 || $# == 2 ]]
+[[ $# == 1 || $# == 2 || ( $# == 3 && $1 == determinate ) ]]
 case "$1" in
     community)
         pin=sources/dakota-community-nix.json
@@ -11,7 +11,7 @@ case "$1" in
         [[ $runtime =~ ^/nix/store/[0-9a-z]{32}-nix-[0-9.]+$ ]]
         fixture=tests/nix/community-resume-416.py ;;
     determinate)
-        pin=sources/dakota-determinate-successor.json
+        pin=${3:-${FINITE_DETERMINATE_RELEASE:?}}
         runtime=$(nix eval --raw --impure --no-update-lock-file --no-write-lock-file \
             --file scripts/dakota/provisioning-payload.nix runtime.outPath)
         version=$(jq -er .version "$pin")
@@ -24,7 +24,7 @@ work=$(mktemp -d)
 trap 'chmod -R u+w "$work"; rm -rf -- "$work"' EXIT
 nix-store --query --requisites "$runtime" >"$work/closure"
 grep -Fxq "$runtime" "$work/closure"
-if [[ $# == 2 ]]; then
+if [[ $# -ge 2 ]]; then
     # An input-addressed store path alone cannot prove that a separately
     # realized CLI and library match the bytes embedded in the kit.
     # shellcheck source=scripts/dakota/provision-nix.sh
