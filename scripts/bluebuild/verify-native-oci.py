@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Independently import a final OCI archive and verify its signed UKI root digest."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -83,6 +84,39 @@ def importer_identity(bootc, lock, container):
     return check_importer(bootc, lock)
 
 
+def import_and_unpack(archive, bootc, work, container_pin, *, rootfs_only):
+    with dakota.timing('verification-layout'):
+        layout = oci.extract_layout(archive, work / 'oci')
+
+    def import_final():
+        with dakota.timing('verification-import'):
+            digest = import_root(bootc, layout, work / 'repo', container_pin)
+        with dakota.timing('verification-repo-cleanup'):
+            shutil.rmtree(work / 'repo')
+        return digest
+
+    def unpack_final():
+        with dakota.timing('verification-unpack'):
+            dakota.unpack_validation_root(work)
+
+    # Both readers use the completed archive's fresh layout. Only the importer
+    # writes the repository. The rootless extraction writes a separate bundle.
+    if rootfs_only and oci.can_overlap(work):
+        with dakota.timing('verification-parallel'), ThreadPoolExecutor(max_workers=1) as pool:
+            unpack = pool.submit(unpack_final)
+            try:
+                return import_final()
+            finally:
+                unpack.result()  # Join before checking signatures or releasing scratch.
+
+    digest = import_final()
+    if rootfs_only:
+        unpack_final()
+    else:
+        run(['umoci', 'unpack', '--rootless', '--image', f'{work / "oci"}:candidate', work / 'bundle'])
+    return digest
+
+
 def verify_dakota_sections(uki, root, lock, work):
     """Reconstruct the expected signed sections from the independently unpacked root."""
     release = lock['kernelRelease']
@@ -136,18 +170,8 @@ def verify(args):
     # a bad archive. Insecure build storage does not relax installed fs-verity.
     with tempfile.TemporaryDirectory(prefix='finite-native-import-', dir=getattr(args, 'temporary_root', None)) as directory:
         work = Path(directory)
-        with dakota.timing('verification-layout'):
-            layout = oci.extract_layout(archive, work / 'oci')
-        with dakota.timing('verification-import'):
-            imported = import_root(bootc, layout, work / 'repo', lock if container else None)
-        shutil.rmtree(work / 'repo')
-        # Unpack separately from the importer. Neither this tree's ownership
-        # nor Docker's mounted metadata is used to compute the authenticated root.
-        if profile == dakota.PROFILE and validation_only and getattr(args, 'rootfs_only', False):
-            with dakota.timing('verification-unpack'):
-                dakota.unpack_validation_root(work)
-        else:
-            run(['umoci', 'unpack', '--rootless', '--image', f'{work / "oci"}:candidate', work / 'bundle'])
+        raw = profile == dakota.PROFILE and validation_only and getattr(args, 'rootfs_only', False)
+        imported = import_and_unpack(archive, bootc, work, lock if container else None, rootfs_only=raw)
         rootfs = work / 'bundle/rootfs'
         uki_dir = rootfs / 'boot/EFI/Linux'
         ukis = sorted(uki_dir.glob('*.efi'))

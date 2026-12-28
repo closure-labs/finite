@@ -28,20 +28,22 @@ trap 'wait; rm -f -- "$key"' EXIT
 "$tools/bin/openssl" req -x509 -newkey rsa:2048 -noenc -sha256 -days 2 \
     -subj '/CN=Disposable Dakota provider test/' -keyout "$key" -out "$cert"
 seal() {
-    local name=$1 source=$1
-    local -a role=()
-    if [[ $name != installer ]]; then
-        source=base
-        role=(--dakota-qa-image "$name")
+    local name=$1
+    local -a successor=() images=("$1")
+    if [[ $name == base ]]; then
+        successor=(--dakota-qa-successor "$work/update-seal" "$work/update-sealed.oci.tar")
+        images+=(update)
     fi
     "$tools/bin/python3" scripts/bluebuild/seal-native.py --profile finite-dakota-foundation \
         --revision "$GITHUB_SHA" --epoch "$(git show -s --format=%ct HEAD)" --tools "$tools" \
-        --source "$work/$source.oci.tar" --work "$work/$name-seal" --output "$work/$name-sealed.oci.tar" "${role[@]}" \
+        --source "$work/$name.oci.tar" --work "$work/$name-seal" --output "$work/$name-sealed.oci.tar" "${successor[@]}" \
         --dakota-importer-container --validation-only --validation-key "$key" --validation-certificate "$cert"
-    jq -e --arg rev "$GITHUB_SHA" '
-        .sourceRevision == $rev and .validationOnly == true and
-        .integrity.validationOnly == true and .integrity.strictVerity == true
-    ' "$work/$name-seal/sealed.json"
+    for name in "${images[@]}"; do
+        jq -e --arg rev "$GITHUB_SHA" '
+            .sourceRevision == $rev and .validationOnly == true and
+            .integrity.validationOnly == true and .integrity.strictVerity == true
+        ' "$work/$name-seal/sealed.json"
+    done
 }
 bootstrap=()
 seal_with_bootstrap() {
@@ -102,10 +104,9 @@ home_pid=$!
 FINITE_DETERMINATE_RELEASE="$kit/determinate-nix.json" \
     bash experiments/dakota-foundation/build-uki-root.sh "$work/base.oci.tar"
 wait "$home_pid"
-seal base
-# Both seals independently verify the same unsigned source. Only the
-# successor carries the marker in its authenticated kernel relocation layer.
-seal_with_bootstrap update
+# Both seals check the unsigned source. Only the successor carries the
+# marker in its authenticated kernel relocation layer.
+seal_with_bootstrap base
 jq -e --slurpfile base "$work/base-seal/sealed.json" '
     .sourceArchiveSha256 == $base[0].sourceArchiveSha256 and
     .certificateDerSha256 == $base[0].certificateDerSha256 and

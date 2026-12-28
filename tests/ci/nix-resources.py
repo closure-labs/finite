@@ -52,6 +52,10 @@ class Resources(unittest.TestCase):
         self.assertFalse((workflows / 'native-qualification-inputs.yml').exists())
         self.assertFalse((workflows / 'image.yml').exists())
         pilot = yaml.safe_load((workflows / 'dakota-pilot.yml').read_text())
+        for name, threshold in (('prepare', '80G'), ('stock', '110G'), ('uki', '110G')):
+            cleanup, = [step for step in pilot['jobs'][name]['steps']
+                        if step.get('uses', '').startswith('hastd/free-disk-space@')]
+            self.assertEqual(cleanup['with']['skip-if-available'], threshold)
         for name in ('prepare', 'stock'):
             steps = pilot['jobs'][name]['steps']
             setup = next(step for step in steps if step.get('uses') == '$/.github/actions/setup-nix')

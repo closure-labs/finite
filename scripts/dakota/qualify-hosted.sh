@@ -15,8 +15,8 @@ esac
 umask 077
 work=$(mktemp -d "$RUNNER_TEMP/finite-dakota.XXXXXXXX")
 cleanup() {
-	# A foreground failure must not remove inputs from a running kit build
-	# or scan. The success path checks each worker's status explicitly.
+	# Drain every worker before deleting its inputs on a foreground error.
+	# The success path checks each worker's status explicitly.
 	wait
 	# Staged Nix store directories retain their read-only modes.
 	find "$work" -type d -exec chmod u+w -- {} +
@@ -100,25 +100,41 @@ update_pid=$!
 python3 scripts/dakota/type1-evidence.py --variant base --archive "$work/base.oci.tar" \
 	--receipt "$pilot/integrity.json" --certificate "$pilot/pilot.pem" --scratch "$work" --retain-camera-root
 wait "$update_pid"
-# The scanner reads only the verified base. Finish both checks before
-# comparing the certificates or building anything against these archives.
+# The scanner reads the verified base while the predecessor is independently
+# imported and checked. Keep the scanner in the foreground to gate compilation.
 printf 'security=true\n' >>"$GITHUB_OUTPUT"
 scanner=$(nix build "${nix_args[@]}" --file lib/ci-tools.nix scanner-tools)
+(
+	start=$SECONDS
+	python3 scripts/dakota/type1-evidence.py --variant update --archive "$bundle/update.oci.tar" \
+		--receipt "$evidence/iso-update-integrity.json" --certificate "$work/update.pem" --scratch "$work"
+	printf 'Finite preparation timing update-verification %ss\n' "$((SECONDS - start))"
+) &
+verification_pid=$!
+start=$SECONDS
 PATH="$scanner/bin:$PATH" python3 scripts/ci/dakota_security.py prepare \
-	--archive "$work/base.oci.tar" --output "$RUNNER_TEMP/finite-candidate-security" &
-scan_pid=$!
-python3 scripts/dakota/type1-evidence.py --variant update --archive "$bundle/update.oci.tar" \
-	--receipt "$evidence/iso-update-integrity.json" --certificate "$work/update.pem" --scratch "$work"
-wait "$scan_pid"
+	--archive "$work/base.oci.tar" --output "$RUNNER_TEMP/finite-candidate-security"
+printf 'Finite preparation timing security-scan %ss\n' "$((SECONDS - start))"
+# Only compilation and the read-only library check depend solely on the base.
+# Keep unsigned inputs and the sign-file tool in fresh scratch outside the kit.
+start=$SECONDS
+source "$(dirname -- "${BASH_SOURCE[0]}")/xps9350-webcam/build-camera.sh"
+python3 -IB tests/dakota/webcam-mok.py
+python3 -IB tests/dakota/webcam-kernel.py
+mkdir -m 0700 -- "$work/camera-build"
+build_unsigned_camera --verified-root "$work/camera-root" "$work/camera-build"
+printf 'Finite preparation timing camera-build %ss\n' "$((SECONDS - start))"
+start=$SECONDS
+find "$work/camera-root" -type d ! -writable -exec chmod u+w -- {} +
+rm -rf --one-file-system -- "$work/camera-root"
+printf 'Finite preparation timing camera-cleanup %ss\n' "$((SECONDS - start))"
+# No signing, kit mutation or ISO assembly until both verification gates pass.
+wait "$verification_pid"
 cp -- "$evidence/iso-update-integrity.json" "$bundle/"
 cmp -- "$pilot/pilot.pem" "$work/update.pem"
 openssl x509 -in "$pilot/pilot.pem" -outform DER -out "$pilot/pilot.cer"
-# Build only against the verified base, before sealing either provider's inputs.
-python3 -IB tests/dakota/webcam-mok.py
-python3 -IB tests/dakota/webcam-kernel.py
-bash scripts/dakota/xps9350-webcam/build-camera.sh --verified-root "$work/camera-root" "$work/nix-provisioning/xps9350-webcam"
-find "$work/camera-root" -type d ! -writable -exec chmod u+w -- {} +
-rm -rf --one-file-system -- "$work/camera-root"
+sign_camera_kit "$work/camera-build" "$work/nix-provisioning/xps9350-webcam"
+rm -rf --one-file-system -- "$work/camera-build"
 python3 -IB tests/dakota/webcam-signing.py "$work/nix-provisioning/xps9350-webcam"
 tar -C "$work" -czf "$bundle/nix-provisioning.tar.gz" nix-provisioning
 bash scripts/dakota/build-dakota-iso.sh --archive "$work/base.oci.tar" \

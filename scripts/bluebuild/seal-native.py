@@ -100,18 +100,76 @@ def sign_efi(unsigned, signed, key_data, certificate, epoch):
     run(['sbverify', '--cert', certificate, signed])
 
 
-def seal(args, secret):
+class LifecycleSource:
+    """One process owns the unsigned extraction for a disposable pair."""
+    def __init__(self):
+        self.digest = None
+        self.bundle = None
+
+    def unpack(self, work, role, digest):
+        if role == 'base':
+            self.digest = digest
+        elif digest != self.digest:
+            raise ValueError('Unsigned archive changed between lifecycle seals')
+        elif self.bundle is not None:
+            # Only the filesystem view moves. The base canonical layout has
+            # already been discarded. The successor gets its own fresh one.
+            with dakota.timing('source-handoff'):
+                if (not self.bundle.is_dir() or self.bundle.resolve() != self.bundle
+                        or os.path.lexists(work / 'bundle')):
+                    raise ValueError('Expected private unsigned bundle and fresh successor destination')
+                self.bundle.rename(work / 'bundle')
+                self.bundle = work / 'bundle'
+            return
+        with dakota.timing('source-unpack'):
+            dakota.unpack_validation_root(work)
+        self.bundle = work / 'bundle'
+
+    def release(self):
+        if self.bundle is not None:
+            remove_unpacked_tree(self.bundle)
+            self.bundle = None
+
+
+def seal_pair(args, secret):
+    if args.profile != dakota.PROFILE or args.keep_work or not args.validation_only:
+        raise ValueError('Paired sealing requires disposable Dakota validation without retained work')
+    update_work, update_output = args.dakota_qa_successor
+    paths = (args.work, args.output, update_work, update_output)
+    if (len({p.resolve() for p in paths}) != 4 or any(os.path.lexists(p) for p in paths)
+            or len({p.resolve().parent for p in paths}) != 1):
+        raise ValueError('Use four fresh siblings for the lifecycle workspaces and archives')
+    pair = LifecycleSource()
+    try:
+        for role, work, output in (('base', args.work, args.output), ('update', update_work, update_output)):
+            request = argparse.Namespace(**vars(args))
+            request.dakota_qa_image, request.work, request.output = role, work, output
+            seal(request, secret, pair=pair)
+    finally:
+        pair.release()
+
+
+def seal(args, secret, *, pair=None):
     destination = args.output.resolve()
     if args.output.is_symlink() or destination.exists() or destination.is_relative_to(args.work.resolve()):
         raise ValueError('Use a fresh output archive outside the signing workspace')
     # Publish the already verified inode without replacing an existing output.
     with tempfile.TemporaryDirectory(prefix='.finite-uki-', dir=destination.parent) as tmp:
         staged = Path(tmp) / 'sealed.oci.tar'
-        seal_and_verify(args, secret, staged)
+        # The next importer must not inherit the first seal's removed TMPDIR.
+        original = {name: os.environ.get(name) for name in ('PATH', 'TMPDIR')}
+        try:
+            seal_and_verify(args, secret, staged, pair=pair)
+        finally:
+            for name, value in original.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
         os.link(staged, destination)
 
 
-def seal_and_verify(args, secret, output):
+def seal_and_verify(args, secret, output, *, pair=None):
     if secret or not args.validation_only or not args.validation_key or not args.validation_certificate:
         raise ValueError('Validation requires explicit disposable credentials and no production key')
     if (args.profile not in ('finite-native', 'finite-native-dev', dakota.PROFILE)
@@ -164,7 +222,9 @@ def seal_and_verify(args, secret, output):
         oci.extract_layout(source, work / 'oci')
     # Rootless unpack reads the signing inputs. The OCI layers used for the
     # output and root digest retain their original capability xattrs.
-    if direct:
+    if pair is not None:
+        pair.unpack(work, role, source_hash)
+    elif direct:
         with dakota.timing('source-unpack'):
             dakota.unpack_validation_root(work)
     else:
@@ -255,9 +315,12 @@ def seal_and_verify(args, secret, output):
         else:
             oci.append(unsigned_root, output, uki_files, existing_directories=parents)
     if not args.keep_work:
-        # The independent import below needs neither the signing rootfs nor
-        # its intermediate archive. Release both before allocating another rootfs.
-        remove_unpacked_tree(work / 'bundle')
+        # Only a paired base retains the unsigned tree across final validation.
+        # Under pressure fall back to unpacking the source again for the update.
+        if pair is None:
+            remove_unpacked_tree(work / 'bundle')
+        elif role == 'update' or not oci.can_overlap(work, free_gib=40):
+            pair.release()
         if not direct:
             unsigned_root.unlink()
     # A fresh independent importer and unpack, not the signing work repository.
@@ -306,14 +369,20 @@ def main():
     p.add_argument('--revision', required=True)
     p.add_argument('--epoch', type=int, required=True)
     p.add_argument('--validation-only', action='store_true')
-    p.add_argument('--dakota-qa-image', choices=('base', 'update'),
-                   help='require an unmarked source and add the revision marker only for the update')
+    qa = p.add_mutually_exclusive_group()
+    qa.add_argument('--dakota-qa-image', choices=('base', 'update'),
+                    help='require an unmarked source and add the revision marker only for the update')
+    qa.add_argument('--dakota-qa-successor', nargs=2, type=Path, metavar=('WORK', 'OUTPUT'),
+                    help='also seal and independently verify the marked successor from this same source')
     p.add_argument('--keep-work', action='store_true')
     p.add_argument('--validation-key', type=Path)
     p.add_argument('--validation-certificate', type=Path)
     args = p.parse_args()
     try:
-        seal(args, secret)
+        if args.dakota_qa_successor:
+            seal_pair(args, secret)
+        else:
+            seal(args, secret)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         p.exit(1, str(exc) + '\n')
 

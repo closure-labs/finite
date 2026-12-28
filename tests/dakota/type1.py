@@ -5,6 +5,7 @@ from pathlib import Path
 import runpy
 import tarfile
 import tempfile
+from threading import Barrier
 import unittest
 from unittest.mock import patch
 
@@ -17,6 +18,42 @@ from native_oci import CONFIG, descriptor, encoded
 
 
 class Type1BootTests(unittest.TestCase):
+    def test_repository_cleanup_joins_before_boot_checks_and_falls_back_under_pressure(self):
+        for parallel, failure in ((True, None), (True, 'unpack'), (True, 'cleanup'), (False, None)):
+            with self.subTest(parallel=parallel, failure=failure), tempfile.TemporaryDirectory() as directory:
+                work = Path(directory)
+                barrier = Barrier(2, timeout=5)
+                finished = []
+
+                def operation(name):
+                    if parallel:
+                        barrier.wait()
+                    finished.append(name)
+                    if name == failure:
+                        raise OSError(name)
+
+                def cleanup(repo):
+                    self.assertEqual(repo, work / 'repo')
+                    operation('cleanup')
+
+                def unpack(command, check):
+                    self.assertTrue(check)
+                    self.assertEqual(command, ['umoci', 'raw', 'unpack', '--rootless', '--image',
+                                               f'{work / "oci"}:candidate', work / 'bundle/rootfs'])
+                    if not parallel:
+                        self.assertEqual(finished, ['cleanup'])
+                    operation('unpack')
+
+                with patch.object(EVIDENCE['native_oci'], 'can_overlap', return_value=parallel), \
+                        patch.object(EVIDENCE['shutil'], 'rmtree', side_effect=cleanup), \
+                        patch.object(EVIDENCE['subprocess'], 'run', side_effect=unpack):
+                    if failure:
+                        with self.assertRaisesRegex(OSError, failure):
+                            EVIDENCE['unpack_after_import'](work, 'base')
+                    else:
+                        self.assertEqual(EVIDENCE['unpack_after_import'](work, 'base'), work / 'bundle/rootfs')
+                self.assertCountEqual(finished, ['cleanup', 'unpack'])
+
     def test_camera_root_stays_in_private_scratch_and_only_comes_from_base(self):
         keep = EVIDENCE["keep_camera_root"]
         with tempfile.TemporaryDirectory() as temp:

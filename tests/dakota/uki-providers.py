@@ -177,7 +177,7 @@ class ProviderChecks(unittest.TestCase):
         python3() {
             [[ $1 == */qualify-uki-vm.py && $(<"$kit/home.export") == exported ]]
             if [[ $2 == bootstrap ]]; then
-                meet bootstrap update
+                meet bootstrap base
                 touch bootstrap.finished
                 [[ $FAIL != bootstrap ]] || return 20
                 return 0
@@ -197,17 +197,20 @@ class ProviderChecks(unittest.TestCase):
         [[ -f home.finished && -f provider-qa/qualify-key.pem ]]
         while [[ $1 != --source ]]; do shift; done
         [[ -f $2 && $2 == */base.oci.tar ]]
-        while [[ $1 != --dakota-qa-image ]]; do shift; done
-        echo "$2" >> stages
-        if [[ $2 == update && $FAIL != serial ]]; then
-            touch update.started
+        [[ $3 == --work && $4 == */base-seal && $5 == --output && $6 == */base-sealed.oci.tar ]]
+        [[ $7 == --dakota-qa-successor && $8 == */update-seal && $9 == */update-sealed.oci.tar ]]
+        echo base >> stages
+        if [[ $FAIL != serial ]]; then
+            touch base.started
             for ((i=0; i<200; i++)); do
                 if [[ -f bootstrap.started ]]; then break; fi
                 sleep 0.01
             done
             [[ -f bootstrap.started ]]
         fi
-        [[ $FAIL != "$2" ]] || exit 19
+        [[ $FAIL != base ]] || exit 19
+        echo update >> stages
+        [[ $FAIL != update ]] || exit 19
         """
         for failure, code, stages in (('', 0, ['base', 'update', 'vm']), ('build', 17, []), ('query', 17, []),
                                       ('export', 17, []), ('root', 18, []), ('base', 19, ['base']),
@@ -235,7 +238,7 @@ class ProviderChecks(unittest.TestCase):
                 self.assertFalse(key.exists())
                 if failure == 'root':
                     self.assertTrue((root / 'home.finished').exists())
-                if failure in ('update', 'bootstrap'):
+                if failure in ('base', 'update', 'bootstrap'):
                     self.assertTrue((root / 'bootstrap.finished').exists())
 
     def test_update_marker_is_present_only_during_successor_boot(self):
