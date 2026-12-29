@@ -103,7 +103,11 @@ mod['SYSTEMD_RUN'] = bin_dir / 'systemd-run'
 os.environ.update(HOME=str(home), XDG_CONFIG_HOME=str(config), PATH=f'{bin_dir}:' + os.environ['PATH'])
 os.environ.pop('DISPLAY', None)
 os.environ.pop('WAYLAND_DISPLAY', None)
-mod.update(environment=lambda: None, TOOLS=bin_dir, SEEDS=seed_dir, DMI=base / 'dmi')
+run = base / 'run'
+(run / 'nami').mkdir(parents=True)
+for name in ('opengl-driver', 'opengl-driver-32'):
+    (run / name).mkdir()
+mod.update(environment=lambda account: None, TOOLS=bin_dir, SEEDS=seed_dir, DMI=base / 'dmi', RUN=run)
 
 
 def program(name, content):
@@ -130,6 +134,11 @@ else:
 jq -n --slurpfile p "$9" '{profile:$p[0],hardware:{"generic-x86_64":{imageHardware:["generic-x86_64"]}}}'
 """)
 
+program('nami', """
+[[ $* == 'update --refresh' ]]
+echo refresh >> "$HOME/refreshes"
+exit 1
+""")
 program('foundation', """
 [[ $* == 'home apply' && $FINITE_HOME_FLAKE_PATH != "$XDG_CONFIG_HOME/home-manager" ]]
 [[ -f $XDG_CONFIG_HOME/home-manager/.finite-activation-pending ]]
@@ -150,6 +159,7 @@ exit 1
 program('systemd-run', """
 [[ $* == '--user --quiet --collect --service-type=exec --expand-environment=no --property=PartOf=graphical-session.target '* ]]
 [[ $* == *'--property=UnsetEnvironment=FINITE_HOME_FLAKE_PATH '* ]]
+[[ $* == *'--setenv=PATH --setenv=XDG_DATA_DIRS '* ]]
 [[ $* != *'--wait'* && ${!#} == */foundation-configure ]]
 exec "${!#}"
 """)
@@ -245,15 +255,37 @@ with (patch('os.getuid', return_value=1001), patch('pwd.getpwuid', return_value=
         assert marker.read_bytes() == pending and not events()
         assert (home / 'notifications').read_text().splitlines() == ['Finite setup is pending']
         (home / 'notifications').unlink()
+    # Seeding and offline activation must work without a system daemon.
+    # With a route, preserve the pending snapshot and allow a later retry.
+    with patch.dict(mod, time=Mock()):
+        rejects('activate')
+        assert mod['time'].sleep.call_args_list == [call(1)] * 120
+        assert marker.read_bytes() == pending and not events()
+        assert (home / 'notifications').read_text().splitlines() == ['Finite setup is pending']
+        (home / 'notifications').unlink()
+    assert not (home / 'refreshes').exists()
+    with socket.socket(socket.AF_UNIX) as daemon:
+        daemon.bind(str(run / 'nami/daemon.sock'))
+        assert mod['nami_ready']()
+        for name in ('opengl-driver', 'opengl-driver-32'):
+            (run / name).rmdir()
+            assert not mod['nami_ready']()
+            (run / name).mkdir()
+        (bin_dir / 'nami').chmod(0o600)
+        assert not mod['nami_ready']()
+        (bin_dir / 'nami').chmod(0o700)
     (home / 'fail').touch()
     rejects('activate')
     assert marker.is_file() and events() == ['apply']
     assert (home / 'notifications').read_text().splitlines() == ['Setting up Finite', 'Finite setup did not finish']
     (home / 'fail').unlink()
     main('seed')
-    with patch.dict(mod, has_route=Mock(side_effect=[False, True]), time=Mock()):
+    # The embedded catalog remains usable when metadata refresh fails.
+    with patch.dict(mod, has_route=Mock(side_effect=[False, True]),
+                    nami_ready=Mock(side_effect=[False, True]), time=Mock()):
         main('activate')
-        mod['time'].sleep.assert_called_once_with(1)
+        assert mod['time'].sleep.call_args_list == [call(1)] * 2
+    assert (home / 'refreshes').read_text().splitlines() == ['refresh', 'refresh']
     main('activate')
     assert not marker.exists() and events() == ['apply', 'apply', 'configure']
     assert (home / 'notifications').read_text().splitlines()[2:] == [

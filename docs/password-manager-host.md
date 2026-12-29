@@ -5,10 +5,22 @@ Foundation owns selection, native-messaging manifests and the immutable
 
 ## Finite GNOME on Dakota
 
-Select the 1Password desktop app in `foundation home configure` and choose
-**Build and apply**. If the browser helper is missing, Foundation asks
-whether to connect supported browser extensions to the desktop app for
-unlocking and filling passwords.
+Select 1Password in `finite-configure` and choose **Build and apply**.
+Nami installs the desktop app. The privileged browser helper also requires
+a [matching immutable Nix package](https://github.com/closure-labs/foundation/blob/release-0.7/docs/PASSWORD-MANAGERS.md#1password-desktop).
+Foundation can detect that package in `home.packages`. Otherwise, merge
+this setting into `~/.config/home-manager/customize.nix`.
+
+```nix
+{ pkgs, ... }: {
+  foundation.passwordManagers.onePassword.package = pkgs._1password-gui;
+}
+```
+
+Check the package version against the desktop app after upgrades. Run
+`foundation home apply` interactively. If the matching browser helper is
+missing, Foundation asks whether to connect supported browser extensions
+to the desktop app for unlocking and filling passwords.
 
 - **Yes** requires sudo. Review the displayed package and hashes first.
   Foundation runs its own pinned installer from the Nix store. In a graphical
@@ -16,11 +28,10 @@ unlocking and filling passwords.
   is specific to that version. A matching installation needs no further prompt.
 - **No** or Enter keeps the selected apps without browser integration for
   this activation. For a persistent opt-out set
-  `foundation.passwordManagers.enable = false;` in
+  `foundation.passwordManagers.onePassword.enable = false;` in
   `~/.config/home-manager/customize.nix`. Remove that setting to opt back in.
 
-Run `foundation home apply` interactively to revisit setup for the saved
-configuration. Background activation cannot authorize installation. Dakota
+Background activation cannot authorize installation. Dakota
 does not ship the Classic administrator command in the system image.
 
 ## Finite Classic

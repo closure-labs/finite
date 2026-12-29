@@ -1,0 +1,38 @@
+[Unit]
+Description=Nami package daemon and shared Nix graphics for Foundation
+ConditionKernelCommandLine=!dakota.live
+Requires=nix.mount
+# Determinate upgrades briefly stop the socket while replacing runtime-bin.
+# Check it at startup without stopping Nami for the rest of that session.
+Wants=finite-nix-daemon.socket
+After=nix.mount finite-nix-daemon.socket systemd-tmpfiles-setup.service
+RequiresMountsFor=/var/lib/finite-nix /var/home/nix
+Before=display-manager.service
+
+[Service]
+Type=exec
+# Nami detects the existing store via db.sqlite and the selected nix-store.
+Environment=PATH=/var/lib/finite-nix/runtime-bin:/usr/bin:/bin
+Environment=NIX_CONF_DIR=/var/lib/finite-nix/control/config
+RuntimeDirectory=nami
+RuntimeDirectoryMode=0755
+ExecStartPre=/usr/bin/test /nix -ef /var/home/nix
+ExecStartPre=/usr/bin/test -s /nix/var/nix/db/db.sqlite
+ExecStartPre=/usr/bin/test -x /var/lib/finite-nix/runtime-bin/nix-store
+ExecStartPre=/usr/bin/systemctl is-active --quiet finite-nix-daemon.socket
+# The regular tmpfiles pass can precede the native mount. Restore the
+# module's two volatile links only once the verified closure is available.
+ExecStartPre=/usr/bin/systemd-tmpfiles --create /var/lib/finite-nix/home-tools/share/finite/nix-system-graphics.conf
+ExecStartPre=/usr/bin/test -s /run/opengl-driver/lib/dri/swrast_dri.so
+ExecStartPre=/usr/bin/test -s /run/opengl-driver-32/lib/dri/swrast_dri.so
+ExecStartPre=/var/lib/finite-nix/home-tools/bin/seed-nami-catalog /var/lib/finite-nix/home-tools/bin/nami
+ExecStart=/var/lib/finite-nix/home-tools/bin/nami daemon
+ExecStartPost=/usr/bin/bash -ec 'until [[ -S /run/nami/daemon.sock ]]; do sleep 0.1; done'
+TimeoutStartSec=120
+Restart=on-failure
+RestartSec=15
+PrivateTmp=true
+MemoryMax=80%
+
+[Install]
+WantedBy=multi-user.target

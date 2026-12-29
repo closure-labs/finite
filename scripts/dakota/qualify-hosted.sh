@@ -83,8 +83,8 @@ prepare_archive() {
 	python3 scripts/dakota/native_layer.py --variant "$variant" --archive "$work/vendor.oci.tar" --output "$output"
 	rm -- "$work/vendor.oci.tar"
 }
-# Keep Nix builds serial while fetching the base. Hold the pinned Home
-# tools until export-foundation.sh independently resolves and checks them.
+# Keep Nix builds serial while fetching the base. Retain the verified
+# catalog so a channel advance cannot change it between build and export.
 (
 	bash scripts/dakota/prepare-kit.sh "$work/nix-provisioning"
 	nix build --file scripts/dakota/home-tools.nix --impure --out-link "$work/foundation-home-tools" \
@@ -137,6 +137,7 @@ sign_camera_kit "$work/camera-build" "$work/nix-provisioning/xps9350-webcam"
 rm -rf --one-file-system -- "$work/camera-build"
 python3 -IB tests/dakota/webcam-signing.py "$work/nix-provisioning/xps9350-webcam"
 tar -C "$work" -czf "$bundle/nix-provisioning.tar.gz" nix-provisioning
+FINITE_NAMI_SNAPSHOT="$work/foundation-home-tools/share/finite/nami-catalog" \
 bash scripts/dakota/build-dakota-iso.sh --archive "$work/base.oci.tar" \
 	--integrity "$pilot/integrity.json" --nix-payload "$bundle/nix-provisioning.tar.gz" --output "$pilot/iso"
 # Both stock guests exercise a forward switch from the previous deployment.

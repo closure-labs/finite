@@ -1,8 +1,10 @@
 # Finite binary cache policy
 
 The public substituter is `https://finite-os.cachix.org`. The shared setup
-action applies its pinned public key to every Nix CI job. Five workflows use the
-same upload credential with separate sets of allowed outputs.
+action applies its pinned public key to every Nix CI job. Four workflows use the
+same upload credential with separate sets of allowed outputs. Foundation 0.7
+installs Nami GUI through the account's Nami profile. This application
+requires no Finite cache writer or upload credential.
 
 ## Build signatures
 
@@ -118,24 +120,6 @@ If a toolchain update changes the library bytes, the cache job stops
 before upload. Compare fresh qualified builds and review the new
 patched hash in [the writer](../scripts/ci/libcamera-cache.py) before
 resuming uploads. The stock Dakota library has a different hash.
-
-## Foundation Software Center
-
-[Cache Foundation Software Center](../.github/workflows/xinux-cache.yml)
-runs on canonical `main` pushes that change the pinned Foundation input,
-its selection policy or the cache implementation. It requires the matching
-Foundation release receipt. Its sole upload root is the Rust GUI inside
-Foundation’s Xinux Software Center package. The small launcher wrapper
-can vary with the personal Foundation command. The GUI can be shared across
-those wrappers, saving the first login a Rust build on a cache hit.
-
-This writer uses the existing `finite-os` credential only after a confirmed
-miss and applies the same anonymous metadata and digest checks as the runtime
-writer. The GUI closure is limited to **1,024 paths and 3 GiB** uncompressed.
-A separate clean runner must substitute the exact GUI with builds disabled,
-match the full closure receipt and verify the Finite signature. No new
-substituter, signing key or credential in Foundation is required.
-A cold cache can still result in a local build.
 
 ## Small CI check results
 

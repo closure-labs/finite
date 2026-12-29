@@ -76,6 +76,8 @@ touch "$control/ready"
         self.receipt = self.config / 'foundation.json'
         self.ready = self.state / 'control/foundation.json'
         self.dropin = tree / 'etc/systemd/system/user@.service.d/50-finite-nix.conf'
+        units = tree / 'etc/systemd/system'
+        self.nami = [units / 'nami-daemon.service', units / 'multi-user.target.wants/nami-daemon.service']
         self.desktop = [tree / 'etc' / relative for relative in (
             'profile.d/finite-nix.sh', 'systemd/user-environment-generators/90-finite-nix',
             'systemd/user/finite-home-seed.service', 'systemd/user/finite-home-first-login.service',
@@ -138,6 +140,15 @@ touch "$control/ready"
                 operation = 'mount'
                 self.assertFalse(os.path.lexists(self.dropin))
                 self.assertFalse(os.path.lexists(self.ready))
+            elif args == ['/usr/bin/systemctl', 'daemon-reload']:
+                operation = 'reload'
+                for link in self.nami:
+                    self.assertTrue(link.samefile(self.config / 'nami-daemon.service'))
+                self.assertFalse(os.path.lexists(self.ready))
+            elif args == ['/usr/bin/systemctl', 'start', 'nami-daemon.service']:
+                operation = 'start'
+            elif args == ['/usr/bin/systemctl', 'is-active', '--quiet', 'nami-daemon.service']:
+                operation = 'active'
             else:
                 self.fail(f'Unexpected installer command: {args}')
             self.operations.append(operation)
@@ -271,7 +282,9 @@ insmod() { echo "insert external module"; }
                          dict(revision=REVISION, archiveSha256=self.archive_digest, tools=TOOLS))
         for path in (self.receipt, self.foundation):
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-        for name in ('finite-home-command', 'home-first-login', '90-finite-nix'):
+        for link in self.nami:
+            self.assertFalse(os.path.lexists(link))
+        for name in ('finite-home-command', 'home-first-login', '90-finite-nix', 'nami-daemon.service'):
             self.assertEqual((self.config / name).read_bytes(), (ASSETS / name).read_bytes())
         self.assertEqual((self.config / 'finite-home-command').stat().st_mode & 0o777, 0o755)
         for link in self.desktop:
@@ -286,6 +299,47 @@ insmod() { echo "insert external module"; }
             self.assertIn(f'ExecStart=/usr/bin/python3 -I /etc/finite-nix/home-first-login {action}', unit.read_text())
         self.assertFalse(os.path.lexists(self.dropin))
         self.assertFalse(os.path.lexists(self.ready))
+
+    def test_nami_daemon_waits_for_nix_and_uses_verified_payload_before_gdm(self):
+        service = (ASSETS / 'nami-daemon.service').read_text().splitlines()
+        for line in ('ConditionKernelCommandLine=!dakota.live', 'Before=display-manager.service',
+                     'Requires=nix.mount', 'Wants=finite-nix-daemon.socket', 'RuntimeDirectory=nami',
+                     'ExecStartPre=/usr/bin/systemctl is-active --quiet finite-nix-daemon.socket',
+                     'Environment=NIX_CONF_DIR=/var/lib/finite-nix/control/config',
+                     'Environment=PATH=/var/lib/finite-nix/runtime-bin:/usr/bin:/bin'):
+            self.assertIn(line, service)
+        tools = '/var/lib/finite-nix/home-tools'
+        start = service.index(f'ExecStart={tools}/bin/nami daemon')
+        self.assertLess(service.index(f'ExecStartPre={tools}/bin/seed-nami-catalog {tools}/bin/nami'), start)
+        links = service.index(f'ExecStartPre=/usr/bin/systemd-tmpfiles --create {tools}/share/finite/nix-system-graphics.conf')
+        for suffix in ('', '-32'):
+            check = service.index(f'ExecStartPre=/usr/bin/test -s /run/opengl-driver{suffix}/lib/dri/swrast_dri.so')
+            self.assertLess(links, check)
+            self.assertLess(check, start)
+        self.assertTrue(any(line.startswith('ExecStartPost=') and '/run/nami/daemon.sock' in line for line in service))
+
+    def test_nami_retry_preserves_verified_import_and_withholds_session_on_failure(self):
+        self.assemble()
+        for stage in ('reload', 'start', 'active'):
+            with self.subTest(stage=stage), self.assertRaises(subprocess.CalledProcessError):
+                self.first_boot(stage)
+            self.assertFalse(any(os.path.lexists(p) for p in [self.ready, *self.desktop]))
+            self.assertTrue(self.embedded.exists() and self.foundation.exists())
+        self.first_boot()
+        self.assert_installed('determinate')
+
+    def test_nami_declines_conflicting_host_configuration(self):
+        tree = self.assemble()
+        tmpfiles = tree / 'etc/tmpfiles.d'
+        tmpfiles.mkdir()
+        for path in [*self.nami, tmpfiles / 'nami.conf', tmpfiles / 'non-nixos-gpu.conf']:
+            path.write_text('admin')
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'Unexpected|graphics provider'):
+                self.first_boot()
+            self.assertEqual(path.read_text(), 'admin')
+            self.assertFalse(any(os.path.lexists(p) for p in [self.ready, *self.desktop]))
+            self.assertNotIn('reload', self.operations)
+            path.unlink()
 
     def test_build_rejects_substitution(self):
         self.archive.write_bytes(b'changed')
@@ -399,7 +453,9 @@ insmod() { echo "insert external module"; }
         self.assertEqual((self.state / 'xps9350-webcam/README.md').read_text(), 'hardware')
 
     def assert_installed(self, provider):
-        self.assertEqual(self.operations, ['import', 'query', 'verify', 'metadata', 'mount'])
+        self.assertEqual(self.operations, ['import', 'query', 'verify', 'metadata', 'mount', 'reload', 'start', 'active'])
+        for link in self.nami:
+            self.assertTrue(link.samefile(self.config / 'nami-daemon.service'))
         for link in self.desktop:
             self.assertTrue(link.is_symlink())
             self.assertTrue(link.samefile(self.config / link.name))

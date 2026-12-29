@@ -1,9 +1,16 @@
 # The installed session uses the same pinned source, schema writer and
 # editable consumer as other Finite desktops. Keep Dakota's full catalog.
-let
+{namiSnapshot ? null}: let
   inherit (import ../../.tack) foundation;
   system = (import ../../lib/project-policy.nix).platform.system;
   pkgs = foundation.lib.inputs.nixpkgs.legacyPackages.${system};
+  host = import ../../lib/nami-host.nix {
+    inherit pkgs foundation;
+    snapshot =
+      if namiSnapshot == null
+      then null
+      else /. + namiSnapshot;
+  };
   releaseInfo = import ../../lib/foundation-release-info.nix {inherit foundation;};
   applications = foundation.lib.mkApplications {inherit pkgs releaseInfo;};
   template = foundation.lib.mkConsumerTemplate {inherit pkgs releaseInfo;};
@@ -16,6 +23,10 @@ let
 in
   pkgs.runCommand "finite-dakota-home-tools" {} ''
     mkdir -p "$out/bin" "$out/share/finite"
+    ln -s ${host.nami}/bin/nami "$out/bin/"
+    ln -s ${host.catalog}/bin/seed-nami-catalog "$out/bin/"
+    ln -s ${host.catalog.snapshot} "$out/share/finite/nami-catalog"
+    ln -s ${host.rules} "$out/share/finite/nix-system-graphics.conf"
     ln -s ${applications.foundation}/bin/foundation "$out/bin/"
     ln -s ${applications.configure}/bin/foundation-configure "$out/bin/"
     ln -s foundation-configure "$out/bin/finite-configure"

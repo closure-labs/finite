@@ -279,24 +279,30 @@ Finite maintains the digest-pinned OS update origin for this image.
 ## First desktop login
 
 On the first installed boot, before GDM starts, `finite-nix-first-boot.service`
-verifies the embedded Nix and Foundation archives, installs the tools and
-removes the archives after successful setup.
+verifies the embedded Nix and Foundation archives and installs the tools.
+It starts `nami-daemon.service` with a signed catalog and both Mesa driver
+trees before enabling account setup and removing the archives. This works
+offline. Proprietary NVIDIA drivers still need user-space libraries matching
+the host kernel driver.
 
 1. Sign in to GNOME. The user service `finite-home-seed.service` creates
    `~/.config/home-manager/` offline with a pinned `flake.nix`, `flake.lock`
    and a `bluefin-gnomeos` profile for your account. It preserves existing
    configurations.
-2. Leave the network connected while `finite-home-first-login.service` runs
-   `foundation home apply`. Finite sends a desktop notification when setup
-   starts and another when it finishes or fails. The setup window lets you
-   select roles and optional packages after the default profile activates.
-   Run `finite-configure` to change those choices later. Sign out and back
-   in to refresh GNOME's application list.
-3. At first login, Finite waits up to 15 seconds for an IPv4 or IPv6 route.
+2. At first login, Finite waits up to 15 seconds for an IPv4 or IPv6 route.
    A disconnected adapter or a local VPN interface alone leaves setup pending.
    If you logged in offline, connect and sign out and back in to retry.
-   Wait for the first activation before editing the flake. The automatic
-   setup stops if it detects personal changes.
+   After networking comes up, Finite waits up to two minutes for Nami
+   and the graphics links. If they fail, check
+   `journalctl -b -u nami-daemon.service` and sign in again after recovery.
+3. Stay connected while `finite-home-first-login.service` refreshes the
+   Nami catalog and runs `foundation home apply`. Nami installs the apps
+   in your profile. Finite sends a desktop notification when setup starts
+   and another when it finishes or fails. Wait for the first activation
+   before editing the flake. Automatic setup stops if it detects edits.
+4. After the default profile activates, use the setup window to choose
+   roles and **Additional tools**. Run `finite-configure` to change those
+   choices later. Sign out and back in to refresh GNOME's application list.
 
 ## Verify Nix after installation
 
@@ -308,6 +314,13 @@ cat /var/home/nix/.finite-provider
 nix --version
 nix store info --store daemon
 test /nix -ef /var/home/nix
+systemctl is-enabled nami-daemon.service
+systemctl is-active nami-daemon.service
+readlink -e /run/opengl-driver /run/opengl-driver-32
+nami status --json
+nami info ripgrep
+nami config --user path
+command -v nami-gui tack
 foundation home --help
 test -f ~/.config/home-manager/flake.nix
 readlink -e ~/.local/state/home-manager/gcroots/current-home
@@ -387,8 +400,8 @@ flatpak list --app
 /home/linuxbrew/.linuxbrew/bin/brew --prefix
 ```
 
-The installed VM tests start Neovim from the activated Home Manager
-generation, query system and user Flatpak inventories, test an isolated
+The installed VM tests start Neovim from the active Nami profile,
+query system and user Flatpak inventories, test an isolated
 Bubblewrap network namespace and run Brew's prefix and version commands.
 On the separate desktop boot, the regular user also runs an
 [isolated Flatpak with Wayland](application-sources.md#launch-an-isolated-flatpak-offline)
@@ -540,9 +553,9 @@ requires two compatible stable releases.
   both can read the same file in `/nix/store`. Repeat after the TPM and
   recovery-key reboots. Record the unchanged booted digest and whether
   the file remained accessible to both users.
-- Verify that each desktop account has its own editable flake and an active
-  Home Manager generation. Open an app you selected and confirm it launches
-  again after signing out and back in.
+- Verify that each desktop account has its own editable flake, active
+  Home Manager generation and Nami profile. Open an app you selected and
+  confirm it launches again after signing out and back in.
 
 For earlier pilots, keep physical results on their original hardware PRs.
 **Merging one of those PRs withdraws its ISO.** Record any passing result
@@ -606,9 +619,10 @@ active GNOME Shell Wayland session, automatic Foundation activation and the
 installed Home Manager generation. At both interactive logins CI checks the
 profile's command and application search paths in GNOME Shell, the user
 manager and a login shell. These paths must exist in the environment even
-before the first profile is created. After activation, CI checks that the
-login shell finds Nix Software Center and GIO discovers its visible launcher
-from the active generation.
+before the first profile is created. CI verifies the Nami socket, catalog
+lookup and both driver trees. After activation it checks that the login
+shell finds `nami-gui` in the user's Nami profile and GIO discovers its
+visible `nami.desktop` launcher.
 
 At both interactive logins the desktop user also builds a unique
 fixed-output derivation with substitution disabled.

@@ -17,7 +17,9 @@ import tempfile
 import time
 
 
-desktop_account = runpy.run_path(str(Path(__file__).with_name('90-finite-nix')))['desktop_account']
+session = runpy.run_path(str(Path(__file__).with_name('90-finite-nix')))
+desktop_account = session['desktop_account']
+RUN = Path('/run')
 STATE = Path('/var/lib/finite-nix')
 STORE = Path('/nix')
 TOOLS = STATE / 'home-tools/bin'
@@ -38,7 +40,7 @@ def read(path):
         return source.read()
 
 
-def environment():
+def environment(account):
     if not STORE.samefile('/var/home/nix') or not (STATE / 'control/ready').is_file():
         raise ValueError('Finite Nix is unavailable in the desktop session')
     runtime = (STATE / 'control/runtime').read_text().strip()
@@ -46,9 +48,13 @@ def environment():
     package = {'determinate': 'determinate-nix', 'community': 'nix'}.get(provider)
     if not package or not re.fullmatch(r'/nix/store/[0-9a-z]{32}-' + package + r'-[0-9]+\.[0-9]+\.[0-9]+', runtime):
         raise ValueError('Unexpected Nix provider or runtime')
-    os.environ.update(PATH=f'{runtime}/bin:{TOOLS}:/usr/bin:/bin', NIX_REMOTE='daemon',
-                      NIX_CONF_DIR=str(STATE / 'control/config'),
-                      FINITE_RUNNING_PROFILE_PATH=str(SHARE / 'profile.json'))
+    # Keep the selected runtime and installer tools first. Pass the same
+    # per-account Nami and Home Manager search paths as the user manager.
+    values = session['environment'](account, f'{runtime}/bin:{TOOLS}:/usr/bin:/bin',
+                                    os.getenv('XDG_DATA_DIRS', ''))
+    if not values:
+        raise ValueError('Invalid Finite desktop environment')
+    os.environ.update(values)
     os.environ.pop('FINITE_HOME_FLAKE_PATH', None)
 
 
@@ -172,13 +178,19 @@ def has_route():
     return False
 
 
-def wait_for_route():
-    # A graphical login can precede DHCP or IPv6 router discovery.
-    for _ in range(15):
-        if has_route():
+def wait_for(check, seconds):
+    for _ in range(seconds):
+        if check():
             return True
         time.sleep(1)
-    return has_route()
+    return check()
+
+
+def nami_ready():
+    daemon = RUN / 'nami/daemon.sock'
+    return (daemon.is_socket() and os.access(daemon, os.W_OK)
+            and (RUN / 'opengl-driver').is_dir() and (RUN / 'opengl-driver-32').is_dir()
+            and os.access(TOOLS / 'nami', os.X_OK))
 
 
 def activate(root, saved, work):
@@ -187,7 +199,10 @@ def activate(root, saved, work):
         return False
     original = marker.lstat()
     receipt = json.loads(read(marker))
-    online = wait_for_route()
+    # Login can precede DHCP and the system daemon. Offline users keep
+    # the seeded files without waiting for or contacting Nami.
+    online = wait_for(has_route, 15)
+    ready = online and wait_for(nami_ready, 120)
     # Recheck the personal files after waiting, before taking the snapshot.
     files = pending_files(root)
     if files is None or receipt['hashes'] != fingerprint(files, saved_selection(saved)):
@@ -197,11 +212,22 @@ def activate(root, saved, work):
         print('No network route. Foundation setup is pending for the next login.')
         notify('Finite setup is pending', 'Connect to the internet and sign in again to activate your profile.')
         return False
+    if not ready:
+        notify('Finite setup is pending',
+               'Nami or graphics drivers are unavailable. Check nami-daemon.service and sign in again.')
+        raise ValueError('Check nami-daemon.service, /run/nami/daemon.sock, /run/opengl-driver and '
+                         '/run/opengl-driver-32. Sign in again to retry Foundation setup.')
     # Never evaluate a concurrent edit or let activation replace a live
     # customization. The normal Foundation transaction owns the snapshot.
     snapshot = work / 'home-manager'
     write_tree(snapshot, files)
     notify('Setting up Finite', 'Keep your internet connection active while Foundation downloads your apps.')
+    # Older ISOs may point at build definitions that have rotated out
+    # of the channel. Refresh metadata only, leaving package locks alone.
+    try:
+        subprocess.run([TOOLS / 'nami', 'update', '--refresh'], timeout=120, check=True)
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f'Nami refresh failed. Trying the installed catalog. {error}', file=sys.stderr)
     try:
         subprocess.run([TOOLS / 'foundation', 'home', 'apply'], check=True,
                        env=dict(os.environ, FINITE_HOME_FLAKE_PATH=str(snapshot)))
@@ -236,7 +262,7 @@ def main(operation):
     root, saved = config / 'home-manager', config / 'finite/profile.json'
     if not config.is_absolute() or config.is_symlink() or saved.parent.is_symlink():
         raise ValueError('Expected a regular desktop configuration directory')
-    environment()
+    environment(account)
     config.mkdir(exist_ok=True, parents=True)
     # Coordinate with manual Foundation changes as well as parallel logins.
     fd = os.open(config / '.foundation.lock', os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
@@ -252,7 +278,7 @@ def main(operation):
         subprocess.run([SYSTEMD_RUN, '--user', '--quiet', '--collect', '--service-type=exec',
                         '--expand-environment=no', '--property=PartOf=graphical-session.target',
                         '--property=UnsetEnvironment=FINITE_HOME_FLAKE_PATH',
-                        '--setenv=PATH', '--setenv=NIX_REMOTE', '--setenv=NIX_CONF_DIR',
+                        '--setenv=PATH', '--setenv=XDG_DATA_DIRS', '--setenv=NIX_REMOTE', '--setenv=NIX_CONF_DIR',
                         '--setenv=FINITE_RUNNING_PROFILE_PATH', TOOLS / 'foundation-configure'], check=True)
 
 

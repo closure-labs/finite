@@ -262,7 +262,7 @@ source scripts/dakota/qualify-iso-home.sh
     printf '%s\n' "$records"
     return "${journal_status:-0}"
   }
-  records=$'kernel started\napparmor="STATUS" comm="nix"\napparmor="DENIED" comm="unrelated"'
+  records=$'kernel started\napparmor="STATUS" comm="nix"\napparmor="DENIED" comm="dynamic"'
   check_apparmor_audit > "$scratch/audit"
   [[ ! -s $scratch/audit ]]
   if sync_status=1 check_apparmor_audit || journal_status=1 check_apparmor_audit ||
@@ -270,6 +270,8 @@ source scripts/dakota/qualify-iso-home.sh
   for denial in 'apparmor="DENIED" comm="nix-daemon"' 'apparmor="KILLED" comm="determinate-nix"' \
       'apparmor="ERROR" comm="worker" name="/nix/store/private"' 'avc: denied comm="bwrap"' \
       'apparmor="DENIED" comm="home-manager"' 'apparmor="DENIED" comm="nvim"' \
+      'apparmor="DENIED" comm="nami"' 'apparmor="DENIED" name="/run/nami/daemon.sock"' \
+      'apparmor="DENIED" name="/run/opengl-driver-32/lib/dri/swrast_dri.so"' \
       'apparmor="DENIED" comm="flatpak"' 'apparmor="DENIED" comm="brew"' \
       'apparmor="DENIED" name="/home/linuxbrew/.linuxbrew/bin/brew"' \
       'apparmor="DENIED" profile="ping"' 'apparmor="DENIED" profile="/usr/lib/snapd/snap-confine"' \
