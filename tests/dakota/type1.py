@@ -18,6 +18,41 @@ from native_oci import CONFIG, descriptor, encoded
 
 
 class Type1BootTests(unittest.TestCase):
+    def test_importer_only_receives_the_verified_layout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = root / "candidate.tar"
+            archive.touch()
+
+            def derive(path, pin, variant, *, layout):
+                self.assertEqual((path, variant, layout.name, layout.parent.parent), (archive, "base", "oci", root))
+                layout.mkdir()
+                return pin["nativeDigest"]
+
+            calls = []
+
+            def run(command, check):
+                self.assertTrue(check)
+                calls.append(command)
+                if command[-1] == "candidate":
+                    self.assertEqual(command[-2], f"oci:{command[5].parent / 'oci'}:candidate")
+                    self.assertTrue((command[5].parent / "oci").is_dir())
+                    raise OSError("import failed")
+
+            with patch.object(EVIDENCE["native_layer"], "verify", side_effect=derive) as verified, \
+                    patch.object(OCI, "extract_layout", side_effect=AssertionError), \
+                    patch.object(EVIDENCE["host_importer"], "checked_bootc", return_value=("bootc", "sha", "version")), \
+                    patch.object(EVIDENCE["subprocess"], "run", side_effect=run):
+                with self.assertRaisesRegex(OSError, "import failed"):
+                    EVIDENCE["verify"](archive, root / "receipt", root / "cert", root, "base")
+                verified.assert_called_once()
+                self.assertEqual(len(calls), 2)
+                verified.side_effect = ValueError("invalid archive")
+                with self.assertRaisesRegex(ValueError, "invalid archive"):
+                    EVIDENCE["verify"](archive, root / "receipt", root / "cert", root, "base")
+                self.assertEqual(len(calls), 2)
+            self.assertEqual(list(root.iterdir()), [archive])
+
     def test_repository_cleanup_joins_before_boot_checks_and_falls_back_under_pressure(self):
         for parallel, failure in ((True, None), (True, 'unpack'), (True, 'cleanup'), (False, None)):
             with self.subTest(parallel=parallel, failure=failure), tempfile.TemporaryDirectory() as directory:
