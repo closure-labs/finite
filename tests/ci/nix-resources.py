@@ -52,7 +52,7 @@ class Resources(unittest.TestCase):
         self.assertFalse((workflows / 'native-qualification-inputs.yml').exists())
         self.assertFalse((workflows / 'image.yml').exists())
         pilot = yaml.safe_load((workflows / 'dakota-pilot.yml').read_text())
-        for name, threshold in (('prepare', '80G'), ('stock', '110G'), ('uki', '110G')):
+        for name, threshold in (('prepare', '80G'), ('stock', '80G'), ('uki', '84G')):
             cleanup, = [step for step in pilot['jobs'][name]['steps']
                         if step.get('uses', '').startswith('hastd/free-disk-space@')]
             self.assertEqual(cleanup['with']['skip-if-available'], threshold)

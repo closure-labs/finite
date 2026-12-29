@@ -1,6 +1,7 @@
 """Check the newest public Finite GNOME pilot against its signed bootc origin."""
 import base64
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import nullcontext
 import hashlib
 import json
 from multiprocessing import get_context
@@ -8,6 +9,7 @@ import os
 import re
 from pathlib import Path
 import tempfile
+from time import monotonic
 
 import dakota_installer_audit as installer
 import dakota_native_origin as origin
@@ -121,7 +123,16 @@ def inventory(pin, publication, public, output):
     return count, report
 
 
+def timed(label, operation, *args):
+    started = monotonic()
+    try:
+        return operation(*args)
+    finally:
+        print(f'Public {label} took {monotonic() - started:.1f} s', flush=True)
+
+
 def audit(client, *, output=None, verify_iso=False, vendor_output=None, tag=None, release_id=None):
+    started = monotonic()
     # During the post-publication check the stable alias must still point to
     # the previous release. A scheduled check must verify the stable alias.
     channel = release_channel(tag) if tag is not None else None
@@ -143,29 +154,39 @@ def audit(client, *, output=None, verify_iso=False, vendor_output=None, tag=None
         else:
             origin.verify_origin(pin, ids, public)
         note = ''
-        foundation = None
-        scan = None
-        if verify_iso:
-            foundation = qualified_source(client, publication, 'sources/foundation.json')
-            if output is None:
-                note += installer.verify_installer(publication, pin, foundation, public)
-            else:
-                # Curl and ORAS set file limits via preexec_fn, which needs a
-                # single-threaded caller. Spawn curl's worker, then close the
-                # pool and its management thread before running ORAS below.
+        foundation = qualified_source(client, publication, 'sources/foundation.json') if verify_iso else None
+        print(f'Public receipt and origin checks took {monotonic() - started:.1f} s', flush=True)
+        # ORAS and curl use preexec_fn, so never run them in a threaded caller.
+        # The installer handles its own bounded downloads. Spawn independent
+        # inventory workers and close both pools before any live rechecks.
+        combined = sum((verify_iso, output is not None, vendor_output is not None)) > 1
+        pool = ProcessPoolExecutor(max_workers=2, mp_context=get_context('spawn')) if combined else nullcontext()
+        with pool as workers:
+            if vendor_output is not None:
+                vendor_output.mkdir(mode=0o700)
+                upstream = origin.isolated_environment(Path(directory) / 'vendor')
+                if workers is not None:
+                    graph_job = workers.submit(timed, 'vendor inventory', vendor.verify,
+                                               pin, upstream, vendor_output, publication)
+                else:
+                    graph = timed('vendor inventory', vendor.verify, pin, upstream, vendor_output, publication)
+            if output is not None:
+                if verify_iso:
+                    scan_job = workers.submit(timed, 'image inventory', inventory, pin, publication, public, output)
+                else:
+                    count, report = timed('image inventory', inventory, pin, publication, public, output)
+            if verify_iso:
                 isolated = origin.isolated_environment(Path(directory) / 'installer')
-                with ProcessPoolExecutor(max_workers=1, mp_context=get_context('spawn')) as worker:
-                    iso = worker.submit(installer.verify_installer, publication, pin, foundation, isolated)
-                    scan = inventory(pin, publication, public, output)
-                    note += iso.result()
+                note += installer.verify_installer(publication, pin, foundation, isolated)
+                if output is not None:
+                    count, report = scan_job.result()
+            if vendor_output is not None and workers is not None:
+                graph = graph_job.result()
         if vendor_output is not None:
-            vendor_output.mkdir(mode=0o700)
-            graph = vendor.verify(pin, public, vendor_output, publication)
             note += (f'- Verified the signed Dakota BuildStream inventory at `{graph["manifestDigest"]}` '
                      f'with {graph["elements"]} elements and {graph["sources"]} sources. '
                      'Build inputs can include dependencies absent from the deployed system.\n')
         if output is not None:
-            count, report = scan if scan is not None else inventory(pin, publication, public, output)
             matches = report['matches']
             note += (f'- Syft identified {count} packages in the signed origin, '
                     f'{report["unknownVersions"]} with unknown versions.\n'
@@ -179,6 +200,7 @@ def audit(client, *, output=None, verify_iso=False, vendor_output=None, tag=None
                     'This scan grants no security approval.\n')
         # Recheck tag target, complete asset inventory and publication ordering
         # after signature verification, then reread the anonymous registry alias.
+        recheck = monotonic()
         live_publication(client, publication)
         require(latest_pilot(client, channel) == selected, 'Latest Finite release changed during verification')
         alias = 'stable'
@@ -189,6 +211,7 @@ def audit(client, *, output=None, verify_iso=False, vendor_output=None, tag=None
             origin.verify_origin(pin, ids, public)
         else:
             origin.verify_public_manifest('stable', pin['nativeDigest'], public)
+        print(f'Public release and registry rechecks took {monotonic() - recheck:.1f} s', flush=True)
     summary = (f'### Finite published integrity verified\n\n'
                f'[{tag}](https://github.com/{REPOSITORY}/releases/tag/{tag}) published {published.isoformat()}\n\n'
                f'- Qualification [run {ids[0]}, attempt {ids[1]}](https://github.com/{REPOSITORY}/actions/runs/{ids[0]}/attempts/{ids[1]}) '

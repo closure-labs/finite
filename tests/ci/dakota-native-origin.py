@@ -1,6 +1,7 @@
 """Exercise native image promotion using synthetic registry responses only."""
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import subprocess
@@ -13,7 +14,7 @@ import sys
 import tempfile
 from threading import Barrier
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 import yaml
 
@@ -36,6 +37,13 @@ DISPATCH = {
     'GITHUB_SHA': REVISION, 'GITHUB_ACTOR': 'tester', 'GH_TOKEN': 'fixture', 'RELEASE_TAG': 'v2026.12.24.1',
     'ACTIONS_ID_TOKEN_REQUEST_TOKEN': 'fixture', 'ACTIONS_ID_TOKEN_REQUEST_URL': 'fixture',
 }
+
+
+def synthetic_pool(*, max_workers, mp_context):
+    # Only mocked operations run in threads. Real curl and ORAS need spawn.
+    if max_workers != 2 or mp_context.get_start_method() != 'spawn':
+        raise AssertionError('Public audits require two isolated workers')
+    return ThreadPoolExecutor(max_workers=max_workers)
 
 
 class NativeOriginTests(unittest.TestCase):
@@ -570,66 +578,64 @@ class PublishedIntegrityTests(unittest.TestCase):
             self.assertNotIn('GH_TOKEN', verify.call_args.args[3])
             live.assert_called_once_with(self.client, self.publication)
 
-    def test_combined_inspection_joins_isolated_installer_before_vendor_and_final_checks(self):
+    def test_combined_inspection_joins_all_isolated_checks_before_rechecking_publication(self):
         tag = 'v2026.12.24.1'
         publication = dict(self.publication, tag=tag)
         foundation = {'rev': 'd' * 40}
         self.client.api.return_value = [dict(self.release, tag_name=tag, prerelease=False)]
         now = datetime.now(timezone.utc)
         report = audit.triage.summarize(grype(now), DIGEST, audit.triage.indexed_packages(catalog(), DIGEST), now)
-        for failure in ('inventory', 'installer', None):
+        for failure in ('inventory', 'installer', 'vendor', None):
             with (self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, self.env),
                   patch.object(audit.attestation, 'read_attested_publication', return_value=publication),
                   patch.object(audit, 'qualified_source', side_effect=[self.pin, foundation]),
                   patch.object(origin, 'verify_candidate') as candidate, patch.object(audit, 'live_publication') as live,
-                  patch.object(audit, 'ProcessPoolExecutor') as pool, patch.object(audit, 'inventory') as scan,
-                  patch.object(audit.vendor, 'verify') as vendor):
-                submit = pool.return_value.__enter__.return_value.submit
-                result = submit.return_value.result
-                result.return_value = '- installer verified\n'
-                if failure == 'installer':
-                    result.side_effect = ValueError(failure)
-
-                def inventory(pin, release, public, output):
-                    candidate.assert_called_once_with(self.pin, IDS, public)
-                    self.assertEqual((pin, release, output), (self.pin, publication, Path(tmp) / 'inventory'))
-                    self.assertEqual(pool.call_args.kwargs['mp_context'].get_start_method(), 'spawn')
-                    self.assertEqual(submit.call_args.args[:4], (audit.installer.verify_installer, publication, self.pin, foundation))
-                    isolated = submit.call_args.args[4]
-                    self.assertNotEqual(public['HOME'], isolated['HOME'])
-                    for env in (public, isolated):
-                        self.assertFalse(set(env) & {'GH_TOKEN', 'GITHUB_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN'})
-                    result.assert_not_called()
-                    if failure == 'inventory':
-                        raise ValueError(failure)
-                    return 1, report
-
-                def verify_vendor(*args):
-                    result.assert_called_once_with()
-                    pool.return_value.__exit__.assert_called_once()
-                    live.assert_not_called()
-                    return {'manifestDigest': IMAGE_ID, 'elements': 4, 'sources': 5}
-
-                scan.side_effect = inventory
-                vendor.side_effect = verify_vendor
+                  patch.object(audit, 'ProcessPoolExecutor', side_effect=synthetic_pool),
+                  patch.object(audit, 'inventory') as scan, patch.object(audit.vendor, 'verify') as vendor,
+                  patch.object(audit.installer, 'verify_installer') as installer):
                 options = dict(verify_iso=True, output=Path(tmp) / 'inventory', vendor_output=Path(tmp) / 'vendor',
                                tag=tag, release_id=42)
+                rendezvous = Barrier(3, timeout=5)
+                homes = set()
+                finished = set()
+
+                def check(name, env, result):
+                    candidate.assert_called_once()
+                    live.assert_not_called()
+                    self.assertFalse(set(env) & {'GH_TOKEN', 'GITHUB_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN'})
+                    home = Path(env['HOME'])
+                    homes.add(home)
+                    rendezvous.wait()
+                    self.assertTrue(home.is_dir())
+                    finished.add(name)
+                    if name == failure:
+                        raise ValueError(name)
+                    return result
+
+                scan.side_effect = lambda pin, release, env, out: check('inventory', env, (1, report))
+                installer.side_effect = lambda release, pin, source, env: check('installer', env, '- installer verified\n')
+                vendor.side_effect = lambda pin, env, out, release: check(
+                    'vendor', env, {'manifestDigest': IMAGE_ID, 'elements': 4, 'sources': 5})
+                live.side_effect = lambda *_: self.assertEqual(finished, {'installer', 'inventory', 'vendor'})
                 if failure:
                     with self.assertRaisesRegex(ValueError, failure):
                         audit.audit(self.client, **options)
-                    pool.return_value.__exit__.assert_called_once()
-                    vendor.assert_not_called()
                     live.assert_not_called()
                     candidate.assert_called_once()
                 else:
                     summary, _, _ = audit.audit(self.client, **options)
                     for text in ('installer verified', '4 elements and 5 sources', 'Syft identified 1'):
                         self.assertIn(text, summary)
-                    vendor.assert_called_once()
                     live.assert_called_once_with(self.client, publication)
                     self.assertEqual(candidate.call_count, 2)
-                scan.assert_called_once()
-                submit.assert_called_once()
+                self.assertEqual(finished, {'installer', 'inventory', 'vendor'})
+                self.assertEqual(len(homes), 3)
+                self.assertFalse(any(path.exists() for path in homes))
+                public = candidate.call_args.args[2]
+                candidate.assert_any_call(self.pin, IDS, public)
+                scan.assert_called_once_with(self.pin, publication, public, options['output'])
+                installer.assert_called_once_with(publication, self.pin, foundation, ANY)
+                vendor.assert_called_once_with(self.pin, ANY, options['vendor_output'], publication)
 
     def test_read_only_protected_workflow_is_independent_of_decisions(self):
         workflow = '.github/workflows/dakota-published-audit.yml'
@@ -706,6 +712,7 @@ class InstallerIntegrityTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, DISPATCH))
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'public'
         self.public = origin.isolated_environment(self.home)
+        self.enterContext(patch.object(audit.installer, 'ProcessPoolExecutor', side_effect=synthetic_pool))
         self.fetch = self.enterContext(patch.object(audit.installer.subprocess, 'run', side_effect=self.download))
 
     def download(self, command, **options):
@@ -731,6 +738,35 @@ class InstallerIntegrityTests(unittest.TestCase):
         self.assertIn(self.foundation['rev'], summary)
         self.assertEqual(self.fetch.call_count, len(self.files))
         self.assertEqual(list(self.home.iterdir()), [self.home / 'config.json'])
+
+    def test_two_downloads_share_a_deadline_and_worker_failures_clean_up_before_hashing(self):
+        download = audit.installer.download
+        first = sorted(self.publication['assets'], key=lambda item: -item['size'])[:2]
+        for failed in first:
+            with (self.subTest(failed=failed['name']), patch.object(audit.installer, 'download') as fetch,
+                  patch.object(transport, 'local_inventory') as inventory):
+                rendezvous = Barrier(2, timeout=5)
+                deadlines = set()
+                completed = []
+
+                def transfer(item, directory, public, deadline):
+                    deadlines.add(deadline)
+                    if item in first:
+                        rendezvous.wait()
+                        if item == failed:
+                            raise ValueError('failed transfer')
+                    download(item, directory, public, deadline)
+                    if item in first:
+                        completed.append(directory)
+
+                fetch.side_effect = transfer
+                with self.assertRaisesRegex(ValueError, 'failed transfer'):
+                    self.verify()
+                inventory.assert_not_called()
+                self.assertEqual(len(deadlines), 1)
+                self.assertEqual(len(completed), 1)
+                self.assertFalse(completed[0].exists())
+                self.assertEqual(list(self.home.iterdir()), [self.home / 'config.json'])
 
     def test_wrong_whole_hash_corrupted_files_or_truncated_parts_fail_closed(self):
         for name in self.files:

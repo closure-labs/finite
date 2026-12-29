@@ -748,6 +748,7 @@ def verify_candidate(client, run_id, attempt, pull_request, main_sha):
 
 def stage(client, run_id, attempt, pull_request, main_sha, output: Path) -> dict:
     """Download and split the authenticated ISO only when preparing public assets."""
+    started = monotonic()
     output = output.absolute()
     require(not output.exists() and not any(path.is_symlink() for path in (output, *output.parents))
             and output.parent.is_dir(), 'Dakota staging requires a new directory below an existing regular parent')
@@ -766,4 +767,5 @@ def stage(client, run_id, attempt, pull_request, main_sha, output: Path) -> dict
     except BaseException:
         shutil.rmtree(output)
         raise
+    print(f'Qualified media verified and staged in {monotonic() - started:.1f}s', flush=True)
     return candidate

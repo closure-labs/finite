@@ -190,7 +190,9 @@ class DakotaCandidate(unittest.TestCase):
             return candidate.stage(*args, self.output)
 
     def test_stages_exact_flat_assets_and_deterministic_chunks(self):
-        result = self.stage()
+        with patch.object(candidate, 'monotonic', side_effect=[2, 7.5]), patch('builtins.print') as log:
+            result = self.stage()
+        log.assert_any_call('Qualified media verified and staged in 5.5s', flush=True)
         actual = sorted(self.output.glob('*.part*'))
         self.assertEqual([file.name for file in actual], [f'{candidate.ISO}.part{i:02d}' for i in range(4)])
         self.assertEqual(b''.join(file.read_bytes() for file in actual), ISO_BYTES)

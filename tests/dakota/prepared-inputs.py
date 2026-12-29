@@ -31,7 +31,16 @@ class HostedPreparation(unittest.TestCase):
         nix() {
             if [[ $* == *scripts/dakota/home-tools.nix* ]]; then
                 [[ -f kit.finished && $* == *"--out-link $work/foundation-home-tools"* ]]
+                # Simulate a cold Home build that outlasts both archive tasks.
+                if [[ $FAIL != fetch-base ]]; then
+                    meet foundation base finished
+                    meet foundation fetch-update finished
+                fi
                 finish foundation
+            elif [[ $* == *scanner-tools ]]; then
+                [[ -f foundation.finished && -f base.finished && -f fetch-update.finished ]] || return 90
+                finish scanner || return
+                echo "$PWD"
             else
                 echo "$PWD"
             fi
@@ -53,6 +62,7 @@ class HostedPreparation(unittest.TestCase):
             else
                 # Final cleanup must drain workers even on a foreground error.
                 [[ ! -f kit.started || -f kit.finished ]]
+                [[ ! -f foundation.started || -f foundation.finished ]]
                 [[ ! -f fetch-update.started || -f fetch-update.finished ]]
                 [[ ! -f update.started || -f update.finished ]]
             fi
@@ -61,7 +71,7 @@ class HostedPreparation(unittest.TestCase):
         meet() {
             touch "$1.started"
             for ((i=0; i<200; i++)); do
-                if [[ -f $2.started ]]; then return; fi
+                if [[ -f $2.${3:-started} ]]; then return; fi
                 sleep 0.01
             done
             return 90
@@ -99,14 +109,14 @@ class HostedPreparation(unittest.TestCase):
                 */host_importer.py) finish importer ;;
                 */native_layer.py) cp "$5" "$7" ;;
                 */type1-evidence.py)
-                    [[ -f foundation.finished && $(<"$5") == "$3" ]]
+                    [[ $(<"$5") == "$3" ]]
                     if [[ $3 == base ]]; then
                         meet base fetch-update
                         [[ ${12} == --retain-camera-root ]]
                         mkdir "${11}/camera-root"
                         touch "${11}/camera-root/from-base"
                     else
-                        [[ $# == 11 && -f base.finished && -f fetch-update.finished ]]
+                        [[ $# == 11 && -f base.finished && -f fetch-update.finished && -f scanner.finished ]]
                         meet update scan
                         if [[ $FAIL != scan && $FAIL != kernel && $FAIL != library ]]; then
                             meet update release-root
@@ -117,7 +127,7 @@ class HostedPreparation(unittest.TestCase):
                     if [[ $FAIL == mismatch && $3 == update ]]; then echo changed > "$9"; fi
                     finish "$3" ;;
                 */dakota_security.py)
-                    [[ -f base.finished && $(<"$4") == base ]]
+                    [[ -f scanner.finished && -f base.finished && $(<"$4") == base ]]
                     meet scan update
                     finish scan ;;
                 -IB)
@@ -179,7 +189,7 @@ class HostedPreparation(unittest.TestCase):
                                  {"intel_cvs.ko", "libcamera.so.0.8", "finite-ipu7.der"})
 
     def test_overlaps_only_independent_work_and_checks_each_exit(self):
-        for failure in ("", "importer", "kit", "foundation", "fetch-base", "base", "fetch-update", "update",
+        for failure in ("", "importer", "kit", "foundation", "fetch-base", "base", "fetch-update", "scanner", "update",
                         "scan", "mismatch", "kernel", "library", "camera", "signed-test"):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -201,8 +211,9 @@ class HostedPreparation(unittest.TestCase):
                     self.assertEqual((root / f"{stage}.finished").exists(), ran, stage)
                 self.assertEqual((root / "finite-dakota-prepared").exists(), not failure)
                 self.assertEqual((root / "kit.finished").exists(), failure != "importer")
-                self.assertEqual((root / "scan.finished").exists(),
-                                 failure not in ("importer", "kit", "foundation", "fetch-base", "base", "fetch-update"))
+                scanner = failure not in ("importer", "kit", "foundation", "fetch-base", "base", "fetch-update")
+                self.assertEqual((root / "scanner.finished").exists(), scanner)
+                self.assertEqual((root / "scan.finished").exists(), scanner and failure != "scanner")
 
 
 class PreparedInputs(unittest.TestCase):

@@ -1,5 +1,5 @@
 """Stage and publish an exact, independently qualified Finite release."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import date
 import hashlib
 from pathlib import Path
@@ -314,9 +314,41 @@ def check_draft(client, release, candidate, identity, publisher):
         raise ValueError('Finite draft identity or reserved tag changed')
 
 
+def upload_parts(client, release_id, expected, pending, upload):
+    """Refill free slots only after verifying completed parts on the owned draft."""
+    active, attempted = {}, {}
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        for index, path in enumerate(pending):
+            if len(active) == 2:
+                done, _ = wait(active, return_when=FIRST_COMPLETED)
+                for task in done:
+                    attempted[active.pop(task)] = task.result()
+                if any(attempted.values()):
+                    break  # Drain before reconciling an ambiguous response.
+                remote = verify_inventory(client, release_id, expected, staging=True)
+                running = {item.name for item in active.values()}
+                queued = {item.name for item in pending[index:]}
+                # A sibling POST may be absent, a starter, or already complete.
+                # Everything else must match the inventory at this point.
+                if remote.keys() - running != expected.keys() - running - queued:
+                    raise ValueError('Remote Finite asset inventory changed between uploads')
+                starters = {name for name, item in remote.items() if starter_asset(item)} - running
+                if starters:
+                    if not starters <= {item.name for item in attempted}:
+                        raise ValueError('Unexpected Finite upload placeholder')
+                    break  # Recover an empty part only after its sibling settles.
+                if any(task.done() and task.result() is not None for task in active):
+                    break  # The sibling failed during the inventory read.
+            active[workers.submit(upload, path)] = path
+        for task, path in active.items():
+            attempted[path] = task.result()
+    return attempted
+
+
 def upload_missing(client, release, candidate, identity, publisher, paths, expected):
-    """Upload a single asset or a pair of parts. Reconcile only after all POSTs settle."""
+    """Keep up to two transfers active. Drain both before any recovery."""
     release_id = release['id']
+    retried = set()
 
     def upload(path):
         check_draft(client, release, candidate, identity, publisher)
@@ -326,7 +358,7 @@ def upload_missing(client, release, candidate, identity, publisher, paths, expec
             # A lost response may still have committed the exact bytes.
             return error
 
-    for _ in range(2):
+    while paths:
         pending = []
         for path in paths:
             item = verify_inventory(client, release_id, expected, staging=True).get(path.name)
@@ -345,20 +377,25 @@ def upload_missing(client, release, candidate, identity, publisher, paths, expec
         if not pending:
             return
         if len(pending) == 1:
-            failures = [upload(pending[0])]
+            attempted = {pending[0]: upload(pending[0])}
         else:
-            with ThreadPoolExecutor(max_workers=2) as workers:
-                failures = list(workers.map(upload, pending))
+            attempted = upload_parts(client, release_id, expected, pending, upload)
+        # No workers remain. Reconcile all attempted POSTs before resuming
+        # skipped parts, even if one response was ambiguous.
         remote = verify_inventory(client, release_id, expected, staging=True)
-        for path, failure in zip(pending, failures):
-            if path.name not in remote:
-                if failure is not None:
-                    raise failure
+        paths = []
+        for path in pending:
+            if path not in attempted:
+                paths.append(path)
+            elif path.name not in remote:
+                if attempted[path] is not None:
+                    raise attempted[path]
                 raise ValueError('GitHub did not retain the uploaded Finite asset: ' + path.name)
-        paths = [path for path in pending if starter_asset(remote[path.name])]
-        if not paths:
-            return
-    raise ValueError('GitHub did not retain the uploaded Finite asset: ' + paths[0].name)
+            elif starter_asset(remote[path.name]):
+                if path in retried:
+                    raise ValueError('GitHub did not retain the uploaded Finite asset: ' + path.name)
+                retried.add(path)
+                paths.append(path)
 
 
 def publish(client, candidate, assets, publisher, receipt):
@@ -402,9 +439,7 @@ def publish(client, candidate, assets, publisher, receipt):
         for name in expected:
             if name not in parts:
                 upload_missing(client, release, candidate, identity, publisher, [assets / name], expected)
-        for index in range(0, len(parts), 2):
-            pair = [assets / name for name in parts[index:index + 2]]
-            upload_missing(client, release, candidate, identity, publisher, pair, expected)
+        upload_missing(client, release, candidate, identity, publisher, [assets / name for name in parts], expected)
         remote = verify_inventory(client, release_id, expected, complete=True)
     else:
         raise ValueError('Public Finite has no canonical publication receipt')
