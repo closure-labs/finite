@@ -4,7 +4,8 @@ Finite GNOME uses the `bluefin-gnomeos` Foundation preset on Bluefin Dakota.
 The [live installer](dakota-physical-pilot.md#check-the-image-and-choose-a-provider)
 defaults to **Determinate Nix**. You can select **community Nix** in the live
 session before installation. Both providers use the same Foundation catalog
-and a shared Nix store. Each desktop account has its own Home Manager profile.
+and share the Nix store with Nami. Each desktop account has its own Home
+Manager generation and Nami profile.
 
 Connect to the network at [first desktop login](dakota-physical-pilot.md#first-desktop-login).
 Wait for the first Home Manager generation to activate before changing packages.
@@ -13,20 +14,22 @@ Wait for the first Home Manager generation to activate before changing packages.
 
 | What you want | Where to look |
 | --- | --- |
-| A curated role, capability or package | Run `finite-configure`. |
-| Another Nix package | Use Nix Software Center or add it to `home.packages` in `customize.nix`. |
-| An additional user Flatpak | Add its application ID to `services.flatpak.packages` in `customize.nix`. |
-| A command-line tool from Homebrew | Check the existing installation before adding a formula or maintaining a personal Brewfile. |
+| A role, capability or package | Run `finite-configure` and review the roles and **Additional tools**. |
+| Another Nixpkgs package in your Foundation profile | Find the attribute in Nami and use `foundation home software install ripgrep`, replacing `ripgrep` with the attribute. |
+| Personal apps independent of the profile | Keep your selections in [`user.nami`](configuration.md#nami-on-finite-gnome). |
+| A binary missing from Nixpkgs | Add its Homebrew formula to `foundation.nami.formula` in `customize.nix` if you have a writable Homebrew prefix. |
+| An app requiring a Flatpak | Add its Flathub ID to `foundation.nami.flathub` in `customize.nix`. |
 
 Dakota supplies Git, Ghostty, Podman and `just`. The preset uses Dakota's
-system Flatpaks for Firefox and Extension Manager. The default Home Manager
-generation includes Neovim and Nix Software Center. The Developer role adds
+system Flatpaks for Firefox and Extension Manager. Nami installs Neovim
+and Nami GUI in the default profile. The Developer role adds
 `podman-compose` and `uv`. Its shell integration looks for system Fzf first
 and can use Dakota's Homebrew Fzf.
 
-Foundation pins Nixpkgs for the catalog. Individual apps can use a separate
-pinned snapshot. See the [profile guide](https://github.com/closure-labs/foundation/blob/7350db496c229ecc82cf4bdb2fc2b09824180da2/docs/PROFILES.md)
-for the selections in this pilot.
+Foundation prefers Nami’s Nixpkgs catalog for apps the host does not supply.
+The Home Manager flake pins Foundation. Nami records resolved package
+versions in `nami.lock`. See the [profile guide](https://github.com/closure-labs/foundation/blob/release-0.7/docs/PROFILES.md)
+for the selections on each preset.
 
 ## Identify the active command
 
@@ -35,6 +38,7 @@ Run these commands as the desktop user in a fresh terminal after activation.
 ```bash
 cat /var/home/nix/.finite-provider
 foundation home software inventory
+nami list
 command -v git
 command -v nvim
 flatpak list --system --app
@@ -51,9 +55,9 @@ ID. The expected Homebrew prefix is `/home/linuxbrew/.linuxbrew`.
 
 Read the [qualification receipt](dakota-physical-pilot.md#check-the-image-and-choose-a-provider)
 for the ISO you installed. The stock tests use an installed GNOME Wayland
-session and check that the activated generation supplies Nix Software Center's
-command and visible launcher. The separate Foundation UKI trials use a
-different boot path.
+session. They check that the Nami daemon serves the installed catalog and
+that GNOME discovers the Nami GUI launcher for the activated account.
+The separate Foundation UKI trials use a different boot path.
 
 Stock receipt schemas 5 and 6 require both tests below on each provider under
 the installed AppArmor policy. The Flatpak must launch in an isolated
@@ -121,27 +125,30 @@ with private details removed. Never include environment dumps in a report.
 
 ## Keep applications current
 
-Edit `~/.config/home-manager/customize.nix` for personal packages. Review
-your [personal configuration](configuration.md#your-personal-configuration)
-and run these commands as the desktop user.
+After editing your [personal configuration](configuration.md#your-personal-configuration),
+run these commands as the desktop user.
 
 ```bash
 foundation home check
 foundation home apply
 ```
 
-The check builds the generation. Apply activates it. To review a Foundation
-update, use `foundation home status` and `finite-home-update --check`.
-Run `finite-home-update` to stage, build and apply the update. The helper
-follows the installed Foundation channel. The personal `flake.lock` records
-the exact source. [Updating Foundation](configuration.md#update-foundation)
-changes your home environment. Moving to a new GNOME pilot requires a
-[clean ISO installation](gnome-transition.md).
+The check builds the generation. Applying it asks Nami to resolve new
+selections and keep existing versions locked. To refresh the catalog and
+upgrade **all Nami packages in your account**, including your personal
+selections, run
 
-Foundation disables Home Manager's Flatpak auto-update and leaves unmanaged
-apps installed. Review Flatpak and Homebrew updates separately. Run Homebrew
-as its owning desktop user. System Flatpak updates can require administrator
-authorization.
+```bash
+FOUNDATION_NAMI_UPGRADE=1 foundation home apply
+```
+
+[Update Foundation](configuration.md#update-foundation) separately with
+`finite-home-update --check` and `finite-home-update`. Tack resolves the
+Foundation source and the personal `flake.lock` records the exact revision.
+
+Review Flatpak installations and the host Homebrew prefix separately.
+Run Homebrew as its owning desktop user. System Flatpak updates can require
+administrator authorization.
 
 ```bash
 flatpak update --user

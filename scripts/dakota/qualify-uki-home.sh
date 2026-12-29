@@ -16,6 +16,24 @@ export FINITE_DAKOTA_NO_KVM=1
 NIX_REMOTE=local "$runtime/bin/nix-store" --import < "$kit/home.export" > "$state/imported"
 grep -Fxq "$home" "$state/imported"
 "$runtime/bin/nix-store" --verify-path "$home"
+# This disposable UKI has no desktop installer. Run the generation's own
+# Nami against the provisioned Nix store just for the offline activation.
+nami=$(readlink -e "$home/home-path/bin/nami")
+[[ $nami =~ ^/nix/store/[0-9a-z]{32}-nami-[0-9]+\.[0-9]+\.[0-9]+/bin/nami$ ]]
+grep -Fxq "${nami%/bin/nami}" "$state/imported"
+"$runtime/bin/nix-store" --verify-path "${nami%/bin/nami}"
+[[ -s /nix/var/nix/db/db.sqlite && ! -e /run/nami && ! -L /run/nami ]]
+systemd-run --quiet --collect --unit=finite-uki-nami.service --service-type=exec \
+    --property=PrivateNetwork=yes --property=RuntimeDirectory=nami \
+    --setenv="PATH=$runtime/bin:/usr/bin:/bin" --setenv=NIX_CONF_DIR=/var/lib/finite-nix/control/config \
+    "$nami" daemon
+trap 'systemctl stop finite-uki-nami.service' EXIT
+for ((poll=0; poll<100; poll++)); do
+    if [[ -S /run/nami/daemon.sock ]]; then break; fi
+    sleep 0.1
+done
+[[ -S /run/nami/daemon.sock ]]
+systemctl is-active --quiet finite-uki-nami.service
 useradd --create-home --home-dir /var/home/finite-qa --user-group --shell /usr/bin/bash finite-qa
 for account_file in /etc/passwd /etc/group; do
     [[ -f $account_file && ! -L $account_file && $(stat -c '%u:%h' "$account_file") == 0:1 ]]
@@ -109,6 +127,19 @@ as_user /usr/bin/bash -peuo pipefail -c '
         /usr/bin/jq -se "length == 1 and .[0].url == \"daemon\" and .[0].trusted == false"
 '
 as_user "$home/activate"
+# Require a real user generation. An empty selection exercises the complete
+# Foundation hooks without downloading apps or substituting a test catalog.
+verify_nami_activation() {
+    local cli=$1 generated=$2 user
+    "$cli" status --json | /usr/bin/jq -se 'length == 1 and .[0].daemon == true'
+    user=$("$cli" config --user path)
+    grep -Eq '^[[:space:]]*\./foundation\.nami[[:space:]]*$' "$user"
+    tail -n +2 "${user%/*}/foundation.nami" | cmp - "$generated"
+    "$cli" history --json | /usr/bin/jq -se '
+        length == 1 and (.[0] | length == 1 and .[0].current == true and .[0].packages == 0)'
+}
+as_user /usr/bin/bash -peuo pipefail -c \
+    "$(declare -f verify_nami_activation)"$'\nverify_nami_activation "$1" "$2"' check "$nami" "$home/foundation.nami"
 [[ -L /var/home/finite-qa/.finite-qa && $(< /var/home/finite-qa/.finite-qa) == foundation ]]
 printf '%s\n' "$home" > "$state/home"
 echo FINITE_UKI_VM_FOUNDATION_ACTIVATED

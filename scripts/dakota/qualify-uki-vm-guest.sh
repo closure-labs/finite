@@ -14,8 +14,8 @@ finish() {
               NF && $0 != "-- No entries --" { seen = 1 }
               /audit(:|\[).*(audit_lost=[1-9]|backlog limit exceeded)/ { bad = 1 }
               /apparmor="(DENIED|KILLED|ERROR)"|avc:[[:space:]]+denied/ &&
-                (/\/nix\/|finite[-_]nix|finite-home|linuxbrew|[Hh]omebrew|[Ff]latpak|snap-confine/ ||
-                 /profile="ping"|comm="(nix|determinate-nix|foundation|home-manager|nh"|nvim|bwrap|brew|ruby|gnome-shell|gdm)/) {
+                (/\/nix\/|finite[-_]nix|finite-home|\/nami\/|linuxbrew|[Hh]omebrew|[Ff]latpak|snap-confine/ ||
+                 /profile="ping"|comm="(nix|determinate-nix|foundation|home-manager|nami|nh"|nvim|bwrap|brew|ruby|gnome-shell|gdm)/) {
                 bad = 1
               }
               END { exit (!seen || bad) }

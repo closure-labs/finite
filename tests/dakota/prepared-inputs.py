@@ -89,6 +89,7 @@ class HostedPreparation(unittest.TestCase):
                     finish library ;;
                 */build-dakota-iso.sh)
                     [[ ! -e $work/camera-root && ! -e $work/camera-build && -f signed-test.finished ]]
+                    [[ $FINITE_NAMI_SNAPSHOT == "$work/foundation-home-tools/share/finite/nami-catalog" ]]
                     finish iso ;;
                 *) return 91 ;;
             esac

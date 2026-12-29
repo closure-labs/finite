@@ -71,10 +71,25 @@ def enable_sessions():
                          ('finite-home-first-login.service', 'graphical-session.target')):
         links[users / unit] = '../../finite-nix/' + unit
         links[session_directory(users, target + '.wants') / unit] = '../' + unit
-    for path, target in links.items():
+    # Stage the host service alongside the session links. Linking it only
+    # after the verified import avoids an early socket dependency on a fresh
+    # installation where the selected Nix provider has yet to create it.
+    unit = 'nami-daemon.service'
+    wants = session_directory(system, 'multi-user.target.wants')
+    host_links = {system / unit: '../../finite-nix/' + unit, wants / unit: '../' + unit}
+    for conflict in ('tmpfiles.d/nami.conf', 'tmpfiles.d/non-nixos-gpu.conf'):
+        if os.path.lexists(etc / conflict):
+            raise ValueError(f'Another graphics provider already owns the Nix driver links via {conflict}')
+    for path, target in (links | host_links).items():
         trusted(CONFIG / path.name)
         if os.path.lexists(path) and (not path.is_symlink() or os.readlink(path) != target):
             raise ValueError(f'Unexpected desktop configuration at {path}')
+
+    for path, target in host_links.items():
+        same_link(path, target)
+    subprocess.run(['/usr/bin/systemctl', 'daemon-reload'], check=True)
+    subprocess.run(['/usr/bin/systemctl', 'start', unit], check=True)
+    subprocess.run(['/usr/bin/systemctl', 'is-active', '--quiet', unit], check=True)
 
     # The native store is already mounted. Do not change the root or
     # mount namespace of GDM, system services or the desktop manager.

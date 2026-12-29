@@ -78,6 +78,28 @@ check_native_store() {
      $options != *,ro,* && $options != *,noexec,* ]]
 }
 
+# Observe the system services before authorizing a login. The first boot and
+# lifecycle reboots have no network, so this also tests the ISO's catalog seed.
+check_nami_host() {
+  local root=${1%/} pid link target attempt
+  local tools=$root/var/lib/finite-nix/home-tools
+  for ((attempt=0; attempt<120; attempt++)); do
+    if [[ -S $root/run/nami/daemon.sock ]] && systemctl is-active --quiet nami-daemon.service; then break; fi
+    sleep 1
+  done
+  [[ $attempt -lt 120 ]] || return 1
+  pid=$(systemctl show -P MainPID nami-daemon.service) || return 1
+  [[ $pid =~ ^[1-9][0-9]*$ && $root/proc/$pid/exe -ef $tools/bin/nami ]] || return 1
+  session /usr/bin/test -w "$root/run/nami/daemon.sock" || return 1
+  for link in /run/opengl-driver{,-32}; do
+    target=$(readlink -- "$root$link") || return 1
+    [[ $target == "$root"/nix/store/* && -s $root$link/lib/dri/swrast_dri.so ]] || return 1
+    grep -Fxq "L+ $link - - - - $target" "$tools/share/finite/nix-system-graphics.conf" || return 1
+  done
+  session /usr/bin/timeout 30 "$tools/bin/nami" info --json ripgrep |
+    jq -e 'length == 1 and .[0].attr == "ripgrep" and (.[0].version | strings | length > 0)' >/dev/null
+}
+
 # A successful profile may consist entirely of substitutes. Force the
 # installed daemon to set up a fresh fixed-output sandbox on each login.
 # Read the resolver inside it without querying DNS or disclosing addresses.
@@ -195,7 +217,8 @@ desktop_running() {
 check_desktop_paths() {
   local base=$1 commands=:$2: data=:$3:
   [[ $commands == *:/var/lib/finite-nix/runtime-bin:* && $commands == *:"$base/.nix-profile/bin":* &&
-     $data == *:"$base/.nix-profile/share":* ]]
+     $data == *:"$base/.nix-profile/share":* && $commands == *:"$base/.local/state/nami/profile/bin":* &&
+     $data == *:"$base/.local/state/nami/profile/share":* ]]
 }
 
 # The manager can reload its environment during activation. Check the
@@ -213,7 +236,8 @@ check_shell_paths() {
 }
 
 check_login_shell() {
-  local expected_uid=$1 phase=$2 profile=$HOME/.local/state/home-manager/gcroots/current-home/home-path
+  local expected_uid=$1 phase=$2 generation=$HOME/.local/state/home-manager/gcroots/current-home
+  local profile=$generation/home-path
   [[ $UID == "$expected_uid" && $EUID == "$expected_uid" && $UID != 0 ]]
   shopt -q login_shell
   check_desktop_paths "$HOME" "$PATH" "$XDG_DATA_DIRS"
@@ -221,8 +245,8 @@ check_login_shell() {
   nix --version
   if [[ $phase == desktop ]]; then
     [[ $(type -P foundation) -ef $profile/bin/foundation &&
-       $(type -P home-manager) -ef $profile/bin/home-manager &&
-       $(type -P nix-software-center) -ef $profile/bin/nix-software-center ]]
+       $(type -P home-manager) -ef $profile/bin/home-manager ]]
+    [[ -s $generation/foundation.nami && $(type -P nami-gui) -ef $HOME/.local/state/nami/profile/bin/nami-gui ]]
     home-manager --version
   fi
 }
@@ -236,8 +260,8 @@ check_apparmor_audit() {
       NF && $0 != "-- No entries --" { seen = 1 }
       /audit(:|\[).*(audit_lost=[1-9]|backlog limit exceeded)/ { bad = 1 }
       /apparmor="(DENIED|KILLED|ERROR)"|avc:[[:space:]]+denied/ &&
-        (/\/nix\/|finite[-_]nix|finite-home|linuxbrew|[Hh]omebrew|[Ff]latpak|snap-confine/ ||
-         /profile="ping"|comm="(nix|determinate-nix|foundation|home-manager|nh"|nvim|bwrap|brew|ruby|gnome-shell|gdm)/) {
+        (/\/nix\/|finite[-_]nix|finite-home|\/nami\/|opengl-driver|linuxbrew|[Hh]omebrew|[Ff]latpak|snap-confine/ ||
+         /profile="ping"|comm="(nix|determinate-nix|foundation|home-manager|nami|nh"|nvim|bwrap|brew|ruby|gnome-shell|gdm)/) {
         bad = 1
       }
       END { exit (!seen || bad) }
@@ -301,7 +325,7 @@ check_nixpkgs_app() {
 
 check_desktop_tools() {
   [[ $UID == "$1" && $EUID == "$1" && $UID != 0 && $USER == finite-desktop ]]
-  check_nixpkgs_app "$HOME/.local/state/home-manager/gcroots/current-home/home-path"
+  check_nixpkgs_app "$HOME/.local/state/nami/profile"
   check_flatpak_sandbox /usr/bin/flatpak /usr/bin/bwrap
   check_homebrew /home/linuxbrew/.linuxbrew
 }
@@ -343,19 +367,21 @@ check_desktop_probes() {
   }
 }
 
-# The default desktop-tools capability installs Xinux. Require a visible
-# GIO entry from this generation that resolves to its executable, not a
-# same-named host application. Do not run a GUI installer or change PATH.
+# Require a visible launcher for this generation. Nami exports a marked
+# copy into the user's app directory so GNOME can observe a profile switch.
 check_profile_launcher() {
   as_user /usr/bin/python3 -I -c "$(cat <<'PY'
+import os
 from pathlib import Path
 import shutil
 import sys
 from gi.repository import Gio
 
-profile = Path.home() / ".local/state/home-manager/gcroots/current-home/home-path"
-entry = profile / "share/applications/uz.xinux.NixSoftwareCenter.desktop"
-binary = profile / "bin/nix-software-center"
+profile = Path.home() / ".local/state/nami/profile"
+entry = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "applications/nami.desktop"
+binary = profile / "bin/nami-gui"
+if "X-Nami-Managed=true" not in entry.read_text().splitlines():
+    sys.exit(1)
 for app in Gio.AppInfo.get_all():
     if app.get_id() != entry.name or not app.should_show() or not entry.samefile(app.get_filename()):
         continue
@@ -497,11 +523,12 @@ check_home() {
   [[ $HOME == "$expected_home" && $HOME -ef /var/home/finite-desktop && /nix -ef /var/home/nix ]]
   [[ /proc/self/fd/0 -ef /dev/null && -S /proc/self/fd/1 && -S /proc/self/fd/2 ]]
   [[ ! -w /dev/virtio-ports/org.finite.qualification ]]
-  for file in nix foundation finite-configure nh; do
+  for file in nix nami foundation finite-configure nh; do
     [[ -x $(type -P "$file") ]]
   done
   [[ $NIX_REMOTE == daemon && $NIX_CONF_DIR == /var/lib/finite-nix/control/config ]]
   [[ $(type -P nix) -ef /var/lib/finite-nix/runtime-bin/nix ]]
+  nami status --json | jq -e '.daemon == true and .catalog.packages > 0' >/dev/null
   foundation home --help
   finite-configure --help
   nh --version
@@ -528,6 +555,8 @@ check_home() {
       [[ -x $link/home-path/bin/home-manager && $(type -P home-manager) -ef $link/home-path/bin/home-manager ]]
       [[ $HOME/.nix-profile/bin/foundation -ef $link/home-path/bin/foundation &&
          $(type -P foundation) -ef $link/home-path/bin/foundation ]]
+      [[ -s $link/foundation.nami && -x $link/home-path/bin/tack && -x $link/home-path/bin/nami ]]
+      nami show --flat --json "$(nami config --user path)" | jq -e '.packages | index("neovim") != null' >/dev/null
       "$link/home-path/bin/foundation" home --help
       ;;
     *)
@@ -542,6 +571,8 @@ check_home() {
   fi
 }
 
+step=identity
+check_nami_host /
 manager=user@$uid.service
 if [[ $phase == begin || $phase == desktop ]]; then
   for ((attempt=0; attempt<600; attempt++)); do

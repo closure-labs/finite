@@ -129,7 +129,11 @@ class Savings(unittest.TestCase):
         self.assertIn("github.event.workflow_run.path == '.github/workflows/build.yml'", publish['if'])
         self.assertIn('github.ref_protected', publish['if'])
         self.assertEqual(publish['steps'][0]['with']['ref'], '${{ github.event.workflow_run.head_sha }}')
-        for name in ('runtime-cache', 'bootc-cache', 'libcamera-cache', 'xinux-cache'):
+        writers = ('runtime-cache', 'bootc-cache', 'libcamera-cache')
+        credential_users = {path.stem for path in (ROOT / '.github/workflows').iterdir()
+                            if path.suffix in ('.yml', '.yaml') and 'CACHIX_AUTH_TOKEN' in path.read_text()}
+        self.assertEqual(credential_users, {'cache-maintenance', *writers})
+        for name in writers:
             with self.subTest(workflow=name):
                 data = workflow(name)
                 cache = data['jobs']['cache']

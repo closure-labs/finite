@@ -428,6 +428,39 @@ journalctl() {
                                         input=response, capture_output=True, text=True)
                 self.assertEqual(result.returncode == 0, response == valid, result.stderr)
 
+    def test_offline_activation_requires_the_generated_nami_set_and_user_history(self):
+        source = (ROOT / 'scripts/dakota/qualify-uki-home.sh').read_text()
+        self.assertLess(source.index('--property=PrivateNetwork=yes'), source.index('as_user "$home/activate"'))
+        self.assertLess(source.index('as_user "$home/activate"'), source.index('declare -f verify_nami_activation'))
+        self.assertLess(source.index('declare -f verify_nami_activation'), source.index('echo FINITE_UKI_VM_FOUNDATION_ACTIVATED'))
+        verify = source.split('verify_nami_activation() {', 1)[1].split('\n}', 1)[0]
+        probe = r'''
+cli_fixture() {
+    case "$*" in
+        "status --json") echo "$status" ;;
+        "config --user path") echo "$PWD/user.nami" ;;
+        "history --json") echo "$history" ;;
+        *) return 1 ;;
+    esac
+}
+verify_nami_activation() {
+''' + verify.replace('/usr/bin/jq', 'jq') + '\n}\nverify_nami_activation cli_fixture expected\n'
+        valid = dict(status='{"daemon":true}', history='[{"current":true,"packages":0}]',
+                     selection='    ./foundation.nami', body='managed')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'expected').write_text('managed\n')
+            for change in ({}, dict(status='{"daemon":false}'), dict(status=''), dict(selection='./personal.nami'),
+                           dict(body='different'), dict(history='[]'), dict(history=valid['history'] * 2),
+                           dict(history='[{"current":false,"packages":0}]'), dict(history='[{"current":true,"packages":1}]')):
+                with self.subTest(change=change):
+                    case = valid | change
+                    (root / 'user.nami').write_text(case['selection'] + '\n')
+                    (root / 'foundation.nami').write_text('// Generated\n' + case['body'] + '\n')
+                    result = subprocess.run(['bash', '-euo', 'pipefail', '-c', probe], cwd=root,
+                                            env=dict(os.environ, **case), capture_output=True)
+                    self.assertEqual(result.returncode == 0, not change, result.stderr)
+
     def test_round_trip_requires_both_directions_and_all_controls(self):
         round_trip = VM['round_trip']
         for provider, other in (('community', 'determinate'), ('determinate', 'community')):
@@ -728,6 +761,7 @@ records=$4
         for event in ('audit: audit_lost=1', 'audit: backlog limit exceeded',
                       'apparmor="DENIED" comm="nix-daemon"', 'apparmor="KILLED" comm="determinate-nix"',
                       'apparmor="ERROR" comm="home-manager"', 'apparmor="DENIED" comm="foundation"',
+                      'apparmor="DENIED" comm="nami"', 'apparmor="KILLED" name="/run/nami/daemon.sock"',
                       'apparmor="DENIED" profile="ping"', 'apparmor="DENIED" profile="/usr/lib/snapd/snap-confine"',
                       'apparmor="DENIED" comm="worker" name="/nix/store/file"',
                       'avc:  denied  { read } comm="nix"', 'avc: denied scontext=finite_nix_build_t'):

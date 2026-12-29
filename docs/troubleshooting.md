@@ -116,13 +116,17 @@ Otherwise, after correcting the failure, retry the retained payload with
 removes the archives and later boots skip the unit. Restart into the
 installed system after a repair so the desktop starts with the store mounted.
 
-Check the selected provider, the active receipt, and the daemon.
+Check the selected provider, the active receipt, both daemons and the
+graphics driver links.
 
 ```bash
 cat /var/home/nix/.finite-provider
 jq '{provider,version,runtime}' /var/lib/finite-nix/control/runtime.json
 systemctl status finite-nix-daemon.socket finite-nix-daemon.service
 journalctl -b -u finite-nix-daemon
+systemctl status nami-daemon.service
+journalctl -b -u nami-daemon.service
+readlink -e /run/opengl-driver /run/opengl-driver-32
 /var/lib/finite-nix/bin/finite-nix namespace /usr/bin/findmnt --mountpoint /nix
 ```
 
@@ -136,7 +140,9 @@ In a GNOME terminal, run these checks as the affected user.
 
 ```bash
 test /nix -ef /var/home/nix
-command -v nix foundation finite-configure nh
+command -v nix nami foundation finite-configure nh
+nami status --json
+nami info ripgrep
 journalctl --user -b -u finite-home-seed.service -u finite-home-first-login.service
 ls -la ~/.config/home-manager/
 readlink -e ~/.local/state/home-manager/gcroots/current-home
@@ -144,9 +150,10 @@ readlink -e ~/.local/state/home-manager/gcroots/current-home
 
 The seed service creates the editable flake offline. At first login,
 Finite checks the local routing table for up to 15 seconds. Without an
-outbound route it leaves setup pending. With a route it tries to download
-packages and activate Home Manager. DNS, cache or activation errors still
-fail the service and appear in its journal. If
+outbound route it leaves setup pending. With a route it waits up to two
+minutes for the Nami socket and graphics links, then tries to refresh the
+catalog before activation. If the refresh fails, setup tries the installed
+catalog. Package downloads still need a working connection. If
 `~/.config/home-manager/.finite-activation-pending` remains after a network
 failure, reconnect and sign out and back in. To retry immediately with the
 unchanged configuration, run
@@ -160,9 +167,9 @@ The initializer will not overwrite an existing flake. For an existing
 configuration you trust, review your changes with `foundation home check`
 and run `foundation home apply` yourself.
 
-Check DNS and network access before retrying failed downloads. A rejected
-cache signature is a separate warning. Keep signature verification and
-sandboxing enabled.
+Check DNS and network access before retrying failed downloads. If an older
+catalog references a retired build definition, run `nami update --refresh`
+and retry. Keep signature verification and sandboxing enabled.
 
 ### Missing apps after a failed build
 
@@ -171,27 +178,35 @@ have been saved. As your desktop user, run `foundation home configure`,
 reselect the missing apps, review the preview and choose **Build and apply**.
 Use `foundation home apply` only to retry the saved configuration.
 
-For a missing 1Password browser helper, follow the
-[interactive setup instructions](password-manager-host.md#finite-gnome-on-dakota).
-You can decline browser integration and still activate the selected apps.
+For a missing 1Password browser helper, check the
+[immutable package requirement](https://github.com/closure-labs/foundation/blob/release-0.7/docs/PASSWORD-MANAGERS.md#1password-desktop)
+before [interactive setup](password-manager-host.md#finite-gnome-on-dakota).
+You can use 1Password Desktop without browser integration.
 
 If the updater reports an unexpected branch, check `foundation home status`,
 `flake.nix` and `flake.lock` in your [personal configuration](configuration.md#update-foundation).
 Verify the intended branch before applying any changes.
 
-After a successful activation, check the commands and launchers in the
-active profile. The default desktop includes Nix Software Center.
+If Nami reports a configuration error, run
+`nami check "$(nami config --user path)"` and inspect the reported file
+and line. Save personal edits to `foundation.nami` elsewhere before
+restoring the generated file. Keep personal selections in `user.nami`.
+
+After a successful activation, check the commands and launchers in both
+profiles. The default desktop includes Nami GUI.
 
 ```bash
 hash -r
-command -v nix home-manager nix-software-center
-ls ~/.nix-profile/bin
-ls ~/.nix-profile/share/applications
+command -v nix home-manager nami nami-gui nvim
+nami list
+ls ~/.local/state/nami/profile/bin
+ls "${XDG_DATA_HOME:-$HOME/.local/share}/applications/nami.desktop"
 printf '%s\n' "${XDG_DATA_DIRS-}" | tr ':' '\n'
 ```
 
 If a launcher exists but is missing from GNOME, sign out of GNOME and back
-in. The new session should include `$HOME/.nix-profile/share` in
+in. The new session should include `$HOME/.nix-profile/share` and
+`$HOME/.local/state/nami/profile/share` in
 `XDG_DATA_DIRS`. Opening another terminal alone cannot refresh GNOME Shell's
 environment. Signing in again cannot restore packages absent from the profile.
 

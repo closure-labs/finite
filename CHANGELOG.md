@@ -8,6 +8,11 @@ All notable changes to Finite are documented here. The format follows
 
 Development version: `0.8.6-dev`. The next stable release is 0.8.6.
 
+- Track Foundation `release-0.7` for Nami-managed apps, a single grouped
+  list of additional tools and Tack-based Foundation updates.
+- Start Nami with a signed offline catalog and prepare 64-bit and 32-bit
+  Mesa drivers with `nix-system-graphics` on fresh GNOME installations.
+  Both Nix providers expose the user’s Nami profile from the first login.
 - Let `fwupd` stage Dakota's signed shim for Secure Boot firmware updates on
   Finite GNOME, including systems that boot through the fallback EFI path.
 - Configure the Lunar Lake XPS 13 9350 webcam and WirePlumber on Finite GNOME first boot. The ISO now includes the signed Intel CVS driver and patched libcamera. Confirm the camera key during Secure Boot enrollment.

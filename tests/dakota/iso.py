@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import socket
 import stat
 import subprocess
 import tempfile
@@ -654,8 +655,9 @@ check_desktop_probes() { [[ $phase == desktop && $checks == 1 && $failure != pro
         home = "/var/home/finite-desktop"
         runtime = "/var/lib/finite-nix/runtime-bin"
         profile = home + "/.nix-profile"
-        path = f"PATH=/usr/bin:{runtime}:{profile}/bin"
-        data = f"XDG_DATA_DIRS={profile}/share:/usr/share"
+        nami = home + "/.local/state/nami/profile"
+        path = f"PATH=/usr/bin:{runtime}:{profile}/bin:{nami}/bin"
+        data = f"XDG_DATA_DIRS={profile}/share:{nami}/share:/usr/share"
         with tempfile.TemporaryDirectory() as directory:
             env = Path(directory) / "environ"
 
@@ -672,7 +674,73 @@ check_desktop_probes() { [[ $phase == desktop && $checks == 1 && $failure != pro
             self.assertFalse(check(path))
             self.assertFalse(check(path + "-other", data))
             self.assertFalse(check(path.replace(runtime, runtime + "2"), data))
+            self.assertFalse(check(path.replace(profile, profile + "2"), data))
+            self.assertFalse(check(path, data.replace(nami, nami + "2")))
             self.assertFalse(check(path, data.replace("share:", "share-alt:")))
+
+    def test_installed_boot_requires_the_seeded_daemon_and_both_pinned_driver_links(self):
+        script = ROOT / "scripts/dakota/qualify-iso-home.sh"
+        program = script.read_text()
+        self.assertLess(program.index("\ncheck_nami_host /\n"), program.index("gdm-login-ready"))
+        mocks = r"""
+source "$1"
+failure=$2
+sleep() { :; }
+systemctl() {
+  case "$*" in
+    'is-active --quiet nami-daemon.service') [[ $failure != inactive ]] ;;
+    'show -P MainPID nami-daemon.service') echo 42 ;;
+    *) return 1 ;;
+  esac
+}
+session() {
+  if [[ $* == "/usr/bin/test -w $PWD/run/nami/daemon.sock" ]]; then
+    [[ $failure != permissions ]]
+    return
+  fi
+  [[ $* == "/usr/bin/timeout 30 $PWD/var/lib/finite-nix/home-tools/bin/nami info --json ripgrep" ]] || return 1
+  if [[ $failure == catalog ]]; then echo '[]'
+  else echo '[{"attr":"ripgrep","version":"16.0"}]'; fi
+}
+check_nami_host "$PWD"
+"""
+        with tempfile.TemporaryDirectory() as temp, socket.socket(socket.AF_UNIX) as daemon:
+            root = Path(temp)
+            tools = root / "var/lib/finite-nix/home-tools"
+            for path in (tools / "bin", tools / "share/finite", root / "proc/42", root / "run/nami"):
+                path.mkdir(parents=True)
+            cli = tools / "bin/nami"
+            cli.touch(mode=0o755)
+            (root / "proc/42/exe").symlink_to(cli)
+            sock = root / "run/nami/daemon.sock"
+            daemon.bind(str(sock))
+            rules = tools / "share/finite/nix-system-graphics.conf"
+            with rules.open("w") as output:
+                for name in ("opengl-driver", "opengl-driver-32"):
+                    driver = root / "nix/store" / name
+                    (driver / "lib/dri").mkdir(parents=True)
+                    (driver / "lib/dri/swrast_dri.so").write_bytes(b"test driver")
+                    (root / "run" / name).symlink_to(driver)
+                    print(f"L+ /run/{name} - - - - {driver}", file=output)
+
+            def check(failure=""):
+                result = subprocess.run(["bash", "-c", mocks, "qa", script, failure],
+                                        cwd=temp, capture_output=True, timeout=5)
+                self.assertEqual(result.stdout + result.stderr, b"")
+                return result.returncode == 0
+
+            self.assertTrue(check())
+            self.assertFalse(check("inactive"))
+            self.assertFalse(check("permissions"))
+            self.assertFalse(check("catalog"))
+            for file in (cli, sock, root / "nix/store/opengl-driver/lib/dri/swrast_dri.so",
+                         root / "nix/store/opengl-driver-32/lib/dri/swrast_dri.so"):
+                saved = file.with_suffix(".old")
+                file.rename(saved)
+                self.assertFalse(check())
+                saved.rename(file)
+            rules.write_text(rules.read_text().replace("store/opengl-driver-32", "store/other"))
+            self.assertFalse(check())
 
     def test_gio_needs_a_visible_profile_launcher_for_the_profile_executable(self):
         # PyGObject is in Dakota. The separate ISO builder only needs Python.
@@ -680,18 +748,17 @@ check_desktop_probes() { [[ $phase == desktop && $checks == 1 && $failure != pro
         code = program.split("check_profile_launcher() {", 1)[1].split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
         code = compile(code.replace("from gi.repository import Gio", ""), "<launcher>", "exec")
         with tempfile.TemporaryDirectory() as directory, patch.object(Path, "home", return_value=Path(directory)):
-            profile = Path(directory) / ".local/state/home-manager/gcroots/current-home/home-path"
-            entry = profile / "share/applications/uz.xinux.NixSoftwareCenter.desktop"
-            binary = profile / "bin/nix-software-center"
+            data = Path(directory) / "data"
+            entry = data / "applications/nami.desktop"
+            binary = Path(directory) / ".local/state/nami/profile/bin/nami-gui"
             other = Path(directory) / "other"
             for path in (entry, binary, other):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.touch(mode=0o755)
-            link = Path(directory) / ".nix-profile"
-            link.symlink_to(profile)
+            entry.write_text("[Desktop Entry]\nX-Nami-Managed=true\n")
 
-            def check(visible=True, filename=link / entry.relative_to(profile),
-                      command=link / binary.relative_to(profile), name=entry.name):
+            @patch.dict(os.environ, XDG_DATA_HOME=str(data))
+            def check(visible=True, filename=entry, command=binary, name=entry.name):
                 app = Mock()
                 app.should_show.return_value = visible
                 app.get_id.return_value = name
@@ -709,6 +776,10 @@ check_desktop_probes() { [[ $phase == desktop && $checks == 1 && $failure != pro
                 check(filename=other)
             with self.assertRaises(SystemExit):
                 check(command=other)
+
+            entry.write_text("[Desktop Entry]\n")
+            with self.assertRaises(SystemExit):
+                check()
 
     def test_installed_daemon_must_follow_resolver_replacement_without_a_file_bind(self):
         program = (ROOT / "scripts/dakota/qualify-iso-home.sh").read_text()

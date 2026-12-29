@@ -2,7 +2,7 @@
 
 Finite selects the Foundation maintenance branch in
 [`sources/foundation-release-line`](../sources/foundation-release-line), currently
-`release-0.6`. It builds the exact source revision and content
+`release-0.7`. It builds the exact source revision and content
 hash in [its Tack lock](../.tack/pins.lock.json). The resolver evaluates Foundation
 with its own pinned Home Manager dependencies. Finite's `flake.lock` covers
 Finite's remaining Nix tools.
@@ -60,7 +60,8 @@ gh workflow run update-bluefin.yml -R closure-labs/finite --ref main -f scope=fo
 
 Omit `--check` when preparing the files in a local checkout. To switch the
 scheduled updater to a new series, change the tracking file in a reviewed Finite
-PR, such as to `release-0.7`. An explicit `--version` leaves that policy in place.
+PR and run the updater to regenerate the matching pin and receipt.
+An explicit `--version` leaves that policy in place.
 When the latest published tag predates the currently selected commit, wait for a
 forward release that includes it.
 
@@ -94,11 +95,46 @@ desktop services. Review the [installed Home Manager evidence](gnome-closure-ver
 from both providers. The signed bootc origin inventory covers a different
 set of files.
 
+### Nami and graphics in the installer
+
+The same export keeps the Nami daemon, a signed catalog and both Mesa
+driver trees reachable from the installed Nix GC root. The
+[host module](../lib/nami-host.nix) uses the pinned `nix-system-graphics`
+module to generate tmpfiles rules. Both the daemon and the account setup
+use the Nami binary exported by the selected Foundation revision.
+
+ISO preparation takes a snapshot of Nami’s `nixos-unstable` channel. The
+[catalog builder](../lib/nami-catalog.nix) verifies the compressed index
+against the upstream signing key. Hosted preparation reuses that snapshot
+for export. Retain the snapshot directory for later rebuilds because the
+channel rotates. To test the daemon without networking and reproduce the
+tools on a Linux builder with user namespaces enabled, run as a regular user
+with the build dependencies already in the store.
+
+```bash
+tools=$(nix build --file scripts/dakota/home-tools.nix --impure --no-link --print-out-paths)
+bash tests/dakota/nami-catalog.sh "$tools"
+snapshot=$(readlink -e "$tools/share/finite/nami-catalog")
+nix build --file scripts/dakota/home-tools.nix --impure --offline --no-link --print-out-paths \
+  --argstr namiSnapshot "$snapshot"
+```
+
+The two builds should report the same store path. Set `FINITE_NAMI_SNAPSHOT`
+to the saved directory to use it in a subsequent ISO export.
+On the installed system, [nami-daemon.service](../files/dakota/iso/nami-daemon.service)
+recreates the driver links after the native mount, seeds the catalog offline
+and waits for the socket. A failed first start leaves the installer archives
+in place for retry. Nami verifies the index again at import and retains an
+existing catalog on subsequent boots. The optional icon archive and package
+build definitions require network access.
+
 ## Installed Home Manager configurations
 
 First login seeds an editable personal flake from the installed tools.
-Activation can download packages. Back up personal modules before a
-[clean ISO installation](gnome-transition.md). The [personal updater](configuration.md#update-foundation)
+The first online activation tries to refresh the catalog before Nami
+installs the selected apps. Back up personal modules, `user.nami` and
+`nami.lock` before a [clean ISO installation](gnome-transition.md).
+The [personal updater](configuration.md#update-foundation)
 uses the account's own channel and lock. Its revision can differ from the
 one shipped on the ISO. Compare the exact commit and content hash when
 investigating a package issue, even if both report the same version.

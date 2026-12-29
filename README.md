@@ -2,7 +2,9 @@
 
 Finite is a GNOME desktop delivered with bootc built on Bluefin Dakota. Choose Determinate
 or community Nix during installation. [Foundation](https://github.com/closure-labs/foundation)
-supplies a pinned Home Manager configuration for each account.
+supplies a pinned Home Manager configuration for each account. The installer
+prepares the shared Nami daemon and 64-bit and 32-bit Mesa drivers through
+`nix-system-graphics` before the first GNOME login.
 
 ## Install Finite
 
@@ -21,9 +23,11 @@ The GitHub **Latest** badge can point to a legacy image.
    network access and wait for Home Manager to activate. Then
    [verify the Nix daemon and generation](docs/dakota-physical-pilot.md#verify-nix-after-installation).
 
-Run `finite-configure` to change roles and optional packages. Edit
-`~/.config/home-manager/customize.nix` for personal settings. Run
-`foundation home check` before `foundation home apply`.
+Run `finite-configure` to choose roles and additional tools. Foundation
+includes those apps in your [Nami configuration](docs/configuration.md#nami-on-finite-gnome).
+Keep personal apps in `user.nami` and Home Manager settings in
+`~/.config/home-manager/customize.nix`. Run `foundation home check` before
+`foundation home apply`.
 
 ## Existing Vintage and Native installations
 
