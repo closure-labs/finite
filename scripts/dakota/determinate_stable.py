@@ -16,18 +16,25 @@ ARCH = 'x86_64-linux'
 API = 'https://api.github.com/repos/DeterminateSystems'
 WEB = 'https://github.com/DeterminateSystems'
 TAG = re.compile(r'v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}')
+COMPANION = 'https://install.determinate.systems/determinate-nixd/tag'
+BUCKET = 'https://determinate-nixd20240726165546707700000001.s3.dualstack.us-east-2.amazonaws.com'
 
 
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args):
-        raise ValueError('Unexpected redirect when fetching Determinate release data')
+class ReleaseRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # Only the lock-verified companion may move, once, to its exact object.
+        tag = req.full_url.removeprefix(COMPANION + '/').partition('/')[0]
+        if (code != 307 or not TAG.fullmatch(tag) or req.full_url != f'{COMPANION}/{tag}/{ARCH}'
+                or newurl != f'{BUCKET}/{tag}/determinate-nixd-{ARCH}'):
+            raise ValueError('Unexpected redirect when fetching Determinate release data')
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def download(url, limit):
     request = Request(url, headers={'User-Agent': 'finite-determinate-stable', 'Cache-Control': 'no-cache'})
     for attempt in range(3):
         try:
-            with build_opener(NoRedirect()).open(request, timeout=60) as response:
+            with build_opener(ReleaseRedirect()).open(request, timeout=60) as response:
                 data = response.read(limit + 1)
                 if response.status != 200 or not 0 < len(data) <= limit:
                     raise ValueError('Unexpected response for ' + url)
@@ -97,7 +104,7 @@ def resolve(directory):
             or not re.fullmatch(re.escape(source_url) + r'[0-9a-f-]+/source\.tar\.gz', source['url'])
             or not re.fullmatch(r'sha256-[A-Za-z0-9+/]{43}=', source_hash)):
         raise ValueError('Determinate flake does not match the released Nix source')
-    url = f'https://install.determinate.systems/determinate-nixd/tag/{tag}/{ARCH}'
+    url = f'{COMPANION}/{tag}/{ARCH}'
     if companion['type'] != 'file' or companion['url'] != url:
         raise ValueError('Unexpected Determinate companion release URL')
     binary = download(url, 128 * 1024 * 1024)
