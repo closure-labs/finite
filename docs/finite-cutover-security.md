@@ -65,6 +65,49 @@ version. Recompute each fingerprint with the updated pin scope. Require
 the next qualification to confirm those exact predictions in a fresh scan
 and a maintainer to review the new commit. Any mismatch remains blocking.
 
+## Recheck for Foundation 0.7 on PR #896
+
+[Run 52439206485, attempt 1](https://github.com/closure-labs/finite/actions/runs/52439206485/job/162217987063)
+scanned commit `91103bf34d1e846fa9ebe4a743ae46af290633cc`.
+The [Foundation branch](https://github.com/closure-labs/foundation/actions/runs/52429262086)
+advanced to `2b625a6b493506faca9a2a424b3605a8396b5d6f`. The signed
+Dakota base stayed at stable-20261222 and the native manifest stayed at
+`sha256:0786c9051f104f0bbde1261a6f98f302fa26a8c299310d8fefaf3124954a040a`.
+The Foundation change invalidated all eight prior assessments.
+
+Compare the following security artifacts. Verify each ZIP digest and both
+inner hashes against its receipt before replaying the scan.
+
+| Run | Artifact ID | ZIP SHA-256 |
+| --- | --- | --- |
+| [Previous](https://github.com/closure-labs/finite/actions/runs/52378469158) | `18085632666` | `0c98642217ebbd661e130b17fa0d00daed8c1e17f8dc95aa945e1d38d6ede309` |
+| [Candidate](https://github.com/closure-labs/finite/actions/runs/52439206485) | `18111526422` | `5d4977caf41aca939028f93788233a6df0d9ffc908f5cd009d4b7cabef1b71af` |
+
+Syft 1.44.0 and Grype 0.112.0 reported eight critical observations
+across four advisories and zero known exploited matches. Replaying the
+candidate catalog with only the prior Foundation revision
+`7350db496c229ecc82cf4bdb2fc2b09824180da2` reproduces all eight previous
+fingerprints, including the package, locations, advisory and file evidence.
+
+- After checking the Dakota signature and provenance, verify the compressed
+  and uncompressed digests of layers 47, 63 and 91. All eight SHA-256 values
+  in the [file table](#verify-the-original-evidence) matched the installed
+  catalog and the extracted files.
+- Go build metadata confirms Linux amd64 for both executables. Gum's Go
+  function table contains none of the affected HTTP packages. Git LFS uses
+  Go 1.27.4, contains the x/net client wrapper and lacks the `http2legacy`
+  build tag. The [Go analysis](#gum-and-git-lfs) applies to these bytes.
+- The signed FFmpeg n8.1.4 tag contains both [backports](#ffmpeg-814-on-dakota-stable-20261222).
+  Their changed lines match the mainline fixes and both patched source
+  blobs match the release. Attribution to the installed libraries still
+  relies on Dakota's build provenance without an independent rebuild.
+
+The proposed fingerprints use the new scan in report order. The expiry
+remains 7 January 2027 at 00:00 UTC. In replay, deleting any one entry
+blocks that observation. Changing either source pin blocks all eight.
+A fresh qualification and maintainer review of the exact proposal are
+required. The signed publication scan remains mandatory.
+
 ## Verify the original evidence
 
 - The [preparation job](https://github.com/closure-labs/finite/actions/runs/51487420855/job/159114793470)
