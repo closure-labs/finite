@@ -88,8 +88,8 @@ before camera or ISO work starts.
 
 The RC and stable staging steps took 14m31s and 13m04s. Each waited for
 the signed scan, then the ISO, then sequential uploads. The publisher now
-uploads at most two ISO parts at once. It reconciles each pair against the
-reserved draft after both transfers finish and writes the receipt last.
+uploads at most two ISO parts at once. It reconciles the transfers against
+the reserved draft and writes the receipt last.
 Each inspection checks the public installer alongside the deployed image.
 Each scan refreshes the Grype database while Syft builds the catalog, then
 requires both before scanning. Approval, freshness, signature, vendor
@@ -153,9 +153,8 @@ the scratch filesystem every two seconds. Other processes can affect both.
 The [shared runner](https://github.com/closure-labs/finite/actions/runs/51927823231/job/160549768534)
 started with 85 GiB free and spent 168 seconds removing preinstalled tools.
 Preparation used 46 GiB of additional scratch at peak. This job now skips
-that cleanup with 80 GiB available. Both VM job types retain the 110 GiB
-threshold. Check the minimum free space in the runner summary when sizing
-future changes.
+that cleanup with 80 GiB available. At this point both VM job types still
+used a 110 GiB threshold.
 
 After each Type 1 import, repository cleanup can overlap filesystem
 extraction. The camera build uses the verified base after its security
@@ -171,6 +170,50 @@ its own canonical layout, signature and final verification. The final
 import and unpack read the same fresh final layout concurrently and must
 both finish before signed sections are checked. Low available memory or
 disk space selects serial verification or a second unsigned extraction.
+
+## Direct stable delivery after [#896](https://github.com/closure-labs/finite/pull/896)
+
+On 29 December 2026, the first qualification job started at 03:43:00 UTC.
+The [stable release](https://github.com/closure-labs/finite/releases/tag/v2026.12.29.1)
+became public 18m57s after merge. The workflow finished 27m08s after merge,
+including the independent verification and activation. The full interval
+was 1h44m05s. Parallel jobs and overlapping dispatches count only once.
+
+| Stage | Wall time | What determined the wait |
+| --- | ---: | --- |
+| [Shared preparation](https://github.com/closure-labs/finite/actions/runs/52443096737/job/162230734194) | 29m56s | Building the kit and Foundation tools delayed the base import and previous image fetch |
+| [Five parallel VM jobs](https://github.com/closure-labs/finite/actions/runs/52443096737) | 32m19s | Determinate UKI finished last, 40s after Determinate stock |
+| [Packaging](https://github.com/closure-labs/finite/actions/runs/52443096737/job/162257139249) | 12s | Complete qualification took 1h02m33s including scheduling |
+| [Merge queue](https://github.com/closure-labs/finite/actions/runs/52452006186) | 5m56s | Contracts on the assembled tree and verification of the qualification push |
+| [Authority](https://github.com/closure-labs/finite/actions/runs/52452781398) | 1m07s | Authenticate the review for the queued revision |
+| [Discovery](https://github.com/closure-labs/finite/actions/runs/52452967624) and [signing](https://github.com/closure-labs/finite/actions/runs/52453053998) | 4m39s | Select the producer, verify receipts, rebuild, sign and dispatch |
+| [Publication](https://github.com/closure-labs/finite/actions/runs/52453574295/job/162265306809) | 14m18s | Signed scan, verified media staging, draft uploads and attestation |
+| [Public inspection](https://github.com/closure-labs/finite/actions/runs/52453574295/job/162271470823) | 5m29s | Download all public parts, scan the signed image and verify the vendor inventory |
+| [Activation](https://github.com/closure-labs/finite/actions/runs/52453574295/job/162273851023) | 2m26s | Recheck authority and freshness, verify stable by digest and change Latest last |
+
+The base check and previous image fetch now run during the kit and
+Foundation build. Both paths must succeed before resolving the scanner
+tools. Search for `Finite preparation timing kit-wait` to measure the
+remaining wait. The memory-intensive scan stays separate from the build.
+
+Removing preinstalled tools took 72–137s per VM. Including setup, stock
+used about 45 GiB and the UKI providers used about 63 GiB. Stock now skips
+cleanup at 80 GiB free and UKI at 84 GiB. Check minimum free space in the
+runner summaries. Bootstrap, unsigned tree reuse and parallel verification
+still check local resources independently. After a parallel final import,
+its private repository can be removed while the verifier checks the signed
+sections in the separate unpacked tree. Cleanup must succeed before it
+writes evidence.
+
+The first two part uploads finished 77s apart. The publisher can now
+start the next part when a slot opens. It drains active uploads before
+recovering an empty placeholder and requires the complete remote inventory
+before writing the receipt. The public audit downloads up to two assets at
+a time under one deadline while independent workers verify the vendor and
+image inventories. It reassembles the digest in numeric part order.
+Compare the logged scan, staging, download and inventory times on the
+next release. The original run did not time those overlapping phases
+separately.
 
 ## Verify the release tag
 

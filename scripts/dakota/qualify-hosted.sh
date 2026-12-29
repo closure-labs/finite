@@ -83,7 +83,7 @@ prepare_archive() {
 	python3 scripts/dakota/native_layer.py --variant "$variant" --archive "$work/vendor.oci.tar" --output "$output"
 	rm -- "$work/vendor.oci.tar"
 }
-# Keep Nix builds serial while fetching the base. Retain the verified
+# Keep Nix builds serial while staging the archives. Retain the verified
 # catalog so a channel advance cannot change it between build and export.
 (
 	bash scripts/dakota/prepare-kit.sh "$work/nix-provisioning"
@@ -92,14 +92,18 @@ prepare_archive() {
 ) &
 kit_pid=$!
 prepare_archive base "$work/base.oci.tar"
-wait "$kit_pid"
-# The base no longer needs the vendor staging file. Overlap the next
-# download with its import, then join before the second import and scan.
+# Neither the base import nor the next download consumes the kit. Only
+# reuse the vendor staging file once the base archive is complete.
 prepare_archive update "$bundle/update.oci.tar" &
 update_pid=$!
 python3 scripts/dakota/type1-evidence.py --variant base --archive "$work/base.oci.tar" \
 	--receipt "$pilot/integrity.json" --certificate "$pilot/pilot.pem" --scratch "$work" --retain-camera-root
 wait "$update_pid"
+# Join before the next Nix build and keep the scan off the Home build's
+# memory peak. A failed kit or catalog must still block both checks below.
+start=$SECONDS
+wait "$kit_pid"
+printf 'Finite preparation timing kit-wait %ss\n' "$((SECONDS - start))"
 # The scanner reads the verified base while the predecessor is independently
 # imported and checked. Keep the scanner in the foreground to gate compilation.
 printf 'security=true\n' >>"$GITHUB_OUTPUT"

@@ -1,4 +1,6 @@
 """Verify the permanent public Finite GNOME ISO parts without mounting the media."""
+from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import get_context
 from pathlib import Path
 import resource
 import shutil
@@ -102,9 +104,17 @@ def verify_installer(publication, pin, foundation, public):
         directory = Path(temporary)
         require(shutil.disk_usage(directory).free >= sum(item['size'] for item in assets),
                 'Insufficient disk space for the GNOME installer')
-        deadline = monotonic() + 1800
-        for item in assets:
-            download(item, directory, public, deadline)
+        started = monotonic()
+        # Each curl needs a single-threaded caller for preexec_fn. Use two
+        # spawned workers sharing one deadline and join before reading or
+        # deleting any files, including when a transfer fails.
+        with ProcessPoolExecutor(max_workers=2, mp_context=get_context('spawn')) as pool:
+            transfers = [pool.submit(download, item, directory, public, started + 1800)
+                         for item in sorted(assets, key=lambda item: -item['size'])]
+            for transfer in transfers:
+                transfer.result()
+        downloaded = monotonic()
+        print(f'Public installer downloads took {downloaded - started:.1f} s', flush=True)
         # This streams each part once into both the part and whole-ISO hashes
         # and verifies the complete, canonical SHA256SUMS without shelling out.
         checked = transport.local_inventory(directory, publication)
@@ -113,5 +123,6 @@ def verify_installer(publication, pin, foundation, public):
         verify_receipts(publication, pin, foundation,
                         object_json((directory / 'iso-integrity.json').read_bytes()),
                         object_json((directory / 'dakota-iso-qualification.json').read_bytes()))
+        print(f'Public installer integrity checks took {monotonic() - downloaded:.1f} s', flush=True)
     return (f'- Verified all {len(transport.asset_names(publication["isoSize"], schema=publication["schema"])[0])} public installer parts, '
             f'ISO SHA-256 `{publication["isoSha256"]}` and both providers at Foundation `{foundation["rev"]}`\n')

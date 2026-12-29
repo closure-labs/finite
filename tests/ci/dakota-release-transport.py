@@ -4,7 +4,7 @@ import hashlib
 from pathlib import Path
 import sys
 import tempfile
-from threading import Barrier
+from threading import Barrier, Event
 import unittest
 from unittest.mock import Mock, patch
 
@@ -119,11 +119,21 @@ class DakotaTransportTests(unittest.TestCase):
                           'evidenceArtifactId': 2, 'evidenceArtifactDigest': 'sha256:' + '4' * 64,
                           'qualificationSha256': digest(self.files['dakota-iso-qualification.json'])}
         self.finite('v2026.12.24.1-rc.1')
+        self.write_assets()
+
+    def write_assets(self):
         checksums = f"{self.candidate['isoSha256']}  {release.FINITE_ISO}\n" + ''.join(
-            f'{digest(contents)}  {name}\n' for name, contents in sorted(self.files.items()))
+            f'{digest(contents)}  {name}\n' for name, contents in sorted(self.files.items()) if name != 'SHA256SUMS')
         self.files['SHA256SUMS'] = checksums.encode()
         for name, content in self.files.items():
             (self.directory / name).write_bytes(content)
+
+    def four_parts(self):
+        self.enterContext(patch.object(release, 'PART_BYTES', 2))
+        parts = [f'{release.FINITE_ISO}.part{i:02}' for i in range(4)]
+        self.files.update(zip(parts, (b'ab', b'cd', b'ef', b'g')))
+        self.write_assets()
+        return parts
 
     def stage(self, publisher=None):
         return release.publish(self.client, self.candidate, self.directory, publisher or self.publisher, self.receipt)
@@ -297,6 +307,135 @@ class DakotaTransportTests(unittest.TestCase):
             self.stage()
         self.assertCountEqual(attempts, [*parts, parts[0]])
         self.assertEqual(self.client.promotions, [])
+
+    def test_refill_starts_before_slow_sibling_finishes_and_receipt_is_last(self):
+        parts = self.four_parts()
+        upload = self.client.upload
+        slow, refilled = Event(), Event()
+        completed = set()
+
+        def post(release_id, path):
+            if path.name == parts[0]:
+                self.assertTrue(slow.wait(5))
+            elif path.name == parts[1]:
+                self.client.inventory[path.name] = {'id': 999, 'name': path.name, 'state': 'starter',
+                                                    'size': 0, 'digest': None}
+                slow.set()
+                self.assertTrue(refilled.wait(5))
+                self.assertEqual(self.client.inventory.pop(path.name)['id'], 999)
+            elif path.name == parts[2]:
+                self.assertEqual(completed, {parts[0]})
+                refilled.set()
+            elif path.name == release.FINITE_ASSET:
+                self.assertEqual(completed, set(parts))
+            upload(release_id, path)
+            if path.name in parts:
+                completed.add(path.name)
+
+        with patch.object(self.client, 'upload', side_effect=post):
+            self.stage()
+        self.assertEqual(self.client.removed, [])
+        self.assertEqual(self.receipt.read_bytes(), self.client.uploaded[release.FINITE_ASSET])
+
+    def test_mismatched_first_parts_prevent_refill(self):
+        parts = self.four_parts()
+        upload = self.client.upload
+        rendezvous = Barrier(2, timeout=5)
+
+        def post(release_id, path):
+            upload(release_id, path)
+            if path.name in parts[:2]:
+                self.client.inventory[path.name]['digest'] = '0' * 64
+                rendezvous.wait()
+
+        with patch.object(self.client, 'upload', side_effect=post), self.assertRaisesRegex(ValueError, 'differs'):
+            self.stage()
+        self.assertEqual(set(self.client.uploaded) & set(parts), set(parts[:2]))
+        self.assertFalse(self.receipt.exists())
+
+    def test_completed_starter_is_recovered_after_drain_and_before_refill(self):
+        parts = self.four_parts()
+        upload = self.client.upload
+        self.client.starters = {name: 1 for name in parts[:2]}
+        rendezvous = Barrier(2, timeout=5)
+
+        def post(release_id, path):
+            if path.name in parts[:2] and not self.client.removed:
+                with self.assertRaisesRegex(RuntimeError, 'starter'):
+                    upload(release_id, path)
+                rendezvous.wait()  # Simulate a successful but empty response.
+                return
+            if path.name in parts[2:]:
+                self.assertEqual([name for name, _ in self.client.removed], parts[:2])
+            upload(release_id, path)
+
+        with patch.object(self.client, 'upload', side_effect=post):
+            self.stage()
+        self.assertTrue(self.receipt.exists())
+
+    def test_missing_posts_pause_queued_parts_and_keep_a_resumable_draft(self):
+        parts = self.four_parts()
+        upload = self.client.upload
+        attempts = []
+        rendezvous = Barrier(2, timeout=5)
+
+        def post(release_id, path):
+            if path.name in parts:
+                attempts.append(path.name)
+                if path.name in parts[:2]:
+                    rendezvous.wait()
+                    raise RuntimeError('lost transfer')
+            upload(release_id, path)
+
+        with patch.object(self.client, 'upload', side_effect=post), self.assertRaisesRegex(RuntimeError, 'lost transfer'):
+            self.stage()
+        self.assertCountEqual(attempts, parts[:2])
+        self.assertFalse(self.receipt.exists())
+        self.assertTrue(self.client.record['draft'])
+        self.stage()
+        self.assertEqual(len(self.client.creations), 1)
+
+    def test_lost_responses_require_inventory_reconciliation_before_refill(self):
+        parts = self.four_parts()
+        upload, assets = self.client.upload, self.client.assets
+        reconciled = Event()
+        rendezvous = Barrier(2, timeout=5)
+        settled = set()
+
+        def inspect(release_id):
+            if settled == set(parts[:2]):
+                reconciled.set()
+            return assets(release_id)
+
+        def post(release_id, path):
+            if path.name in parts[2:]:
+                self.assertTrue(reconciled.is_set())
+            upload(release_id, path)
+            if path.name in parts[:2]:
+                rendezvous.wait()
+                settled.add(path.name)
+                raise RuntimeError('lost response')
+
+        with patch.object(self.client, 'upload', side_effect=post), patch.object(self.client, 'assets', side_effect=inspect):
+            self.stage()
+        self.assertTrue(reconciled.is_set())
+        self.assertEqual(self.client.removed, [])
+
+    def test_changed_draft_blocks_next_transfer(self):
+        parts = self.four_parts()
+        upload = self.client.upload
+        rendezvous = Barrier(2, timeout=5)
+
+        def post(release_id, path):
+            if path.name in parts[:2]:
+                rendezvous.wait()
+                self.client.record['body'] = 'changed'
+            upload(release_id, path)
+
+        with patch.object(self.client, 'upload', side_effect=post), self.assertRaisesRegex(ValueError, 'draft identity'):
+            self.stage()
+        self.assertEqual(set(self.client.uploaded) & set(parts), set(parts[:2]))
+        self.assertFalse(self.receipt.exists())
 
     def test_changed_draft_or_corrupted_part_stops_before_receipt(self):
         upload = self.client.upload

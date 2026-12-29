@@ -31,8 +31,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Preparation grew scratch by 46 GiB on #891. Reserve additional
-      # space for setup and overlapping trees. VM jobs keep their larger budget.
+      # Preparation grew scratch by 56 GiB on #896. Reserve additional
+      # space for setup and overlapping trees.
       - uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
         with:
           skip-if-available: "80G"
@@ -155,7 +155,8 @@ jobs:
           persist-credentials: false
       - uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
         with:
-          skip-if-available: "110G"
+          # Includes the ISO, both archives and the VM's writable disks.
+          skip-if-available: "80G"
       - uses: $/.github/actions/setup-nix
         with:
           resource-mode: native-qualification
@@ -228,7 +229,8 @@ jobs:
           persist-credentials: false
       - uses: hastd/free-disk-space@68572aeaadb7f76bd408246328e95926323402b5 # v0.1.2
         with:
-          skip-if-available: "110G"
+          # Leave more room for the paired UKI imports and installer disk.
+          skip-if-available: "84G"
       - uses: $/.github/actions/setup-nix
         with:
           resource-mode: native-qualification

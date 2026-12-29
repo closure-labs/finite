@@ -11,6 +11,7 @@ import re
 import resource
 import subprocess
 import tempfile
+from time import monotonic
 
 from dakota_release_transport import (CANDIDATE_KEYS, FINITE_ASSET, FINITE_IMAGE, PUBLICATION_ASSET, TAG, finalize,
                                       finite_candidate, live_publication, publication_asset, publication_bytes,
@@ -310,7 +311,9 @@ def main():
             # via preexec_fn, so it needs its own single-threaded process.
             with ProcessPoolExecutor(max_workers=1, mp_context=get_context('spawn')) as worker:
                 media = worker.submit(stage, client, run, attempt, pr, revision, assets)
+                started = monotonic()
                 scan = security.execute(action='signed', run=run, attempt=attempt, pr=pr, output=Path(directory) / 'scan')
+                print(f'Signed candidate inspected in {monotonic() - started:.1f}s', flush=True)
                 candidate = media.result()
             security.require_fresh_decision(scan['expiresAt'])
             publish(client, finite_candidate(candidate, args.tag), assets, publisher, args.receipt)

@@ -2,6 +2,7 @@
 """Independently import a final OCI archive and verify its signed UKI root digest."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -84,16 +85,17 @@ def importer_identity(bootc, lock, container):
     return check_importer(bootc, lock)
 
 
-def import_and_unpack(archive, bootc, work, container_pin, *, rootfs_only):
+def import_and_unpack(archive, bootc, work, container_pin, *, rootfs_only, workers):
     with dakota.timing('verification-layout'):
         layout = oci.extract_layout(archive, work / 'oci')
 
     def import_final():
         with dakota.timing('verification-import'):
-            digest = import_root(bootc, layout, work / 'repo', container_pin)
+            return import_root(bootc, layout, work / 'repo', container_pin)
+
+    def discard_repo():
         with dakota.timing('verification-repo-cleanup'):
             shutil.rmtree(work / 'repo')
-        return digest
 
     def unpack_final():
         with dakota.timing('verification-unpack'):
@@ -102,14 +104,20 @@ def import_and_unpack(archive, bootc, work, container_pin, *, rootfs_only):
     # Both readers use the completed archive's fresh layout. Only the importer
     # writes the repository. The rootless extraction writes a separate bundle.
     if rootfs_only and oci.can_overlap(work):
-        with dakota.timing('verification-parallel'), ThreadPoolExecutor(max_workers=1) as pool:
+        with dakota.timing('verification-parallel'):
+            pool = workers.enter_context(ThreadPoolExecutor(max_workers=2))
             unpack = pool.submit(unpack_final)
             try:
-                return import_final()
+                digest = import_final()
+                # Section checks read the separate bundle. Drain cleanup and
+                # propagate any error before releasing scratch or writing evidence.
+                workers.callback(pool.submit(discard_repo).result)
+                return digest
             finally:
                 unpack.result()  # Join before checking signatures or releasing scratch.
 
     digest = import_final()
+    discard_repo()
     if rootfs_only:
         unpack_final()
     else:
@@ -168,10 +176,11 @@ def verify(args):
             image.close()
     # A new repository for every final image prevents cached roots from masking
     # a bad archive. Insecure build storage does not relax installed fs-verity.
-    with tempfile.TemporaryDirectory(prefix='finite-native-import-', dir=getattr(args, 'temporary_root', None)) as directory:
+    scratch = tempfile.TemporaryDirectory(prefix='finite-native-import-', dir=getattr(args, 'temporary_root', None))
+    with scratch as directory, ExitStack() as workers:
         work = Path(directory)
         raw = profile == dakota.PROFILE and validation_only and getattr(args, 'rootfs_only', False)
-        imported = import_and_unpack(archive, bootc, work, lock if container else None, rootfs_only=raw)
+        imported = import_and_unpack(archive, bootc, work, lock if container else None, rootfs_only=raw, workers=workers)
         rootfs = work / 'bundle/rootfs'
         uki_dir = rootfs / 'boot/EFI/Linux'
         ukis = sorted(uki_dir.glob('*.efi'))

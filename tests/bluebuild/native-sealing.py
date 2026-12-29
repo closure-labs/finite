@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise authenticated kernel arguments and the Dakota signing boundary."""
 import argparse
+from contextlib import ExitStack
 import hashlib
 import importlib.util
 import json
@@ -140,7 +141,8 @@ class FinalImport(unittest.TestCase):
                     read('unpack')
 
                 def verify():
-                    return module.import_and_unpack('sealed.tar', 'bootc', work, pin, rootfs_only=True)
+                    with ExitStack() as workers:
+                        return module.import_and_unpack('sealed.tar', 'bootc', work, pin, rootfs_only=True, workers=workers)
 
                 with patch.object(module.oci, 'extract_layout', return_value=layout) as extract, \
                         patch.object(module.oci, 'can_overlap', return_value=True), \
@@ -158,6 +160,30 @@ class FinalImport(unittest.TestCase):
                     if 'import' not in failures:
                         self.assertFalse((work / 'repo').exists())
 
+    def test_repo_cleanup_overlaps_section_checks_but_blocks_evidence_on_failure(self):
+        module = self.verifier
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            checks = Barrier(2, timeout=5)
+
+            def cleanup(path):
+                self.assertEqual(path, work / 'repo')
+                checks.wait()
+                raise OSError('repo cleanup failed')
+
+            with patch.object(module.oci, 'extract_layout', return_value='fixture'), \
+                    patch.object(module.oci, 'can_overlap', return_value=True), \
+                    patch.object(module, 'import_root', return_value='digest'), \
+                    patch.object(module.dakota, 'unpack_validation_root') as unpack, \
+                    patch.object(module.shutil, 'rmtree', side_effect=cleanup), \
+                    self.assertRaisesRegex(OSError, 'repo cleanup failed'):
+                with ExitStack() as workers:
+                    digest = module.import_and_unpack('sealed.tar', 'bootc', work, None, rootfs_only=True, workers=workers)
+                    self.assertEqual(digest, 'digest')
+                    unpack.assert_called_once_with(work)
+                    checks.wait()
+                self.fail('Cannot accept evidence if cleanup fails')
+
     def test_serial_fallback_and_full_bundle_remove_repository_before_unpack(self):
         module = self.verifier
         for raw in (False, True):
@@ -172,7 +198,8 @@ class FinalImport(unittest.TestCase):
                         patch.object(module.dakota, 'unpack_validation_root') as unpack, \
                         patch.object(module, 'run') as full:
                     unpack.side_effect = full.side_effect = lambda _: self.assertFalse(repo.exists())
-                    result = module.import_and_unpack('sealed.tar', 'bootc', work, None, rootfs_only=raw)
+                    with ExitStack() as workers:
+                        result = module.import_and_unpack('sealed.tar', 'bootc', work, None, rootfs_only=raw, workers=workers)
                     self.assertEqual(result, 'digest')
                     if raw:
                         probe.assert_called_once_with(work)

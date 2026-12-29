@@ -202,7 +202,9 @@ class StagingTests(unittest.TestCase):
             return {'expiresAt': deadline}
 
         self.scan.side_effect = scan
-        attestation.main()
+        with patch.object(attestation, 'monotonic', side_effect=[4, 7.5]), patch('builtins.print', wraps=print) as log:
+            attestation.main()
+        log.assert_any_call('Signed candidate inspected in 3.5s', flush=True)
         self.publish.assert_called_once()
         self.assertEqual(self.publish.call_args.args[1], transport.candidate_fields(finite()))
         self.assertEqual((self.root / 'output').read_text(), 'expires_at=' + deadline + '\n')
