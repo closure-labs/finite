@@ -279,8 +279,9 @@ gh workflow run dakota-iso-reconciliation.yml --ref main \
 ## Maintain installed systems and retire old media
 
 For a compatible stable release, follow the [installed update and rollback
-procedure](finite-stable-updates.md). Keep the original stable installer
-receipt and stage only the verified direct successor by digest.
+procedure](finite-stable-updates.md). Keep the original installer
+receipt. Use the verified target ISO for host updates even when the OS
+digest stays fixed. Stage only the verified direct successor for an OS change.
 
 Use the [legacy inventory procedure](legacy-withdrawal.md) to check release
 IDs and shared registry tags. The report cannot authorize removal. Keep the

@@ -76,6 +76,9 @@ def installer_tree(vendor, work, digest, archive_digest, revision):
         path.chmod(0o600)
     if (assets / 'finite-ipu7.der').exists():
         install(assets / 'finite-ipu7.der', config / 'finite-ipu7.der')
+    # Dakota's /usr/local points at persistent /var/usrlocal. Keep the
+    # signed /usr/bin/ujust and every upstream recipe intact.
+    install(assets / 'ujust', directory(tree, 'var/usrlocal/bin') / 'ujust', 0o755)
     install(assets / 'first-boot.py', config / 'first-boot.py')
     install(assets / 'select-provider', config / 'select-provider', 0o755)
     # Dakota's live user has no password. Authorize just the two selector

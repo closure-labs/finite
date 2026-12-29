@@ -6,26 +6,26 @@ your desktop user. Both Nix providers use the same Foundation tools.
 
 ## Nami on Finite GNOME
 
-Fresh installations include the host service and shared Mesa drivers.
-Skip the standalone Nami installer and Foundation’s host setup on these
-machines. Check the daemon and the installed catalog with `nami status --json`.
+Fresh installations include the Nami service and shared Mesa drivers.
+On an eligible older installation, [update the host in place](finite-stable-updates.md)
+even if the OS digest is unchanged. If you installed Foundation’s standalone
+System Manager configuration, review the
+[handoff procedure](finite-stable-updates.md#migrate-from-system-manager).
+Once Finite manages the daemon and drivers, skip the standalone Nami
+installer and Foundation’s host setup.
 
-On an older installation, a [stable OS update](finite-stable-updates.md)
-keeps the original installer payload. Check the host before switching your
-personal flake to Foundation 0.7.
+Check the host before switching your personal flake to Foundation 0.7.
 
 ```bash
 systemctl is-enabled nami-daemon.service
 systemctl is-active nami-daemon.service
 readlink -e /run/opengl-driver /run/opengl-driver-32
+nami status --json
 ```
 
-If the host has no Nami service or graphics provider, an administrator can
-[prepare the host with Foundation’s System Manager module](https://github.com/closure-labs/foundation/blob/release-0.7/docs/NAMI.md#prepare-the-host).
-Use a reviewed Foundation revision. If the host already uses System Manager,
-add the module to the existing configuration. Keep one owner for the daemon
-and driver links. `nix-system-graphics` supplies the links through tmpfiles,
-so there is no separate graphics daemon to start.
+`nix-system-graphics` supplies the links through tmpfiles, so there is no
+separate graphics daemon to start. If a check fails, [inspect the host
+services](troubleshooting.md#finite-gnome-nix-recovery) before proceeding.
 
 Run `nami config --user path` to locate your personal `user.nami`. Foundation
 includes a generated `foundation.nami` beside it. Keep personal packages in
@@ -90,7 +90,49 @@ the saved files. Run `foundation home check` before `foundation home apply`.
 
 ## Update Foundation
 
-Check the installed channel and preview the candidate.
+### Follow the installed Finite release
+
+Run `ujust update` or `ujust upgrade` as the desktop user. Back up your
+personal modules, `user.nami` and `nami.lock` first. On older installations,
+complete the [stable host update](finite-stable-updates.md) once to install
+Finite’s `ujust` integration.
+
+```bash
+command -v ujust
+cat /var/lib/finite-nix/control/foundation.json
+foundation home status
+```
+
+Expect `/usr/local/bin/ujust`. If Bash still finds Dakota’s `/usr/bin/ujust`,
+run `hash -r` or sign out and back in. Use `type -a ujust` to identify a
+personal alias or command that takes precedence.
+
+```bash
+ujust update
+foundation home status
+```
+
+Finite runs Dakota’s regular update first. It checks the pinned OS digest,
+updates Flatpaks and runs `brew upgrade` if you own the Homebrew executable.
+After that command succeeds, Finite runs Foundation’s updater for the
+invoking account. It updates the Foundation input in a Finite-generated
+flake, builds the generation and activates it. Each user runs the command
+independently.
+
+The host’s `upstreamBranch` selects the Foundation release branch. For
+example, a personal flake tracking `release-0.6` advances to `release-0.7`
+when the installed Finite release selects `release-0.7`. Tack resolves the
+branch head and the updater checks its CI result. The personal lock records
+the exact revision, which can be newer than the one shipped on the ISO.
+Finite leaves `main`, custom sources, exact pins, local checkouts and
+newer release branches alone. Existing package versions stay locked under
+Nami’s normal activation policy. [Upgrade Nami packages](application-sources.md#keep-applications-current)
+separately.
+
+### Update within your current account channel
+
+To preview an update on the channel already selected in your personal
+flake, run the following commands.
 
 ```bash
 foundation home status
@@ -99,12 +141,9 @@ finite-home-update --check
 
 Run `finite-home-update` to resolve the candidate again, build it and
 activate it. The [installed wrapper](../scripts/dakota/home-tools.nix)
-runs Foundation's home updater. It uses Tack to resolve the selected source.
-New accounts on this ISO follow `release-0.7`. The updater checks the exact
-upstream revision and CI result on that branch. An explicit release
-pin stays fixed until you select a release. The personal `flake.lock`
-records the exact source. Before [installing another GNOME pilot](gnome-transition.md),
-back up your personal modules. Restore them selectively into the new flake.
+runs Foundation's home updater. New accounts on this ISO follow
+`release-0.7`. An explicit release pin stays fixed until you select a
+release.
 
 If the build fails, check the user journal before changing resource
 limits. [Foundation](https://github.com/closure-labs/foundation/blob/release-0.7/docs/ACTIVATION.md#recover-from-a-failure)

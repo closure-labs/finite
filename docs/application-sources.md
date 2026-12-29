@@ -142,9 +142,11 @@ selections, run
 FOUNDATION_NAMI_UPGRADE=1 foundation home apply
 ```
 
-[Update Foundation](configuration.md#update-foundation) separately with
-`finite-home-update --check` and `finite-home-update`. Tack resolves the
-Foundation source and the personal `flake.lock` records the exact revision.
+Use [`ujust update`](configuration.md#follow-the-installed-finite-release)
+to follow the installed Finite release’s Foundation branch. To stay on
+your account’s current branch, use `finite-home-update --check` and
+`finite-home-update`. The personal `flake.lock` records the Foundation
+revision separately from the packages in `nami.lock`.
 
 Review Flatpak installations and the host Homebrew prefix separately.
 Run Homebrew as its owning desktop user. System Flatpak updates can require

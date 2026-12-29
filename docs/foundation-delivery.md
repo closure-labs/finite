@@ -135,13 +135,30 @@ in place for retry. Nami verifies the index again at import and retains an
 existing catalog on subsequent boots. The optional icon archive and package
 build definitions require network access.
 
+### Existing Finite stable installations
+
+The [stable updater](finite-stable-updates.md) imports the verified Nix
+kit and Foundation export from the target ISO, including Nami and both
+Mesa driver trees. It refreshes the provider runtime, helpers and service
+even when the bootc manifest stays fixed. The existing provider, store and
+original installer identity persist.
+An explicit handoff lets Finite replace the recognized standalone Foundation
+System Manager configuration. Existing accounts retain their own flakes.
+
 ## Installed Home Manager configurations
 
 First login seeds an editable personal flake from the installed tools.
 The first online activation tries to refresh the catalog before Nami
 installs the selected apps. Back up personal modules, `user.nami` and
 `nami.lock` before a [clean ISO installation](gnome-transition.md).
-The [personal updater](configuration.md#update-foundation)
-uses the account's own channel and lock. Its revision can differ from the
-one shipped on the ISO. Compare the exact commit and content hash when
-investigating a package issue, even if both report the same version.
+
+The installer and the host migration install
+[`/usr/local/bin/ujust`](../files/dakota/iso/ujust).
+For [`ujust update` and `ujust upgrade`](configuration.md#follow-the-installed-finite-release),
+Finite runs Dakota’s command first. Foundation’s updater then follows the
+installed host’s release branch for eligible accounts and activates the
+invoking user’s Home Manager generation. The direct
+`finite-home-update` command uses the account’s existing channel. Either
+path can select a newer revision than the ISO. Compare the exact commit
+and content hash when investigating a package issue, even if both report
+the same version.

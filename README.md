@@ -17,7 +17,7 @@ The GitHub **Latest** badge can point to a legacy image.
    `python3 scripts/ci/dakota_verify_download.py --channel stable`.
    If stable is unavailable, wait for publication.
 2. [Verify the receipt, ISO and checksums](docs/dakota-physical-pilot.md#download-verify-and-install-dakota).
-   Keep Secure Boot enabled. Save the original stable `finite-publication.json`
+   Keep Secure Boot enabled. Save the original installer’s `finite-publication.json`
    for future updates. Store your recovery key separately.
 3. [Sign in to GNOME](docs/dakota-physical-pilot.md#first-desktop-login) with
    network access and wait for Home Manager to activate. Then
@@ -28,6 +28,20 @@ includes those apps in your [Nami configuration](docs/configuration.md#nami-on-f
 Keep personal apps in `user.nami` and Home Manager settings in
 `~/.config/home-manager/customize.nix`. Run `foundation home check` before
 `foundation home apply`.
+
+## Update Finite GNOME
+
+Use the [verified stable updater](docs/finite-stable-updates.md) to refresh
+the Nix kit, Foundation, Nami and shared graphics in place, even when the
+OS digest stays the same. An RC already running the identical stable OS
+can [adopt the stable payload](docs/finite-stable-updates.md#adopt-stable-from-a-release-candidate).
+Existing systems using Foundation’s standalone System Manager configuration
+can hand off these services to Finite.
+
+Once the host is ready, run [`ujust update`](docs/configuration.md#follow-the-installed-finite-release)
+or `ujust upgrade` as each desktop user. After Dakota’s regular update
+succeeds, Finite advances that account’s Home Manager flake to the
+installed Foundation release branch. Explicit pins stay fixed.
 
 ## Existing Vintage and Native installations
 
@@ -45,5 +59,4 @@ requires a [backup and clean ISO installation](docs/gnome-transition.md).
 - [Recover a GNOME installation](docs/troubleshooting.md#finite-gnome-nix-recovery)
 - [Optional hardware checks](docs/dakota-physical-pilot.md#record-the-result)
 - [Qualify and publish Finite](docs/finite-delivery.md)
-- [Verify an in-place update](docs/finite-stable-updates.md)
 - [Documentation](docs/README.md)

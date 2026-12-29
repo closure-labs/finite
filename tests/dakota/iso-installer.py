@@ -426,6 +426,13 @@ insmod() { echo "insert external module"; }
             self.assemble()
         self.assertEqual(hashlib.sha256(self.archive.read_bytes()).hexdigest(), self.digest)
 
+    def test_finite_ujust_preserves_the_vendor_command(self):
+        tree = self.assemble()
+        installed = tree / 'var/usrlocal/bin/ujust'
+        self.assertEqual(installed.read_bytes(), (ASSETS / 'ujust').read_bytes())
+        self.assertEqual(installed.stat().st_mode & 0o777, 0o755)
+        self.assertFalse((tree / 'usr/bin/ujust').exists())
+
     def test_build_rejects_links_and_collisions(self):
         (self.vendor / 'var/lib').symlink_to(self.root)
         with self.assertRaisesRegex(ValueError, 'link'):

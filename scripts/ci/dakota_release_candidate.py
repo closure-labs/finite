@@ -624,20 +624,28 @@ def current_proof(reader, publication):
         return small(bundle, 'dakota-iso-qualification.json')
 
 
-def previous_proof(previous):
-    """Use the previous public receipt even after its Actions artifacts expire."""
+def published_evidence(publication, name):
+    """Read a small, attested installer asset after Actions artifacts expire."""
     import dakota_installer_audit as installer
     import dakota_native_origin as origin
 
-    name = 'dakota-iso-qualification.json'
-    asset = selected(previous['assets'], lambda item: item['name'] == name, 'previous qualification')
-    require(0 < asset['size'] <= MAX_EVIDENCE and asset['sha256'] == previous['qualificationSha256'],
-            'Invalid prior Finite qualification asset')
+    require(name in ('dakota-iso-qualification.json', 'iso-integrity.json'), 'Unexpected installer evidence')
+    asset = selected(publication['assets'], lambda item: item['name'] == name, name)
+    require(0 < asset['size'] <= MAX_EVIDENCE, 'Invalid Finite evidence size')
     with tempfile.TemporaryDirectory() as root:
         directory = Path(root)
         public = origin.isolated_environment(directory / 'public')
         installer.download(asset, directory, public, monotonic() + 120)
-        return (directory / name).read_bytes()
+        raw = (directory / name).read_bytes()
+        require(descriptor(raw) == {'bytes': asset['size'], 'sha256': asset['sha256']},
+                'Installer evidence differs from the signed inventory')
+        return raw
+
+
+def previous_proof(previous):
+    raw = published_evidence(previous, 'dakota-iso-qualification.json')
+    require(descriptor(raw)['sha256'] == previous['qualificationSha256'], 'Invalid prior Finite qualification asset')
+    return raw
 
 
 def qualified_boots(publication, raw, revision):

@@ -89,7 +89,11 @@ for diagnosis. Restore or repair it before retrying.
 
 ## Finite GNOME Nix recovery
 
-These checks assume a pilot ISO with embedded Nix and Foundation.
+After an interrupted in-place update or System Manager handoff, follow
+the [Foundation and OS recovery instructions](finite-stable-updates.md#withdrawals-and-recovery)
+before retrying services. The first-boot archive is for initial provisioning.
+
+These checks assume a GNOME ISO with embedded Nix and Foundation.
 Earlier installers require a [clean installation](gnome-transition.md)
 to use the current setup.
 
