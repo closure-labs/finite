@@ -10,6 +10,23 @@ Fresh installations include the host service and shared Mesa drivers.
 Skip the standalone Nami installer and Foundation’s host setup on these
 machines. Check the daemon and the installed catalog with `nami status --json`.
 
+On an older installation, a [stable OS update](finite-stable-updates.md)
+keeps the original installer payload. Check the host before switching your
+personal flake to Foundation 0.7.
+
+```bash
+systemctl is-enabled nami-daemon.service
+systemctl is-active nami-daemon.service
+readlink -e /run/opengl-driver /run/opengl-driver-32
+```
+
+If the host has no Nami service or graphics provider, an administrator can
+[prepare the host with Foundation’s System Manager module](https://github.com/closure-labs/foundation/blob/release-0.7/docs/NAMI.md#prepare-the-host).
+Use a reviewed Foundation revision. If the host already uses System Manager,
+add the module to the existing configuration. Keep one owner for the daemon
+and driver links. `nix-system-graphics` supplies the links through tmpfiles,
+so there is no separate graphics daemon to start.
+
 Run `nami config --user path` to locate your personal `user.nami`. Foundation
 includes a generated `foundation.nami` beside it. Keep personal packages in
 `user.nami`. Editing the generated file blocks the next switch. Back up

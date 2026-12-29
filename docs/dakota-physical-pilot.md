@@ -314,6 +314,7 @@ cat /var/home/nix/.finite-provider
 nix --version
 nix store info --store daemon
 test /nix -ef /var/home/nix
+systemctl is-enabled nami-daemon.service
 systemctl is-active nami-daemon.service
 readlink -e /run/opengl-driver /run/opengl-driver-32
 nami status --json

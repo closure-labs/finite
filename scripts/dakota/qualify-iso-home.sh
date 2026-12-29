@@ -88,6 +88,8 @@ check_nami_host() {
     sleep 1
   done
   [[ $attempt -lt 120 ]] || return 1
+  # A one-time start or a runtime-only enable would disappear on reboot.
+  [[ $(systemctl is-enabled nami-daemon.service) == enabled ]] || return 1
   pid=$(systemctl show -P MainPID nami-daemon.service) || return 1
   [[ $pid =~ ^[1-9][0-9]*$ && $root/proc/$pid/exe -ef $tools/bin/nami ]] || return 1
   session /usr/bin/test -w "$root/run/nami/daemon.sock" || return 1

@@ -311,7 +311,11 @@ insmod() { echo "insert external module"; }
         tools = '/var/lib/finite-nix/home-tools'
         start = service.index(f'ExecStart={tools}/bin/nami daemon')
         self.assertLess(service.index(f'ExecStartPre={tools}/bin/seed-nami-catalog {tools}/bin/nami'), start)
-        self.assertLess(service.index(f'ExecStartPre=/usr/bin/systemd-tmpfiles --create {tools}/share/finite/nix-system-graphics.conf'), start)
+        links = service.index(f'ExecStartPre=/usr/bin/systemd-tmpfiles --create {tools}/share/finite/nix-system-graphics.conf')
+        for suffix in ('', '-32'):
+            check = service.index(f'ExecStartPre=/usr/bin/test -s /run/opengl-driver{suffix}/lib/dri/swrast_dri.so')
+            self.assertLess(links, check)
+            self.assertLess(check, start)
         self.assertTrue(any(line.startswith('ExecStartPost=') and '/run/nami/daemon.sock' in line for line in service))
 
     def test_nami_retry_preserves_verified_import_and_withholds_session_on_failure(self):

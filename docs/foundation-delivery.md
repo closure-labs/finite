@@ -102,6 +102,11 @@ driver trees reachable from the installed Nix GC root. The
 [host module](../lib/nami-host.nix) uses the pinned `nix-system-graphics`
 module to generate tmpfiles rules. Both the daemon and the account setup
 use the Nami binary exported by the selected Foundation revision.
+The [Nami 0.50.0 release manifest](https://namios.dev/releases/0.50.0/SHA256SUMS)
+lists an x86_64 Linux archive and no RPM. Finite uses Foundation’s
+hash-checked binary from that archive. This keeps the system daemon and
+desktop client on the same version and leaves Finite in charge of the
+native Nix mount.
 
 ISO preparation takes a snapshot of Nami’s `nixos-unstable` channel. The
 [catalog builder](../lib/nami-catalog.nix) verifies the compressed index
@@ -122,8 +127,10 @@ nix build --file scripts/dakota/home-tools.nix --impure --offline --no-link --pr
 The two builds should report the same store path. Set `FINITE_NAMI_SNAPSHOT`
 to the saved directory to use it in a subsequent ISO export.
 On the installed system, [nami-daemon.service](../files/dakota/iso/nami-daemon.service)
-recreates the driver links after the native mount, seeds the catalog offline
-and waits for the socket. A failed first start leaves the installer archives
+recreates the driver links after the native mount, checks both Mesa driver
+files, seeds the catalog offline and waits for the socket. The installed
+guest checks that the service is enabled across reboots. A failed first
+start leaves the installer archives
 in place for retry. Nami verifies the index again at import and retains an
 existing catalog on subsequent boots. The optional icon archive and package
 build definitions require network access.

@@ -45,7 +45,7 @@ for suffix in "" -32; do
     if [[ -n $suffix ]]; then index=1; fi
     rule=${rules[$index]}
     driver=${rule##* }
-    [[ $rule == "L+ /run/opengl-driver$suffix - - - - $driver" && -d $driver/lib/dri ]]
+    [[ $rule == "L+ /run/opengl-driver$suffix - - - - $driver" && -s $driver/lib/dri/swrast_dri.so ]]
     grep -Fxq "$driver" "$work/foundation.paths"
 done
 mapfile -t paths < "$work/foundation.paths"

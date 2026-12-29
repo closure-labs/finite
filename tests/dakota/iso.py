@@ -689,6 +689,12 @@ sleep() { :; }
 systemctl() {
   case "$*" in
     'is-active --quiet nami-daemon.service') [[ $failure != inactive ]] ;;
+    'is-enabled nami-daemon.service')
+      case "$failure" in
+        disabled) echo disabled; return 1 ;;
+        transient) echo enabled-runtime ;;
+        *) echo enabled ;;
+      esac ;;
     'show -P MainPID nami-daemon.service') echo 42 ;;
     *) return 1 ;;
   esac
@@ -731,6 +737,8 @@ check_nami_host "$PWD"
 
             self.assertTrue(check())
             self.assertFalse(check("inactive"))
+            self.assertFalse(check("disabled"))
+            self.assertFalse(check("transient"))
             self.assertFalse(check("permissions"))
             self.assertFalse(check("catalog"))
             for file in (cli, sock, root / "nix/store/opengl-driver/lib/dri/swrast_dri.so",
