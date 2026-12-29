@@ -51,12 +51,6 @@ def boot_inputs(rootfs):
     return paths
 
 
-def archive_manifest(archive, pin, variant):
-    # Reconstruct the exact extension from the authenticated vendor
-    # manifest. A vendor signature alone never authenticates a derivative.
-    return native_layer.verify(archive, pin, variant)
-
-
 def keep_camera_root(rootfs, scratch):
     # The root must stay in private scratch, outside both the kit and the
     # checkpoint. Rename on the same filesystem without copying the image.
@@ -102,11 +96,15 @@ def verify(archive, receipt, certificate, scratch, variant, *, retain_camera_roo
     pin = json.loads((ROOT / "sources/dakota.json").read_text())
     selected = pin if variant == "base" else pin["update"]
     archive_hash = oci.sha256(archive)
-    manifest = archive_manifest(archive, pin, variant)
-    bootc, importer_hash, importer_version = host_importer.checked_bootc()
     with tempfile.TemporaryDirectory(prefix="finite-dakota-type1-", dir=scratch) as temporary:
         work = Path(temporary)
-        layout = oci.extract_layout(archive, work / "oci")
+        # Reconstruct the native extension and stream the verified vendor
+        # blobs into the import layout in the same pass.
+        started = time.monotonic()
+        manifest = native_layer.verify(archive, pin, variant, layout=work / "oci")
+        print(f"Finite Type 1 timing {variant}-verify-layout {time.monotonic() - started:.3f}s", flush=True)
+        layout = f"oci:{work / 'oci'}:candidate"
+        bootc, importer_hash, importer_version = host_importer.checked_bootc()
         cfs = [bootc, "internals", "cfs", "--", "--repo", work / "repo"]
         subprocess.run([*cfs, "init", "--insecure"], check=True)
         subprocess.run([*cfs, "oci", "pull", "--bootable", layout, "candidate"], check=True)

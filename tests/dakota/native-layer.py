@@ -100,6 +100,64 @@ class NativeLayer(unittest.TestCase):
         native.build(self.archive, alternate, self.pin, "base")
         self.assertEqual(self.output.read_bytes(), alternate.read_bytes())
 
+    def test_verified_layout_matches_separate_extraction_for_both_deployments(self):
+        for variant, files, selected in (("base", self.source, self.pin),
+                                         ("update", self.previous, self.pin["update"])):
+            with self.subTest(variant=variant):
+                self.files.return_value = branded_files(selected["kernelRelease"])
+                write(self.archive, files)
+                archive = self.tmp / (variant + ".tar")
+                native.build(self.archive, archive, self.pin, variant)
+                reference = self.tmp / (variant + "-reference")
+                native.oci.extract_layout(archive, reference)
+                layout = self.tmp / variant
+                self.assertEqual(native.verify(archive, self.pin, variant, layout=layout), selected["nativeDigest"])
+                self.assertEqual(layout.stat().st_mode & 0o777, 0o700)
+
+                def contents(root):
+                    return {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+                self.assertEqual(contents(layout), contents(reference))
+                self.assertEqual(contents(layout), {Path(name): data for name, data in read(archive).items()})
+                # The larger copy buffer must leave the original transport unchanged.
+                legacy = self.tmp / (variant + "-legacy.tar")
+                write(legacy, read(archive))
+                self.assertEqual(archive.read_bytes(), legacy.read_bytes())
+
+    def test_verified_layout_requires_a_fresh_destination_and_cleans_failed_writes(self):
+        native.build(self.archive, self.output, self.pin, "base")
+        existing = self.tmp / "existing"
+        existing.mkdir()
+        sentinel = existing / "keep"
+        sentinel.write_bytes(b"unchanged")
+        link = self.tmp / "link"
+        link.symlink_to(existing)
+        for name in (existing, link, self.archive):
+            with self.subTest(name=name), self.assertRaises(FileExistsError):
+                native.verify(self.output, self.pin, "base", layout=name)
+        self.assertEqual(sentinel.read_bytes(), b"unchanged")
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(read(self.archive), self.source)
+        layout = self.tmp / "partial"
+        with patch.object(native.shutil, "copyfileobj", side_effect=OSError("out of space")), \
+                self.assertRaisesRegex(OSError, "out of space"):
+            native.verify(self.output, self.pin, "base", layout=layout)
+        self.assertFalse(layout.exists())
+
+    def test_even_exact_reconstructed_layer_must_match_its_layout_blob_name(self):
+        native.build(self.archive, self.output, self.pin, "base")
+        generated = read(self.output)
+        with closing(native.oci.Image(self.output)) as image:
+            name = blob_name(image.manifest["layers"][-1])
+            digest, _, added = native.source_and_delta(image, self.pin, "base", derived=True)
+        generated[name] = added[name] = generated[name][:-1] + b"!"
+        write(self.output, generated)
+        layout = self.tmp / "layout"
+        with patch.object(native, "derive", return_value=(digest, added)), \
+                self.assertRaisesRegex(ValueError, "Native OCI blob"):
+            native.verify(self.output, self.pin, "base", layout=layout)
+        self.assertFalse(layout.exists())
+
     def test_mount_fwupd_shim_branding_and_apparmor_on_both_deployments(self):
         for variant, files, selected in [("base", self.source, self.pin),
                                          ("update", self.previous, self.pin["update"])]:
@@ -360,9 +418,12 @@ class NativeLayer(unittest.TestCase):
         generated = read(self.output)
         damaged = self.tmp / "damaged.tar"
         for name, data in generated.items():
-            with self.subTest(name=name), self.assertRaises(ValueError):
-                write(damaged, {**generated, name: data[:-1] + b"!"})
-                native.verify(damaged, self.pin, "base")
+            write(damaged, {**generated, name: data[:-1] + b"!"})
+            layout = self.tmp / "damaged"
+            for target in (None, layout):
+                with self.subTest(name=name, layout=target), self.assertRaises(ValueError):
+                    native.verify(damaged, self.pin, "base", layout=target)
+                self.assertFalse(layout.exists())
         extra = blob_name(descriptor(b"extra", LAYER))
         write(damaged, {**generated, extra: b"extra"})
         with self.assertRaisesRegex(ValueError, "unexpected"):

@@ -111,6 +111,8 @@ done
 umask 077
 work=$(mktemp -d -- "$output_parent/.finite-dakota-iso.XXXXXXXX")
 cleanup() {
+    # On input failure, let the tool builder release its checkout before removal.
+    wait
     # A locally built payload retains read-only store directory modes.
     if [[ -d $work/nix-provisioning ]]; then
         find "$work/nix-provisioning" -type d -exec chmod u+w -- {} +
@@ -157,7 +159,24 @@ if (( ${#camera[@]} == 0 )); then
     python3 -IB "$helper/installer-mok.py" "$source/files/live-iso/installer" "$work/finite-ipu7.der"
 fi
 
-build=$source/.build-iso
+# BuildStream needs the patched installer above, but not the image or
+# Foundation export. Its SDK has a writable mount of the entire checkout.
+# Keep the inputs outside that mount until both paths have succeeded.
+in_builder() (
+    cd -- "$source"
+    unset BST_RUNNER BST_FLAGS BST_FLAGS_OVERRIDE BST_PODMAN_EXTRA_ARGS
+    export BST2_IMAGE="$bst_image" BUILD_GAMING=false BUILD_SECURE_BOOT_SIGNING=false
+    "$@"
+)
+driver_sha=$(hash_file "$source/scripts/live_iso.py")
+start=$SECONDS
+(
+    in_builder just bst build iso/tools.bst
+    printf 'Finite preparation timing iso-tools %ss\n' "$((SECONDS - start))"
+) &
+tools_pid=$!
+
+build=$work/iso-inputs
 mkdir -p -- "$build/work" "$build/out"
 install -m 0600 "$payload" "$build/work/nix-provisioning.tar.gz"
 install -m 0644 "$root/scripts/dakota/iso-installer.py" "$build/work/iso-installer.py"
@@ -186,30 +205,29 @@ jq -e --arg repository https://github.com/closure-labs/finite --arg revision "$r
         and .["org.opencontainers.image.title"] == "Finite"
         and .["org.opencontainers.image.revision"] == $revision
 ' "$build/image/blobs/sha256/${image_config#sha256:}" >/dev/null
+printf 'Finite preparation timing iso-inputs %ss\n' "$((SECONDS - start))"
+wait "$tools_pid"
+check_hash "$source/scripts/live_iso.py" "$driver_sha"
+mv -nT -- "$build" "$source/.build-iso"
+[[ ! -e $build ]] || die 'The ISO staging directory must be fresh'
+build=$source/.build-iso
 
-# The vendor's ISO assembly works in plain files. Its Justfile starts the
-# BuildStream sandbox with rootless Podman, FUSE and network access for tools.
-# Keep this job separate from signing and release credentials.
-(
-    cd -- "$source"
-    unset BST_RUNNER BST_FLAGS BST_FLAGS_OVERRIDE BST_PODMAN_EXTRA_ARGS
-    export BST2_IMAGE="$bst_image" BUILD_GAMING=false BUILD_SECURE_BOOT_SIGNING=false
-    python3 - "$origin" "$payload_sha" "$foundation_sha" "$foundation_rev" <<'PYTHON'
+# Only the sandbox invocation gets the checked image and both offline payloads.
+in_builder python3 -IB - "$origin" "$payload_sha" "$foundation_sha" "$foundation_rev" <<'PYTHON'
 from pathlib import Path
+import runpy
 import sys
 
-sys.path.insert(0, str(Path.cwd() / "scripts"))
-import live_iso
-
-live_iso.run(["just", "bst", "build", "iso/tools.bst"])
-command = live_iso.sandbox_command(sys.argv[1])
+# Load the checked source directly, ignoring packages and cached bytecode
+# that the SDK may have left in the checkout.
+driver = runpy.run_path(str(Path.cwd() / "scripts/live_iso.py"))
+command = driver["sandbox_command"](sys.argv[1])
 if command[-5:] != ["python3", "/usr/libexec/dakota-live-iso/build.py", "/image", "/out", sys.argv[1]]:
     raise SystemExit("Unexpected Dakota BuildStream entry point")
 # Use the vendor's INSTALLER_TREE extension point inside the sandbox.
 command[-4:-4] = ["/build/iso-installer.py", *sys.argv[2:]]
-live_iso.run(command)
+driver["run"](command)
 PYTHON
-)
 
 media=$build/out
 for name in dakota-live.iso dakota-live.json dakota-live.repart.json; do

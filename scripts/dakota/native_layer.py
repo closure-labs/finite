@@ -6,12 +6,13 @@ reconstruct the addition from the pinned source without a registry lookup.
 """
 import argparse
 import binascii
-from contextlib import closing
+from contextlib import ExitStack, closing
 import hashlib
 import io
 import json
 import os
 from pathlib import Path, PurePosixPath
+import shutil
 import struct
 import sys
 import tarfile
@@ -249,7 +250,7 @@ def add(tar, name, size, stream, *, mode=0o644):
     tar.addfile(member, stream)
 
 
-def check_blobs(image, blobs, output=None):
+def check_blobs(image, blobs, output=None, *, layout=None):
     """Stream the full source once. Reconstruct outer headers, never layer bytes."""
     for name, desc in sorted(blobs.items()):
         member = image.members[name]
@@ -257,7 +258,10 @@ def check_blobs(image, blobs, output=None):
             raise ValueError("Vendor OCI descriptor size differs")
         with image.archive.extractfile(member) as stream:
             reader = oci.DigestReader(stream)
-            if output is None:
+            if layout is not None:
+                with (layout / name).open("xb") as target:
+                    shutil.copyfileobj(reader, target, 1024**2)
+            elif output is None:
                 while reader.read(1024**2):
                     pass
             else:
@@ -266,9 +270,9 @@ def check_blobs(image, blobs, output=None):
                 raise ValueError("Vendor OCI blob differs from the pinned digest")
 
 
-def verify(archive, pin, variant):
-    """Recompute the native manifest and require exact blobs and no extras."""
-    with closing(oci.Image(archive)) as image:
+def verify(archive, pin, variant, *, layout=None):
+    """Require the exact native derivation, optionally writing a fresh import layout."""
+    with ExitStack() as cleanup, closing(oci.Image(archive)) as image:
         digest, blobs, added = source_and_delta(image, pin, variant, derived=True)
         for name, data in added.items():
             member = image.members[name]
@@ -279,7 +283,21 @@ def verify(archive, pin, variant):
                 for offset in range(0, len(view), 1024**2):
                     if stream.read(1024**2) != view[offset:offset + 1024**2]:
                         raise ValueError("Unexpected native layer or OCI metadata")
-        check_blobs(image, blobs)
+        if layout is not None:
+            layout.mkdir(mode=0o700)
+            cleanup.callback(shutil.rmtree, layout)
+            (layout / "blobs/sha256").mkdir(mode=0o700, parents=True)
+        check_blobs(image, blobs, layout=layout)
+        if layout is not None:
+            # These bytes matched the archive byte-for-byte above. The
+            # deterministic index already carries the local candidate name.
+            for name, data in added.items():
+                path = layout / name
+                if name.startswith("blobs/") and hashlib.sha256(data).hexdigest() != path.name:
+                    raise ValueError("Native OCI blob differs from its digest")
+                with path.open("xb") as target:
+                    target.write(data)
+            cleanup.pop_all()
     return digest
 
 
@@ -291,7 +309,7 @@ def build(archive, output, pin, variant):
         digest, blobs, added = source_and_delta(image, pin, variant, derived=False)
         with tempfile.TemporaryDirectory(prefix="finite-native-", dir=output.parent) as work:
             staged = Path(work) / "native.oci.tar"
-            with tarfile.open(staged, "w", format=tarfile.PAX_FORMAT) as tar:
+            with tarfile.open(staged, "w", format=tarfile.PAX_FORMAT, copybufsize=1024**2) as tar:
                 check_blobs(image, blobs, tar)
                 for name, data in sorted(added.items()):
                     add(tar, name, len(data), io.BytesIO(data))
