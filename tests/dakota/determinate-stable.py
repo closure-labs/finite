@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.request import Request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts/dakota'))
 import determinate_stable as stable
@@ -47,6 +48,23 @@ class StableTests(unittest.TestCase):
         with patch.object(stable, 'metadata', return_value=self.responses[self.latest]) as read:
             self.assertEqual(stable.latest(), '9.6.4')
             read.assert_called_once_with(self.latest)
+
+    def test_only_the_exact_companion_can_redirect_once(self):
+        object_url = ('https://determinate-nixd20240726165546707700000001.s3.dualstack.us-east-2.amazonaws.com'
+                      '/v9.6.4/determinate-nixd-x86_64-linux')
+        redirect = stable.ReleaseRedirect().redirect_request
+        result = redirect(Request(self.url), None, 307, '', {}, object_url)
+        self.assertEqual(result.full_url, object_url)
+        for origin, status, destination in [
+            (self.latest, 307, object_url), (object_url, 307, object_url),
+            (self.url, 302, object_url), (self.url, 307, object_url + '?other'),
+            (self.url, 307, object_url.replace('https:', 'http:')),
+            (self.url, 307, object_url.replace('amazonaws.com', 'example.org')),
+            (self.url, 307, object_url.replace('v9.6.4', 'v9.6.3')),
+            (self.url, 307, object_url.replace('x86_64', 'aarch64')),
+        ]:
+            with self.subTest(origin=origin, status=status, destination=destination), self.assertRaises(ValueError):
+                redirect(Request(origin), None, status, '', {}, destination)
 
     def test_tracks_release_and_verifies_file_nar_before_recording_flat_digest(self):
         value = self.resolve()

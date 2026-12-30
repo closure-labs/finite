@@ -8,6 +8,14 @@ All notable changes to Finite are documented here. The format follows
 
 Development version: `0.8.6-dev`. The next stable release is 0.8.6.
 
+- [Update the Nix kit, Foundation, Nami and shared graphics in place](docs/finite-stable-updates.md)
+  from a verified stable ISO, including releases with an unchanged OS
+  digest. Support an explicit handoff from Foundation’s standalone System
+  Manager configuration and a separate host payload rollback. Verified RCs
+  running the identical stable OS can adopt the stable host payload.
+- On Finite GNOME, [`ujust update` and `ujust upgrade`](docs/configuration.md#follow-the-installed-finite-release)
+  advance the invoking account’s Foundation release branch after Dakota’s
+  update succeeds. Preserve exact pins, custom sources and newer branches.
 - Track Foundation `release-0.7` for Nami-managed apps, a single grouped
   list of additional tools and Tack-based Foundation updates.
 - Start Nami with a signed offline catalog and prepare 64-bit and 32-bit

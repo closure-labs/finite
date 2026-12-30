@@ -41,20 +41,30 @@ installation](gnome-transition.md). Do not use `bootc switch` to convert the sys
 ## Update your system
 
 For Finite, [check the booted digest](../SECURITY.md#identify-your-image)
-and keep the original stable receipt. Use the [verified direct update](finite-stable-updates.md)
-for adjacent compatible versions. A pilot or a legacy image needs a
+and keep the original installer receipt. Use the [verified stable update](finite-stable-updates.md)
+for a direct OS upgrade or to refresh the Nix kit, Foundation, Nami and
+shared graphics when the OS digest stays the same. An RC running the exact
+stable OS can [adopt its host payload](finite-stable-updates.md#adopt-stable-from-a-release-candidate).
+A pilot or a legacy image needs a
 [clean installation from the verified ISO](gnome-transition.md).
 Vintage and Native tags are frozen. Keep your current recovery media.
 A system update on a frozen channel cannot deliver new image fixes.
 
 Your home directory, personal settings and persistent Nix store carry across
-system updates. Use `finite-home-update --check` to inspect Home Manager updates
-and `finite-home-update` to apply them separately. `ujust update` also runs the
-supported Home Manager update as part of its update steps. Follow
+system updates. On an updated Finite GNOME host, [run `ujust update`](configuration.md#follow-the-installed-finite-release)
+as the desktop user to follow the installed Foundation release branch after
+Dakota’s regular update. `ujust upgrade` does the same. The
+[legacy Bluefin recipe](application-sources.md#legacy-bluefin-images)
+uses its own Home Manager update. Follow
 [Configure your environment](configuration.md#update-foundation) for backups
 and [copied templates](configuration.md#migrate-the-former-copied-template).
 
 ## Return to a previous system
+
+On Finite GNOME, [recover the host payload and OS separately](finite-stable-updates.md#withdrawals-and-recovery).
+An OS rollback alone leaves shared Nix state under `/var` in place.
+
+### Legacy Bluefin deployments
 
 Stage the previous deployment, review it, then reboot.
 

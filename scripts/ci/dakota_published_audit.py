@@ -74,7 +74,7 @@ def latest_pilot(client, channel=None, *, allow_missing=False, preceding=None):
     return selected[0]
 
 
-def qualified_source(client, publication, path):
+def qualified_bytes(client, publication, path):
     # Main may already contain a newer candidate. Only the attested merge
     # identifies the sources used for this particular published image.
     merge = publication['qualificationMerge']
@@ -89,7 +89,11 @@ def qualified_source(client, publication, path):
     raw = base64.b64decode(record['content'].replace('\n', ''), validate=True)
     blob = hashlib.sha1(f'blob {len(raw)}\0'.encode() + raw, usedforsecurity=False).hexdigest()
     require(len(raw) == record['size'] and blob == record.get('sha'), 'Dakota source pin differs from its Git blob')
-    return object_json(raw)
+    return raw
+
+
+def qualified_source(client, publication, path):
+    return object_json(qualified_bytes(client, publication, path))
 
 
 def qualified_pin(client, publication):

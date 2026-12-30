@@ -222,7 +222,7 @@ release, verify them, then download every numbered part from that URL.
 Stop if the signature, attestation, origin, provider, release URL or ISO
 check fails. Compare the full ISO digest with the authenticated receipt
 before writing the image. Continue with the [installation steps](#check-the-image-and-choose-a-provider)
-after the final check. For a stable installation, keep the original verified
+after the final check. For a stable or RC installation, keep the original verified
 `finite-publication.json` off the target disk. You will need it for
 [future updates](finite-stable-updates.md).
 
@@ -239,7 +239,7 @@ at each step. Older pilots cannot qualify the renamed release.
 and the expected release URL.** If the release changed, restart in an empty
 directory. The verifier checks the GitHub attestation at the publisher
 revision, signed origin, qualified providers, live asset inventory and ISO
-digest. Save the original stable `finite-publication.json` separately for
+digest. Save the original installer’s `finite-publication.json` separately for
 future upgrades. Keep backups away from the installation disk.
 
 Write the verified ISO to the installation media and choose **Finite Live**
@@ -502,9 +502,11 @@ provisioning paths.
 
 ## Existing installations
 
-After the first two compatible Finite stable releases, follow the
-[stable OS update and recovery guide](finite-stable-updates.md) for a
-verified one-release update. Earlier pilots still need a clean installation.
+The [stable updater](finite-stable-updates.md) refreshes the installed Nix
+kit, Foundation, Nami and graphics from a verified ISO. It can also stage
+a direct stable OS upgrade. An RC running the identical stable OS can
+[adopt the stable host payload](finite-stable-updates.md#adopt-stable-from-a-release-candidate)
+without an OS switch. Earlier pilots still need a clean installation.
 
 The live selector applies to fresh installations only. Changing the provider
 of an existing installation is blocked. Switching is tested only on disposable

@@ -188,7 +188,7 @@ bash "$root/scripts/dakota/export-foundation.sh" "$build/work"
 foundation_sha=$(hash_file "$build/work/foundation.export.gz")
 foundation_rev=$(jq -er '.rev | select(test("^[0-9a-f]{40}$"))' "$root/sources/foundation.json")
 install -m 0644 "$root"/files/dakota/iso/{finite-nix-first-boot.service,nami-daemon.service,first-boot.py,select-provider,zz-finite-nix,finite-nix.sh,90-finite-nix} \
-    "$root"/files/dakota/iso/{home-first-login,finite-home-command,finite-home-seed.service,finite-home-first-login.service} \
+    "$root"/files/dakota/iso/{ujust,home-first-login,finite-home-command,finite-home-seed.service,finite-home-first-login.service} \
     "$build/work/finite-assets/"
 # This extracts each verified blob once and suppresses outer tar ownership.
 # It only changes the OCI index annotation, which does not rebind the manifest.

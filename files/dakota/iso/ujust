@@ -1,0 +1,88 @@
+#!/usr/bin/python3 -I
+"""Keep Dakota's recipes and follow the installed Finite branch on update."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+
+STATE = Path('/var/lib/finite-nix')
+VENDOR = '/usr/bin/ujust'
+
+
+def series(branch):
+    return tuple(map(int, branch.removeprefix('release-').split('.')))
+
+
+def follow(home, root, target):
+    # Only opt in Finite-generated consumers tracking an actual release line.
+    # A personal checkout, explicit revision, tag or newer series stays put.
+    marker = root / 'finite-template.json'
+    if not marker.is_file() or home.read_json(marker).get('generator') != 'finite-home-init':
+        print('No Finite-managed Home Manager flake to update.')
+        return
+    node = home.foundation_node(root)
+    ref = node.get('original', {}).get('ref', '')
+    if (not home.RELEASE_BRANCH.fullmatch(ref) or node['original'] != home.foundation_reference(ref)
+            or home.local_foundation_source(home.foundation_source(root)) or series(ref) > series(target)):
+        print('Keeping the personal Foundation pin.')
+        return
+
+    # The 0.7 updater selects a channel via delivery_data(). Supply Finite's
+    # release policy there, inside its lock, leaving installed_info untouched.
+    # Foundation still resolves with Tack, checks CI and forward ancestry,
+    # locks just its input, builds, activates and restores on failure.
+    def delivery(installed):
+        if installed.get('upstreamBranch') != ref or home.foundation_node(root) != node:
+            raise ValueError('Personal Foundation selection changed. Retry the update.')
+        return home.branch_data(target)
+
+    home.delivery_data = delivery
+    home.update(root)
+
+
+def update():
+    tools = (STATE / 'home-tools').resolve(strict=True)
+    share = tools / 'share/finite'
+    source = share / 'foundation'
+    receipt = share / 'foundation-source.json'
+    info = json.loads(receipt.read_bytes())
+    target = info.get('upstreamBranch')
+    if not target:
+        print('This Finite release does not select a Foundation branch.')
+        return
+    os.environ.update(NIX_CONF_DIR=str(STATE / 'control/config'), NIX_REMOTE='daemon',
+                      FINITE_FOUNDATION_SOURCE=str(source), FINITE_FOUNDATION_METADATA=str(receipt),
+                      FINITE_FOUNDATION_CATALOG=str(share / 'home-profile-catalog.json'),
+                      FINITE_RUNNING_PROFILE_PATH=str(share / 'profile.json'))
+    sys.path.insert(0, str(source / 'scripts'))
+    import home
+
+    home.validate_metadata(info)
+    # Use the installed update command's dependencies, including Tack on
+    # accounts whose old Home Manager generation does not provide it yet.
+    runtime = STATE / 'runtime-bin'
+    updater = (tools / 'bin/finite-home-update').resolve(strict=True).parent.parent
+    refs = subprocess.check_output([runtime / 'nix-store', '--query', '--references', updater], text=True)
+    bins = [str(runtime), str(tools / 'bin'), *(ref + '/bin' for ref in refs.splitlines())]
+    os.environ['PATH'] = os.pathsep.join([*bins, os.environ['PATH']])
+    follow(home, home.config_root(), target)
+
+
+def main(args):
+    if args not in (['update'], ['upgrade']) or 'dakota.live' in Path('/proc/cmdline').read_text().split():
+        os.execv(VENDOR, [VENDOR, *args])
+    if os.geteuid() == 0:
+        sys.exit('Run ujust update as your desktop user.')
+    result = subprocess.run([VENDOR, *args])
+    if result.returncode:
+        sys.exit(result.returncode)
+    try:
+        update()
+    except (OSError, KeyError, RuntimeError, TypeError, ValueError, subprocess.SubprocessError) as error:
+        sys.exit(f'Foundation update stopped. {error}')
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])
