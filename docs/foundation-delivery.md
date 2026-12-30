@@ -102,11 +102,20 @@ driver trees reachable from the installed Nix GC root. The
 [host module](../lib/nami-host.nix) uses the pinned `nix-system-graphics`
 module to generate tmpfiles rules. Both the daemon and the account setup
 use the Nami binary exported by the selected Foundation revision.
-The [Nami 0.50.0 release manifest](https://namios.dev/releases/0.50.0/SHA256SUMS)
-lists an x86_64 Linux archive and no RPM. Finite uses Foundation’s
-hash-checked binary from that archive. This keeps the system daemon and
-desktop client on the same version and leaves Finite in charge of the
-native Nix mount.
+The daily candidate picks up new stable Nami versions once the Foundation
+maintenance branch containing the updated package passes its push checks.
+Finite takes the version and hash-checked Linux binary from that one
+qualified package. The exporter records its version in
+`share/finite/nami-version`, checks the executable reports the same stable
+`X.Y.Z` version, and checks that the export contains a single Nami package.
+The installed guest verifies that the desktop, login shell, Home Manager
+generation and daemon use the same executable.
+
+On an installed host, use the [signed stable update](finite-stable-updates.md)
+to receive that version of the daemon and host CLI. Running
+`nami self-update` can replace the managed daemon and install a competing
+graphics rule. `nami update --refresh` refreshes the app catalog independently
+of the Nami release.
 
 ISO preparation takes a snapshot of Nami’s `nixos-unstable` channel. The
 [catalog builder](../lib/nami-catalog.nix) verifies the compressed index

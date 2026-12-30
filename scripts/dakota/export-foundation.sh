@@ -26,7 +26,7 @@ done
 bash tests/dakota/home-first-login.sh "$tools"
 nix-store --query --requisites "$tools" > "$work/foundation.paths"
 # A second copy can reintroduce the old dependency through a direct installer link.
-for program in yq zenity; do
+for program in yq zenity nami; do
     package=$program
     if [[ $program == yq ]]; then package=yq-go; fi
     package_root=$(grep -E "^/nix/store/[0-9a-z]{32}-$package-[0-9]" "$work/foundation.paths")
@@ -35,8 +35,9 @@ done
 mapfile -t bundles < <(grep -E '^/nix/store/[0-9a-z]{32}-foundation-helper-source$' "$work/foundation.paths")
 [[ ${#bundles[@]} == 1 ]]
 check_foundation_bundle "${bundles[0]}" "$share/foundation"
-# Verify the standalone CLI and both driver paths are in the same GC-rooted export.
-"$tools/bin/nami" --version
+# Verify the selected stable Nami binary and both GC-rooted driver paths.
+check_nami_release "$tools" "$tools/bin/nami"
+printf 'Foundation Nami release: %s\n' "$(<"$share/nami-version")"
 [[ -s $share/nami-catalog/index-vendor-version ]]
 mapfile -t rules < "$share/nix-system-graphics.conf"
 [[ ${#rules[@]} == 2 ]]
