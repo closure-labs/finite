@@ -108,6 +108,66 @@ blocks that observation. Changing either source pin blocks all eight.
 A fresh qualification and maintainer review of the exact proposal are
 required. The signed publication scan remains mandatory.
 
+## Recheck for Nami 0.51.0 on PR #902
+
+[Qualification 52801194691, attempt 1](https://github.com/closure-labs/finite/actions/runs/52801194691/job/163438828293)
+scanned `2b5f30436bd48a321c5addf50f071e723e4ae9a9` on 30 December 2026.
+The [Foundation update](https://github.com/closure-labs/foundation/actions/runs/52706763482)
+to `f9663f16c6f71c066ccbb1027fa5838b41e185d6` changes the scope of every
+review. The signed Dakota base and Finite manifest are unchanged from
+[#896](#recheck-for-foundation-07-on-pr-896). The scan now reports nine
+critical observations and zero known exploited matches.
+
+Verify artifact `18263287474` against ZIP SHA-256
+`deb10ea0c3e1e7ddb504503fc4669c46fab4769c28ac49859455780ea93df658`.
+Check both inner hashes in `security.json` for this artifact and the
+previous scan (`18111526422` above). Replay each at its recorded scan time
+with [the admission check](../scripts/ci/dakota_security.py). Substituting
+only the previous Foundation revision in the new scan reproduces all eight
+previous fingerprints in order, with one new observation in second place.
+
+The [attested stable release](https://github.com/closure-labs/finite/releases/tag/v2026.12.30.1)
+and the candidate catalog identify the same native manifest. Check the
+embedded manifest and configuration digests, then verify the compressed
+and uncompressed hashes of layers 47, 63, 83 and 91 (zero-based). All
+eight [previously reviewed files](#verify-the-original-evidence) match.
+The Go build settings and function tables still support the
+[Gum and Git LFS analysis](#gum-and-git-lfs). The FFmpeg assessment still
+relies on the two SDK backports and build provenance without a rebuild.
+
+### Linux 7.3.9 and SMB Direct
+
+[CVE-2026-146269](https://nvd.nist.gov/vuln/detail/CVE-2026-146269)
+concerns the SMB Direct client. The [stable fix](https://github.com/gregkh/linux/commit/715fc832e42553716b16b8564f9128cf50a797cf)
+changes code gated by `CONFIG_CIFS_SMB_DIRECT`. In Linux 7.3.9 the
+[client Makefile](https://github.com/gregkh/linux/blob/v7.3.9/fs/smb/client/Makefile#L31)
+only adds `smbdirect.o` when that option is set. The affected callers in
+[file.c](https://github.com/gregkh/linux/blob/v7.3.9/fs/smb/client/file.c#L306-L309)
+and [smb2ops.c](https://github.com/gregkh/linux/blob/v7.3.9/fs/smb/client/smb2ops.c#L516-L519)
+use the same guard.
+
+Layer 83 has compressed SHA-256
+`817d1b4f0d2f07f41e318e59dc2aa374b94e7828860a68612c82f8097fd763af`
+and uncompressed SHA-256
+`5f92306476414976a3ecbe4ec84800df761d845e38cb7832a33cbb841520f722`.
+
+| File under `/usr/lib/modules/7.3.9/` | SHA-256 |
+| --- | --- |
+| `vmlinuz` | `2b19ea9642a540027993dc814ada7009f8b6e46302533e96e9f09e4dc9cb732d` |
+| `config` | `c40f7f9a347e62e2b032ab64d6e01071dae2becfd95ef034c4117e5113c134a7` |
+| `kernel/fs/smb/client/cifs.ko.zst` | `09becc1d422a29435527427c4211cf94665714bd99319a2d91914fe5ffbe1166` |
+
+Extract the embedded configuration from `vmlinuz` and compare it with
+`config`. Both record `CONFIG_CIFS=m` and `# CONFIG_CIFS_SMB_DIRECT is not set`.
+After decompressing the module, `readelf -Ws` shows `cifs_abort_connection`
+but no `smbd_get_parameters`, `smbd_register_mr` or `smbd_debug_proc_show`.
+The affected implementation is absent from this build.
+
+The proposed reviews expire on 7 January 2027 at 00:00 UTC. In replay,
+removing any entry blocks its observation. Changing either source pin
+blocks all nine. Require fresh qualification, human review of the exact
+head and a signed publication scan.
+
 ## Verify the original evidence
 
 - The [preparation job](https://github.com/closure-labs/finite/actions/runs/51487420855/job/159114793470)

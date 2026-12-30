@@ -3,57 +3,64 @@
   "dispositions": [
     {
       "status": "not_affected",
-      "evidenceSha256": "d600501e43ef2e822aa5acc0b30da9bd8aba0b0c213012cf3fc088caaa9f4451",
-      "analysis": "FFmpeg 8.1.4 includes backport a4024c9 in the pinned SDK source. All six installed library hashes match the reviewed signed layers. No independent rebuild. See docs/finite-cutover-security.md and run 52439206485, attempt 1.",
+      "evidenceSha256": "f4a4b0cbb57cb255903dfd784f0656b22c7b2baf09cb5ac23b39107a6665c96c",
+      "analysis": "FFmpeg 8.1.4 includes backport a4024c9 in the pinned SDK source. All six installed library hashes match the reviewed signed layers. No independent rebuild. See docs/finite-cutover-security.md and run 52801194691, attempt 1.",
       "expiresAt": "2027-01-07T00:00:00Z",
       "justification": "vulnerable_code_not_present"
     },
     {
       "status": "not_affected",
-      "evidenceSha256": "f3df1f5d21fdb76a8ce2efd8222838734233e306382d13924ec022487edf63d6",
-      "analysis": "The Linux amd64 Gum binary matches the reviewed build. Its dependency graph and function table omit the affected HTTP packages in GO-2026-6612. See docs/finite-cutover-security.md and run 52439206485, attempt 1.",
+      "evidenceSha256": "9057a765cc4dfc6f6d1ac3c058ac369efb8e28b2763fa96c8f4efa7968feb5be",
+      "analysis": "CVE-2026-146269 affects SMB Direct. The signed Linux 7.3.9 image embeds CONFIG_CIFS=m with CONFIG_CIFS_SMB_DIRECT unset. The shipped CIFS module omits the affected functions. See docs/finite-cutover-security.md and run 52801194691, attempt 1.",
       "expiresAt": "2027-01-07T00:00:00Z",
       "justification": "vulnerable_code_not_present"
     },
     {
       "status": "not_affected",
-      "evidenceSha256": "e37327b7e9766958061c7c5c6d85dc0df5d486b4735d7f98843e372e9f08998b",
-      "analysis": "The reviewed Git LFS executable uses the x/net client wrapper on patched Go 1.27.4 without http2legacy. The affected server path in GO-2026-6612 is not used. See docs/finite-cutover-security.md and run 52439206485, attempt 1.",
+      "evidenceSha256": "65e08c466b48ce950d855f74f30c661b4417538c6db58ea906ad0c96ea8d0332",
+      "analysis": "The Linux amd64 Gum binary matches the reviewed build. Its dependency graph and function table omit the affected HTTP packages in GO-2026-6612. See docs/finite-cutover-security.md and run 52801194691, attempt 1.",
+      "expiresAt": "2027-01-07T00:00:00Z",
+      "justification": "vulnerable_code_not_present"
+    },
+    {
+      "status": "not_affected",
+      "evidenceSha256": "5af6884a8dd82d817ceb7b4e697912afe757867850296eda41fee32d4f9384cc",
+      "analysis": "The reviewed Git LFS executable uses the x/net client wrapper on patched Go 1.27.4 without http2legacy. The affected server path in GO-2026-6612 is not used. See docs/finite-cutover-security.md and run 52801194691, attempt 1.",
       "expiresAt": "2027-01-07T00:00:00Z",
       "justification": "vulnerable_code_not_in_execute_path"
     },
     {
       "status": "not_affected",
-      "evidenceSha256": "65ef6078c744c8ad39404ffc43494669404453b2c3b9a33659875dd909893627",
-      "analysis": "The Linux amd64 Gum binary matches the reviewed build. Its dependency graph and function table omit the affected HTTP packages in GO-2026-6612. See docs/finite-cutover-security.md and run 52439206485, attempt 1.",
+      "evidenceSha256": "0faa6b1a53c057107c09849a984731b988615badcfb0397105fb4e2341203a89",
+      "analysis": "The Linux amd64 Gum binary matches the reviewed build. Its dependency graph and function table omit the affected HTTP packages in GO-2026-6612. See docs/finite-cutover-security.md and run 52801194691, attempt 1.",
       "expiresAt": "2027-01-07T00:00:00Z",
       "justification": "vulnerable_code_not_present"
     },
     {
       "status": "not_affected",
-      "evidenceSha256": "7d882b8cd3e9aea2380da9698e21a33bc9202e650e06f1fa4b65f45f24bd6426",
-      "analysis": "The Linux amd64 Gum binary matches the reviewed build. Its dependency graph and function table omit the affected HTTP packages in GO-2026-6612. See docs/finite-cutover-security.md and run 52439206485, attempt 1.",
+      "evidenceSha256": "eb06d14813ffc6587045f25ac28d8cc5ba9b2573f3bb830c8eb8b72d09b9a9fe",
+      "analysis": "The Linux amd64 Gum binary matches the reviewed build. Its dependency graph and function table omit the affected HTTP packages in GO-2026-6612. See docs/finite-cutover-security.md and run 52801194691, attempt 1.",
       "expiresAt": "2027-01-07T00:00:00Z",
       "justification": "vulnerable_code_not_present"
     },
     {
       "status": "not_affected",
-      "evidenceSha256": "378802d8ca5ce2465e7fc1f2bf630fff61a7636e0a4d76a826040ff5ce317e3b",
-      "analysis": "FFmpeg 8.1.4 includes backport 572719f in the pinned SDK source. All six installed library hashes match the reviewed signed layers. No independent rebuild. See docs/finite-cutover-security.md and run 52439206485, attempt 1.",
+      "evidenceSha256": "51c75a29e835f35e2f6decb73d5e9a25ea17ab4fb64132464afc29f4897f57eb",
+      "analysis": "FFmpeg 8.1.4 includes backport 572719f in the pinned SDK source. All six installed library hashes match the reviewed signed layers. No independent rebuild. See docs/finite-cutover-security.md and run 52801194691, attempt 1.",
       "expiresAt": "2027-01-07T00:00:00Z",
       "justification": "vulnerable_code_not_present"
     },
     {
       "status": "not_affected",
-      "evidenceSha256": "30a59f8eaf9884099f78a54982febadc767faf365cc939c259b42ef09f7549c5",
-      "analysis": "Gum was built for Linux amd64. GO-2026-6604 affects Windows only. See docs/finite-cutover-security.md and run 52439206485, attempt 1.",
+      "evidenceSha256": "ccff0e285d227dd8222d7c6241b00dc0534ffb9d71ea4888e3bb3c64abdbad51",
+      "analysis": "Gum was built for Linux amd64. GO-2026-6604 affects Windows only. See docs/finite-cutover-security.md and run 52801194691, attempt 1.",
       "expiresAt": "2027-01-07T00:00:00Z",
       "justification": "vulnerable_code_not_present"
     },
     {
       "status": "not_affected",
-      "evidenceSha256": "b269f11c5b7f8c4c14fd42ac8e8a6703d74cfca17d8dc9cfea0dfe97bcb8aebd",
-      "analysis": "Gum was built for Linux amd64. GO-2026-6604 affects Windows only. See docs/finite-cutover-security.md and run 52439206485, attempt 1.",
+      "evidenceSha256": "b0a4409693bb4cdf92064dabb2dd96a83d47841df5af1a364d3b2e83c2c492df",
+      "analysis": "Gum was built for Linux amd64. GO-2026-6604 affects Windows only. See docs/finite-cutover-security.md and run 52801194691, attempt 1.",
       "expiresAt": "2027-01-07T00:00:00Z",
       "justification": "vulnerable_code_not_present"
     }
