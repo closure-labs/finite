@@ -766,6 +766,40 @@ check_desktop_probes() { [[ $phase == desktop && $checks == 1 && $failure != pro
             self.assertFalse(check(path, data.replace(nami, nami + "2")))
             self.assertFalse(check(path, data.replace("share:", "share-alt:")))
 
+    def test_nami_release_matches_foundation_and_the_actual_desktop_client(self):
+        script = ROOT / "scripts/dakota/qualify-iso-home.sh"
+        with tempfile.TemporaryDirectory() as directory:
+            tools = Path(directory) / "home-tools"
+            binary = tools / "bin/nami"
+            version = tools / "share/finite/nami-version"
+            binary.parent.mkdir(parents=True)
+            version.parent.mkdir(parents=True)
+            binary.write_text('#!/bin/sh\n[ "$1" = --version ] || exit 2\necho "nami $REPORTED"\nexit "$STATUS"\n')
+            binary.chmod(0o755)
+            profile = Path(directory) / "nami"
+            profile.symlink_to(binary)
+
+            def check(selected, reported, client=profile, status=0):
+                version.write_text(selected + "\n")
+                result = subprocess.run(
+                    ["bash", "-c", 'source "$1"; check_nami_release "$2" "$3"', "qa", script, tools, client],
+                    env=dict(os.environ, REPORTED=reported, STATUS=str(status)), capture_output=True, timeout=5)
+                return result.returncode == 0
+
+            self.assertTrue(check("0.51.0", "0.51.0", binary))
+            self.assertTrue(check("0.51.0", "0.51.0"))
+            self.assertFalse(check("0.51.0", "0.50.0"))
+            self.assertFalse(check("0.51.0", "0.51.0", status=1))
+            for invalid in ("", "0.51", "0.51.0-rc.1", "0.51.0+dev", "00.51.0"):
+                with self.subTest(version=invalid):
+                    self.assertFalse(check(invalid, invalid))
+            # Even a standalone install reporting the same version cannot
+            # substitute for the actual executable used by the daemon.
+            profile.unlink()
+            profile.write_bytes(binary.read_bytes())
+            profile.chmod(0o755)
+            self.assertFalse(check("0.51.0", "0.51.0"))
+
     def test_installed_boot_requires_the_seeded_daemon_and_both_pinned_driver_links(self):
         script = ROOT / "scripts/dakota/qualify-iso-home.sh"
         program = script.read_text()

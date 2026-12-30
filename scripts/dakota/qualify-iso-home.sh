@@ -11,6 +11,17 @@ check_foundation_bundle() {
   done
 }
 
+# The qualified Foundation package supplies both the version and executable.
+# Check the export and the actual client selected in the installed session.
+check_nami_release() {
+  local tools=$1 client=$2 number='(0|[1-9][0-9]*)' version reported
+  [[ -x $client && $client -ef $tools/bin/nami ]] || return 1
+  version=$(<"$tools/share/finite/nami-version") || return 1
+  [[ $version =~ ^$number\.$number\.$number$ ]] || return 1
+  reported=$("$client" --version) || return 1
+  [[ $reported == "nami $version" ]]
+}
+
 # Run at export and again on the installed consumer. A correct locked
 # revision can still leave a personal update following the wrong branch.
 check_foundation_pin() {
@@ -244,6 +255,7 @@ check_login_shell() {
   shopt -q login_shell
   check_desktop_paths "$HOME" "$PATH" "$XDG_DATA_DIRS"
   [[ $(type -P nix) -ef /var/lib/finite-nix/runtime-bin/nix && $NIX_REMOTE == daemon ]]
+  [[ $(type -P nami) -ef /var/lib/finite-nix/home-tools/bin/nami ]]
   nix --version
   if [[ $phase == desktop ]]; then
     [[ $(type -P foundation) -ef $profile/bin/foundation &&
@@ -530,6 +542,7 @@ check_home() {
   done
   [[ $NIX_REMOTE == daemon && $NIX_CONF_DIR == /var/lib/finite-nix/control/config ]]
   [[ $(type -P nix) -ef /var/lib/finite-nix/runtime-bin/nix ]]
+  check_nami_release /var/lib/finite-nix/home-tools "$(type -P nami)"
   nami status --json | jq -e '.daemon == true and .catalog.packages > 0' >/dev/null
   foundation home --help
   finite-configure --help
@@ -557,7 +570,8 @@ check_home() {
       [[ -x $link/home-path/bin/home-manager && $(type -P home-manager) -ef $link/home-path/bin/home-manager ]]
       [[ $HOME/.nix-profile/bin/foundation -ef $link/home-path/bin/foundation &&
          $(type -P foundation) -ef $link/home-path/bin/foundation ]]
-      [[ -s $link/foundation.nami && -x $link/home-path/bin/tack && -x $link/home-path/bin/nami ]]
+      [[ -s $link/foundation.nami && -x $link/home-path/bin/tack &&
+         $link/home-path/bin/nami -ef /var/lib/finite-nix/home-tools/bin/nami ]]
       nami show --flat --json "$(nami config --user path)" | jq -e '.packages | index("neovim") != null' >/dev/null
       "$link/home-path/bin/foundation" home --help
       ;;
@@ -680,7 +694,7 @@ if [[ $phase == begin || $phase == desktop ]]; then
 fi
 
 step=verification
-as_user /usr/bin/bash -peuo pipefail -c "$(declare -f check_foundation_pin check_consumer check_home)"$'\ncheck_home "$@"' check "$uid" "$revision" "$phase" "$home"
+as_user /usr/bin/bash -peuo pipefail -c "$(declare -f check_foundation_pin check_nami_release check_consumer check_home)"$'\ncheck_home "$@"' check "$uid" "$revision" "$phase" "$home"
 [[ /nix -ef /var/home/nix && ! -L /nix && ! -L /var/home/nix ]]
 if [[ $phase == desktop ]]; then
   step=apparmor-enforcement

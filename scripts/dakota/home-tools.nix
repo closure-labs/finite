@@ -24,6 +24,7 @@ in
   pkgs.runCommand "finite-dakota-home-tools" {} ''
     mkdir -p "$out/bin" "$out/share/finite"
     ln -s ${host.nami}/bin/nami "$out/bin/"
+    printf '%s\n' ${pkgs.lib.escapeShellArg host.nami.version} > "$out/share/finite/nami-version"
     ln -s ${host.catalog}/bin/seed-nami-catalog "$out/bin/"
     ln -s ${host.catalog.snapshot} "$out/share/finite/nami-catalog"
     ln -s ${host.rules} "$out/share/finite/nix-system-graphics.conf"
