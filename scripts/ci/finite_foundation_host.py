@@ -229,8 +229,19 @@ def healthy(tools, drivers):
             and Path('/run/nami/daemon.sock').is_socket()
             and all(snapshot(link) == value for link, value in drivers.items()),
             'Nami or the shared graphics drivers are not active')
-    status = json.loads(command('/usr/bin/timeout', '30', tools / 'bin/nami', 'status', '--json'))
-    require(status['daemon'] is True and status['catalog']['packages'] > 0, 'Nami catalog is unavailable')
+    # Nami opens the store directly as root and reports daemon=false even
+    # with a healthy service. Probe the client path with the invoking user's
+    # identity, without their home, inherited configuration or extra groups.
+    uid, gid = (os.environ.get(key, '') for key in ('SUDO_UID', 'SUDO_GID'))
+    require(all(re.fullmatch('[1-9][0-9]*', value) for value in (uid, gid)),
+            'Run the updater as an ordinary user with sudo access')
+    status = json.loads(subprocess.check_output(
+        [tools / 'bin/nami', 'status', '--json'], user=int(uid), group=int(gid), extra_groups=(),
+        env={'HOME': '/nonexistent', 'PATH': '/var/lib/finite-nix/runtime-bin:/usr/bin:/bin', 'LC_ALL': 'C'},
+        cwd='/', stdin=subprocess.DEVNULL, text=True, timeout=30))
+    require(status['daemon'] is True, 'Nami client is not using the daemon')
+    packages = status['catalog']['packages']
+    require(type(packages) is int and packages > 0, 'Nami catalog is unavailable')
 
 
 def managed_files(plan):
