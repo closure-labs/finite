@@ -80,6 +80,8 @@ class Host(unittest.TestCase):
         self.fail_start = False
         self.unpack_status = 0
         self.catalog = 42
+        self.daemon = True
+        self.enterContext(patch.dict(os.environ, SUDO_UID='1001', SUDO_GID='1002'))
         self.requisites = None
         self.store = rooted('/nix/store')
         self.runtime = str(self.store / ('a' * 32 + '-nix-2.34.1'))
@@ -167,12 +169,16 @@ class Host(unittest.TestCase):
         self.assertEqual(data, self.archive)
         return nullcontext(Mock(stdout=io.BytesIO(gzip.decompress(data)), wait=lambda: self.unpack_status))
 
-    def command(self, args, *, text, timeout, stdin=None):
+    def command(self, args, *, text, timeout, stdin=None, **kwargs):
         if args[0] == '/usr/bin/systemctl':
             return self.service(*args[1:])
-        if args[0] == '/usr/bin/timeout':
-            self.assertEqual(args[2:], (host.TOOLS.resolve() / 'bin/nami', 'status', '--json'))
-            return json.dumps(dict(daemon=True, catalog=dict(packages=self.catalog)))
+        if args[0] == host.TOOLS.resolve() / 'bin/nami':
+            self.assertEqual(args[1:], ['status', '--json'])
+            self.assertEqual((timeout, stdin), (30, subprocess.DEVNULL))
+            self.assertEqual(kwargs, dict(user=1001, group=1002, extra_groups=(), cwd='/',
+                                          env={'HOME': '/nonexistent', 'LC_ALL': 'C',
+                                               'PATH': '/var/lib/finite-nix/runtime-bin:/usr/bin:/bin'}))
+            return json.dumps(dict(daemon=self.daemon, catalog=dict(packages=self.catalog)))
         self.assertEqual(list(args[:5]), [host.STATE / 'bin/finite-nix', 'namespace', '/usr/bin/env',
                                          'NIX_REMOTE=local', (host.CONTROL / 'runtime').read_text().strip() + '/bin/nix-store'])
         if args[5] == '--import':
@@ -494,6 +500,19 @@ class Host(unittest.TestCase):
             host.write(path, saved)
         self.assertEqual(self.snapshot(), before)
         self.assertNotIn('start', self.events)
+
+    def test_health_check_requires_a_non_root_daemon_client(self):
+        before = self.snapshot()
+        for key in ('SUDO_UID', 'SUDO_GID'):
+            for invalid in ('0', '', 'root'):
+                with self.subTest(key=key, invalid=invalid), patch.dict(os.environ, {key: invalid}):
+                    with self.assertRaisesRegex(ValueError, 'ordinary user'):
+                        self.invoke()
+                    self.assertEqual(self.snapshot(), before)
+        self.daemon = False
+        with self.assertRaisesRegex(ValueError, 'not using the daemon'):
+            self.invoke()
+        self.assertEqual(self.snapshot(), before)
 
     def test_health_check_requires_a_populated_catalog_and_live_graphics_links(self):
         before = self.snapshot()
